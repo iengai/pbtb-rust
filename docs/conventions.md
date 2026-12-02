@@ -124,6 +124,8 @@ Knowledge is filed by *how it reaches an agent's context*, not by topic. Each fa
 | Zero context | `.claude/hooks/` (`guard-shell.py` refuses an unscoped `terraform apply`, any destroy, `aws ecs run-task`/`stop-task`, and what would reach around the local agent identity, [agents.md](agents.md) § Local agents; `rustfmt-on-edit.sh`), `gate.sh` | Tool calls and the verify gate | Any rule a script can decide | — |
 | Records | PR descriptions (decisions), GitHub issues (open items) | Never automatically | Plans, post-mortems, status | Closed when done; no plan files in the tree |
 
+A change to an input that a bootstrap script, a terraform comment or an ops script describes or reads (an AMI, a volume, a metrics setting, a log group) greps `terraform/`, `scripts/ops/` and `.claude/skills/` for the old input's name and every reader of what it produced, and fixes each in the same PR.
+
 Budgets, checked by the verify gate: `AGENTS.md` ≤ 6 KB, `.claude/CLAUDE.md` ≤ 1.5 KB, `REVIEW.md` ≤ 4 KB, each skill `description` ≤ 300 bytes. A budget is met by demoting a fact to the next layer, never by raising the budget.
 
 - A skill `description` says *when* to use the skill, not what it knows; the body's first paragraph says what the skill knows that the reader does not.

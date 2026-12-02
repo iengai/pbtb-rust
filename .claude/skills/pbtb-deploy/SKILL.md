@@ -88,7 +88,8 @@ to remove the key again. Verify after each step with `smoke-lambda task-state`.
 - telebot: `pbtb_ops.py telebot-logs --since 10m --env-dump` → container up,
   `restarts=0`, env has the table, log shows `Starting Telegram bot...`.
 - Running bots: `bot-status all --memory` — the count of RUNNING tasks did not
-  change, and no task is above 85% of its limit.
+  change, and no task is above 85% of its limit. Only pb-runner (rs) tasks have
+  a figure; a Python task reads `(no mem heartbeat)`, which is not a pass.
 
 ## Rolling back
 
