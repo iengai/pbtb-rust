@@ -60,14 +60,11 @@ resource "aws_launch_template" "ecs" {
   image_id      = var.ecs_ami
   instance_type = var.ec2_instance_type
 
-  block_device_mappings {
-    device_name = "/dev/sdf"
-
-    ebs {
-      volume_size = 8
-      volume_type = "gp3"
-    }
-  }
+  # No extra data volume. The 8 GB gp3 at /dev/sdf this used to attach was
+  # never formatted or mounted (docker and the ECS agent live on the AMI's
+  # root volume), so it only cost ~$0.77/month. The launch template is used
+  # at `$Latest`, so dropping it does not trigger an instance refresh; it
+  # takes effect on the next host replacement.
 
   iam_instance_profile {
     name = aws_iam_instance_profile.ecs_instance_profile.name
