@@ -59,7 +59,8 @@ resource "aws_launch_template" "ecs" {
   image_id      = var.ecs_ami
   instance_type = var.ec2_instance_type
 
-  # No data volume: docker and the ECS agent live on the AMI's root volume.
+  # Docker and the ECS agent use the AMI's root volume; there is no separate
+  # data volume.
 
   iam_instance_profile {
     name = aws_iam_instance_profile.ecs_instance_profile.name
