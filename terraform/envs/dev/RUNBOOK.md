@@ -131,6 +131,12 @@ this section rather than trust the script blindly.
    take a variable, so this is a literal edit, added and removed inside the
    window. Do not commit it.
 
+   The standby reads the same `var.nat_ami` and `nat-userdata-al2023.sh`, so
+   the mirror case hits step 7: after an AMI or NAT-script change the flip
+   back drags a standby replacement, and the gate refuses it (2026-12-02, AMI
+   change). Put the same literal `ignore_changes` (`[ami]` or `[user_data]`)
+   on `aws_instance.nat_standby` for step 7 and remove it before step 8.
+
 3. **An abort before an apply left `terraform.tfvars` lying.** Each step writes
    the switches and then gates the plan, so a gate rejection leaves the file
    describing an intent that was never applied -- and the script said "tfvars

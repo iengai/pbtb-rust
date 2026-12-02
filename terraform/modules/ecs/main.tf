@@ -2,10 +2,9 @@
 resource "aws_ecs_cluster" "main" {
   name = "${var.project}-${var.env}-cluster"
 
-  # Disabled 2026-12: nobody reads the Container Insights dashboards, and its
-  # ~27 per-cluster/per-service metrics were billed as custom metrics
-  # (~$5/month after the free tier) plus ~0.7 GB/month of performance logs.
-  # Debugging goes through the task log groups, not these metrics.
+  # Off: it bills ~27 per-cluster/per-family custom metrics (~$5/month after
+  # the free tier) and cannot be narrowed to fewer. Per-task memory comes from
+  # pb-runner's heartbeat (`mem_mb`), which `bot-status --memory` reads.
   setting {
     name  = "containerInsights"
     value = "disabled"
@@ -60,11 +59,7 @@ resource "aws_launch_template" "ecs" {
   image_id      = var.ecs_ami
   instance_type = var.ec2_instance_type
 
-  # No extra data volume. The 8 GB gp3 at /dev/sdf this used to attach was
-  # never formatted or mounted (docker and the ECS agent live on the AMI's
-  # root volume), so it only cost ~$0.77/month. The launch template is used
-  # at `$Latest`, so dropping it does not trigger an instance refresh; it
-  # takes effect on the next host replacement.
+  # No data volume: docker and the ECS agent live on the AMI's root volume.
 
   iam_instance_profile {
     name = aws_iam_instance_profile.ecs_instance_profile.name
