@@ -35,8 +35,9 @@ Design notes (the reasons this is Python and not bash):
     heredocs; subprocess -> aws.exe has neither problem.
   - CloudWatch `get-log-events --output json` can contain bytes that break
     JSON parsers; codebuild-log decodes with errors="replace" and salvages.
-  - The ECS container host is NOT SSM-managed, so memory comes from Container
-    Insights, not `docker stats`. The NAT host IS SSM-managed (telebot lives
+  - The ECS container host is NOT SSM-managed and Container Insights is off,
+    so per-task memory comes from pb-runner's heartbeat (`mem_mb`), not
+    `docker stats`. The NAT host IS SSM-managed (telebot lives
     there as a systemd docker service, not in ECS).
 """
 from __future__ import annotations
@@ -353,7 +354,7 @@ def task_memory(t: dict, td_cache: dict, a):
     (`mem_mb`, cgroup usage minus inactive file cache). Container Insights is
     off on the cluster and the ECS host is not SSM-managed, so a task whose
     image does not write that line (the Python images, a pb-runner build
-    before the field) has no memory figure at all, and says so."""
+    that predates `mem_mb`) has no memory figure at all, and says so."""
     limit = int(t["memory"]) if t.get("memory") else None
     try:
         arn = t["taskDefinitionArn"]
