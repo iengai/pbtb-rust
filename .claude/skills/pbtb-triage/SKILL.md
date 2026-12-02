@@ -72,8 +72,9 @@ both so you spend your time on the actual cause.
   cause; the fix was deploying, not deleting rows. Say which is which.
 - **Memory is a first-class signal.** A task on an older, roomier task-def
   revision that already uses more than the latest revision's limit will OOM on
-  its next restart — `bot-status --memory` flags exactly this. Treat it as an
-  incident waiting to happen, not trivia.
+  its next restart — `bot-status --memory` flags exactly this, for pb-runner
+  (rs) tasks: they report `mem_mb` on their heartbeat, and nothing samples a
+  Python task's memory. Treat it as an incident waiting to happen, not trivia.
 - **Read-only until you have the cause.** Every script here is read-only except
   `smoke-lambda`, whose event the handler discards by design. Do not restart,
   redeploy, or delete anything as a diagnostic step.

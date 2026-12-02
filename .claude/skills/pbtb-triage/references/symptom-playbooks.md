@@ -71,7 +71,8 @@ client rather than starting at the server.
    task (`aws ecs list-tasks --desired-status STOPPED --family <family>` → stream
    `passivbot/passivbot-container/<task-id>` in the family's log group). Exit 137
    with a non-UserInitiated stop code is OOM → compare `bot-status --memory`
-   against the family's limit.
+   against the family's limit (rs tasks only; a Python task has no memory
+   figure, so judge it by the exit code and the stop reason alone).
 4. Run was refused with a `⚠️` message naming an engine line: that is the
    routing gate working — the config's `config_version` targets a line with no
    registered image. Either the template is wrong or `passivbot_engines` needs the
