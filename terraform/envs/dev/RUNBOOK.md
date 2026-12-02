@@ -89,6 +89,15 @@ same apply is busy destroying — the exact outage this is meant to avoid.
   exchange rejects the call — passivbot retries through it. That happens twice
   per window (out to the standby, back to the primary). Seconds of rejected
   calls, versus minutes of a black hole.
+- **Logs go quiet for ~15 min after the first flip.** Long-lived connections in
+  flight at the flip (the awslogs driver's PutLogEvents keep-alive) become
+  zombies: the far end silently drops a flow it does not know, so the client
+  retransmits until `tcp_retries2` gives up (~15.5 min), then reconnects and
+  backfills. On 2026-12-02 IncomingLogEvents for the task groups was 0 from
+  07:41 to 07:57 UTC while every bot kept cycling (one `network` error per bot
+  per flip, then normal); awslogs is non-blocking, so nothing stalled. Judge
+  the bots by event-time log density after the backfill, or by ECS host
+  NetworkOut, not by "no logs in the last 90 s" right after a flip.
 
 ### What the first real run of this hit (2026-09-08)
 

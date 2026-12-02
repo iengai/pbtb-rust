@@ -36,7 +36,10 @@ module "network" {
   public_subnet_cidrs  = var.public_subnet_cidrs
   private_subnet_cidrs = var.private_subnet_cidrs
   tags                 = var.common_tags
-  nat_ami              = "ami-0ab96e70798e83256"
+  # Plain AL2023 arm64 (8 GB root), not the ECS-optimized image: the NAT is
+  # not an ECS host, and telebot's user_data installs docker itself. The ECS
+  # image forced a 30 GB root volume (~$2.1/month extra).
+  nat_ami = "ami-0d1f72b012ba277f5"
 
   # Upsize the NAT to t4g.micro and co-locate the telebot container on it.
   nat_instance_type        = var.nat_instance_type
