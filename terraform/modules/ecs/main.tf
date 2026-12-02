@@ -2,9 +2,13 @@
 resource "aws_ecs_cluster" "main" {
   name = "${var.project}-${var.env}-cluster"
 
+  # Disabled 2026-12: nobody reads the Container Insights dashboards, and its
+  # ~27 per-cluster/per-service metrics were billed as custom metrics
+  # (~$5/month after the free tier) plus ~0.7 GB/month of performance logs.
+  # Debugging goes through the task log groups, not these metrics.
   setting {
     name  = "containerInsights"
-    value = "enabled"
+    value = "disabled"
   }
 
   tags = merge(
