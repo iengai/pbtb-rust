@@ -70,3 +70,13 @@ variable "dynamodb_table_arn" {
   type        = string
   description = "DynamoDB bots table ARN (Bot desired-state rows + observed-runtime rows)"
 }
+
+variable "telegram_token_param_name" {
+  type        = string
+  description = "SSM SecureString holding the telebot token, used to tell a bot's owner it stopped and was not relaunched"
+}
+
+variable "telegram_token_param_arn" {
+  type        = string
+  description = "ARN of telegram_token_param_name (GetParameter grant)"
+}
