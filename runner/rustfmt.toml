@@ -1,0 +1,3 @@
+# The runner's own edition (Cargo.toml); without this file rustfmt would
+# pick up the root crate's rustfmt.toml and format as edition 2024.
+edition = "2021"

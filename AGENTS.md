@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Guidance for AI agents (Claude Code, Codex, etc.) working in this repo. This file is the agent entry point: it carries the **load-bearing invariants inline** (below) and an index into [`docs/`](docs/) for everything else. Read the invariants before changing code or infra.
+Guidance for AI agents working in this repo. This file is the agent entry point: it carries the **load-bearing invariants inline** (below) and an index into [`docs/`](docs/) for everything else. Read the invariants before changing code or infra.
 
 ## Quick Context
 
 - PBTB-Rust is a Telegram bot for managing Passivbot trading bot configurations on AWS.
 - Architecture: **Interface → Use Case → Domain ← Infrastructure** (Clean Architecture / DDD). Composition root: `src/main.rs`.
-- Two binaries: the telebot (`src/main.rs`, teloxide long-poll) and the `task_state_change_handler` Lambda (`src/bin/task_state_change_handler/`, ECS task-state events).
+- Binaries: the telebot (`src/main.rs`, teloxide long-poll); Lambdas and MCP servers under `src/bin/`; the `rs` runner in `runner/`.
 
 ## Documentation map
 
@@ -48,8 +48,9 @@ These are irreversible or trading-impacting; they are inline here on purpose, no
 - `src/infra/` — AWS implementations (DynamoDB, S3, ECS)
 - `src/interface/telegram/` — Telegram handlers (router: commands → callbacks → dialogue)
 - `src/bin/task_state_change_handler/` — the ECS task-state Lambda
-- Runtime config — all `APP__*` env, no config files; the Dev Container injects the local-dev values via `.devcontainer/docker-compose.yaml` (see [docs/development.md](docs/development.md))
+- Runtime config — all `APP__*` env, no config files; local-dev values in `.devcontainer/docker-compose.yaml` ([docs/development.md](docs/development.md))
 - `terraform/` — AWS IaC; deploy via `terraform/envs/dev/`
+- `runner/` — pb-runner, the `rs` image; own cargo workspace and [AGENTS.md](runner/AGENTS.md)
 - `.devcontainer/` — Dev Container + the `lambda-export` build stage
 
 ## Working agreements
