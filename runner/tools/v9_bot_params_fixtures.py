@@ -13,7 +13,15 @@ from config.overrides import parse_overrides
 from config.runtime_compile import compile_runtime_config
 from passivbot import Passivbot
 
-SYMBOLS = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
+SYMBOLS = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "1000PEPE/USDT:USDT"]
+
+
+def coin_to_symbol(coin, verbose=True):
+    """Stub market map; the runner's fixture test uses the same one."""
+    if coin == "NOPE":
+        return None
+    return "1000PEPE/USDT:USDT" if coin == "PEPE" else f"{coin}/USDT:USDT"
+
 out_dir = sys.argv[1]
 base = json.load(open("../configs/examples/default_trailing_martingale_long.json"))
 for k in ("backtest", "optimize", "monitor"):
@@ -55,6 +63,9 @@ def case_overrides(c):
             "strategy": {"trailing_martingale": {"entry": {"ema_gate_mode": "reentry"},
                                                  "close": {"qty_fraction": 0.5}}},
         }}},
+        "PEPE": {"bot": {"long": {"wallet_exposure_limit_ratio": 0.05,
+                                  "risk": {"unstuck": {"enabled": False}}}}},
+        "NOPE": {"bot": {"long": {"wallet_exposure_limit_ratio": 0.9}}},
         "ETH": {"bot": {"short": {"risk": {"position_exposure_enforcer": {"enabled": True}, "we_excess_allowance_fraction": 0.1},
                                   "strategy": {"trailing_martingale": {"log_range_ema_span_minutes": 30}}}}},
     }
@@ -87,7 +98,10 @@ for name, build in CASES.items():
         p = compile_runtime_config(p, runtime="live")
         bot = Passivbot.__new__(Passivbot)
         bot.config = p
-        bot.coin_overrides = {f"{k}/USDT:USDT": v for k, v in p.get("coin_overrides", {}).items()}
+        bot.coin_to_symbol = coin_to_symbol
+        bot.markets_dict = {s: {} for s in SYMBOLS}
+        bot.exchange = "bybit"
+        bot.init_coin_overrides()
         bot.set_wallet_exposure_limit_ratios()
         exp = {}
         for pside in ("long", "short"):

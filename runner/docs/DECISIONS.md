@@ -1351,7 +1351,14 @@ Decision:
    (`tools/v9_bot_params_fixtures.py`: prepare, parse_overrides, live
    compile, then the bot's own methods); equal value and JSON number type
    for each side, globally and per symbol. Cases: the upstream TM example,
-   side pins and partial globals, coin overrides, portfolio-scope HSL.
+   side pins and partial globals, coin overrides (incl. a coin on a
+   `1000PEPE` market and one with no market), portfolio-scope HSL.
+   Coin overrides apply by market symbol once `resolve_coin_overrides`
+   (`init_coin_overrides`) has mapped them with the exchange's coin map; the
+   fixtures give passivbot and the runner the same stub map. Keys must be
+   bare normalized coins and the override inline: exact market identifiers,
+   denominated keys (`1000PEPE`) and `override_config_path` are refused,
+   because resolving them needs passivbot's symbol map or override files.
 4. `pb-runner` gets `engine-v9` (exclusive with `engine-v8` by
    `compile_error!`; build with `--no-default-features --features
    engine-v9`). Until L9.3 the line-9 binary only does `--check-only`.

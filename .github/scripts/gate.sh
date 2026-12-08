@@ -151,7 +151,8 @@ else
   gate runner-tests $RC
   echo "$OUT" | grep -E "test result:" | sed 's/^/  /'
   [ $RC -ne 0 ] && show "$OUT" "FAILED|panicked"
-  # The default build is line 8; line 9 builds pb-runner on its own feature.
+  # engine-v8 (default) and engine-v9 are exclusive, so line 9 needs its own
+  # --no-default-features build.
   OUT=$(run_cargo "$RC_PRE && cargo clippy --locked -p pb-runner --no-default-features --features engine-v9 --all-targets -- -D warnings" 2>&1); RC=$?
   gate runner-v9-clippy-D-warnings $RC; [ $RC -ne 0 ] && show "$OUT"
   OUT=$(run_cargo "$RC_PRE && cargo test --locked -p pb-runner --no-default-features --features engine-v9" 2>&1); RC=$?

@@ -193,6 +193,25 @@
     }
    }
   },
+  "PEPE": {
+   "bot": {
+    "long": {
+     "wallet_exposure_limit_ratio": 0.05,
+     "risk": {
+      "unstuck": {
+       "enabled": false
+      }
+     }
+    }
+   }
+  },
+  "NOPE": {
+   "bot": {
+    "long": {
+     "wallet_exposure_limit_ratio": 0.9
+    }
+   }
+  },
   "ETH": {
    "bot": {
     "short": {
