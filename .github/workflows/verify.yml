@@ -5,7 +5,7 @@ name: verify
 # runs read. Until this existed a red gate could merge: no workflow had a
 # `pull_request` trigger, so nothing checked a branch before it reached main.
 #
-# It runs the same script as the local gate (`.claude/skills/verify/scripts/gate.sh`)
+# It runs the same script as the local gate (`.github/scripts/gate.sh`)
 # rather than a parallel list of cargo commands, so CI and a local run cannot
 # drift apart.
 
@@ -71,4 +71,4 @@ jobs:
 
       # --full: the local gate skips cargo on a branch with no Rust change;
       # the check the ruleset requires runs everything, every time.
-      - run: bash .claude/skills/verify/scripts/gate.sh --host --full
+      - run: bash .github/scripts/gate.sh --host --full
