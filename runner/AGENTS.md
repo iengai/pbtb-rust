@@ -27,12 +27,14 @@ lives in `docs/`; nothing lives only in chat.
 | Path | What | Notes |
 |---|---|---|
 | `E:\projects\passivbot` | passivbot **v8.1.0** checkout, branch `v8.1.0-eval` at tag `v8.1.0` (commit `7af64f3e9`) | Upstream `enarjord/passivbot`. Has 3 uncommitted Windows patches (fcntl guard). Moves by tags only, never `git pull` master. `strategy_lab/` is gitignored research. |
+| `E:\projects\pb-v900` | passivbot **v9.0.0** worktree with its own venv (tag `v9.0.0`, commit `ce9c2e4e1`) | Line 9 (D27). Run its Python from inside the worktree: the `E:\projects\passivbot` root carries a v8 extension. |
 | `E:\projects\pb-v712` | passivbot **v7.12.0** checkout (commit `fc6b9e016`) | Matches the live v7 ECS image. Do not force-rebuild its Rust extension. |
 | `E:\projects\pbtb-rust` | Control plane (`iengai/pbtb-rust`) | Telegram bot, ECS launch, Lambda, Terraform. Routes bots to a task-def family by `config_version` major (`domain/engine.rs`, `terraform/envs/dev/terraform.tfvars` `passivbot_engines`). Container contract in `deploy/passivbot-image/`. |
 | `E:\projects\rs-bybit` | third-party Bybit v5 Rust SDK (1 star, unmaintained) | Reference only for signing / WS auth shape. Do not depend on it. |
 
 Engine crate lives at `<passivbot checkout>/passivbot-rust/` in each line.
-Both lines expose `compute_ideal_orders_json` and `orchestrator::OrchestratorInput`.
+Every line (7, 8, 9) exposes `compute_ideal_orders_json` and `orchestrator::OrchestratorInput`;
+line 9 also exposes the wrapper's input checks as `orchestrator_input::validate` (D27).
 
 ## Hard rules
 

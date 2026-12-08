@@ -1,0 +1,1 @@
+orchestrator compute_ideal_orders failed: InvalidOrderBook { symbol_idx: 0 }

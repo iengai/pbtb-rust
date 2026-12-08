@@ -1,0 +1,1 @@
+orchestrator compute_ideal_orders failed: NonFiniteInput { field: "global.forager_score_hysteresis.long", symbol_idx: None }

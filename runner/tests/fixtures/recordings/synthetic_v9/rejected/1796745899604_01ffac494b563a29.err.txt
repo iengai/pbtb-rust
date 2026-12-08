@@ -1,0 +1,1 @@
+orchestrator compute_ideal_orders failed: NonFiniteInput { field: "ema_bands", symbol_idx: Some(0) }

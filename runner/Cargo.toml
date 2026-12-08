@@ -45,7 +45,7 @@ passivbot_rust = { git = "https://github.com/iengai/passivbot.git", rev = "e808c
 # binary compiles exactly one line (D6). Shares this workspace's serde_json
 # pin with line 8 (D27). Both lines are pinned by commit; the comment names
 # the fork branch the commit lives on.
-passivbot_rust_v9 = { package = "passivbot_rust", git = "https://github.com/iengai/passivbot.git", rev = "5003500efc0a88c2bb2bef259cde0bc5cc7feeb5", default-features = false }  # branch pb-runner/rlib-v9.0.0
+passivbot_rust_v9 = { package = "passivbot_rust", git = "https://github.com/iengai/passivbot.git", rev = "066966fc4095ea69cbe940d3aface5b7adc15df0", default-features = false }  # branch pb-runner/rlib-v9.0.0
 #
 # ccxt official Rust port (transpiled, preview). Pin a COMMIT, not a branch:
 # the rust/ tree receives automated regeneration commits daily.

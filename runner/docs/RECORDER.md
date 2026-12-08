@@ -220,7 +220,30 @@ PB_RUNNER_RECORD_DIR=E:/projects/pb-runner/tests/fixtures/recordings/synthetic_v
   tests/test_order_churn_gate.py tests/test_passivbot_balance_split.py -q
 ```
 
-Result on 2026-09-07: 154 calls recorded (153 unique), 50 discarded. The
+Line 9 (D27, D28), from the v9 worktree with the wheel built from the rlib
+branch (`maturin develop --release` in a Python 3.12 venv; 3.13 fails on the
+pinned pandas), every test file that calls `compute_ideal_orders_json`:
+
+```bash
+cd E:/projects/pb-v900   # checkout of pb-runner/rlib-v9.0.0 at the pinned commit
+PYTHONPATH=<pbtb-rust>/runner/tools \
+PB_RUNNER_RECORD_DIR=<pbtb-rust>/runner/tests/fixtures/recordings/synthetic_v9 \
+  python -m pytest -p pb_recorder_plugin \
+  $(grep -l compute_ideal_orders_json -r tests --include='test_*.py' | sort) -q
+cargo run -p pb-diffcheck --features engine-v9 -- --dir tests/fixtures/recordings/synthetic_v9
+```
+
+Delete the old directory first: the plugin keys each input by its hash and
+writes it once, and keeps the inputs the extension refused in `rejected/`
+with the message in `<stem>.err.txt`. diffcheck replays those through the
+same parse, `orchestrator_input::validate` and `compute_ideal_orders` steps
+and requires the same message byte for byte (line 9 only; a line-8 or
+engine-less build only checks that each pair exists). `MANIFEST.json`
+counts every call: `calls = accepted_unique + rejected_unique + duplicates
++ non_str_calls`.
+
+Result on 2026-09-07 (line 8, an earlier plugin that kept duplicates and
+discarded refused calls): 154 calls recorded (153 unique), 50 discarded. The
 plugin also writes `MANIFEST.json` (passivbot commit, extension path and
 source fingerprint). These inputs are hand-built by the tests (no account
 data) and are committed. They exercise the JSON schema and many strategy

@@ -1,0 +1,1 @@
+failed to parse OrchestratorInput JSON: unknown field `maker_fee`, expected one of `qty_step`, `price_step`, `min_qty`, `min_cost`, `c_mult`, `maker_fee_fraction`, `taker_fee_fraction` at line 1 column 2062

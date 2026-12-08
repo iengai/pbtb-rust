@@ -1,0 +1,1 @@
+orchestrator compute_ideal_orders failed: InvalidNextCandle { symbol_idx: 0, details: "limit_order_fill_buffer_fraction must be finite and in [0, 1)" }

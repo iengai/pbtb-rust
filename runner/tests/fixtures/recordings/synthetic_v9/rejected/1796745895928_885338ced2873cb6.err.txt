@@ -1,0 +1,1 @@
+orchestrator compute_ideal_orders failed: InvalidStrategyParams { symbol_idx: 0, details: "failed to parse trailing_martingale strategy params: unknown field `volatility_ema_span_1h`, expected one of `log_range_ema_span_1h_candles`, `log_range_ema_span_minutes`, `entry`, `close`" }

@@ -1,16 +1,35 @@
 {
   "producer": "pytest + pb_recorder_plugin (passivbot's own orchestrator tests)",
-  "passivbot_commit": "5003500efc0a88c2bb2bef259cde0bc5cc7feeb5",
-  "passivbot_describe": "v9.0.0-4-g5003500",
+  "passivbot_commit": "066966fc4095ea69cbe940d3aface5b7adc15df0",
+  "passivbot_describe": "v9.0.0-5-g066966f",
   "extension_path": "/home/user/venv9/lib/python3.12/site-packages/passivbot_rust/__init__.py",
   "runtime_build_info": {
     "crate_version": "0.1.0",
-    "source_fingerprint": "ec053bef1d7a9d632bdc24bbe6491a966edbb9bd4da92e625e176087e27e6446"
+    "source_fingerprint": "6e8bc5918efacf831819e0c718658e64304020febd4829542db5440598db135c"
   },
   "python": "3.12.3",
-  "recorded_utc": "2026-12-08T15:47:09Z",
-  "calls_recorded": 346,
-  "discarded_raised": 147,
-  "unique_inputs_kept": 279,
-  "duplicates_dropped": 66
+  "recorded_utc": "2026-12-08T16:04:08Z",
+  "test_files": [
+    "tests/test_adaptive_entry_cooldown.py",
+    "tests/test_hsl_late_ordinary.py",
+    "tests/test_hsl_ordinary_consumption_cohort.py",
+    "tests/test_missing_ema_fix.py",
+    "tests/test_native_execution_quantity_names.py",
+    "tests/test_native_fee_fraction_names.py",
+    "tests/test_native_strategy_indicator_names.py",
+    "tests/test_native_strategy_quantity_names.py",
+    "tests/test_native_unstuck_quantity_names.py",
+    "tests/test_orchestrator_integration.py",
+    "tests/test_orchestrator_json_api.py",
+    "tests/test_order_churn_gate.py",
+    "tests/test_ordinary_degraded_inputs.py",
+    "tests/test_planning_snapshot_readiness.py",
+    "tests/test_unstucking_safeguards.py"
+  ],
+  "pytest_exitstatus": 0,
+  "calls": 493,
+  "accepted_unique": 279,
+  "rejected_unique": 145,
+  "duplicates": 69,
+  "non_str_calls": 0
 }

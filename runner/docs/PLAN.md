@@ -172,10 +172,11 @@ Assessment (2026-12-08): https://claude.ai/artifact/5gLHbopKxYqvRzdWiLn3pT
 Scope is the runner layer only; the strategy is the engine crate (D2).
 
 - [x] **L9.0 engine as a library.** (2026-12-08) Branch
-      `pb-runner/rlib-v9.0.0` (pinned at `5003500`); workspace dependency
+      `pb-runner/rlib-v9.0.0` (pinned at `066966f`, D28); workspace dependency
       `passivbot_rust_v9`; `pb-diffcheck --features engine-v9`.
       Acceptance: `diffcheck --features engine-v9 --dir
-      tests/fixtures/recordings/synthetic_v9` 279 ok, 0 failed; line 8
+      tests/fixtures/recordings/synthetic_v9` 279 ok, 0 failed, and its
+      `rejected/` 145 ok (same error message byte for byte); line 8
       diffcheck on `synthetic_v8` and every `fake_v8` set unchanged.
 - [ ] **L9.1 config and snapshot.** v9 `bot_params` (nested canonical
       schema; accept only `clean-config` output), `OrchestratorInput` v9
@@ -184,7 +185,10 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       `always_include`, no `volume_drop`). Fake-exchange recordings
       `fake_v9/tm*` + snapcheck/plancheck identical.
 - [ ] **L9.2 HSL and realized-loss memory.** Feed the engine's
-      `HslV9Replay` / `hsl_v9_evaluate`, `realized_memory_v9`; only the HSL
+      engine through its pure-Rust entry points: `HslV9Replay::evaluate_grids_json`
+      / `hsl_v9_live::evaluate_grids_json` and `hsl_v9_live::realized_memory_json`
+      (what the wrappers `HslV9Replay.evaluate_grids`, `hsl_v9_evaluate_grids`
+      and `realized_memory_v9` call); only the HSL
       scope the tuned TM configs use, the others refused at start.
 - [ ] **L9.3 execution delta.** Read the v8.1.0..v9.0.0 diff of
       `live/reconciler.py` and `live/executor.py`; port behaviour changes;
