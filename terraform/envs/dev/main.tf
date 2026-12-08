@@ -116,6 +116,9 @@ module "ecr" {
       # points at before ever lowering this.
       keep_last_images           = 20
       expire_untagged_after_days = 7
+      # The moving tags of passivbot_engines' `rs` lines: unpromoted builds
+      # can push the live image past the newest 20.
+      protected_tags = ["v810"]
     }
   }
 }

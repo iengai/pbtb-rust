@@ -3,15 +3,15 @@
 #
 # The `runner-image` workflow builds pb-runner (runner/, the pure-Rust `rs`
 # runtime) as a linux/arm64 image and pushes it to the `pb-runner` ECR repo.
-# The role is its own, not telebot's gh_build, because what it pushes is the
-# live trading image: only this workflow's secret names it, and all it may do
-# is push to and read that one repository (the read is the workflow's binary
-# comparison against the live tag).
+# What it pushes is the live trading image (a promote moves the tag every
+# `rs` bot pulls on start), so it trusts the `pb-runner-image` GitHub
+# environment, not the main ref: a ref-scoped trust would admit every other
+# workflow that runs on main with `id-token: write`. The environment's
+# deployment branches are limited to main (a repository setting, not code),
+# which keeps pull requests and forks out. All the role may do is push to and
+# read that one repository; the read is the workflow's binary comparison.
 #
-# The OIDC provider + `github_oidc_arn` local live in telebot.tf. Only the
-# `main` branch ref of var.github_repo can assume it, like every other CI role
-# here; this repository is public, so that is what keeps forks and pull
-# requests out.
+# The OIDC provider + `github_oidc_arn` local live in telebot.tf.
 # ---------------------------------------------------------------------------
 
 resource "aws_iam_role" "gh_pb_runner_build" {
@@ -25,7 +25,7 @@ resource "aws_iam_role" "gh_pb_runner_build" {
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = {
         StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-        StringLike   = { "token.actions.githubusercontent.com:sub" = "repo:${var.github_repo}:ref:refs/heads/main" }
+        StringLike   = { "token.actions.githubusercontent.com:sub" = "repo:${var.github_repo}:environment:pb-runner-image" }
       }
     }]
   })
@@ -66,6 +66,6 @@ resource "aws_iam_role_policy" "gh_pb_runner_build" {
 }
 
 output "pb_runner_gh_build_role_arn" {
-  description = "Set as the PB_RUNNER_BUILD_ROLE_ARN secret of this repo (read by runner-image.yml)."
+  description = "Set as the PB_RUNNER_BUILD_ROLE_ARN secret of the pb-runner-image environment (runner-image.yml)."
   value       = aws_iam_role.gh_pb_runner_build.arn
 }

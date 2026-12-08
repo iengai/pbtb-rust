@@ -22,9 +22,10 @@ name: runner-image
 # the tag has moved; the binary logs `build=<git sha>` on its first line
 # (GIT_SHA below -> PB_RUNNER_BUILD in the image).
 #
-# Manual only, from main: the AWS role's trust policy (pb-runner-ci.tf) pins
-# refs/heads/main of this repository, so a pull request, including one from a
-# fork, can neither run this nor assume the role.
+# Manual only. Every job runs in the `pb-runner-image` environment, whose
+# deployment branches are limited to main and which holds the role secret; the
+# role's trust policy (pb-runner-ci.tf) accepts only that environment's token,
+# so no other workflow in this repository, and no pull request, can assume it.
 on:
   workflow_dispatch:
     inputs:
@@ -67,6 +68,7 @@ jobs:
   check:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: pb-runner-image
     outputs:
       engine: ${{ steps.line.outputs.engine }}
       line_tag: ${{ steps.line.outputs.line_tag }}
@@ -128,6 +130,7 @@ jobs:
     # Native arm64 runner: the target is Graviton (t4g) and QEMU is 5-10x
     # slower. Free for public repositories.
     runs-on: ubuntu-24.04-arm
+    environment: pb-runner-image
     steps:
       - uses: actions/checkout@v4
 
@@ -190,6 +193,7 @@ jobs:
     needs: [check, build]
     if: ${{ !cancelled() && needs.check.result == 'success' && needs.build.result != 'failure' }}
     runs-on: ubuntu-latest
+    environment: pb-runner-image
     steps:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -206,16 +210,23 @@ jobs:
         run: |
           set -euo pipefail
           REPO='${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}'
-          bin_sha() { # image ref -> sha256 of /usr/local/bin/pb-runner, or "none"
-            docker pull -q --platform linux/arm64 "$1" >/dev/null 2>&1 || { echo none; return; }
-            local c; c=$(docker create --platform linux/arm64 "$1")
-            docker cp "$c:/usr/local/bin/pb-runner" /tmp/pb-runner.bin >/dev/null
-            docker rm "$c" >/dev/null
-            sha256sum /tmp/pb-runner.bin | cut -d' ' -f1
+          # Called inside $(...), where bash drops -e: every command checks
+          # its own status, and each call extracts into a file of its own so a
+          # failed extraction can never hash the other image's binary.
+          bin_sha() { # image ref -> sha256 of /usr/local/bin/pb-runner, or "none" if the tag is absent
+            docker pull -q --platform linux/arm64 "$1" >/dev/null 2>&1 || { echo none; return 0; }
+            local c f
+            f=$(mktemp) || return 1
+            rm -f "$f"
+            c=$(docker create --platform linux/arm64 "$1") || return 1
+            docker cp "$c:/usr/local/bin/pb-runner" "$f" >/dev/null || { docker rm "$c" >/dev/null; return 1; }
+            docker rm "$c" >/dev/null || return 1
+            sha256sum "$f" | cut -d' ' -f1
           }
-          NEW=$(bin_sha "$REPO:${{ needs.check.outputs.src_tag }}")
-          CUR=$(bin_sha "$REPO:${{ needs.check.outputs.line_tag }}")
-          [ "$NEW" != none ] || { echo "the image just built or found cannot be pulled" >&2; exit 1; }
+          NEW=$(bin_sha "$REPO:${{ needs.check.outputs.src_tag }}") || { echo "cannot extract the binary of ${{ needs.check.outputs.src_tag }}" >&2; exit 1; }
+          CUR=$(bin_sha "$REPO:${{ needs.check.outputs.line_tag }}") || { echo "cannot extract the binary of ${{ needs.check.outputs.line_tag }}" >&2; exit 1; }
+          [ -n "$NEW" ] && [ "$NEW" != none ] || { echo "the image just built or found cannot be pulled" >&2; exit 1; }
+          [ -n "$CUR" ] || { echo "empty hash for ${{ needs.check.outputs.line_tag }}" >&2; exit 1; }
           echo "built:   $NEW"
           echo "current: $CUR"
           echo "same=$([ "$NEW" = "$CUR" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
@@ -226,7 +237,7 @@ jobs:
             echo "| \`${{ needs.check.outputs.src_tag }}\` (commit \`${{ github.sha }}\`) | \`$NEW\` |"
             echo "| \`${{ needs.check.outputs.line_tag }}\` (live now) | \`$CUR\` |"
             echo ""
-            echo "$([ "$NEW" = "$CUR" ] && echo 'Identical: promoting changes nothing the bots run.' || echo 'Different: a promote changes what live bots run on their next start.')"
+            echo "$([ "$NEW" = "$CUR" ] && echo 'Same binary. Only the binary is compared: the base image layers (glibc, CA certs) of a rebuild can still differ.' || echo 'Different binary: a promote changes what live bots run on their next start.')"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Point the line tag at this build

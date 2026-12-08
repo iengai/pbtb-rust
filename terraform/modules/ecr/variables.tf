@@ -21,6 +21,10 @@ variable "repositories" {
     # Untagged images are layers orphaned when a tag was re-pointed; no task
     # definition can reference them.
     expire_untagged_after_days = optional(number)
+    # Tags whose image is never expired, whatever `keep_last_images` says: a
+    # moving tag a task definition points at (`v810`) can sit on an image
+    # older than the newest N when builds are not promoted.
+    protected_tags = optional(list(string), [])
   }))
 
   validation {

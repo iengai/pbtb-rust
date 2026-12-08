@@ -164,6 +164,7 @@ The issue templates, the autonomy tiers and what GitHub enforces before an agent
 - Do not commit `.env` files or secrets
 - Do not skip clippy warnings
 - Do not introduce hardcoded credentials
+- Do not rely on `set -e` inside `$(...)` in a workflow or script: bash drops it there, so a function called in a command substitution checks every command's status itself and the caller rejects an empty result
 
 ## AI Agent Expectations
 

@@ -43,6 +43,14 @@ Two distinct profiles are in play, and both resolve to the same `dev` account:
   both the backend and the provider point at the dev account. The `dev` profile
   must exist in your AWS config for either to work.
 
+## CI roles
+
+A GitHub Actions role that one workflow alone may use trusts a GitHub
+environment (`sub = repo:<owner>/<repo>:environment:<name>`, deployment
+branches limited to `main`), not `ref:refs/heads/main`: a ref-scoped trust
+admits every workflow that runs on main with `id-token: write`.
+`gh_pb_runner_build` (environment `pb-runner-image`) is the example.
+
 ## Values that stay out of git
 
 `terraform/envs/dev/secrets.auto.tfvars` is gitignored and loaded automatically

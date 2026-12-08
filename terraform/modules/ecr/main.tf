@@ -16,8 +16,11 @@ resource "aws_ecr_repository" "this" {
 }
 
 # Expiry, only for repos that asked for it (see `keep_last_images` /
-# `expire_untagged_after_days` in variables.tf). ECR applies rules in
-# priority order and requires the `any` rule to come last.
+# `expire_untagged_after_days` / `protected_tags` in variables.tf). ECR applies
+# rules in priority order and requires the `any` rule to come last. An image a
+# higher-priority rule selects is never expired by a lower-priority one, which
+# is how a protected tag survives the `any` rule: its own rule selects it and
+# keeps more images than can ever carry the tag.
 resource "aws_ecr_lifecycle_policy" "this" {
   for_each = {
     for k, v in var.repositories : k => v
@@ -44,8 +47,20 @@ resource "aws_ecr_lifecycle_policy" "this" {
       }
       action = { type = "expire" }
     }),
-    each.value.keep_last_images == null ? "" : jsonencode({
+    length(each.value.protected_tags) == 0 ? "" : jsonencode({
       rulePriority = 2
+      description  = "Never expire ${join(", ", each.value.protected_tags)}"
+      selection = {
+        tagStatus      = "tagged"
+        tagPatternList = each.value.protected_tags
+        countType      = "imageCountMoreThan"
+        countNumber    = 1
+      }
+      action = { type = "expire" }
+    }),
+    each.value.keep_last_images == null ? "" : jsonencode({
+      # 2 when no tag is protected, so those repos' policies stay as they are.
+      rulePriority = length(each.value.protected_tags) == 0 ? 2 : 3
       description  = "Keep the newest ${each.value.keep_last_images} images"
       selection = {
         tagStatus   = "any"

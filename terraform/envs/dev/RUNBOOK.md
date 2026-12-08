@@ -441,11 +441,13 @@ Consequences worth knowing before using this:
   A bot that dies after a build comes back on the new build, not the one it
   was running. Leave `promote` off if that is not what you want.
 - **Rollback** is re-pointing the tag at an older build, which every build
-  leaves behind as an immutable `v810-<git sha>` tag (builds made before
-  pb-runner moved into this repo are tagged `<git sha>` alone):
+  leaves behind as an immutable `v810-<git sha>` tag (older builds carry a
+  bare `<git sha>` tag). Copy the manifest inside the registry, so `v810`
+  lands on the same digest (`batch-get-image | put-image` stores a second,
+  near-identical image instead):
   ```
-  aws ecr batch-get-image --repository-name pb-runner --image-ids imageTag=v810-<old sha>     --query 'images[0].imageManifest' --output text > /tmp/m.json
-  aws ecr put-image --repository-name pb-runner --image-tag v810     --image-manifest "file:///tmp/m.json"
+  REPO=<account>.dkr.ecr.ap-northeast-1.amazonaws.com/pb-runner
+  docker buildx imagetools create --tag "$REPO:v810" "$REPO:v810-<old sha>"
   ```
   then restart the bot. The repo keeps the newest 20 images
   (`keep_last_images`), so a build older than that is gone -- rebuild from
