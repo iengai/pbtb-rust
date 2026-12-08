@@ -33,12 +33,16 @@ required-features = ["engine-v8"]
 # `engine-v8` pulls the pinned v8.1.0 rlib branch (workspace dependency).
 default = ["engine-v8"]
 engine-v8 = ["dep:passivbot_rust"]
+# Line 9 (v9.0.0, D27). Exclusive with `engine-v8`: build it with
+# `--no-default-features --features engine-v9`.
+engine-v9 = ["dep:passivbot_rust_v9"]
 engine-v7 = []
 
 [dependencies]
 pb-snapshot = { path = "../snapshot" }
 pb-exchange-bybit = { path = "../exchange-bybit" }
 passivbot_rust = { workspace = true, optional = true }
+passivbot_rust_v9 = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

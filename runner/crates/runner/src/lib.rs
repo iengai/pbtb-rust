@@ -4,6 +4,13 @@
 //! The binary in `main.rs` drives the live loop; `bin/snapcheck.rs` replays
 //! committed recordings through the snapshot builder (P4.2 acceptance).
 
+#[cfg(all(feature = "engine-v8", feature = "engine-v9"))]
+compile_error!(
+    "features `engine-v8` and `engine-v9` are exclusive: one engine line per binary (D6)"
+);
+#[cfg(feature = "engine-v9")]
+extern crate passivbot_rust_v9 as passivbot_rust;
+
 #[cfg(feature = "engine-v8")]
 pub mod bot_params;
 #[cfg(feature = "engine-v8")]
@@ -34,3 +41,5 @@ pub mod reconcile;
 #[cfg(feature = "engine-v8")]
 pub mod snapshot;
 pub mod startup;
+#[cfg(feature = "engine-v9")]
+pub mod v9;
