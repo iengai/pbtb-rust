@@ -184,8 +184,8 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       market filter (per-side universe, coin age via the engine,
       `always_include`, no `volume_drop`). Fake-exchange recordings
       `fake_v9/tm*` + snapcheck/plancheck identical.
-- [ ] **L9.2 HSL and realized-loss memory.** Feed the engine's
-      engine through its pure-Rust entry points: `HslV9Replay::evaluate_grids_json`
+- [ ] **L9.2 HSL and realized-loss memory.** Feed the engine
+      through its pure-Rust entry points: `HslV9Replay::evaluate_grids_json`
       / `hsl_v9_live::evaluate_grids_json` and `hsl_v9_live::realized_memory_json`
       (what the wrappers `HslV9Replay.evaluate_grids`, `hsl_v9_evaluate_grids`
       and `realized_memory_v9` call); only the HSL

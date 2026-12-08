@@ -14,7 +14,7 @@
 //! Exit code 0 only if every recording matches exactly.
 //!
 //! Without an engine feature it only validates the recordings (useful to
-//! check the recorder patch before P1.1 lands). `engine` replays through the
+//! check recorder output without building an engine). `engine` replays through the
 //! line-8 engine, `engine-v9` through the line-9 one; they are exclusive.
 
 #[cfg(all(feature = "engine", feature = "engine-v9"))]
