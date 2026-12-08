@@ -147,6 +147,10 @@ The flow inside `execute` is ordered for safety:
 
 The lock is stamped with fresh wall-clock `now` (not the possibly-stale EventBridge event time), so a just-claimed restart lock can never look stale to a concurrent telebot start.
 
+### Stop notification
+
+A `SkippedNotRestartable` outcome is an enabled bot that is now down until someone runs it again: pb-runner's exit 30 after `live.max_n_restarts_per_day` (typically repeated order rejections such as Bybit `110007`, insufficient funds, which both runtimes charge to the 10-per-hour error budget), a crash, or a hand-run `stop-task`. On that outcome the Lambda runs `NotifyBotStoppedUseCase` (`src/usecase/notify_bot_stopped.rs`), which messages every `telegram` identity the bot's account holds, through the `UserMessenger` port (`TelegramMessenger`, the Bot API's `sendMessage` with the telebot's token from SSM). The notification is best-effort: a failure is logged, never returned, so it cannot cause the STOPPED event to be redelivered; and a token that cannot be read at cold start turns notifications off rather than failing the function load, which would also stop the OOM relaunches.
+
 ## Exclusive Start Lock (no double-run)
 
 A bot must **never** run two live-trading tasks at once. Every launcher — the telebot "Run bot" (`StartBotUseCase`) and the Lambda auto-restart (`ReconcileStoppedTaskUseCase`) — claims an exclusive lock before `RunTask`. A restart adds no launcher: it stops the task and the Lambda's claim relaunches it. The lock is the `StartLockRepository` port (`src/domain/runtime.rs`): a `starting` row guarded by a DynamoDB **conditional write**. The authoritative gate is the atomic write, **not** the read — a strongly-consistent read alone cannot stop two concurrent claimers from both launching.
