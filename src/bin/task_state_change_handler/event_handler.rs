@@ -218,6 +218,7 @@ pub(crate) async fn function_handler(
                 stopped_reason: detail.stopped_reason.clone(),
             };
             let stopped_task_id = task_id_from_arn(task_arn);
+            let stop_for_notify = stop.clone();
 
             let outcome = state
                 .reconcile
@@ -249,6 +250,15 @@ pub(crate) async fn function_handler(
                         "Task stop was neither memory-related nor a requested restart; skipping restart. taskArn={}",
                         task_arn
                     );
+                    // The bot is enabled and now down for good: tell its owner.
+                    // A failed notification is logged, not returned, so the
+                    // event is not redelivered for it.
+                    if let Some(notify) = &state.notify_stopped {
+                        match notify.execute(user_id, bot_id, &stop_for_notify).await {
+                            Ok(n) => tracing::info!("Stop notification sent to {} chat(s)", n),
+                            Err(e) => tracing::error!("Stop notification failed: {e:#}"),
+                        }
+                    }
                 }
                 ReconcileOutcome::SkippedSuperseded => {
                     tracing::warn!(
