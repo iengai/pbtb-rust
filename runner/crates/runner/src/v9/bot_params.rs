@@ -18,7 +18,7 @@
 //! - `wallet_exposure_limit_ratio` = `round(twel / n_positions, 8)` or the
 //!   override's value (`Passivbot.get_wallet_exposure_limit_ratio`).
 
-// The module is exercised by its fixture tests until the line-9 live loop uses it.
+// No non-test caller yet: the line-9 live loop is not written (PLAN L9.3).
 #![allow(dead_code)]
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -162,9 +162,8 @@ fn f(x: f64) -> Value {
     Value::from(x)
 }
 
-/// `round(x, 8)`: Python rounds the exact decimal value half-even; formatting
-/// with 8 decimals rounds the exact binary value, which agrees except on ties
-/// a binary f64 cannot represent.
+/// `round(x, 8)`: both CPython and Rust's `{:.8}` round the exact binary value
+/// correctly, ties (exactly representable, e.g. 1/512) to even.
 fn round8(x: f64) -> f64 {
     format!("{x:.8}").parse().unwrap_or(x)
 }
@@ -178,8 +177,11 @@ pub struct ConfigV9 {
     /// `bot.portfolio` with schema defaults under the authored values.
     portfolio: Value,
     /// coin -> override object (`{"bot": {"long": {...}}}`), keyed by coin as in
-    /// the file and matched to symbols by their base coin.
+    /// the file.
     overrides: BTreeMap<String, Value>,
+    /// symbol -> override object, set by `resolve_coin_overrides`
+    /// (`Passivbot.init_coin_overrides`); overrides apply only once resolved.
+    symbol_overrides: Option<BTreeMap<String, Value>>,
     pub strategy_kind_name: String,
     pub strategy_kind: StrategyKind,
 }
@@ -250,16 +252,23 @@ impl ConfigV9 {
         let strategy_kind = strategy_kind_from_name(&kind_name).ok_or_else(|| {
             anyhow!("bot.portfolio.strategy_kind {kind_name:?} is not a known strategy kind")
         })?;
-        let overrides = config
+        let overrides: BTreeMap<String, Value> = config
             .get("coin_overrides")
             .and_then(Value::as_object)
             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
+        for (key, value) in &overrides {
+            check_override_key(key)?;
+            if value.get("override_config_path").is_some() {
+                bail!("coin_overrides.{key}.override_config_path: inline the override (line 9 reads no override files)");
+            }
+        }
         Ok(Self {
             config,
             sides,
             portfolio,
             overrides,
+            symbol_overrides: None,
             strategy_kind_name: kind_name,
             strategy_kind,
         })
@@ -280,9 +289,42 @@ impl ConfigV9 {
             .ok_or_else(|| anyhow!("unknown position side {pside:?}"))
     }
 
+    /// `Passivbot.init_coin_overrides`: key each override by the market symbol
+    /// `coin_to_symbol` resolves its coin to; coins without a market are
+    /// skipped, two coins on one symbol are refused.
+    pub fn resolve_coin_overrides(
+        &mut self,
+        coin_to_symbol: impl Fn(&str) -> Option<String>,
+    ) -> Result<Vec<String>> {
+        let mut resolved: BTreeMap<String, Value> = BTreeMap::new();
+        let mut first_key: BTreeMap<String, &str> = BTreeMap::new();
+        let mut unavailable = Vec::new();
+        for (coin, value) in &self.overrides {
+            let Some(symbol) = coin_to_symbol(coin) else {
+                unavailable.push(coin.clone());
+                continue;
+            };
+            if let Some(prior) = resolved.get(&symbol) {
+                if prior != value {
+                    bail!(
+                        "conflicting coin_overrides keys resolve to {symbol}: {:?} and {coin:?}",
+                        first_key[&symbol]
+                    );
+                }
+            }
+            first_key.entry(symbol.clone()).or_insert(coin);
+            resolved.insert(symbol, value.clone());
+        }
+        self.symbol_overrides = Some(resolved);
+        Ok(unavailable)
+    }
+
     fn override_side(&self, symbol: &str, pside: &str) -> Option<&Value> {
-        let coin = symbol.split('/').next()?;
-        self.overrides.get(coin)?.get("bot")?.get(pside)
+        self.symbol_overrides
+            .as_ref()?
+            .get(symbol)?
+            .get("bot")?
+            .get(pside)
     }
 
     /// `Passivbot.bot_value(pside, key)`.
@@ -510,6 +552,38 @@ impl ConfigV9 {
     }
 }
 
+/// Override keys line 9 can match to a market: a bare, already normalized
+/// coin. passivbot keeps exact market identifiers
+/// (`looks_like_exact_market_identifier`) and maps the rest through its
+/// symbol-to-coin map; both need the exchange's market list, which the runner
+/// does not consult for keys, so such keys are refused.
+fn check_override_key(key: &str) -> Result<()> {
+    let exact = key.contains('/')
+        || key.contains('-')
+        || key.chars().all(|c| c.is_ascii_digit())
+        || key
+            .split_once(':')
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+        || ["USDT", "USDC", "BUSD", "USD"].iter().any(|q| {
+            key.find(q).is_some_and(|i| {
+                i >= 1
+                    && key[i + q.len()..].chars().all(|c| {
+                        c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '-'
+                    })
+            })
+        });
+    let bare = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    // A denomination prefix (`1000PEPE`) is normalized to the coin by passivbot.
+    let denominated = key.len() > 4 && key.starts_with("1000");
+    if exact || !bare || denominated {
+        bail!("coin_overrides.{key}: line 9 accepts only bare coin keys (e.g. \"BTC\", \"PEPE\")");
+    }
+    Ok(())
+}
+
 /// Deep overlay as `BotPolicy._portfolio_view` does it.
 fn overlay(target: &mut Value, values: &Value) {
     let (Some(t), Some(v)) = (target.as_object_mut(), values.as_object()) else {
@@ -599,6 +673,15 @@ mod tests {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// The stub market map the fixture generator gives passivbot.
+    fn coin_to_symbol(coin: &str) -> Option<String> {
+        match coin {
+            "PEPE" => Some("1000PEPE/USDT:USDT".into()),
+            "NOPE" => None,
+            c => Some(format!("{c}/USDT:USDT")),
+        }
+    }
+
     /// Every case in `tests/fixtures/configs/v9`: the runner's mapping equals
     /// what passivbot v9 derived (`tools/v9_bot_params_fixtures.py`), value and
     /// JSON number type, for each side globally and per symbol.
@@ -616,7 +699,8 @@ mod tests {
                 "{case}: oracle failed: {}",
                 expected["error"]
             );
-            let cfg = ConfigV9::new(read(&format!("{case}.json"))).unwrap();
+            let mut cfg = ConfigV9::new(read(&format!("{case}.json"))).unwrap();
+            cfg.resolve_coin_overrides(coin_to_symbol).unwrap();
             for pside in PSIDES {
                 for (symbol, exp) in expected[pside].as_object().unwrap() {
                     let sym = (!symbol.is_empty()).then_some(symbol.as_str());
@@ -658,5 +742,31 @@ mod tests {
         assert_eq!(round8(1.5 / 10.0), 0.15);
         assert_eq!(round8(1.0 / 3.0), 0.33333333);
         assert_eq!(round8(2.0 / 7.0), 0.28571429);
+        assert_eq!(round8(1.0 / 512.0), 0.00195312);
+        assert_eq!(round8(3.0 / 512.0), 0.00585938);
+    }
+
+    #[test]
+    fn refuses_override_keys_it_cannot_match() {
+        for key in [
+            "BTC/USDT:USDT",
+            "ETHUSDT",
+            "btc",
+            "1000PEPE",
+            "BTC-PERP",
+            "123",
+        ] {
+            let mut c = read("example.json");
+            c["coin_overrides"] = serde_json::json!({key: {"bot": {}}});
+            let err = ConfigV9::new(c).unwrap_err().to_string();
+            assert!(err.contains("bare coin keys"), "{key}: {err}");
+        }
+        let mut c = read("example.json");
+        c["coin_overrides"] =
+            serde_json::json!({"1INCH": {"bot": {}}, "BTC": {"override_config_path": "x.json"}});
+        assert!(ConfigV9::new(c)
+            .unwrap_err()
+            .to_string()
+            .contains("override_config_path"));
     }
 }
