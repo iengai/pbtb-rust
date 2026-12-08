@@ -14,7 +14,7 @@
     "always_include": [],
     "log_range_ema_span_minutes": 1856.2118,
     "rms_directionality_ema_span_minutes": 2179.8856,
-    "score_hysteresis_margin": 0.02,
+    "score_hysteresis_margin": 0,
     "score_weights": {
      "ema_readiness": 0.22812909201597234,
      "log_range": 0.3887780283123959,
@@ -148,16 +148,17 @@
   "portfolio": {
    "execution": {
     "market_order_near_touch_fraction": 0.001,
-    "market_orders_allowed": false
+    "market_orders_allowed": true
    },
-   "hedge_mode": false,
+   "hedge_mode": true,
    "risk": {
     "hsl": {
      "scope": "coin"
     },
     "loss_realization": {
      "loss_gate": {
-      "enabled": false
+      "enabled": true,
+      "max_realized_drawdown_fraction": 0.1
      },
      "memory_ema_span_minutes": 85511.137
     }
@@ -184,6 +185,13 @@
       "initial_qty_fraction": 0.02
      }
     }
+   },
+   "forager": {
+    "score_hysteresis_margin": 0.05
+   },
+   "universe": {
+    "filter_by_min_effective_cost": false,
+    "minimum_coin_age_days": 30
    }
   }
  },
@@ -226,7 +234,7 @@
    "order_replacement_churn_gate_market_distance_fraction": 0.005,
    "order_replacement_churn_gate_stability_minutes": 2.0,
    "order_replacement_churn_gate_window_minutes": 10.0,
-   "time_in_force": "good_till_cancelled"
+   "time_in_force": "post_only"
   },
   "fills": {
    "fallback_fee_fraction": 0.0002,

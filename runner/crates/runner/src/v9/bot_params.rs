@@ -35,6 +35,10 @@ pub const PSIDES: [&str; 2] = ["long", "short"];
 struct Catalog {
     side: Vec<SideField>,
     portfolio: Vec<PortfolioField>,
+    /// `LIVE_OPERATIONAL_PATHS`: internal field id -> canonical `live.*` path.
+    live_paths: BTreeMap<String, Vec<String>>,
+    /// The schema template's `live` section.
+    live_defaults: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,6 +154,16 @@ fn as_f64(v: &Value, what: &str) -> Result<f64> {
     }
 }
 
+fn finite_nonneg(v: Option<&Value>, what: &str) -> Result<f64> {
+    match v {
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .ok_or_else(|| anyhow!("{what} must be finite and non-negative")),
+        _ => bail!("{what} must be a number"),
+    }
+}
+
 fn as_bool(v: &Value, what: &str) -> Result<bool> {
     match v {
         Value::Bool(b) => Ok(*b),
@@ -176,6 +190,8 @@ pub struct ConfigV9 {
     sides: BTreeMap<&'static str, Value>,
     /// `bot.portfolio` with schema defaults under the authored values.
     portfolio: Value,
+    /// `live` with the template's values under the authored ones.
+    live: Value,
     /// coin -> override object (`{"bot": {"long": {...}}}`), keyed by coin as in
     /// the file.
     overrides: BTreeMap<String, Value>,
@@ -245,6 +261,10 @@ impl ConfigV9 {
         if let Some(authored) = bot.get("portfolio") {
             overlay(&mut portfolio, authored);
         }
+        let mut live = catalog().live_defaults.clone();
+        if let Some(authored) = config.get("live") {
+            overlay(&mut live, authored);
+        }
         let kind_name = get_path(&portfolio, &["strategy_kind"])
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase())
@@ -267,6 +287,7 @@ impl ConfigV9 {
             config,
             sides,
             portfolio,
+            live,
             overrides,
             symbol_overrides: None,
             strategy_kind_name: kind_name,
@@ -280,6 +301,125 @@ impl ConfigV9 {
 
     pub fn portfolio(&self) -> &Value {
         &self.portfolio
+    }
+
+    /// `require_live_value(config, key)` for an internal field id
+    /// (`time_in_force` -> `live.execution.time_in_force`).
+    pub fn live_value(&self, key: &str) -> Result<&Value> {
+        let path = catalog()
+            .live_paths
+            .get(key)
+            .ok_or_else(|| anyhow!("unknown live field {key:?}"))?;
+        get_path(&self.live, &path[1..]).ok_or_else(|| anyhow!("{} missing", path.join(".")))
+    }
+
+    /// The config-derived part of the orchestrator's `global` section, as
+    /// `Passivbot._build_orchestrator_input` assembles it: `side_activation`,
+    /// `forager_score_hysteresis`, `filter_by_min_effective_cost`,
+    /// `market_orders_allowed`, `market_order_near_touch_fraction`,
+    /// `loss_gate_enabled`, `loss_gate_max_drawdown_fraction` (before the
+    /// missing-memory override), `limit_orders_post_only` and `strategy_kind`.
+    pub fn global_policy(&self) -> Result<Map<String, Value>> {
+        let mut activation = Map::new();
+        let mut hysteresis = Map::new();
+        let mut min_cost = Map::new();
+        for pside in PSIDES {
+            let side = self.side(pside)?;
+            let enabled = get_path(side, &["enabled"]);
+            let Some(Value::Bool(enabled)) = enabled else {
+                bail!("bot.{pside}.enabled must be a boolean");
+            };
+            activation.insert(pside.into(), Value::Bool(*enabled));
+            let margin = finite_nonneg(
+                get_path(side, &["forager", "score_hysteresis_margin"]),
+                &format!("forager_score_hysteresis.{pside}"),
+            )?;
+            hysteresis.insert(pside.into(), f(margin));
+            let Some(Value::Bool(filter)) =
+                get_path(side, &["universe", "filter_by_min_effective_cost"])
+            else {
+                bail!("config.bot.{pside}.universe.filter_by_min_effective_cost must be a boolean");
+            };
+            min_cost.insert(pside.into(), Value::Bool(*filter));
+        }
+        let port = |path: &[&str]| -> Result<&Value> {
+            get_path(&self.portfolio, path)
+                .ok_or_else(|| anyhow!("bot.portfolio.{} missing", path.join(".")))
+        };
+        let gate = port(&["risk", "loss_realization", "loss_gate"])?;
+        let Some(Value::Bool(gate_enabled)) = gate.get("enabled") else {
+            bail!(
+                "bot.portfolio.risk.loss_realization.loss_gate.enabled must be an explicit boolean"
+            );
+        };
+        let cap = match gate.get("max_realized_drawdown_fraction") {
+            Some(v) => {
+                let cap = match v {
+                    Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+                    _ => f64::NAN,
+                };
+                if !(0.0..1.0).contains(&cap) {
+                    bail!("bot.portfolio.risk.loss_realization.loss_gate.max_realized_drawdown_fraction must be in [0, 1)");
+                }
+                f(cap)
+            }
+            None if *gate_enabled => bail!(
+                "bot.portfolio.risk.loss_realization.loss_gate.max_realized_drawdown_fraction is required when the loss gate is enabled"
+            ),
+            None => Value::Null,
+        };
+        let mut out = Map::new();
+        out.insert("side_activation".into(), Value::Object(activation));
+        out.insert("forager_score_hysteresis".into(), Value::Object(hysteresis));
+        out.insert(
+            "filter_by_min_effective_cost".into(),
+            Value::Object(min_cost),
+        );
+        out.insert(
+            "market_orders_allowed".into(),
+            Value::Bool(as_bool(
+                port(&["execution", "market_orders_allowed"])?,
+                "market_orders_allowed",
+            )?),
+        );
+        out.insert(
+            "market_order_near_touch_fraction".into(),
+            f(as_f64(
+                port(&["execution", "market_order_near_touch_fraction"])?,
+                "market_order_near_touch_fraction",
+            )?),
+        );
+        out.insert("loss_gate_enabled".into(), Value::Bool(*gate_enabled));
+        out.insert("loss_gate_max_drawdown_fraction".into(), cap);
+        out.insert(
+            "limit_orders_post_only".into(),
+            Value::Bool(self.live_value("time_in_force")? == "post_only"),
+        );
+        out.insert(
+            "strategy_kind".into(),
+            Value::String(self.strategy_kind_name.clone()),
+        );
+        Ok(out)
+    }
+
+    /// `bool(get_optional_config_value(config, "bot.portfolio.hedge_mode", True))`.
+    pub fn config_hedge_mode(&self) -> bool {
+        match get_path(&self.portfolio, &["hedge_mode"]) {
+            None => true,
+            Some(v) => as_bool(v, "hedge_mode").unwrap_or(true),
+        }
+    }
+
+    /// `minimum_coin_age_days(config, pside)`.
+    pub fn minimum_coin_age_days(&self, pside: &str) -> Result<f64> {
+        let path = format!("bot.{pside}.universe.minimum_coin_age_days");
+        match get_path(self.side(pside)?, &["universe", "minimum_coin_age_days"]) {
+            Some(Value::Number(n)) => n
+                .as_f64()
+                .filter(|d| d.is_finite() && *d >= 0.0)
+                .ok_or_else(|| anyhow!("config.{path} must be a finite nonnegative number")),
+            _ => bail!("config.{path} must be a finite nonnegative number"),
+        }
     }
 
     /// The resolved `bot.<pside>` tree.
@@ -705,6 +845,23 @@ mod tests {
             );
             let mut cfg = ConfigV9::new(read(&format!("{case}.json"))).unwrap();
             cfg.resolve_coin_overrides(coin_to_symbol).unwrap();
+            assert_eq!(
+                Value::Object(cfg.global_policy().unwrap()),
+                expected["global_policy"],
+                "{case} global_policy"
+            );
+            assert_eq!(
+                Value::Bool(cfg.config_hedge_mode()),
+                expected["config_hedge_mode"],
+                "{case} hedge_mode"
+            );
+            for pside in PSIDES {
+                assert_eq!(
+                    f(cfg.minimum_coin_age_days(pside).unwrap()),
+                    expected["minimum_coin_age_days"][pside],
+                    "{case} {pside} minimum_coin_age_days"
+                );
+            }
             for pside in PSIDES {
                 for (symbol, exp) in expected[pside].as_object().unwrap() {
                     let sym = (!symbol.is_empty()).then_some(symbol.as_str());

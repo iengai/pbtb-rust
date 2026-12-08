@@ -1,4 +1,25 @@
 {
+ "config_hedge_mode": true,
+ "global_policy": {
+  "filter_by_min_effective_cost": {
+   "long": true,
+   "short": false
+  },
+  "forager_score_hysteresis": {
+   "long": 0.0,
+   "short": 0.05
+  },
+  "limit_orders_post_only": true,
+  "loss_gate_enabled": true,
+  "loss_gate_max_drawdown_fraction": 0.1,
+  "market_order_near_touch_fraction": 0.001,
+  "market_orders_allowed": true,
+  "side_activation": {
+   "long": true,
+   "short": true
+  },
+  "strategy_kind": "trailing_martingale"
+ },
  "long": {
   "": {
    "bot_params": {
@@ -340,6 +361,10 @@
     "log_range_ema_span_minutes": 543.84367
    }
   }
+ },
+ "minimum_coin_age_days": {
+  "long": 60.0,
+  "short": 30.0
  },
  "short": {
   "": {
