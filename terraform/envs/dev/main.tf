@@ -223,6 +223,9 @@ module "lambda_task_state_change_handler" {
   ecs_task_execution_role_arn = module.task_base.task_execution_role_arn
   ecs_task_role_arn           = module.task_base.task_role_arn
   dynamodb_table_arn          = module.dynamodb.bots_table_arn
+  # Tells a bot's owner on Telegram when it stops and is not relaunched.
+  telegram_token_param_name = aws_ssm_parameter.telebot_token.name
+  telegram_token_param_arn  = aws_ssm_parameter.telebot_token.arn
 }
 
 module "lambda_code_bucket" {

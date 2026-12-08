@@ -22,6 +22,8 @@ module "base" {
       APP__S3__REGION       = var.ecs_region
       APP__S3__BUCKET_NAME  = var.bot_config_bucket_name
       APP__S3__ENDPOINT_URL = "https://s3.${var.ecs_region}.amazonaws.com"
+      # Telegram token for the stop notification.
+      APP__NOTIFY__TELEGRAM_TOKEN_PARAM = var.telegram_token_param_name
     }
   )
 }
@@ -65,7 +67,9 @@ resource "aws_iam_role_policy" "ecs_run_task" {
   })
 }
 
-# DynamoDB: read Bot desired-state and read/write observed-runtime rows.
+# DynamoDB: read Bot desired-state and read/write observed-runtime rows; Query
+# lists the account's identity rows to find the Telegram chats a stop
+# notification goes to.
 # UpdateItem is required by the OOM-restart path: reconcile_stopped_task claims the
 # restart via the CAS lock (try_acquire_restart / attach_started_task /
 # release_start), all of which are update_item. Without it those ops fail with
@@ -81,7 +85,7 @@ resource "aws_iam_role_policy" "dynamodb" {
       {
         Sid      = "BotsTableRW"
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"]
         Resource = var.dynamodb_table_arn
       }
     ]
@@ -102,6 +106,33 @@ resource "aws_iam_role_policy" "bot_config_read" {
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
         Resource = "${var.bot_config_bucket_arn}/*"
+      }
+    ]
+  })
+}
+
+# The telebot token, read once at cold start for stop notifications.
+resource "aws_iam_role_policy" "telegram_token_read" {
+  name = "${var.project}-${var.env}-task-state-change-handler-telegram-token"
+  role = module.base.role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadToken"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = var.telegram_token_param_arn
+      },
+      {
+        Sid      = "DecryptToken"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "ssm.${var.ecs_region}.amazonaws.com" }
+        }
       }
     ]
   })
