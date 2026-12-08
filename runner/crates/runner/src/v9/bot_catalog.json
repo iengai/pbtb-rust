@@ -805,5 +805,301 @@
    ],
    "default": null
   }
- ]
+ ],
+ "live_paths": {
+  "balance_hysteresis_snap_fraction": [
+   "live",
+   "account",
+   "balance_hysteresis_snap_fraction"
+  ],
+  "balance_override": [
+   "live",
+   "account",
+   "balance_override"
+  ],
+  "candle_lock_timeout_seconds": [
+   "live",
+   "candles",
+   "candle_lock_timeout_seconds"
+  ],
+  "custom_endpoints_path": [
+   "live",
+   "api",
+   "custom_endpoints_path"
+  ],
+  "defer_broad_candle_warmup": [
+   "live",
+   "startup",
+   "defer_broad_candle_warmup"
+  ],
+  "disapproved_position_mode": [
+   "live",
+   "modes",
+   "disapproved_position"
+  ],
+  "enable_archive_candle_fetch": [
+   "live",
+   "candles",
+   "enable_archive_candle_fetch"
+  ],
+  "enable_forager_ws_candles": [
+   "live",
+   "candles",
+   "enable_forager_ws_candles"
+  ],
+  "exchange_symbol_unavailable_cooldown_hours": [
+   "live",
+   "recovery",
+   "exchange_symbol_unavailable_cooldown_hours"
+  ],
+  "execution_delay_seconds": [
+   "live",
+   "execution",
+   "execution_delay_seconds"
+  ],
+  "fallback_fee_fraction": [
+   "live",
+   "fills",
+   "fallback_fee_fraction"
+  ],
+  "fee_conversion_max_age_ms": [
+   "live",
+   "fills",
+   "fee_conversion_max_age_milliseconds"
+  ],
+  "fills_confirmation_overlap_minutes": [
+   "live",
+   "fills",
+   "fills_confirmation_overlap_minutes"
+  ],
+  "fills_recent_overlap_minutes": [
+   "live",
+   "fills",
+   "fills_recent_overlap_minutes"
+  ],
+  "forager_ws_candle_rest_audit_minutes": [
+   "live",
+   "candles",
+   "forager_ws_candle_rest_audit_minutes"
+  ],
+  "force_cold_startup": [
+   "live",
+   "startup",
+   "force_cold_startup"
+  ],
+  "forced_mode_long": [
+   "live",
+   "modes",
+   "long"
+  ],
+  "forced_mode_short": [
+   "live",
+   "modes",
+   "short"
+  ],
+  "inactive_coin_candle_ttl_minutes": [
+   "live",
+   "candles",
+   "inactive_coin_candle_ttl_minutes"
+  ],
+  "leverage": [
+   "live",
+   "account",
+   "leverage"
+  ],
+  "limit_order_create_max_market_distance_fraction": [
+   "live",
+   "execution",
+   "limit_order_create_max_market_distance_fraction"
+  ],
+  "margin_mode_preference": [
+   "live",
+   "account",
+   "margin_mode_preference"
+  ],
+  "market_snapshot_ticker_strategy": [
+   "live",
+   "api",
+   "market_snapshot_ticker_strategy"
+  ],
+  "max_abs_fee_fraction": [
+   "live",
+   "fills",
+   "max_abs_fee_fraction"
+  ],
+  "max_active_candle_tail_gap_minutes": [
+   "live",
+   "candles",
+   "max_active_candle_tail_gap_minutes"
+  ],
+  "max_concurrent_api_requests": [
+   "live",
+   "api",
+   "max_concurrent_api_requests"
+  ],
+  "max_disk_candles_per_symbol_per_tf": [
+   "live",
+   "candles",
+   "max_disk_candles_per_symbol_per_tf"
+  ],
+  "max_forager_candle_refresh_seconds": [
+   "live",
+   "candles",
+   "max_forager_candle_refresh_seconds"
+  ],
+  "max_forager_candle_staleness_minutes": [
+   "live",
+   "candles",
+   "max_forager_candle_staleness_minutes"
+  ],
+  "max_memory_candles_per_symbol": [
+   "live",
+   "candles",
+   "max_memory_candles_per_symbol"
+  ],
+  "max_n_cancellations_per_batch": [
+   "live",
+   "execution",
+   "max_n_cancellations_per_batch"
+  ],
+  "max_n_creations_per_batch": [
+   "live",
+   "execution",
+   "max_n_creations_per_batch"
+  ],
+  "max_n_restarts_per_day": [
+   "live",
+   "recovery",
+   "max_n_restarts_per_day"
+  ],
+  "max_ohlcv_fetches_per_minute": [
+   "live",
+   "candles",
+   "max_ohlcv_fetches_per_minute"
+  ],
+  "order_match_tolerance_fraction": [
+   "live",
+   "execution",
+   "order_match_tolerance_fraction"
+  ],
+  "order_replacement_churn_gate_activation_count": [
+   "live",
+   "execution",
+   "order_replacement_churn_gate_activation_count"
+  ],
+  "order_replacement_churn_gate_market_distance_fraction": [
+   "live",
+   "execution",
+   "order_replacement_churn_gate_market_distance_fraction"
+  ],
+  "order_replacement_churn_gate_stability_minutes": [
+   "live",
+   "execution",
+   "order_replacement_churn_gate_stability_minutes"
+  ],
+  "order_replacement_churn_gate_window_minutes": [
+   "live",
+   "execution",
+   "order_replacement_churn_gate_window_minutes"
+  ],
+  "recv_window_ms": [
+   "live",
+   "api",
+   "recv_window_milliseconds"
+  ],
+  "risk_bootstrap_max_lookback_minutes": [
+   "live",
+   "startup",
+   "risk_bootstrap_max_lookback_minutes"
+  ],
+  "startup_phase_budgets": [
+   "live",
+   "startup",
+   "startup_phase_budgets"
+  ],
+  "time_in_force": [
+   "live",
+   "execution",
+   "time_in_force"
+  ],
+  "user": [
+   "live",
+   "account",
+   "user"
+  ],
+  "warmup_concurrency": [
+   "live",
+   "startup",
+   "warmup_concurrency"
+  ],
+  "warmup_jitter_seconds": [
+   "live",
+   "startup",
+   "warmup_jitter_seconds"
+  ]
+ },
+ "live_defaults": {
+  "account": {
+   "balance_hysteresis_snap_fraction": 0.01,
+   "balance_override": null,
+   "leverage": 10,
+   "margin_mode_preference": "cross",
+   "user": "bybit_01"
+  },
+  "api": {
+   "custom_endpoints_path": null,
+   "market_snapshot_ticker_strategy": "auto",
+   "max_concurrent_api_requests": null,
+   "recv_window_milliseconds": 5000
+  },
+  "candles": {
+   "candle_lock_timeout_seconds": 10,
+   "enable_archive_candle_fetch": false,
+   "enable_forager_ws_candles": true,
+   "forager_ws_candle_rest_audit_minutes": 30,
+   "inactive_coin_candle_ttl_minutes": 10,
+   "max_active_candle_tail_gap_minutes": 10,
+   "max_disk_candles_per_symbol_per_tf": 2000000,
+   "max_forager_candle_refresh_seconds": 45,
+   "max_forager_candle_staleness_minutes": null,
+   "max_memory_candles_per_symbol": 200000,
+   "max_ohlcv_fetches_per_minute": 30
+  },
+  "startup": {
+   "defer_broad_candle_warmup": true,
+   "force_cold_startup": false,
+   "risk_bootstrap_max_lookback_minutes": 129600.0,
+   "startup_phase_budgets": {},
+   "warmup_concurrency": "auto",
+   "warmup_jitter_seconds": 30
+  },
+  "fills": {
+   "fee_conversion_max_age_milliseconds": 86400000,
+   "fallback_fee_fraction": 0.0002,
+   "max_abs_fee_fraction": 0.001,
+   "fills_confirmation_overlap_minutes": 60,
+   "fills_recent_overlap_minutes": 10
+  },
+  "execution": {
+   "execution_delay_seconds": 2,
+   "limit_order_create_max_market_distance_fraction": 0.8,
+   "max_n_cancellations_per_batch": 5,
+   "max_n_creations_per_batch": 3,
+   "order_match_tolerance_fraction": 0.0002,
+   "order_replacement_churn_gate_activation_count": 10,
+   "order_replacement_churn_gate_market_distance_fraction": 0.005,
+   "order_replacement_churn_gate_stability_minutes": 2.0,
+   "order_replacement_churn_gate_window_minutes": 10.0,
+   "time_in_force": "good_till_cancelled"
+  },
+  "recovery": {
+   "exchange_symbol_unavailable_cooldown_hours": 6.0,
+   "max_n_restarts_per_day": 10
+  },
+  "modes": {
+   "disapproved_position": "graceful_stop",
+   "long": null,
+   "short": null
+  }
+ }
 }

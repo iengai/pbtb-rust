@@ -12,6 +12,13 @@ from config.load import prepare_config
 from config.overrides import parse_overrides
 from config.runtime_compile import compile_runtime_config
 from passivbot import Passivbot
+from config.access import get_optional_config_value, require_config_value, require_live_value
+from config.activation import side_activation
+from config.age_policy import minimum_coin_age_days
+from config.forager_hysteresis import forager_score_hysteresis
+from config.policy import minimum_cost_filter
+from config.risk_memory import require_loss_realization_policy
+from config.strategy import normalize_strategy_kind
 
 SYMBOLS = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "1000PEPE/USDT:USDT"]
 
@@ -48,6 +55,14 @@ def case_sides(c):
     del g["risk"]["unstuck"]["loss_allowance_fraction"]
     del g["strategy"]["trailing_martingale"]["close"]["qty_fraction"]
     g["risk"]["max_positions"] = 7
+    g["forager"]["score_hysteresis_margin"] = 0
+    b["short"]["forager"] = {"score_hysteresis_margin": 0.05}
+    b["short"]["universe"] = {"filter_by_min_effective_cost": False, "minimum_coin_age_days": 30}
+    b["portfolio"]["risk"]["loss_realization"]["loss_gate"] = {
+        "enabled": True, "max_realized_drawdown_fraction": 0.1}
+    b["portfolio"]["execution"]["market_orders_allowed"] = True
+    b["portfolio"]["hedge_mode"] = True
+    c["live"]["execution"]["time_in_force"] = "post_only"
     g["risk"]["total_exposure_enforcer"] = {"enabled": True, "policy": "Reduce_Portfolio ",
                                             "threshold_ratio": 1.1}
     return c
@@ -103,7 +118,19 @@ for name, build in CASES.items():
         bot.exchange = "bybit"
         bot.init_coin_overrides()
         bot.set_wallet_exposure_limit_ratios()
-        exp = {}
+        _, gate_enabled, gate_cap = require_loss_realization_policy(p)
+        exp = {"global_policy": {
+            "side_activation": side_activation(p),
+            "forager_score_hysteresis": forager_score_hysteresis(p),
+            "filter_by_min_effective_cost": {s: minimum_cost_filter(p, s) for s in ("long", "short")},
+            "market_orders_allowed": bool(require_config_value(p, "bot.portfolio.execution.market_orders_allowed")),
+            "market_order_near_touch_fraction": float(require_config_value(p, "bot.portfolio.execution.market_order_near_touch_fraction")),
+            "loss_gate_enabled": gate_enabled,
+            "loss_gate_max_drawdown_fraction": gate_cap,
+            "limit_orders_post_only": require_live_value(p, "time_in_force") == "post_only",
+            "strategy_kind": normalize_strategy_kind(get_optional_config_value(p, "bot.portfolio.strategy_kind")),
+        }, "config_hedge_mode": bool(get_optional_config_value(p, "bot.portfolio.hedge_mode", True)),
+           "minimum_coin_age_days": {s: minimum_coin_age_days(p, s) for s in ("long", "short")}}
         for pside in ("long", "short"):
             exp[pside] = {"": {"bot_params": bot._bot_params_to_rust_dict(pside, None),
                                "strategy_params": bot._strategy_params_to_rust_dict(pside, None)}}
