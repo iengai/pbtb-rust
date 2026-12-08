@@ -1,0 +1,24 @@
+[package]
+name = "pb-exchange-bybit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bybit v5 USDT-linear adapter for pb-runner: hand-written REST client (D11), field mapping mirroring passivbot's ccxt usage, error classification."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+serde_json.workspace = true

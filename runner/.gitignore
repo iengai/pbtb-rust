@@ -1,0 +1,15 @@
+/target
+**/*.rs.bk
+# recordings can contain balances/positions of real accounts: keep them local
+/tests/fixtures/recordings/*
+!/tests/fixtures/recordings/.gitkeep
+!/tests/fixtures/recordings/README.md
+# committable sets: produced by passivbot's own tests / the fake exchange (no account data)
+!/tests/fixtures/recordings/synthetic_v8/
+!/tests/fixtures/recordings/fake_v8/
+/.env
+*.log
+/configs/*.json
+api-keys.json
+# local-only working data (fake-exchange runs with private configs)
+/.local/
