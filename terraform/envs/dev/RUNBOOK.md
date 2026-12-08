@@ -414,6 +414,26 @@ re-run the step-4 apply to return the table to the old shape. Only valid while
 no bot's `runtime` is still `rs` -- such a bot would be refused at Run and by
 the auto-restart, so flip every `rs` bot back to `py` first.
 
+#### The `pb-runner-image` environment (one-time, before the role apply)
+
+`gh_pb_runner_build` trusts tokens of jobs that run in the GitHub environment
+`pb-runner-image`, so the environment's branch policy is the boundary: GitHub
+creates a missing environment the first time a job names it, with no branch
+policy, and any branch could then assume the role and move `v810`. Create it
+first, as the owner:
+
+```
+gh api -X PUT repos/iengai/pbtb-rust/environments/pb-runner-image \
+  --input - <<<'{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+gh api -X POST repos/iengai/pbtb-rust/environments/pb-runner-image/deployment-branch-policies \
+  -f name=main -f type=branch
+gh secret set PB_RUNNER_BUILD_ROLE_ARN --env pb-runner-image \
+  --body "$(terraform -chdir=terraform/envs/dev output -raw pb_runner_gh_build_role_arn)"
+```
+
+Check: `gh api repos/iengai/pbtb-rust/environments/pb-runner-image/deployment-branch-policies`
+lists `main` and nothing else.
+
 #### Shipping a pb-runner fix (no terraform)
 
 The steps above are for adding a **version line**. Within a line, `8rs`
