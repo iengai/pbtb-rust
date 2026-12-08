@@ -26,6 +26,8 @@ use std::path::PathBuf;
 pub const ENGINE_MAJOR: u32 = 8;
 #[cfg(all(feature = "engine-v7", not(feature = "engine-v8")))]
 pub const ENGINE_MAJOR: u32 = 7;
+#[cfg(feature = "engine-v9")]
+pub const ENGINE_MAJOR: u32 = 9;
 
 /// Exit code when the in-process restart budget is exhausted (Python's
 /// `main()` leaves its loop with exit 0 there; 30 makes the reason visible
@@ -54,6 +56,7 @@ struct Args {
     api_keys: PathBuf,
 }
 
+#[cfg(feature = "engine-v8")]
 use pb_runner::cycle_log::{idle_key, position_rows, positions_summary};
 
 #[tokio::main]
@@ -109,6 +112,21 @@ async fn main() -> Result<()> {
     let text = std::fs::read_to_string(&config_path)
         .with_context(|| format!("reading {}", config_path.display()))?;
     let cfg = config::LiveConfig::parse(&text, ENGINE_MAJOR)?;
+    #[cfg(feature = "engine-v9")]
+    {
+        let v9 = pb_runner::v9::bot_params::ConfigV9::new(cfg.raw.clone())?;
+        tracing::info!(
+            engine_line = cfg.engine_major,
+            strategy_kind = %v9.strategy_kind_name,
+            "config accepted"
+        );
+        if args.check_only {
+            tracing::info!("check-only: config valid, exiting");
+            return Ok(());
+        }
+        anyhow::bail!("line 9 has no live loop yet (docs/PLAN.md L9.3)")
+    }
+    #[cfg(not(feature = "engine-v9"))]
     tracing::info!(
         engine_line = cfg.engine_major,
         exchange = %cfg.exchange,
@@ -116,6 +134,7 @@ async fn main() -> Result<()> {
         approved_coins_long = cfg.approved_coins_long.len(),
         "config accepted"
     );
+    #[cfg(not(feature = "engine-v9"))]
     if args.check_only {
         tracing::info!("check-only: config valid, exiting");
         return Ok(());
@@ -124,7 +143,7 @@ async fn main() -> Result<()> {
     {
         run_live(&args, &text).await
     }
-    #[cfg(not(feature = "engine-v8"))]
+    #[cfg(not(any(feature = "engine-v8", feature = "engine-v9")))]
     {
         anyhow::bail!("this binary was built without an engine")
     }

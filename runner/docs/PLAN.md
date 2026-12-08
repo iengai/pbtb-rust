@@ -179,8 +179,9 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       `rejected/` 145 ok (same error message byte for byte); line 8
       diffcheck on `synthetic_v8` and every `fake_v8` set unchanged.
 - [ ] **L9.1 config and snapshot.** v9 `bot_params` (nested canonical
-      schema; accept only `clean-config` output), `OrchestratorInput` v9
-      fields, bias-corrected log-range EMAs + signed RMS directionality,
+      schema; accept only `clean-config` output; done 2026-12-08, D29:
+      `v9::bot_params`, fixtures `tests/fixtures/configs/v9`),
+      `OrchestratorInput` v9 fields, bias-corrected log-range EMAs + signed RMS directionality,
       market filter (per-side universe, coin age via the engine,
       `always_include`, no `volume_drop`). Fake-exchange recordings
       `fake_v9/tm*` + snapcheck/plancheck identical.

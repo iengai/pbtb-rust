@@ -2,6 +2,20 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-08 -- line 9 config -> bot_params (L9.1, first part)
+
+**Changed.** `pb-runner` feature `engine-v9` (exclusive with `engine-v8`);
+`v9::bot_params::ConfigV9` maps a canonical v9 config to the engine's
+`bot_params` / `strategy_params` (D29). The line-9 binary only does
+`--check-only` so far. Gate runs clippy and tests for the line-9 build.
+
+**Verified.** 4 fixture cases written by passivbot v9 itself (upstream TM
+example, side pins + partial globals, coin overrides, portfolio-scope HSL):
+every side, globally and for 3 symbols, equal in value and number type.
+
+**Next.** Snapshot fields, EMAs (bias-corrected log range, RMS
+directionality), market filter; then `fake_v9` TM recordings.
+
 ## 2026-12-08 -- line 9 moved into pbtb-rust `runner/`; pinned at `066966f`; refused inputs checked
 
 **Changed.** The three line-9 commits (pb-runner PR 2) were applied under

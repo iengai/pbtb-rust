@@ -151,6 +151,14 @@ else
   gate runner-tests $RC
   echo "$OUT" | grep -E "test result:" | sed 's/^/  /'
   [ $RC -ne 0 ] && show "$OUT" "FAILED|panicked"
+  # The default build is line 8; line 9 builds pb-runner on its own feature.
+  OUT=$(run_cargo "$RC_PRE && cargo clippy --locked -p pb-runner --no-default-features --features engine-v9 --all-targets -- -D warnings" 2>&1); RC=$?
+  gate runner-v9-clippy-D-warnings $RC; [ $RC -ne 0 ] && show "$OUT"
+  OUT=$(run_cargo "$RC_PRE && cargo test --locked -p pb-runner --no-default-features --features engine-v9" 2>&1); RC=$?
+  if echo "$OUT" | grep -qE "FAILED|panicked"; then RC=1; fi
+  gate runner-v9-tests $RC
+  echo "$OUT" | grep -E "test result:" | sed 's/^/  /'
+  [ $RC -ne 0 ] && show "$OUT" "FAILED|panicked"
   # Every committed recording set replays through the engine line it was
   # recorded on; a set whose path names v9 belongs to line 9. A set's
   # `rejected/` holds refused inputs and is replayed by the run on its parent.

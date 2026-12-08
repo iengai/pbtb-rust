@@ -1316,3 +1316,42 @@ Decision:
 4. `synthetic_v9` re-recorded at `066966f` (15 test files): 493 calls,
    279 accepted, 145 refused, 69 repeats. `diffcheck --features
    engine-v9`: 279 ok and 145 rejected ok.
+
+## D29 (2026-12-08) Line 9 reads the canonical v9 config and resolves it from a generated catalog
+
+Facts:
+
+- v9's config pipeline (`src/config/`, ~14k lines: normalize, migrate,
+  inherit, validate, compile) is far larger than what the orchestrator
+  consumes. Inheritance itself is small: `BotPolicy.resolve` sets each
+  catalog leaf of a side to `bot.<side>.<leaf>` if authored, else
+  `bot.global.<leaf>`, else the schema default; `bot.portfolio` is its
+  defaults overlaid with the authored values.
+- What the live bot feeds the engine per side and symbol is
+  `live/planner_inputs.py` (`bot_params_to_rust_dict`: 24 fields plus
+  `hsl_enabled` / `hsl_panic_close_order_type` from `hsl_live.policy`;
+  `strategy_params_to_rust_dict`), read through `config_get` with the
+  coin override first, and `wallet_exposure_limit_ratio = round(twel /
+  n_positions, 8)` unless overridden.
+
+Decision:
+
+1. Line 9 accepts only a v9 config in canonical shape (`config_version`
+   `v9.*`; `bot` with only `portfolio`/`global`/`long`/`short`), i.e. what
+   passivbot's `migrate-config-v9` / `clean-config` write. Migration and
+   most validation are not ported: a config is checked by passivbot's v9
+   loader before it is uploaded, and the runner refuses what it cannot map.
+2. The side and portfolio catalogs (leaf paths and schema defaults) are
+   generated from the pinned tag into `crates/runner/src/v9/bot_catalog.json`
+   (`tools/gen_v9_bot_catalog.py`) and embedded; regenerate on a tag bump.
+3. `v9::bot_params::ConfigV9` mirrors `bot_value` / `bp` /
+   `get_wallet_exposure_limit_ratio` / `hsl_live.policy` and the two
+   planner projections. Acceptance: `tests/fixtures/configs/v9/<case>.json`
+   with `<case>.expected.json` written by passivbot v9 itself
+   (`tools/v9_bot_params_fixtures.py`: prepare, parse_overrides, live
+   compile, then the bot's own methods); equal value and JSON number type
+   for each side, globally and per symbol. Cases: the upstream TM example,
+   side pins and partial globals, coin overrides, portfolio-scope HSL.
+4. `pb-runner` gets `engine-v9` (exclusive with `engine-v8` by
+   `compile_error!`; build with `--no-default-features --features
+   engine-v9`). Until L9.3 the line-9 binary only does `--check-only`.
