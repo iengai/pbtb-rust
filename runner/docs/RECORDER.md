@@ -206,8 +206,8 @@ P5.
 ### C. Synthetic: passivbot's own orchestrator tests (offline, committed)
 
 `tools/pb_recorder_plugin.py` is a pytest plugin that wraps
-`compute_ideal_orders_json` (same wrapper as the patch above) and discards
-calls that raise. Run it from the checkout that has the freshly built
+`compute_ideal_orders_json` (same wrapper as the patch above), writes each
+input once and keeps calls that raise in `rejected/` with their message. Run it from the checkout that has the freshly built
 extension in `src/` (P1.1 worktree `E:\projects\passivbot-rlib-v8.1.0`):
 
 ```bash
@@ -230,7 +230,7 @@ PYTHONPATH=<pbtb-rust>/runner/tools \
 PB_RUNNER_RECORD_DIR=<pbtb-rust>/runner/tests/fixtures/recordings/synthetic_v9 \
   python -m pytest -p pb_recorder_plugin \
   $(grep -l compute_ideal_orders_json -r tests --include='test_*.py' | sort) -q
-cargo run -p pb-diffcheck --features engine-v9 -- --dir tests/fixtures/recordings/synthetic_v9
+cd <pbtb-rust>/runner && cargo run -p pb-diffcheck --features engine-v9 -- --dir tests/fixtures/recordings/synthetic_v9
 ```
 
 Delete the old directory first: the plugin keys each input by its hash and

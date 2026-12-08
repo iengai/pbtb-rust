@@ -1277,8 +1277,8 @@ Facts:
   negative fixture: `synthetic_v9` held only inputs the engine accepted, so
   a replay that skipped `orchestrator_input::validate` would also pass.
 - The old recorder named a call `<utc_ms>_<hash>`; a repeated input in the
-  same millisecond overwrote its pair, so its counts did not add up
-  (346 recorded - 66 duplicates != 279 kept).
+  same millisecond overwrote its pair, so the files on disk did not match
+  the counts it printed.
 - D27's list of twins was off: `risk::calc_unstucking_close` is not called
   by the live bot (it uses the `*_grids` HSL variants), and the checked
   twins of `066966f` were missing.
