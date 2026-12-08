@@ -11,7 +11,7 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 
 **Verified.** 4 fixture cases written by passivbot v9 itself (upstream TM
 example, side pins + partial globals, coin overrides, portfolio-scope HSL):
-every side, globally and for 3 symbols, equal in value and number type.
+every side, globally and for 4 symbols (one a `1000PEPE` market), equal in value and number type.
 
 **Next.** Snapshot fields, EMAs (bias-corrected log range, RMS
 directionality), market filter; then `fake_v9` TM recordings.

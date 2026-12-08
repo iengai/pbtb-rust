@@ -576,8 +576,12 @@ fn check_override_key(key: &str) -> Result<()> {
         && key
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
-    // A denomination prefix (`1000PEPE`) is normalized to the coin by passivbot.
-    let denominated = key.len() > 4 && key.starts_with("1000");
+    // passivbot's coin heuristic strips a `1000` denomination anywhere in the
+    // key (`1000PEPE` -> `PEPE`) and a leading quote token (`USDE` -> `E`).
+    let denominated = (key.len() > 4 && key.contains("1000"))
+        || ["USDT", "USDC", "BUSD", "USD"]
+            .iter()
+            .any(|q| key.starts_with(q));
     if exact || !bare || denominated {
         bail!("coin_overrides.{key}: line 9 accepts only bare coin keys (e.g. \"BTC\", \"PEPE\")");
     }
@@ -753,6 +757,8 @@ mod tests {
             "ETHUSDT",
             "btc",
             "1000PEPE",
+            "X1000",
+            "USDE",
             "BTC-PERP",
             "123",
         ] {
