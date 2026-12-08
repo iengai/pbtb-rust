@@ -7,6 +7,7 @@ use anyhow::Result;
 use std::sync::Arc;
 
 /// Why a task stopped (parsed from the ECS event by the Lambda).
+#[derive(Debug, Clone)]
 pub struct StopInfo {
     pub exit_code: i32,
     pub stop_code: String,
