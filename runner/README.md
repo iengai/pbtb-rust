@@ -10,8 +10,10 @@ more bots, with behaviour that is provably identical to the Python bot
 (differential testing against recorded orchestrator calls, and a snapshot
 builder that reproduces the recorded engine inputs byte for byte).
 
-**Not** a strategy fork. **Not** the control plane (that is
-[pbtb-rust](https://github.com/iengai/pbtb-rust): Telegram bot, Lambda, Terraform).
+**Not** a strategy fork. **Not** the control plane (that is the rest of
+this repository: Telegram bot, Lambda, Terraform). pb-runner was its own
+repository (`iengai/pb-runner`, archived) until it moved here under `runner/`
+with its history; its commits keep their SHAs.
 
 ## Read this first (new session)
 
@@ -36,7 +38,7 @@ crates/runner/             lib + bins: pb-runner (live loop), pb-snapcheck (P4.2
   src/reconcile.rs         cancel/create plan (RECONCILE_SPEC); churn.rs, market_filter.rs = create gates
   src/execute.rs, live.rs  order waves, state, the loop; startup.rs = S3 contract
   src/mock_exchange.rs     ExchangeClient mirroring passivbot's fake exchange (MOCK_EXCHANGE)
-docker/, deploy/           arm64 image + CodeBuild spec, same container contract as the Python image
+docker/                   arm64 image (built by the root runner-image workflow), same container contract as the Python image
 tools/                     recorder / fixture tooling (Python), read-only Bybit probes
 tests/fixtures/configs/    public configs the committed recordings were made with
 tests/fixtures/recordings/ synthetic_v8 (engine tests) and fake_v8 (fake-exchange replays)

@@ -1,4 +1,9 @@
-# AGENTS.md — working rules for pb-runner
+# AGENTS.md — working rules for pb-runner (`runner/`)
+
+pb-runner lives in pbtb-rust under `runner/`. The root `AGENTS.md` and its
+docs govern everything repo-wide: branch, commit and PR flow (`pbtb-ship`),
+the verify gate, review passes, identity, deploys. This file adds only what
+is specific to the runner. Paths below are relative to `runner/`.
 
 This file is for AI agents (Claude Code etc.) and humans continuing the work
 in a fresh session with no conversation history. Everything needed to resume
@@ -43,27 +48,20 @@ Both lines expose `compute_ideal_orders_json` and `orchestrator::OrchestratorInp
   named `pb-runner/rlib-<tag>` in the `iengai/passivbot` fork.
 - Pin, do not track: passivbot by tag, ccxt Rust port by commit. Upgrades
   follow the procedure in `docs/PLAN.md` ("Upgrade procedure").
-- GitHub: `iengai` is this machine's default gh account (2026-09-08). Leave it
-  active -- the old rule to switch back to the company account after each push
-  is retired. Merging your own PRs, pushing straight to `master` and running
-  the Actions workflows are all delegated; the quality gates below still hold,
-  and so does everything under "Never" above.
-- Git identity: this project and every sibling repo listed above are
-  private. Commits must be authored as `kk <iamibe.kai@gmail.com>` (the
-  `iengai` identity). Since 2026-09-08 that is the machine's global git config
-  as well as every repo's local one, so a fresh clone needs no setup; still
-  worth `git log -1 --format='%an <%ae>'` after the first commit, which is the
-  check that caught four commits going in under the company account.
 - AWS: `AWS_PROFILE=dev`; in Git Bash set `MSYS_NO_PATHCONV=1` for `aws logs`.
-- Windows dev box: `cargo` 1.90 on host works for build/test. arm64 images are
-  built through pbtb-rust's CodeBuild pipeline (user-triggered), or locally
-  with `docker buildx` if available.
+- `runner/` is its own Cargo workspace, not a member of the root crate: its
+  `Cargo.lock` follows the engine tag's lock, it never enables
+  `serde_json/float_roundtrip` (D8) while the root does, and it pins its own
+  toolchain (`rust-toolchain.toml`). Run cargo from `runner/`. Never add it to
+  a root `[workspace]`: feature unification would put `float_roundtrip` into
+  the runner's tests.
+- arm64 images: the root `runner-image` workflow (manual, from `main`); see
+  `terraform/envs/dev/RUNBOOK.md` "pb-runner runtime".
 - Long-running commands: the Bash tool caps background jobs at 10 min; launch
   longer jobs detached (`powershell Start-Process bash.exe <script>`).
 
 ## Quality gates
 
-`cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`,
-`cargo test --workspace` must pass before a commit. `diffcheck` must report
-0 failures on the committed fixtures before any change to snapshot
-construction or reconciliation is merged.
+The root verify gate (`bash .github/scripts/gate.sh`) runs the runner's
+gates whenever a branch touches `runner/`: fmt, clippy `-D warnings`, tests,
+and `pb-diffcheck` over every committed recording set (0 failures).

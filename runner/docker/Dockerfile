@@ -6,10 +6,10 @@
 # 10/20/21/22 as the Python entrypoint), then runs the loop. No shell, no
 # aws cli in the image.
 #
-# One image per engine line (D6). Build for linux/arm64 (Graviton cluster):
+# One image per engine line (D6). Built by pbtb-rust's `runner-image` workflow
+# on a native arm64 runner, with `runner/` as the context. By hand:
 #   docker buildx build --platform linux/arm64 --build-arg ENGINE=engine-v8 \
-#     -t pb-runner:8-v8.1.0-arm64 -f docker/Dockerfile .
-# CodeBuild on an arm64 runner builds natively (deploy/buildspec.yml).
+#     -t pb-runner:dev -f docker/Dockerfile .
 #
 # The container starts in --dry-run (plan and log only). The task definition
 # passes `--live` to trade (D7 / P6.3).
