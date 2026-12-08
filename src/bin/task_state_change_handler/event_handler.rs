@@ -88,6 +88,9 @@ fn extract_user_bot(detail: &EcsTaskStateChangeDetail) -> (Option<String>, Optio
     (user_id, bot_id)
 }
 
+/// How long a stop notification may take, against the function's 10 s timeout.
+const NOTIFY_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn task_id_from_arn(task_arn: &str) -> &str {
     task_arn.rsplit('/').next().unwrap_or(task_arn)
 }
@@ -245,18 +248,22 @@ pub(crate) async fn function_handler(
                         task_arn
                     );
                 }
-                ReconcileOutcome::SkippedNotRestartable => {
+                ReconcileOutcome::SkippedNotRestartable { newly_stopped } => {
                     tracing::warn!(
                         "Task stop was neither memory-related nor a requested restart; skipping restart. taskArn={}",
                         task_arn
                     );
-                    // The bot is enabled and now down for good: tell its owner.
-                    // A failed notification is logged, not returned, so the
-                    // event is not redelivered for it.
-                    if let Some(notify) = &state.notify_stopped {
-                        match notify.execute(user_id, bot_id, &stop_for_notify).await {
-                            Ok(n) => tracing::info!("Stop notification sent to {} chat(s)", n),
-                            Err(e) => tracing::error!("Stop notification failed: {e:#}"),
+                    // The bot is enabled and now down for good: tell its owner,
+                    // once per stop. The send is bounded well under the
+                    // function timeout and its failure is logged, not returned:
+                    // a timed-out or failed invocation is retried, and the retry
+                    // would send again.
+                    if let (true, Some(notify)) = (newly_stopped, &state.notify_stopped) {
+                        let send = notify.execute(user_id, bot_id, &stop_for_notify);
+                        match tokio::time::timeout(NOTIFY_BUDGET, send).await {
+                            Ok(Ok(n)) => tracing::info!("Stop notification sent to {} chat(s)", n),
+                            Ok(Err(e)) => tracing::error!("Stop notification failed: {e:#}"),
+                            Err(_) => tracing::error!("Stop notification timed out"),
                         }
                     }
                 }

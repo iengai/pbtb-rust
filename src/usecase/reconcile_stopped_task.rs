@@ -1,5 +1,5 @@
 use crate::domain::bot::BotRepository;
-use crate::domain::runtime::{BotRuntimeRepository, StartClaim, StartLockRepository};
+use crate::domain::runtime::{BotRuntimeRepository, RuntimePhase, StartClaim, StartLockRepository};
 use crate::usecase::engine_routing::LaunchTargetResolver;
 use crate::usecase::run_task::TaskRunner;
 use crate::usecase::stop_task::{RESTART_REASON, TaskController};
@@ -15,7 +15,15 @@ pub struct StopInfo {
     /// own for a stop it initiated. Absent when the event carries none.
     pub stopped_reason: Option<String>,
 }
+/// pb-runner's exit once `live.max_n_restarts_per_day` is exceeded
+/// (pb-runner docs/CONTRACT.md, "Restarts").
+const EXIT_RESTART_LIMIT: i32 = 30;
+
 impl StopInfo {
+    /// The runner gave up after its daily restart limit.
+    pub fn hit_restart_limit(&self) -> bool {
+        self.exit_code == EXIT_RESTART_LIMIT
+    }
     pub fn is_memory_related(&self) -> bool {
         self.exit_code == 137 && !self.stop_code.contains("UserInitiated")
     }
@@ -41,7 +49,11 @@ pub enum ReconcileOutcome {
     },
     SkippedNotEnabled, // user intent is OFF -> do NOT restart
     /// Neither an OOM nor a restart's own stop: the bot stays down.
-    SkippedNotRestartable,
+    /// `newly_stopped` is false when the row already read stopped, i.e. a
+    /// redelivered STOPPED for a stop that was already handled.
+    SkippedNotRestartable {
+        newly_stopped: bool,
+    },
     SkippedSuperseded, // the stopped task is no longer current (e.g. duplicate STOPPED)
     BotNotFound,
 }
@@ -136,10 +148,13 @@ impl ReconcileStoppedTaskUseCase {
             return Ok(ReconcileOutcome::SkippedNotEnabled);
         }
         if !stop.is_restartable() {
+            let newly_stopped = current
+                .as_ref()
+                .is_none_or(|r| r.phase != RuntimePhase::Stopped);
             self.runtimes
                 .settle_stopped(user_id, bot_id, stopped_task_id, prev_version, observed_at)
                 .await?;
-            return Ok(ReconcileOutcome::SkippedNotRestartable);
+            return Ok(ReconcileOutcome::SkippedNotRestartable { newly_stopped });
         }
 
         // The engine line the bot's CURRENT config targets, and its task
@@ -264,7 +279,7 @@ impl ReconcileStoppedTaskUseCase {
 mod tests {
     use super::*;
     use crate::domain::engine::{EngineVersion, Runtime};
-    use crate::domain::runtime::{BotRuntime, RuntimePhase};
+    use crate::domain::runtime::BotRuntime;
     use crate::usecase::engine_routing::LaunchTarget;
     use crate::usecase::run_task::RunTaskUseCase;
 
@@ -655,7 +670,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(outcome, ReconcileOutcome::SkippedNotRestartable);
+        assert!(matches!(
+            outcome,
+            ReconcileOutcome::SkippedNotRestartable { .. }
+        ));
         assert_eq!(*locks.restart_calls.lock().unwrap(), 0);
         assert_eq!(*runner.calls.lock().unwrap(), 0);
         let rt = runtimes.find("user-1", "bot-1").await.unwrap().unwrap();
@@ -708,7 +726,12 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(outcome, ReconcileOutcome::SkippedNotRestartable);
+        assert_eq!(
+            outcome,
+            ReconcileOutcome::SkippedNotRestartable {
+                newly_stopped: true
+            }
+        );
 
         // 137 but UserInitiated => also not memory related.
         let outcome2 = uc
@@ -728,7 +751,13 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(outcome2, ReconcileOutcome::SkippedNotRestartable);
+        // The row already reads stopped: a repeat, not a new stop.
+        assert_eq!(
+            outcome2,
+            ReconcileOutcome::SkippedNotRestartable {
+                newly_stopped: false
+            }
+        );
 
         let rt = runtimes.find("user-1", "bot-1").await.unwrap().unwrap();
         assert_eq!(rt.phase, RuntimePhase::Stopped);

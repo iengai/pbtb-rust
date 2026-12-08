@@ -47,7 +47,7 @@ pub use issue_link_ticket::{IssueLinkTicketUseCase, PURPOSE_START};
 pub use list_bots::ListBotsUseCase;
 pub use list_identities::ListIdentitiesUseCase;
 pub use list_templates::{ListTemplatesUseCase, TemplateListing};
-pub use notify_bot_stopped::{NotifyBotStoppedUseCase, UserMessenger};
+pub use notify_bot_stopped::NotifyBotStoppedUseCase;
 pub use reconcile_stopped_task::{ReconcileOutcome, ReconcileStoppedTaskUseCase, StopInfo};
 pub use record_running_task::{RecordRunningOutcome, RecordRunningTaskUseCase};
 pub use resolve_telegram_sender::{ResolveTelegramSenderUseCase, SenderResolution, TelegramSender};
