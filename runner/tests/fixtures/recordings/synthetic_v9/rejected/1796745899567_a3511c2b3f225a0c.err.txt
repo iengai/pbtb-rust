@@ -1,0 +1,1 @@
+orchestrator compute_ideal_orders failed: NonContiguousSymbolIdx { pos: 0, symbol_idx: 1 }

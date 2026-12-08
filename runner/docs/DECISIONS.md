@@ -1268,3 +1268,51 @@ Decision:
 5. Deployment shape: image tag `v900` (moving, like `v810`), pbtb-rust
    engine key `9rs`. Line 8 (`v810`, `8rs`) keeps running the grid bots
    and only takes maintenance fixes.
+
+## D28 (2026-12-08) Line 9 pinned at `066966f`; refused inputs are fixtures too
+
+Facts:
+
+- Review of the line-9 start (D27) found the wrapper's input checks had no
+  negative fixture: `synthetic_v9` held only inputs the engine accepted, so
+  a replay that skipped `orchestrator_input::validate` would also pass.
+- The old recorder named a call `<utc_ms>_<hash>`; a repeated input in the
+  same millisecond overwrote its pair, so its counts did not add up
+  (346 recorded - 66 duplicates != 279 kept).
+- D27's list of twins was off: `risk::calc_unstucking_close` is not called
+  by the live bot (it uses the `*_grids` HSL variants), and the checked
+  twins of `066966f` were missing.
+- serde_json 1.0.151 (our lock) and 1.0.154 (the wheel's) print the same
+  parse-error messages for every refused input (145/145 below).
+
+Decision:
+
+1. Line 9 is pinned at `066966f` (`pb-runner/rlib-v9.0.0`), five
+   plumbing commits on `v9.0.0`: `7d6f664`, `73e0f11` (does not build
+   alone; skip it when bisecting), `58b5cba`, `5003500`, `066966f`. The
+   last adds checked twins for argument checks that only the pyfunction
+   wrappers did (`age_admission::eligible_checked`,
+   `trailing::update_trailing_bundle_checked`, `utils::ema_last_checked`)
+   and tests for every pure-Rust entry point. Verified at `066966f`:
+   `cargo test --no-default-features` 485 passed, `--features python`
+   492; no warnings in either build; the upstream test files that call the
+   bindings pass against the wheel.
+2. Twins line 9 will call (L9.1-L9.3), besides engine functions that
+   were already public (`orchestrator::{compute_ideal_orders,
+   compute_protective_closes}` and the like):
+   `orchestrator_input::validate`, `hsl_v9_live::{evaluate_grids_json,
+   realized_memory_json}`, `HslV9Replay::evaluate_grids_json`,
+   `HslCandleSource::project_native`, `close_risk::{project_close_reservation,
+   loss_gate_headroom}`, `hsl_decay::allowance_for`,
+   `utils::order_price_gap_fraction`, `age_admission::eligible_checked`,
+   `trailing::update_trailing_bundle_checked`, `utils::ema_last_checked`.
+   Also exposed, not on the live path: `hsl_v9_live::evaluate_json`,
+   `HslV9Replay::evaluate_json`, `risk::calc_unstucking_close`.
+3. `tools/pb_recorder_plugin.py` writes each input once (keyed by hash)
+   and keeps refused inputs in `rejected/` with the exception message.
+   `pb-diffcheck --features engine-v9` replays them through parse,
+   `validate` and `compute_ideal_orders` with the wrapper's format
+   strings and requires the same message byte for byte.
+4. `synthetic_v9` re-recorded at `066966f` (15 test files): 493 calls,
+   279 accepted, 145 refused, 69 repeats. `diffcheck --features
+   engine-v9`: 279 ok and 145 rejected ok.

@@ -1,0 +1,1 @@
+balance must be finite and > 0

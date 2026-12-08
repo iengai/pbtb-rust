@@ -7,6 +7,10 @@
 //!   3. compare the produced `orders` with the recorded output, order by order
 //!      (symbol_idx, pside, qty, price, order_type, execution_type).
 //!
+//! A `rejected/` subdirectory holds inputs the recorded extension refused,
+//! each with its message in `<stem>.err.txt`; with `engine-v9` every one must
+//! be refused again with the same message.
+//!
 //! Exit code 0 only if every recording matches exactly.
 //!
 //! Without an engine feature it only validates the recordings (useful to
@@ -74,10 +78,103 @@ fn main() -> Result<()> {
         }
     }
     println!("{ok} ok, {bad} failed, {} total", files.len());
-    if bad > 0 {
+    let rejected_dir = args.dir.join(REJECTED_DIR);
+    let rejected_bad = if rejected_dir.is_dir() && !(args.fail_fast && bad > 0) {
+        check_rejected(&rejected_dir, args.fail_fast)?
+    } else {
+        0
+    };
+    if bad > 0 || rejected_bad > 0 {
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// Inputs the recorded extension refused, next to the exception message it
+/// raised: `rejected/<stem>.in.json` + `<stem>.err.txt` (RECORDER.md section C).
+const REJECTED_DIR: &str = "rejected";
+const ERR_SUFFIX: &str = ".err.txt";
+
+/// Replays every rejected input and requires the same message, byte for byte.
+/// Returns the number of mismatches.
+fn check_rejected(dir: &std::path::Path, fail_fast: bool) -> Result<usize> {
+    let mut stems: Vec<String> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(pb_snapshot::IN_SUFFIX))
+                .map(str::to_string)
+        })
+        .collect();
+    stems.sort();
+    let (mut ok, mut bad, mut files_only) = (0usize, 0usize, 0usize);
+    for stem in &stems {
+        let input = std::fs::read_to_string(dir.join(format!("{stem}{}", pb_snapshot::IN_SUFFIX)))?;
+        let expected = std::fs::read_to_string(dir.join(format!("{stem}{ERR_SUFFIX}")))
+            .map_err(|e| anyhow::anyhow!("{stem}: no {ERR_SUFFIX}: {e}"))?;
+        match rejection(&input) {
+            Verdict::FilesOnly => files_only += 1,
+            Verdict::Refused(got) if got == expected => {
+                ok += 1;
+                println!("OK   rejected/{stem}");
+            }
+            Verdict::Refused(got) => {
+                bad += 1;
+                println!("FAIL rejected/{stem}\n  recorded: {expected}\n  produced: {got}");
+            }
+            Verdict::Accepted => {
+                bad += 1;
+                println!("FAIL rejected/{stem} accepted, recorded: {expected}");
+            }
+        }
+        if fail_fast && bad > 0 {
+            break;
+        }
+    }
+    if files_only > 0 {
+        println!(
+            "rejected: {files_only} input/message pairs present, not replayed (needs engine-v9)"
+        );
+    } else {
+        println!("rejected: {ok} ok, {bad} failed, {} total", stems.len());
+    }
+    Ok(bad)
+}
+
+enum Verdict {
+    /// No line-9 engine in this build: the input/message pair exists, nothing
+    /// is replayed. Line 8 keeps the wrapper's checks in python.rs (D8).
+    #[cfg_attr(feature = "engine-v9", allow(dead_code))]
+    FilesOnly,
+    #[cfg_attr(not(feature = "engine-v9"), allow(dead_code))]
+    Accepted,
+    #[cfg_attr(not(feature = "engine-v9"), allow(dead_code))]
+    Refused(String),
+}
+
+#[cfg(not(feature = "engine-v9"))]
+fn rejection(_input: &str) -> Verdict {
+    Verdict::FilesOnly
+}
+
+/// The message `compute_ideal_orders_json` raises for `input`, built from the
+/// same three steps and format strings as the wrapper in the engine's
+/// `python.rs`.
+#[cfg(feature = "engine-v9")]
+fn rejection(input: &str) -> Verdict {
+    use passivbot_rust::orchestrator::{compute_ideal_orders, OrchestratorInput};
+    let parsed: OrchestratorInput = match serde_json::from_str(input) {
+        Ok(p) => p,
+        Err(e) => return Verdict::Refused(format!("failed to parse OrchestratorInput JSON: {e}")),
+    };
+    if let Err(e) = passivbot_rust::orchestrator_input::validate(&parsed) {
+        return Verdict::Refused(e);
+    }
+    match compute_ideal_orders(&parsed) {
+        Ok(_) => Verdict::Accepted,
+        Err(e) => Verdict::Refused(format!("orchestrator compute_ideal_orders failed: {e:?}")),
+    }
 }
 
 #[cfg(not(any(feature = "engine", feature = "engine-v9")))]

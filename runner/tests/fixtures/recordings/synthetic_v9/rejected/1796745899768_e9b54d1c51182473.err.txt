@@ -1,0 +1,1 @@
+balance_raw must be finite and > 0

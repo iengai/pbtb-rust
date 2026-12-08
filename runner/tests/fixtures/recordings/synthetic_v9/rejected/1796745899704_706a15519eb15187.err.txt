@@ -1,0 +1,1 @@
+bot.long.risk_we_excess_allowance_fraction must be finite and >= 0

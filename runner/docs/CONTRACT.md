@@ -8,7 +8,7 @@ here; changes require a DECISIONS entry.
 
 | Engine line | passivbot tag | commit | local checkout | fork branch for rlib build (pinned commit) |
 |---|---|---|---|---|
-| 9 | `v9.0.0` | `ce9c2e4e1d1cd9089f55fbd10f9badf78a50f782` | `E:\projects\pb-v900` | `iengai/passivbot` `pb-runner/rlib-v9.0.0` @ `5003500` (D27) |
+| 9 | `v9.0.0` | `ce9c2e4e1d1cd9089f55fbd10f9badf78a50f782` | `E:\projects\pb-v900` | `iengai/passivbot` `pb-runner/rlib-v9.0.0` @ `066966f` (D27, D28) |
 | 8 | `v8.1.0` | `7af64f3e930f4cf0cbb5fb88f31e9ce9594b0eb9` | `E:\projects\passivbot` | `iengai/passivbot` `pb-runner/rlib-v8.1.0` @ `e808cfd` (P1.1) |
 | 7 | `v7.12.0` | `fc6b9e016e04a3723bb5fe8847f1500049fa982c` | `E:\projects\pb-v712` | `iengai/passivbot` `pb-runner/rlib-v7.12.0` (P1.1, after line 8) |
 

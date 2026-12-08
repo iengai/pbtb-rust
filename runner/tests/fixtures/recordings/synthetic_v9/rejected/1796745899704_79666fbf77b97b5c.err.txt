@@ -1,0 +1,1 @@
+bot.long.unstuck_ema_distance_fraction must be > -1.0

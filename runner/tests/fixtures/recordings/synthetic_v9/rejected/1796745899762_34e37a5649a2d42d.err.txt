@@ -1,0 +1,1 @@
+orchestrator compute_ideal_orders failed: NonFiniteInput { field: "global.realized_pnl_drawdown", symbol_idx: None }

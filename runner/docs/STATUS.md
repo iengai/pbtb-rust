@@ -2,6 +2,21 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-08 -- line 9 moved into pbtb-rust `runner/`; pinned at `066966f`; refused inputs checked
+
+**Changed.** The three line-9 commits (pb-runner PR 2) were applied under
+`runner/` in pbtb-rust (`git am --directory=runner`; the old
+`image-build.yml` comment hunk was dropped, that workflow is now
+`.github/workflows/runner-image.yml`). Line 9 repinned to `066966f`;
+recorder writes each input once and keeps refused inputs in `rejected/`;
+diffcheck replays them (D28). `synthetic_v9` re-recorded.
+
+**Verified.** `diffcheck --features engine-v9` on `synthetic_v9`: 279 ok,
+rejected 145 ok; a tampered message and a missing `.err.txt` both fail.
+
+**Next.** L9.1 (v9 `bot_params`, snapshot, EMAs, market filter,
+`fake_v9` TM recordings).
+
 ## 2026-12-08 -- line 9 (v9.0.0) started: engine linked, diffcheck green
 
 **Why.** Upstream v9.0.0 dropped `trailing_grid_v7`. The owner decided the
