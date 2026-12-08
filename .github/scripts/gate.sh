@@ -125,6 +125,47 @@ else
 fi
 fi
 
+# 4b. runner/ (pb-runner, the `rs` trading image): its own cargo workspace
+# with its own lock and toolchain (runner/AGENTS.md says why), so it has its
+# own gates. They run when the branch touches runner/, or when there is no
+# main to diff against. --full does not force them: it means the root crate,
+# and a push to main has already run them on the PR. `--all-features` is left
+# out on purpose: the engine-line features are mutually exclusive.
+RUNNER_CHANGED=$(echo "$CHANGED" | grep -E '^runner/')
+RUN_RUNNER=0
+git rev-parse -q --verify origin/main >/dev/null 2>&1 || RUN_RUNNER=1
+[ -n "$RUNNER_CHANGED" ] && RUN_RUNNER=1
+if [ "$RUN_RUNNER" -eq 0 ]; then
+  echo "GATE runner: skipped (no runner/ change)"
+else
+  # In the container the root's target dir is CARGO_TARGET_DIR; a different
+  # toolchain building into it would invalidate the root's cache every time.
+  RC_PRE="cd runner && { rustup toolchain install >/dev/null 2>&1 || true; }"
+  [ "$MODE" = container ] && RC_PRE="$RC_PRE && export CARGO_TARGET_DIR='$CTARGET/runner'"
+  OUT=$(run_cargo "$RC_PRE && cargo fmt --check" 2>&1); RC=$?
+  gate runner-fmt $RC; [ $RC -ne 0 ] && show "$OUT" "^Diff in"
+  OUT=$(run_cargo "$RC_PRE && cargo clippy --locked --workspace --all-targets -- -D warnings" 2>&1); RC=$?
+  gate runner-clippy-D-warnings $RC; [ $RC -ne 0 ] && show "$OUT"
+  OUT=$(run_cargo "$RC_PRE && cargo test --locked --workspace" 2>&1); RC=$?
+  if echo "$OUT" | grep -qE "FAILED|panicked"; then RC=1; fi
+  gate runner-tests $RC
+  echo "$OUT" | grep -E "test result:" | sed 's/^/  /'
+  [ $RC -ne 0 ] && show "$OUT" "FAILED|panicked"
+  # Every committed recording set replays through the engine line it was
+  # recorded on; a set whose path names v9 belongs to line 9.
+  RC=0
+  for d in $(find runner/tests/fixtures/recordings -name '*.in.json' -printf '%h\n' | sort -u); do
+    case "$d" in *v9*) FEAT=engine-v9;; *) FEAT=engine;; esac
+    REL=${d#runner/}
+    OUT=$(run_cargo "$RC_PRE && cargo run --locked -q --release -p pb-diffcheck --features $FEAT -- --dir '$REL'" 2>&1); R=$?
+    LAST=$(echo "$OUT" | tail -1)
+    echo "  $REL: $LAST"
+    echo "$LAST" | grep -qE ' 0 failed' || R=1
+    [ $R -ne 0 ] && { RC=1; show "$OUT" "FAIL|error"; }
+  done
+  gate runner-diffcheck $RC
+fi
+
 # 5. terraform, only when touched
 if echo "$CHANGED" | grep -q '^terraform/'; then
   terraform fmt -check -recursive terraform/ >/dev/null 2>&1; gate terraform-fmt $?
