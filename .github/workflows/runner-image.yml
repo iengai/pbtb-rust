@@ -1,0 +1,258 @@
+name: runner-image
+
+# Build the pb-runner image (runner/, linux/arm64) and push it to the
+# `pb-runner` ECR repo.
+#
+# Tags per build, all scoped by the version line because one source tree
+# builds every line (the engine is a cargo feature):
+#   src-<line tag>-<hash>  the build-relevant source; drives the skip check
+#   <line tag>-<git sha>   immutable, what a rollback points back at
+#   <line tag>             MOVING (e.g. `v810`): what the `8rs` task
+#                          definition points at; moved only by `promote`
+#
+# The moving tag keeps terraform out of the deploy path: ECS re-pulls it on
+# every task start, so a runner fix ships as a build plus a bot restart. The
+# same property makes a promote reach live trading on the next restart,
+# including the lambda's auto-restart of a crashed bot. So `promote` is off by
+# default, and it refuses to move the tag onto a binary that differs from the
+# one the tag serves now unless `accept_binary_change` says that is the point
+# of this build. Every run prints both binaries' sha256 in its summary.
+#
+# The image a container ran cannot be read back off the task definition once
+# the tag has moved; the binary logs `build=<git sha>` on its first line
+# (GIT_SHA below -> PB_RUNNER_BUILD in the image).
+#
+# Manual only, from main: the AWS role's trust policy (pb-runner-ci.tf) pins
+# refs/heads/main of this repository, so a pull request, including one from a
+# fork, can neither run this nor assume the role.
+on:
+  workflow_dispatch:
+    inputs:
+      line:
+        description: 'Engine line to build'
+        type: choice
+        options: ['8']
+        default: '8'
+      force:
+        description: 'Build even if an image for this source already exists'
+        type: boolean
+        default: false
+      promote:
+        description: 'Move the line tag to this build (live bots pick it up on their next start)'
+        type: boolean
+        default: false
+      accept_binary_change:
+        description: 'Allow promote when the binary differs from the one the line tag serves now'
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write # OIDC -> assume the AWS build role
+  contents: read
+
+# Two runs racing to move the same line tag would leave it on whichever
+# finished last.
+concurrency:
+  group: runner-image
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-1
+  ECR_REPO: pb-runner
+
+jobs:
+  # Cheap gate on a standard runner: resolve the line, hash the build-relevant
+  # files and skip the arm build when ECR already has an image for exactly
+  # this source and line.
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      engine: ${{ steps.line.outputs.engine }}
+      line_tag: ${{ steps.line.outputs.line_tag }}
+      src_tag: ${{ steps.hash.outputs.src_tag }}
+      needs_build: ${{ steps.decide.outputs.needs_build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # One row per line: the cargo feature that selects the engine, and the
+      # moving tag its task definition points at (terraform.tfvars
+      # passivbot_engines["<line>rs"].image_tag).
+      - name: Resolve the line
+        id: line
+        run: |
+          case '${{ github.event.inputs.line }}' in
+            8) echo "engine=engine-v8" >> "$GITHUB_OUTPUT"; echo "line_tag=v810" >> "$GITHUB_OUTPUT" ;;
+            *) echo "unknown line '${{ github.event.inputs.line }}'" >&2; exit 1 ;;
+          esac
+
+      - name: Compute source hash
+        id: hash
+        run: |
+          H='${{ hashFiles('runner/crates/**', 'runner/Cargo.toml', 'runner/Cargo.lock', 'runner/rust-toolchain.toml', 'runner/docker/Dockerfile') }}'
+          [ -n "$H" ] || { echo "hashFiles matched nothing - refusing to build a bogus tag" >&2; exit 1; }
+          echo "src_tag=src-${{ steps.line.outputs.line_tag }}-$H" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.PB_RUNNER_BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Decide whether to build
+        id: decide
+        run: |
+          set -uo pipefail
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            echo "Force rebuild requested."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TAG='${{ steps.hash.outputs.src_tag }}'
+          if OUT=$(aws ecr describe-images --repository-name "$ECR_REPO" --image-ids imageTag="$TAG" 2>&1); then
+            echo "Image for this source already exists ($TAG) -> skip build."
+            echo "needs_build=false" >> "$GITHUB_OUTPUT"
+          elif echo "$OUT" | grep -q ImageNotFoundException; then
+            echo "No image for this source ($TAG) -> build."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+          else
+            # AccessDenied or a missing repository would otherwise read as
+            # "no image" and fail only at push, after the whole arm build.
+            echo "$OUT" >&2
+            exit 1
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.needs_build == 'true'
+    # Native arm64 runner: the target is Graviton (t4g) and QEMU is 5-10x
+    # slower. Free for public repositories.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.PB_RUNNER_BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Persist the cargo registry + target dir across runs so only changed
+      # crates recompile. No BuildKit layer cache (type=gha): it would share
+      # the repository's 10 GB cache store with the verify gate's.
+      - name: Restore cargo build cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            cargo-registry-cache
+            cargo-target-cache
+          key: runner-buildkit-${{ needs.check.outputs.line_tag }}-${{ hashFiles('runner/Cargo.lock') }}
+          restore-keys: |
+            runner-buildkit-${{ needs.check.outputs.line_tag }}-
+
+      - name: Inject cargo cache into BuildKit
+        uses: reproducible-containers/buildkit-cache-dance@v3
+        with:
+          cache-map: |
+            {
+              "cargo-registry-cache": "/usr/local/cargo/registry",
+              "cargo-target-cache": "/src/target"
+            }
+          skip-extraction: ${{ steps.cache.outputs.cache-hit }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: runner
+          file: runner/docker/Dockerfile
+          platforms: linux/arm64
+          build-args: |
+            ENGINE=${{ needs.check.outputs.engine }}
+            GIT_SHA=${{ github.sha }}
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}:${{ needs.check.outputs.src_tag }}
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}:${{ needs.check.outputs.line_tag }}-${{ github.sha }}
+
+  # Compare the binary in this source's image with the one the line tag
+  # serves now, then move the tag if asked and allowed. Runs when the build
+  # was skipped too (unchanged source), so a promote of an existing build
+  # still gets compared. `docker create` only unpacks the arm64 image; nothing
+  # runs, so the amd64 runner needs no emulation.
+  promote:
+    needs: [check, build]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.build.result != 'failure' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.PB_RUNNER_BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Compare binaries
+        id: compare
+        run: |
+          set -euo pipefail
+          REPO='${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}'
+          bin_sha() { # image ref -> sha256 of /usr/local/bin/pb-runner, or "none"
+            docker pull -q --platform linux/arm64 "$1" >/dev/null 2>&1 || { echo none; return; }
+            local c; c=$(docker create --platform linux/arm64 "$1")
+            docker cp "$c:/usr/local/bin/pb-runner" /tmp/pb-runner.bin >/dev/null
+            docker rm "$c" >/dev/null
+            sha256sum /tmp/pb-runner.bin | cut -d' ' -f1
+          }
+          NEW=$(bin_sha "$REPO:${{ needs.check.outputs.src_tag }}")
+          CUR=$(bin_sha "$REPO:${{ needs.check.outputs.line_tag }}")
+          [ "$NEW" != none ] || { echo "the image just built or found cannot be pulled" >&2; exit 1; }
+          echo "built:   $NEW"
+          echo "current: $CUR"
+          echo "same=$([ "$NEW" = "$CUR" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Binary"
+            echo "| image | sha256 of /usr/local/bin/pb-runner |"
+            echo "|---|---|"
+            echo "| \`${{ needs.check.outputs.src_tag }}\` (commit \`${{ github.sha }}\`) | \`$NEW\` |"
+            echo "| \`${{ needs.check.outputs.line_tag }}\` (live now) | \`$CUR\` |"
+            echo ""
+            echo "$([ "$NEW" = "$CUR" ] && echo 'Identical: promoting changes nothing the bots run.' || echo 'Different: a promote changes what live bots run on their next start.')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Point the line tag at this build
+        if: github.event.inputs.promote == 'true'
+        run: |
+          set -euo pipefail
+          if [ '${{ steps.compare.outputs.same }}' != true ] && [ '${{ github.event.inputs.accept_binary_change }}' != true ]; then
+            echo "the binary differs from the one ${{ needs.check.outputs.line_tag }} serves now; re-run with accept_binary_change to move live bots onto it" >&2
+            exit 1
+          fi
+          REPO='${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}'
+          SRC='${{ needs.check.outputs.src_tag }}'
+          LINE='${{ needs.check.outputs.line_tag }}'
+          # `imagetools create` copies the manifest inside the registry: no
+          # layers move, and the tag lands on the SAME digest as the source.
+          # `aws ecr batch-get-image | put-image` does not: the manifest that
+          # comes back is not byte-identical to what was pushed, so ECR stores
+          # a second image index with its own digest, which then shares no
+          # digest with any `<line>-<sha>` tag and counts against
+          # `keep_last_images`.
+          docker buildx imagetools create --tag "$REPO:$LINE" "$REPO:$SRC"
+          BEFORE=$(docker buildx imagetools inspect --raw "$REPO:$SRC" | sha256sum | cut -d' ' -f1)
+          AFTER=$(docker buildx imagetools inspect --raw "$REPO:$LINE" | sha256sum | cut -d' ' -f1)
+          [ "$BEFORE" = "$AFTER" ] || { echo "$LINE resolved to a different manifest than $SRC" >&2; exit 1; }
+          {
+            echo "### Deployable"
+            echo "\`$ECR_REPO:$LINE\` now points at \`$SRC\` (commit \`${{ github.sha }}\`)."
+            echo "Live bots pick it up on their next start (Stop, then Run in telebot); no terraform apply, no telebot-deploy."
+          } >> "$GITHUB_STEP_SUMMARY"
