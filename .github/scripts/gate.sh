@@ -152,15 +152,16 @@ else
   echo "$OUT" | grep -E "test result:" | sed 's/^/  /'
   [ $RC -ne 0 ] && show "$OUT" "FAILED|panicked"
   # Every committed recording set replays through the engine line it was
-  # recorded on; a set whose path names v9 belongs to line 9.
+  # recorded on; a set whose path names v9 belongs to line 9. A set's
+  # `rejected/` holds refused inputs and is replayed by the run on its parent.
   RC=0
-  for d in $(find runner/tests/fixtures/recordings -name '*.in.json' -printf '%h\n' | sort -u); do
+  for d in $(find runner/tests/fixtures/recordings -name '*.in.json' -not -path '*/rejected/*' -printf '%h\n' | sort -u); do
     case "$d" in *v9*) FEAT=engine-v9;; *) FEAT=engine;; esac
     REL=${d#runner/}
     OUT=$(run_cargo "$RC_PRE && cargo run --locked -q --release -p pb-diffcheck --features $FEAT -- --dir '$REL'" 2>&1); R=$?
-    LAST=$(echo "$OUT" | tail -1)
-    echo "  $REL: $LAST"
-    echo "$LAST" | grep -qE ' 0 failed' || R=1
+    SUMMARY=$(echo "$OUT" | grep -E '^(rejected: )?[0-9]+ ok, [0-9]+ failed')
+    echo "$SUMMARY" | sed "s|^|  $REL: |"
+    { [ -n "$SUMMARY" ] && ! echo "$SUMMARY" | grep -qvE ' 0 failed'; } || R=1
     [ $R -ne 0 ] && { RC=1; show "$OUT" "FAIL|error"; }
   done
   gate runner-diffcheck $RC
