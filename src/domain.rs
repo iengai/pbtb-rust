@@ -8,6 +8,7 @@ pub mod entitlement;
 pub mod error;
 pub mod exchange;
 pub mod identity;
+pub mod messenger;
 pub mod returncurve;
 pub mod runtime;
 pub mod secret;
@@ -24,6 +25,7 @@ pub use engine::{EngineVersion, Runtime};
 pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };
+pub use messenger::UserMessenger;
 pub use returncurve::ReturnCurveRepository;
 pub use runtime::{BotRuntimeRepository, RuntimePhase, StartLockRepository};
 pub use secret::{random_token, token_digest};

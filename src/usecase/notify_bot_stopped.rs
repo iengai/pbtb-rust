@@ -1,19 +1,9 @@
 use crate::domain::bot::BotRepository;
+use crate::domain::error::DomainError;
 use crate::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
+use crate::domain::messenger::UserMessenger;
 use crate::usecase::reconcile_stopped_task::StopInfo;
-use anyhow::Result;
-use async_trait::async_trait;
 use std::sync::Arc;
-
-/// pb-runner's exit once `live.max_n_restarts_per_day` is exceeded
-/// (pb-runner docs/CONTRACT.md, "Restarts").
-const EXIT_RESTART_LIMIT: i32 = 30;
-
-/// Sends a plain-text message to one Telegram chat.
-#[async_trait]
-pub trait UserMessenger: Send + Sync {
-    async fn send(&self, chat_id: i64, text: &str) -> Result<()>;
-}
 
 /// Tells the account behind a bot that its task stopped and nothing will
 /// relaunch it.
@@ -44,7 +34,12 @@ impl NotifyBotStoppedUseCase {
     /// Message every Telegram identity `user_id` holds. Returns how many
     /// messages were delivered; a failed send to one chat does not stop the
     /// others, and only fails the call when nothing was delivered.
-    pub async fn execute(&self, user_id: &str, bot_id: &str, stop: &StopInfo) -> Result<usize> {
+    pub async fn execute(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        stop: &StopInfo,
+    ) -> Result<usize, DomainError> {
         let chats: Vec<i64> = self
             .identities
             .links_of(user_id)
@@ -88,7 +83,7 @@ fn stopped_text(name: &str, stop: &StopInfo) -> String {
         "⚠️ Bot \"{name}\" stopped and was not restarted.\nExit code: {} ({})",
         stop.exit_code, stop.stop_code
     );
-    if stop.exit_code == EXIT_RESTART_LIMIT {
+    if stop.hit_restart_limit() {
         text.push_str("\nThe runner hit its daily restart limit (live.max_n_restarts_per_day), usually after repeated order errors such as insufficient funds.");
     }
     if let Some(reason) = stop.stopped_reason.as_deref().filter(|r| !r.is_empty()) {
@@ -102,8 +97,8 @@ fn stopped_text(name: &str, stop: &StopInfo) -> String {
 mod tests {
     use super::*;
     use crate::domain::bot::Bot;
-    use crate::domain::error::DomainError;
     use crate::domain::identity::{LinkOutcome, LinkedIdentity, PROVIDER_WORKOS};
+    use async_trait::async_trait;
     use std::sync::Mutex;
 
     struct Links(Vec<(String, String)>);
@@ -156,9 +151,9 @@ mod tests {
 
     #[async_trait]
     impl UserMessenger for Outbox {
-        async fn send(&self, chat_id: i64, text: &str) -> Result<()> {
+        async fn send(&self, chat_id: i64, text: &str) -> Result<(), DomainError> {
             if self.fail.contains(&chat_id) {
-                anyhow::bail!("refused");
+                return Err(DomainError::InvalidConfig("refused".into()));
             }
             self.sent.lock().unwrap().push((chat_id, text.to_string()));
             Ok(())

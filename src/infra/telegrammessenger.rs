@@ -1,5 +1,6 @@
-use crate::usecase::UserMessenger;
-use anyhow::{Result, bail};
+use crate::domain::error::DomainError;
+use crate::domain::messenger::UserMessenger;
+use anyhow::Result;
 use async_trait::async_trait;
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ impl TelegramMessenger {
 
     pub fn with_base(base: String, token: String) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(4))
             .build()?;
         Ok(Self { http, base, token })
     }
@@ -28,7 +29,7 @@ impl TelegramMessenger {
 
 #[async_trait]
 impl UserMessenger for TelegramMessenger {
-    async fn send(&self, chat_id: i64, text: &str) -> Result<()> {
+    async fn send(&self, chat_id: i64, text: &str) -> Result<(), DomainError> {
         let url = format!("{}/bot{}/sendMessage", self.base, self.token);
         // The token is part of the URL, and reqwest's errors print their URL:
         // `without_url` keeps it out of every log line.
@@ -38,11 +39,14 @@ impl UserMessenger for TelegramMessenger {
             .json(&serde_json::json!({ "chat_id": chat_id, "text": text }))
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("telegram sendMessage: {}", e.without_url()))?;
+            .map_err(|e| DomainError::repository("telegram sendMessage", e.without_url()))?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            bail!("telegram sendMessage: HTTP {status}: {body}");
+            return Err(DomainError::repository(
+                "telegram sendMessage",
+                std::io::Error::other(format!("HTTP {status}: {body}")),
+            ));
         }
         Ok(())
     }
@@ -80,7 +84,10 @@ mod tests {
             .mount(&server)
             .await;
         let m = TelegramMessenger::with_base(server.uri(), TOKEN.into()).unwrap();
-        let err = m.send(42, "hi").await.unwrap_err().to_string();
+        let err = format!(
+            "{:#}",
+            anyhow::Error::from(m.send(42, "hi").await.unwrap_err())
+        );
         assert!(err.contains("403"), "{err}");
         assert!(!err.contains("secret-token"), "{err}");
     }
@@ -89,7 +96,10 @@ mod tests {
     async fn a_network_failure_does_not_print_the_token() {
         // Nothing listens on port 9 of localhost: the connect fails.
         let m = TelegramMessenger::with_base("http://127.0.0.1:9".into(), TOKEN.into()).unwrap();
-        let err = m.send(42, "hi").await.unwrap_err().to_string();
+        let err = format!(
+            "{:#}",
+            anyhow::Error::from(m.send(42, "hi").await.unwrap_err())
+        );
         assert!(!err.contains("secret-token"), "{err}");
     }
 }

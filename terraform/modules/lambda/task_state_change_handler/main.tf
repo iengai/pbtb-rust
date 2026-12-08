@@ -22,7 +22,7 @@ module "base" {
       APP__S3__REGION       = var.ecs_region
       APP__S3__BUCKET_NAME  = var.bot_config_bucket_name
       APP__S3__ENDPOINT_URL = "https://s3.${var.ecs_region}.amazonaws.com"
-      # Telegram token for the stop notification.
+      # The parameter name, not the token; read at cold start.
       APP__NOTIFY__TELEGRAM_TOKEN_PARAM = var.telegram_token_param_name
     }
   )
