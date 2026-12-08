@@ -101,15 +101,15 @@ module "ecr" {
       scan_on_push         = false # matches the live repo (clean import)
       force_delete         = false # live trading image — never auto-delete
     }
-    # The pure-Rust runner image (pb-runner repo, deploy/buildspec.yml there),
+    # The pure-Rust runner image (runner/, built by the runner-image workflow),
     # selected per bot via the `rs` runtime; see var.passivbot_engines.
     pb_runner = {
       name                 = "pb-runner"
       image_tag_mutability = "MUTABLE"
       scan_on_push         = false
       force_delete         = false # live trading image — never auto-delete
-      # Every build here pushes two immutable tags (`src-<hash>` + `<git-sha>`,
-      # pb-runner's image-build workflow), so the repo would grow without a
+      # Every build here pushes two immutable tags (`src-<line>-<hash>` +
+      # `<line>-<git-sha>`, the runner-image workflow), so the repo would grow without a
       # bound. 20 images is well above the handful of builds between rollouts
       # and still leaves plenty of rollback targets; a task definition pins a
       # tag explicitly, so check what `passivbot_engines["8rs"].image_tag`

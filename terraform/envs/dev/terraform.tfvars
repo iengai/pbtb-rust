@@ -59,15 +59,15 @@ passivbot_engines = {
   # `v810` is a MOVING tag, unlike every other line here, and that is the
   # point: the passivbot images are cut once per upstream release, but
   # pb-runner is our own code and ships fixes far more often. The tag names
-  # the passivbot VERSION LINE the image serves (v8.1.0); pb-runner's
-  # image-build workflow re-points it at each build, and ECS re-pulls it on
+  # the passivbot VERSION LINE the image serves (v8.1.0); the runner-image
+  # workflow re-points it on a promote, and ECS re-pulls it on
   # every task start, so shipping a fix is a build plus a bot restart -- no
   # apply here, no telebot-deploy. What still belongs in terraform is a new
   # version line (a v8.2.0 runner: its own tag, its own entry).
   #
   # The cost is that this file no longer records which build is running.
   # `pb-runner` logs `build=<git sha>` on its first line for that, and every
-  # build also keeps an immutable `<git sha>` tag to roll back to (RUNBOOK
+  # build also keeps an immutable `v810-<git sha>` tag to roll back to (RUNBOOK
   # "pb-runner runtime").
   #
   # 64 MB measured, not guessed: both rs bots sit at 16 MB RSS against the

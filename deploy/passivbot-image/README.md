@@ -18,9 +18,8 @@ Current tag: **`v8.1.0-arm64`**.
 ## The pb-runner image
 
 The pure-Rust runner image (ECR repo `pb-runner`, module.ecr key `pb_runner`)
-is built by an analogous CodeBuild project from the **pb-runner repo**
-(`deploy/buildspec.yml` there; env `ENGINE=engine-v8`,
-`IMAGE_TAG=8-v8.1.0-arm64`, `ECR_REPO=pb-runner`). It needs no entrypoint
+is built from `runner/` by the `runner-image` workflow (manual, from `main`,
+native arm64 runner; `runner/docker/Dockerfile`). It needs no entrypoint
 script: the binary reads `BUCKET`/`USER_ID`/`BOT_ID`, downloads the config and
 api-keys from S3 itself (same paths, same exit codes) and trades only with
 `--live`. Bots opt into it per bot via the `runtime` attribute; see

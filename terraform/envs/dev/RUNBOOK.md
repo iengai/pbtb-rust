@@ -360,7 +360,7 @@ of v7's 400 MB -- measure after the first v8 bot start and adjust.
 
 ### pb-runner runtime (`rs`): the pure-Rust image of a line
 
-A line can carry a second image: the pure-Rust runner (pb-runner repo), which
+A line can carry a second image: the pure-Rust runner (`runner/`), which
 embeds the same passivbot engine crate and speaks the same container contract
 (env `BUCKET`/`USER_ID`/`BOT_ID`, downloads `<user>/<bot>/<bot>.json` +
 `api-keys.json` from S3 itself, exit codes 10/20/21/22). Which image a bot
@@ -376,10 +376,10 @@ rather than silently launching the Python image.
 Table key syntax: `<major>[rs]` -- `8` is the Python image of line 8, `8rs`
 the pb-runner image of line 8. `var.passivbot_engines` keys are the table keys.
 
-1. Build + push the image from the **pb-runner repo**: run its
-   `image-build` workflow (`gh workflow run image-build.yml --repo
-   iengai/pb-runner --ref master`), which builds on a native arm64 GitHub
-   runner and pushes to this ECR repo via the OIDC role in
+1. Build + push the image: add the line to the `runner-image` workflow's
+   `line` choice and its resolve step, then run it from `main` (`gh workflow
+   run runner-image.yml --ref main -f line=<major>`). It builds on a native
+   arm64 GitHub runner and pushes to this ECR repo via the OIDC role in
    `pb-runner-ci.tf`. The ECR repo is `module.ecr` key `pb_runner` (name
    `pb-runner`), applied like the other repos: `terraform apply
    -target='module.ecr'`.
@@ -419,8 +419,12 @@ the auto-restart, so flip every `rs` bot back to `py` first.
 The steps above are for adding a **version line**. Within a line, `8rs`
 points at the moving tag `v810`, so a fix ships without touching terraform:
 
-1. In the pb-runner repo, run `image-build` from `master`. It pushes
-   `src-<hash>` and `<git sha>`, then re-points `v810` at that image.
+1. Run `runner-image` from `main` with `promote` on (`gh workflow run
+   runner-image.yml --ref main -f line=8 -f promote=true`). It pushes
+   `src-v810-<hash>` and `v810-<git sha>`, compares the new binary's sha256
+   with the one `v810` serves, and re-points `v810` only when they match or
+   `accept_binary_change=true` says the change is the point (a fix always
+   needs it). Without `promote` it builds and compares, nothing live moves.
 2. Restart the bot from Telegram (Stop, then Run). ECS re-pulls the tag on
    every task start (the agent's default `ECS_IMAGE_PULL_BEHAVIOR`), so the
    new task comes up on the new image. No apply, no `telebot-deploy` -- the
@@ -435,11 +439,12 @@ Consequences worth knowing before using this:
 - **A crash-restart also picks up the newest image.** The auto-restart
   lambda relaunches the same task definition, which resolves `v810` afresh.
   A bot that dies after a build comes back on the new build, not the one it
-  was running. Build with `promote: false` if that is not what you want.
+  was running. Leave `promote` off if that is not what you want.
 - **Rollback** is re-pointing the tag at an older build, which every build
-  leaves behind as an immutable `<git sha>` tag:
+  leaves behind as an immutable `v810-<git sha>` tag (builds made before
+  pb-runner moved into this repo are tagged `<git sha>` alone):
   ```
-  aws ecr batch-get-image --repository-name pb-runner --image-ids imageTag=<old sha>     --query 'images[0].imageManifest' --output text > /tmp/m.json
+  aws ecr batch-get-image --repository-name pb-runner --image-ids imageTag=v810-<old sha>     --query 'images[0].imageManifest' --output text > /tmp/m.json
   aws ecr put-image --repository-name pb-runner --image-tag v810     --image-manifest "file:///tmp/m.json"
   ```
   then restart the bot. The repo keeps the newest 20 images
