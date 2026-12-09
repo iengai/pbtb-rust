@@ -1640,3 +1640,21 @@ Decision:
   within a minute. On `fakev9/hsl3`, 15 steps at 1 ms: 1/26 plans identical
   before the fix, 23/26 after (the same as with a frozen clock); the inputs
   then differ only in `timestamp_ms`.
+
+## D38 (2026-12-09) Line-9 close EMA carry-forward
+
+- `InputBuilder` remembers each symbol's last finite close EMA per span
+  (strategy and unstuck spans: both go through passivbot's
+  `fetch_close_map`) with the cycle time it was computed at. A span without
+  a value in a later cycle takes the remembered one while it is at most
+  `close_ema_fallback_max_age_ms` old (`live.candles.max_forager_candle_staleness_minutes`,
+  default `inactive_coin_candle_ttl_minutes`, default 10, at least one
+  minute). A carried value never renews the time, so a longer gap blocks as
+  before.
+- passivbot first tries an open-tail projection of the candles and carries
+  only when none applies; the runner has no projection yet, so it carries
+  wherever passivbot would project or carry. The log-range families, the
+  cached forager metrics and the gap budget are not carried yet.
+- Seen on `v9rs-paper-3c96` (2026-12-09 14:01Z and 14:46Z): a Bybit rate
+  limit on one candle fetch marked the coin EMA-unavailable for that cycle.
+

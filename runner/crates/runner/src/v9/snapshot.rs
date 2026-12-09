@@ -701,11 +701,36 @@ fn absent(spans: &[f64], map: &BTreeMap<u64, f64>) -> Vec<f64> {
         .collect()
 }
 
+/// `Passivbot._close_ema_fallback_max_age_ms`: how long a strategy close
+/// EMA may be carried forward, `live.candles.max_forager_candle_staleness_minutes`
+/// (default `inactive_coin_candle_ttl_minutes`, default 10; a value that is
+/// not a positive finite number counts as 10), at least one minute.
+pub fn close_ema_fallback_max_age_ms(cfg: &ConfigV9) -> u64 {
+    let minutes = |key: &str| cfg.live_value(key).ok().filter(|v| !v.is_null()).cloned();
+    let raw = minutes("max_forager_candle_staleness_minutes")
+        .or_else(|| minutes("inactive_coin_candle_ttl_minutes"));
+    let parsed = match raw {
+        None => Some(10.0),
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(t)) => t.trim().parse::<f64>().ok(),
+        Some(Value::Bool(b)) => Some(if b { 1.0 } else { 0.0 }),
+        Some(_) => None,
+    };
+    let minutes = match parsed {
+        Some(m) if m.is_finite() && m > 0.0 => m,
+        _ => 10.0,
+    };
+    ((minutes * ONE_MIN_MS as f64) as u64).max(ONE_MIN_MS)
+}
+
 /// Builds `input_dict` cycle by cycle, keeping one EMA cache per symbol.
 #[derive(Debug, Default)]
 pub struct InputBuilder {
     caches: BTreeMap<String, EmaCache>,
     missing: BTreeMap<String, MissingInputs>,
+    /// Last finite strategy close EMA per symbol and span (bits), with the
+    /// cycle time it was computed at (`_orchestrator_prev_close_ema`).
+    prev_close: BTreeMap<String, BTreeMap<u64, (f64, u64)>>,
 }
 
 impl InputBuilder {
@@ -713,7 +738,8 @@ impl InputBuilder {
         Self::default()
     }
 
-    /// Forget every cached EMA (each value is then folded afresh).
+    /// Forget every cached EMA (each value is then folded afresh). The
+    /// close values remembered for carry-forward are kept.
     pub fn clear_caches(&mut self) {
         self.caches.clear();
     }
@@ -731,6 +757,42 @@ impl InputBuilder {
             .value(&key, rows, end_ts)
     }
 
+    /// `fetch_close_map`'s carry-forward (strategy and unstuck close spans
+    /// both go through it): a span with a fresh value is remembered at `now`;
+    /// one without takes the remembered value while it is at most
+    /// `max_age_ms` old. The remembered time is never
+    /// renewed by a carried value, so a gap longer than the limit blocks.
+    /// passivbot first prefers an open-tail projection of the candles, which
+    /// the runner does not build; the carried value stands in for it.
+    fn carry_close_forward(
+        &mut self,
+        symbol: &str,
+        spans: &[f64],
+        close: &mut BTreeMap<u64, f64>,
+        now: u64,
+        max_age_ms: u64,
+    ) {
+        let prev = self.prev_close.entry(symbol.to_string()).or_default();
+        for &s in spans {
+            let key = s.to_bits();
+            if let Some(v) = close.get(&key) {
+                prev.insert(key, (*v, now));
+            } else if let Some(&(v, at)) = prev.get(&key) {
+                let age = now.saturating_sub(at);
+                if age <= max_age_ms && v.is_finite() {
+                    close.insert(key, v);
+                    tracing::debug!(
+                        symbol,
+                        span = s,
+                        ema = v,
+                        age_ms = age,
+                        "[ema] close EMA fallback"
+                    );
+                }
+            }
+        }
+    }
+
     /// One symbol's `emas` and `forager_m1` sections plus its
     /// `rms_directionality_unavailable` map.
     fn symbol_emas<'s>(
@@ -739,8 +801,8 @@ impl InputBuilder {
         forager: &ForagerSpans,
         rms: (&[f64], &[f64]),
         sym: &SymbolState<'s>,
-        end_m1: u64,
-        end_h1: u64,
+        (end_m1, end_h1): (u64, u64),
+        (now, fallback_max_age_ms): (u64, u64),
     ) -> (Value, Value, Value) {
         let symbol = sym.symbol.as_str();
         let ends_at = |rows: &'s [Candle], end: u64| -> &'s [Candle] {
@@ -769,6 +831,7 @@ impl InputBuilder {
                 );
                 insert_finite(&mut close, s, v);
             }
+            self.carry_close_forward(symbol, &spans.close, &mut close, now, fallback_max_age_ms);
             missing.close = require_all(&mut close, &spans.close);
             for s in absent(&spans.unstuck_close, &close) {
                 let v = self.ema(
@@ -779,6 +842,13 @@ impl InputBuilder {
                 );
                 insert_finite(&mut close, s, v);
             }
+            self.carry_close_forward(
+                symbol,
+                &spans.unstuck_close,
+                &mut close,
+                now,
+                fallback_max_age_ms,
+            );
             missing.unstuck_close = absent(&spans.unstuck_close, &close);
             for &s in &forager.volume {
                 let v = self.ema(
@@ -906,6 +976,7 @@ impl InputBuilder {
         let end_m1 = (now / ONE_MIN_MS) * ONE_MIN_MS - ONE_MIN_MS;
         let end_h1 = (now / ONE_HOUR_MS) * ONE_HOUR_MS - ONE_HOUR_MS;
         let forager = forager_spans(cfg, &account.approved)?;
+        let fallback_max_age_ms = close_ema_fallback_max_age_ms(cfg);
         self.missing.clear();
         if account.prepared_symbols < symbols.len() {
             bail!(
@@ -982,8 +1053,8 @@ impl InputBuilder {
                 &forager,
                 (&current, &ranking_spans),
                 sym,
-                end_m1,
-                end_h1,
+                (end_m1, end_h1),
+                (now, fallback_max_age_ms),
             );
             let mut side_values = Map::new();
             for pside in PSIDES {
@@ -1257,6 +1328,79 @@ mod tests {
         );
     }
 
+    /// A close EMA that goes missing is carried forward from the last cycle
+    /// that had it, for at most the fallback age; the log-range families are
+    /// not carried.
+    #[test]
+    fn close_ema_is_carried_forward_within_the_fallback_age() {
+        let cfg = tm();
+        assert_eq!(close_ema_fallback_max_age_ms(&cfg), 10 * 60_000);
+        let t0 = 1_761_264_000_000u64;
+        let rows_ending = |end: u64| -> Vec<Candle> {
+            (0..3000u64)
+                .map(|i| {
+                    let x = 1.0 + (i % 7) as f64 * 0.01;
+                    Candle::new([
+                        (end - (2999 - i) * 60_000) as f64,
+                        x,
+                        x * 1.01,
+                        x * 0.99,
+                        x,
+                        5.0,
+                    ])
+                })
+                .collect()
+        };
+        let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
+        let at = |now: u64| AccountState {
+            timestamp_ms: now as i64,
+            ..account(approved.clone())
+        };
+        let mut builder = InputBuilder::new();
+        let fresh = rows_ending(t0 - 60_000);
+        let mut sym = symbol(0.0);
+        sym.m1 = &fresh;
+        let input = builder.build(&cfg, &at(t0), &[sym.clone()]).unwrap();
+        let close = input["symbols"][0]["emas"]["m1"]["close"].clone();
+        assert_eq!(close.as_array().unwrap().len(), 3);
+
+        // Ten minutes on with the same rows: the window no longer reaches
+        // the last completed minute, so the close spans are carried.
+        let input = builder
+            .build(&cfg, &at(t0 + 10 * 60_000), &[sym.clone()])
+            .unwrap();
+        assert_eq!(input["symbols"][0]["emas"]["m1"]["close"], close);
+        let missing = &builder.missing_required()["ADA/USDT:USDT"];
+        assert!(missing.close.is_empty());
+        assert_eq!(missing.m1_log_range, [543.84367]);
+
+        // A carried value does not renew its time: past the age it blocks.
+        builder
+            .build(&cfg, &at(t0 + 10 * 60_000 + 1), &[sym.clone()])
+            .unwrap();
+        assert_eq!(builder.missing_required()["ADA/USDT:USDT"].close.len(), 3);
+
+        // clear_caches keeps the remembered values.
+        builder.clear_caches();
+        builder.build(&cfg, &at(t0 + 5 * 60_000), &[sym]).unwrap();
+        assert!(builder.missing_required()["ADA/USDT:USDT"].close.is_empty());
+    }
+
+    #[test]
+    fn close_ema_fallback_age_follows_passivbot() {
+        let with = |minutes: Value| {
+            let mut v = tm().config().clone();
+            v["live"]["candles"]["max_forager_candle_staleness_minutes"] = minutes;
+            let mut cfg = ConfigV9::new(v).unwrap();
+            cfg.resolve_coin_overrides(|c| Some(format!("{c}/USDT:USDT")))
+                .unwrap();
+            close_ema_fallback_max_age_ms(&cfg)
+        };
+        assert_eq!(with(json!(2.5)), 150_000);
+        assert_eq!(with(json!(0.1)), 60_000);
+        assert_eq!(with(json!(0.0)), 600_000);
+    }
+
     /// A flat side requests current RMS only for an approved coin that is old
     /// enough; a held side always does.
     #[test]
@@ -1322,6 +1466,7 @@ mod tests {
 
         // A held side without history reports its unstuck spans apart.
         let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
+        let mut builder = InputBuilder::new();
         builder
             .build(&cfg, &account(approved), &[symbol(10.0)])
             .unwrap();
