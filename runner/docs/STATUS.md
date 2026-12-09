@@ -2,12 +2,25 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- `9rs` rolled out (L9.4b)
+
+**Changed.** On the owner's machine: `runner-image` line 9 promoted
+`v900` (`sha256:e6d5d75c…`); scoped apply added task definition
+`passivbot-v9-rs:1` (256 MiB, no `--live`), the `9rs` entries of both
+Lambdas and the telebot env, and the ECR lifecycle policy protecting `v810`
+and `v900` (replaced, as AWS cannot edit it in place); `telebot-deploy`.
+
+**Verified.** `deploy-audit` shows `9rs` on `v900`; `smoke-lambda
+task-state` 200; running bots unchanged.
+
+**Next.** First paper bot on `9rs`; measure its memory.
+
 ## 2026-12-09 -- coin-HSL loop parity (L9.2/L9.3)
 
-**Changed.** The HSL protective wave (D36): with an order in a panic
-scope, the panic scopes' cancels and every panic close go out as one batch
-outside the one-write rule; a market panic close skips the cancel-first
-barrier. The
+**Changed.** The HSL protective wave (D36): with a panic close planned or
+a cancel on an HSL panic pair, that pair's cancels (entries first) and
+every panic close go out as one batch outside the one-write rule; a market
+panic close skips the cancel-first barrier. The
 realized-loss memory output is parsed exactly (D36). `pb-mockrun9` compares
 market orders without a price (the fake exchange logs the fill price).
 `tools/fake_live_v9.py` takes `PB_FAKE_STOP_AT_UNSETTLED=1` to end a fake
