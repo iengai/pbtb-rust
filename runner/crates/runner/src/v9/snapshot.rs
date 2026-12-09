@@ -10,6 +10,7 @@
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::{signed_rms_directionality, Candle, EmaCache, EmaKey, Fold, Metric};
 use anyhow::{anyhow, bail, Result};
+use passivbot_rust::age_admission::eligible_checked;
 use passivbot_rust::entries::calc_min_entry_qty;
 use passivbot_rust::types::ExchangeParams;
 use passivbot_rust::utils::qty_to_cost;
@@ -67,8 +68,12 @@ impl ExchangeSpec {
 /// One position side of one symbol as the account and fill manager see it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SideState {
-    /// The orchestrator mode override (`normal`, `tp_only`, ...) or `None`.
+    /// The mode override sent to the engine (`normal`, `tp_only`, ...) or
+    /// `None`, after the HSL wave's overrides.
     pub mode: Option<String>,
+    /// The mode override the EMA bundle was prepared with (before the HSL
+    /// wave); it decides whether unstuck EMAs are loaded.
+    pub prepared_mode: Option<String>,
     pub size: f64,
     pub price: f64,
     /// `_orchestrator_trailing_input`'s bundle.
@@ -96,7 +101,8 @@ pub struct SymbolState<'a> {
     /// The EMA bundle was not loaded this cycle (`_orchestrator_ema_unavailable_symbols`).
     pub ema_unavailable: bool,
     pub allow_missing_strategy_inputs: bool,
-    /// Completed 1m candles, ascending, ending at the last completed minute.
+    /// Completed 1m candles, ascending, up to the last completed minute. A
+    /// window that ends earlier is stale: current-scope RMS is then missing.
     pub m1: &'a [Candle],
     /// Completed 1h candles, ascending, ending at the last completed hour.
     pub h1: &'a [Candle],
@@ -130,6 +136,9 @@ pub struct AccountState {
     pub exchange_hedge_mode: bool,
     /// `approved_coins_minus_ignored_coins` per side (long, short), as symbols.
     pub approved: [BTreeSet<String>; 2],
+    /// Size of the prepared universe (`preparation.symbols`); symbols without
+    /// a quote are left out of the input but still count for RMS scoring.
+    pub prepared_symbols: usize,
 }
 
 fn side_idx(pside: &str) -> usize {
@@ -347,7 +356,7 @@ fn unstuck_ema_required(
         return Ok(false);
     }
     if matches!(
-        orchestrator_mode(side.mode.as_deref()),
+        orchestrator_mode(side.prepared_mode.as_deref()),
         Some("manual" | "panic")
     ) {
         return Ok(false);
@@ -464,6 +473,7 @@ fn rms_adverse_enabled(
     pside: &str,
     sym: &SymbolState,
     approved: &BTreeSet<String>,
+    now_ms: u64,
 ) -> Result<bool> {
     let symbol = sym.symbol.as_str();
     let weights = cfg.bp(pside, "entry_cooldown_weights_minutes", Some(symbol))?;
@@ -477,10 +487,29 @@ fn rms_adverse_enabled(
         return Ok(false);
     }
     let held = sym.side(pside).size != 0.0;
-    if !held && !approved.contains(symbol) {
+    if !held && !is_approved(cfg, pside, sym, approved, now_ms)? {
         return Ok(false);
     }
     cooldown_is_input_dependent(cfg, pside, symbol)
+}
+
+/// `Passivbot.is_approved` for a flat side: approved and old enough
+/// (`is_old_enough`, the engine's coin-age predicate).
+fn is_approved(
+    cfg: &ConfigV9,
+    pside: &str,
+    sym: &SymbolState,
+    approved: &BTreeSet<String>,
+    now_ms: u64,
+) -> Result<bool> {
+    if !approved.contains(&sym.symbol) {
+        return Ok(false);
+    }
+    let inception = sym
+        .inception_timestamp_ms
+        .and_then(|t| u64::try_from(t).ok());
+    eligible_checked(now_ms, inception, cfg.minimum_coin_age_days(pside)?)
+        .map_err(|e| anyhow!("bot.{pside}.universe.minimum_coin_age_days: {e}"))
 }
 
 /// `rms_directionality.scoring_enabled`.
@@ -488,6 +517,7 @@ fn rms_scoring_enabled(
     cfg: &ConfigV9,
     pside: &str,
     symbols: &[SymbolState],
+    prepared_symbols: usize,
     approved: &BTreeSet<String>,
 ) -> Result<bool> {
     let weights = cfg.bot_value(pside, "forager_score_weights")?;
@@ -507,7 +537,7 @@ fn rms_scoring_enabled(
         .iter()
         .filter(|s| s.side(pside).size != 0.0)
         .collect();
-    if held.is_empty() || symbols.len() - held.len() <= 1 {
+    if held.is_empty() || prepared_symbols - held.len() <= 1 {
         return Ok(false);
     }
     for s in held {
@@ -523,6 +553,14 @@ fn rms_scoring_enabled(
         }
     }
     Ok(false)
+}
+
+/// Only finite values reach the engine; a span without one is left out, as
+/// passivbot's `fetch_map` does.
+fn insert_finite(map: &mut BTreeMap<u64, f64>, span: f64, value: f64) {
+    if value.is_finite() {
+        map.insert(span.to_bits(), value);
+    }
 }
 
 fn pairs(map: &BTreeMap<u64, f64>) -> Value {
@@ -577,7 +615,7 @@ impl InputBuilder {
             let m1_key = |metric, fold, span| EmaKey::new(metric, fold, span, ONE_MIN_MS);
             for &s in &spans.close {
                 let v = self.ema(symbol, m1_key(Metric::Close, Fold::Last, s), sym.m1, end_m1);
-                close.insert(s.to_bits(), v);
+                insert_finite(&mut close, s, v);
             }
             for &s in &forager.volume {
                 let v = self.ema(
@@ -586,7 +624,7 @@ impl InputBuilder {
                     sym.m1,
                     end_m1,
                 );
-                volume.insert(s.to_bits(), v);
+                insert_finite(&mut volume, s, v);
             }
             // Forager-only spans use the forager fold; a strategy span wins
             // over a forager span of the same length.
@@ -601,7 +639,7 @@ impl InputBuilder {
                     sym.m1,
                     end_m1,
                 );
-                lr1m.insert(s.to_bits(), v);
+                insert_finite(&mut lr1m, s, v);
             }
             for &s in &spans.m1_log_range {
                 let v = self.ema(
@@ -610,12 +648,12 @@ impl InputBuilder {
                     sym.m1,
                     end_m1,
                 );
-                lr1m.insert(s.to_bits(), v);
+                insert_finite(&mut lr1m, s, v);
             }
             for &s in &spans.h1_log_range {
                 let key = EmaKey::new(Metric::LogRange, Fold::BiasCorrected, s, ONE_HOUR_MS);
                 let v = self.ema(symbol, key, sym.h1, end_h1);
-                h1.insert(s.to_bits(), v);
+                insert_finite(&mut h1, s, v);
             }
             for &s in &forager.log_range {
                 let v = if forager.forager_mode {
@@ -626,21 +664,28 @@ impl InputBuilder {
                         end_m1,
                     )
                 } else {
-                    lr1m[&s.to_bits()]
+                    lr1m.get(&s.to_bits()).copied().unwrap_or(f64::NAN)
                 };
-                forager_lr1m.insert(s.to_bits(), v);
+                insert_finite(&mut forager_lr1m, s, v);
             }
         }
         let (current_spans, ranking_spans) = rms;
+        // The current scope takes only a value ending at the last completed
+        // minute; the ranking scope accepts the newest run the window has.
+        let current_rows = if sym.m1.last().map(|c| c.ts) == Some(end_m1) {
+            sym.m1
+        } else {
+            &[]
+        };
         let mut current = BTreeMap::new();
         let mut ranking = BTreeMap::new();
         let mut missing = (Vec::new(), Vec::new());
-        for (spans, out, miss) in [
-            (current_spans, &mut current, &mut missing.0),
-            (ranking_spans, &mut ranking, &mut missing.1),
+        for (rows, spans, out, miss) in [
+            (current_rows, current_spans, &mut current, &mut missing.0),
+            (sym.m1, ranking_spans, &mut ranking, &mut missing.1),
         ] {
             for &s in spans {
-                match signed_rms_directionality(sym.m1, s) {
+                match signed_rms_directionality(rows, s).filter(|v| v.is_finite()) {
                     Some(v) => {
                         out.insert(s.to_bits(), v);
                     }
@@ -684,6 +729,13 @@ impl InputBuilder {
         let end_m1 = (now / ONE_MIN_MS) * ONE_MIN_MS - ONE_MIN_MS;
         let end_h1 = (now / ONE_HOUR_MS) * ONE_HOUR_MS - ONE_HOUR_MS;
         let forager = forager_spans(cfg, &account.approved)?;
+        if account.prepared_symbols < symbols.len() {
+            bail!(
+                "prepared universe ({}) is smaller than the input ({})",
+                account.prepared_symbols,
+                symbols.len()
+            );
+        }
 
         let mut rms_span = BTreeMap::new();
         let mut ranking_spans = Vec::new();
@@ -696,7 +748,13 @@ impl InputBuilder {
                 "rms_directionality_ema_span_minutes",
             )?;
             rms_span.insert(pside, span);
-            if rms_scoring_enabled(cfg, pside, symbols, &account.approved[side_idx(pside)])? {
+            if rms_scoring_enabled(
+                cfg,
+                pside,
+                symbols,
+                account.prepared_symbols,
+                &account.approved[side_idx(pside)],
+            )? {
                 insert_span(&mut ranking_spans, span);
             }
         }
@@ -736,7 +794,7 @@ impl InputBuilder {
             let spans = symbol_spans(cfg, sym)?;
             let mut current = Vec::new();
             for (pside, span) in &rms_span {
-                if rms_adverse_enabled(cfg, pside, sym, &account.approved[side_idx(pside)])? {
+                if rms_adverse_enabled(cfg, pside, sym, &account.approved[side_idx(pside)], now)? {
                     insert_span(&mut current, *span);
                 }
             }
@@ -834,6 +892,7 @@ mod tests {
     fn flat_side(size: f64) -> SideState {
         SideState {
             mode: None,
+            prepared_mode: None,
             size,
             price: 0.0,
             trailing: Value::Null,
@@ -902,7 +961,7 @@ mod tests {
             ]
         );
         let mut panic = symbol(10.0);
-        panic.long.mode = Some("panic".into());
+        panic.long.prepared_mode = Some("panic".into());
         assert_eq!(symbol_spans(&cfg, &panic).unwrap().close, flat.close);
 
         let coins: BTreeSet<String> = (0..12).map(|i| format!("C{i}/USDT:USDT")).collect();
@@ -938,5 +997,64 @@ mod tests {
             required_log_range_span(&no_close, 0.0, "1m", "t").unwrap(),
             0.0
         );
+    }
+
+    fn account(approved: BTreeSet<String>) -> AccountState {
+        AccountState {
+            timestamp_ms: 1_761_264_000_000,
+            balance: 10_000.0,
+            balance_raw: 10_000.0,
+            forager_ranking_ready: [true, true],
+            realized_pnl_drawdown: Some(0.0),
+            auto_unstuck_configured: true,
+            exchange_hedge_mode: true,
+            approved: [approved.clone(), approved],
+            prepared_symbols: 1,
+        }
+    }
+
+    /// With no candle history every EMA and RMS value is missing: the spans
+    /// are left out (never `null`) and RMS is reported unavailable.
+    #[test]
+    fn missing_history_leaves_spans_out() {
+        let cfg = tm();
+        let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
+        let input = InputBuilder::new()
+            .build(&cfg, &account(approved), &[symbol(0.0)])
+            .unwrap();
+        let sym = &input["symbols"][0];
+        for section in ["/emas/m1", "/emas/h1", "/forager_m1"] {
+            for metric in ["close", "log_range", "volume", "signed_rms_directionality"] {
+                if let Some(v) = sym.pointer(&format!("{section}/{metric}")) {
+                    assert_eq!(v, &json!([]), "{section}/{metric}");
+                }
+            }
+        }
+        assert_eq!(
+            sym["rms_directionality_unavailable"],
+            json!({"current": [2179.8856], "forager": []})
+        );
+    }
+
+    /// A flat side requests current RMS only for an approved coin that is old
+    /// enough; a held side always does.
+    #[test]
+    fn adverse_rms_needs_an_old_enough_coin_when_flat() {
+        let mut cfg_value = tm().config().clone();
+        cfg_value["bot"]["global"]["universe"]["minimum_coin_age_days"] = json!(30.0);
+        let mut cfg = ConfigV9::new(cfg_value).unwrap();
+        cfg.resolve_coin_overrides(|c| Some(format!("{c}/USDT:USDT")))
+            .unwrap();
+        let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
+        let now = 1_761_264_000_000u64;
+        let mut young = symbol(0.0);
+        young.inception_timestamp_ms = Some(now as i64 - 86_400_000);
+        assert!(!rms_adverse_enabled(&cfg, "long", &young, &approved, now).unwrap());
+        young.long.size = 10.0;
+        assert!(rms_adverse_enabled(&cfg, "long", &young, &approved, now).unwrap());
+        let mut old = symbol(0.0);
+        old.inception_timestamp_ms = Some(now as i64 - 40 * 86_400_000);
+        assert!(rms_adverse_enabled(&cfg, "long", &old, &approved, now).unwrap());
+        assert!(!rms_adverse_enabled(&cfg, "long", &old, &BTreeSet::new(), now).unwrap());
     }
 }
