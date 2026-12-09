@@ -560,6 +560,11 @@ impl LiveRunner9 {
     pub async fn plan(&mut self) -> Result<Cycle> {
         let now = (self.wall)();
         if now.saturating_sub(self.markets_loaded_ms) > MARKETS_RELOAD_INTERVAL_MS {
+            // Before the signed hedge-mode call: an hour of drift is enough
+            // to push the timestamp out of the receive window.
+            if let Err(e) = self.client.sync_time().await {
+                tracing::warn!(error = %e, "[hourly] exchange time sync failed");
+            }
             let hedge = if self.hedge_mode_on_reload {
                 self.set_hedge_mode_with_retries().await
             } else {
