@@ -544,8 +544,8 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
     {
         bybit_cfg.recv_window_ms = ms;
     }
-    // An environment override, as on line 8: the config objects are the
-    // ones passivbot reads.
+    // The broker code is an environment override because the config objects
+    // are the ones passivbot reads, which must not carry a runner-only key.
     if let Ok(id) = std::env::var("PB_RUNNER_BROKER_ID") {
         bybit_cfg.broker_id = id;
     }
@@ -637,7 +637,13 @@ async fn run_bot_v9(
         exec.exchange_config_mut()
             .set_markets(runner.markets().values());
         let recent = exec.recent_executions(now).to_vec();
-        let planned = match runner.plan().await {
+        let planned = runner.plan().await;
+        for _ in 0..runner.take_budget_errors() {
+            if let Err(e) = exec.note_error(now) {
+                return BotExit::Restart(e.to_string());
+            }
+        }
+        let planned = match planned {
             Ok(cycle) => runner
                 .plan_orders(&cycle, &recent)
                 .await

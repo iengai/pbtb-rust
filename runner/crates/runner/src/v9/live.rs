@@ -3,7 +3,7 @@
 //! `_calculate_prepared_ideal_orders`), and the order plan of a cycle
 //! (`plan_orders`: reconciliation and `execute_order_plan` up to the
 //! connector writes, one write per cycle). [`executor`] sends a plan; the
-//! binary runs line 9 as a dry run and logs the plan.
+//! binary logs the plan, and with `--live` sends it.
 //!
 //! Cross-cycle state kept here: the markets, 1m/1h candle buffers, fills and
 //! closed pnl since the realized-memory origin, the EMA cache, the symbols
@@ -33,8 +33,6 @@
 //!   every resting order stays.
 //! - Orders are sorted by market distance at the planning quotes, not at a
 //!   quote fetched for the sort.
-//! - Bybit has no exchange-symbol-unavailable classifier, so no write
-//!   failure starts a symbol cooldown (as in passivbot).
 
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::Candle;
@@ -121,6 +119,8 @@ pub struct LiveRunner9 {
     wall: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// The exchange's own hedge-mode capability.
     exchange_hedge_mode: bool,
+    hedge_mode_on_reload: bool,
+    pending_budget_errors: usize,
     markets: BTreeMap<String, MarketSpec>,
     markets_loaded_ms: u64,
     universe: Universe,
@@ -194,6 +194,8 @@ impl LiveRunner9 {
             client,
             wall,
             exchange_hedge_mode,
+            hedge_mode_on_reload: false,
+            pending_budget_errors: 0,
             markets: BTreeMap::new(),
             markets_loaded_ms: 0,
             universe: Universe::default(),
@@ -220,18 +222,28 @@ impl LiveRunner9 {
         })
     }
 
-    /// Replace the churn gate's monotonic clock (a replay harness).
     /// Hedge mode on the account before the first write
-    /// (`update_exchange_config`), with Python's three attempts on transport
-    /// errors.
+    /// (`update_exchange_config`); the hourly market reload sets it again
+    /// from then on, as `init_markets` does.
     pub async fn configure_exchange(&mut self) -> Result<()> {
+        self.set_hedge_mode_with_retries().await?;
+        self.hedge_mode_on_reload = true;
+        tracing::info!("[config] hedge mode set");
+        Ok(())
+    }
+
+    /// Failures of the hourly maintenance (hedge mode, market reload) since
+    /// the last call: each is charged to the error budget, as
+    /// `restart_bot_on_too_many_errors` does in passivbot's maintenance loop.
+    pub fn take_budget_errors(&mut self) -> usize {
+        std::mem::take(&mut self.pending_budget_errors)
+    }
+
+    /// Python's three attempts on transport errors.
+    async fn set_hedge_mode_with_retries(&self) -> Result<()> {
         for attempt in 1..=3u64 {
             match self.client.set_hedge_mode().await {
-                Ok(()) => {
-                    self.exchange_hedge_mode = true;
-                    tracing::info!("[config] hedge mode set");
-                    return Ok(());
-                }
+                Ok(()) => return Ok(()),
                 Err(e @ (ExchangeError::Network(_) | ExchangeError::RateLimited { .. }))
                     if attempt < 3 =>
                 {
@@ -249,6 +261,7 @@ impl LiveRunner9 {
         self.live_f64("max_n_cancellations_per_batch", 5.0).max(0.0) as usize
     }
 
+    /// Replace the churn gate's monotonic clock (a replay harness).
     pub fn set_monotonic_clock(&mut self, mono: Arc<dyn Fn() -> f64 + Send + Sync>) {
         self.mono = mono;
     }
@@ -547,8 +560,18 @@ impl LiveRunner9 {
     pub async fn plan(&mut self) -> Result<Cycle> {
         let now = (self.wall)();
         if now.saturating_sub(self.markets_loaded_ms) > MARKETS_RELOAD_INTERVAL_MS {
-            if let Err(e) = self.reload_markets(now).await {
-                tracing::warn!(error = %e, "[hourly] market reload failed; keeping the previous markets");
+            let hedge = if self.hedge_mode_on_reload {
+                self.set_hedge_mode_with_retries().await
+            } else {
+                Ok(())
+            };
+            if let Err(e) = match hedge {
+                Ok(()) => self.reload_markets(now).await,
+                Err(e) => Err(e.context("hedge mode")),
+            } {
+                tracing::warn!(error = %format!("{e:#}"), "[hourly] maintenance cycle failed | action=check_error_budget_then_retry");
+                self.pending_budget_errors += 1;
+                // Retried an hour later, as `init_markets` stamps its start.
                 self.markets_loaded_ms = now;
             }
         }
@@ -1425,8 +1448,9 @@ fn release_postponed(plan: &mut Plan, postponed: Vec<OrderRec>) {
     }
 }
 
-/// The ccxt bybit return codes that map to `InsufficientFunds`
-/// (`ccxt/bybit.py` `exceptions.exact`).
+/// The linear-perpetual subset of the ccxt bybit return codes that map to
+/// `InsufficientFunds` (`ccxt/bybit.py` `exceptions.exact`); a code left out
+/// reads as ambiguous, which only delays a postponed cancel by a cycle.
 const INSUFFICIENT_FUNDS_CODES: &[&str] = &[
     "110004", "110006", "110007", "110012", "110014", "110044", "110045", "110051", "110052",
     "110053", "130021", "131001", "131085", "131212", "140004", "140006", "140007", "140012",

@@ -213,14 +213,14 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
 - [x] **L9.3a live loop, dry-run.** Wire the v9 snapshot, universe, realized
       memory, coin HSL and the engine call into the cycle; plan and log orders
       without sending them. `v9::live::LiveRunner9`, `pb-runner` with an
-      engine-v9 config runs it dry (`--live` refused); `pb-mockrun9` replays a
+      engine-v9 config runs it dry; `pb-mockrun9` replays a
       fake run's recordings and order calls (D32).
 - [x] **L9.3b execution delta.** Read the v8.1.0..v9.0.0 diff of
       `live/reconciler.py` and `live/executor.py`; port behaviour changes;
       `pb-mockrun9 --execute` end to end. `LiveRunner9::plan_orders` and
       `v9::live::executor` reuse the line-8 reconcile/execute modules with
       the v9 rules (D33); `pb-mockrun9 --execute` sends the runner's own
-      writes. `--live` stays refused for line 9 until L9.4.
+      writes.
 - [x] **L9.4a live loop.** `pb-runner --live` sends the line-9 plan with the
       line-8 restart and error budget; postponed cancels are released after
       execution (`_AllCreatesDeferredOrRejected`); the `pbtb` block is

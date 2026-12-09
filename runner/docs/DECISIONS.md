@@ -1530,13 +1530,17 @@ Decision:
 - `pb-runner` with an engine-v9 config runs the same lifetime loop as line
   8: restart cooldown 60 s, `live.max_n_restarts_per_day`, exit 30 when it
   is exceeded, the shared hourly error budget for write and planning
-  failures. With `--live` it sets hedge mode after warmup and sends each
-  cycle's plan through `v9::live::executor`; without it the plan is logged.
+  failures. With `--live` it sets hedge mode after warmup, sets it again on
+  every hourly market reload, and sends each cycle's plan through
+  `v9::live::executor`; without it the plan is logged. A failed hourly
+  maintenance (hedge mode or market reload) is charged to the error
+  budget.
 - Churn attempts are recorded from the executor's `creates_sent`. When
   close-first postponed cancels and none of its creates was acknowledged,
   with every one held back before the exchange or definitively rejected
-  (`definitive_create_rejection`: ccxt-bybit `InsufficientFunds` codes and
-  the open-order-limit phrases; duplicate-id answers and transport errors
+  (`definitive_create_rejection`: the linear-perpetual subset of the
+  ccxt-bybit `InsufficientFunds` codes, `51025`/`126011`/`-2025` and the
+  open-order-limit phrases; duplicate-id answers and transport errors
   are ambiguous), the first postponed cancel goes out in the same cycle
   (`release_after_execute`, Python's `_AllCreatesDeferredOrRejected`).
 - Bybit has no exchange-symbol-unavailable classifier, so no write failure
