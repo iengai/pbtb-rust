@@ -77,6 +77,13 @@ passivbot_engines = {
   # 64 MB measured, not guessed: both rs bots sit at 16 MB RSS against the
   # 96 MB placeholder this line launched with, so 64 keeps 4x headroom.
   "8rs" = { image_tag = "v810", memory = 64, family_suffix = "-v8-rs", image_repo = "pb_runner", command = ["--live"] }
+  # pb-runner image of line 9 (`v900`, moving like `v810`). No `--live`: a
+  # bot with a real key only plans and logs here until the line-9 shadow
+  # has run, while a paper bot (API key `paper`) trades its simulated
+  # account regardless (runner D35). 256 MiB is an unmeasured placeholder
+  # (line 9 keeps more candles per symbol than line 8); size it from
+  # `bot-status --memory` and lower it.
+  "9rs" = { image_tag = "v900", memory = 256, family_suffix = "-v9-rs", image_repo = "pb_runner" }
 }
 
 # pb-runner shadow runs (P5.2): dry-run tasks watching a live bot's account,
