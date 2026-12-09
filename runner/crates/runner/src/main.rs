@@ -536,6 +536,8 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
         "only bybit is supported (got {})",
         key.exchange
     );
+    let paper = (key.key == pb_runner::paper::PAPER_API_KEY)
+        .then(|| pb_runner::paper::starting_balance(&key.secret));
     let mut bybit_cfg = BybitConfig::mainnet(key.key, key.secret);
     if let Some(ms) = cfg
         .live_value("recv_window_ms")
@@ -553,7 +555,11 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
         broker_id = %if bybit_cfg.broker_id.is_empty() { "<none>" } else { &bybit_cfg.broker_id },
         "[config] broker attribution"
     );
-    let client = Arc::new(BybitClient::new(bybit_cfg)?);
+    let bybit: Arc<dyn pb_exchange_bybit::ExchangeClient> = Arc::new(BybitClient::new(bybit_cfg)?);
+    let client: Arc<dyn pb_exchange_bybit::ExchangeClient> = match paper {
+        None => bybit,
+        Some(balance) => paper_exchange(&cfg, bybit, balance).await?,
+    };
     let max_restarts = cfg
         .live_value("max_n_restarts_per_day")
         .ok()
@@ -561,7 +567,7 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
         .unwrap_or(10) as usize;
     let mut restarts: Vec<u64> = Vec::new();
     loop {
-        match run_bot_v9(args, cfg.clone(), client.clone()).await {
+        match run_bot_v9(args, cfg.clone(), client.clone(), paper.is_some()).await {
             BotExit::Stop => return Ok(()),
             BotExit::Restart(reason) => tracing::warn!(reason = %reason, "restarting bot..."),
         }
@@ -587,21 +593,73 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
     }
 }
 
+/// A paper account (API key `paper`, secret = start balance) over Bybit's
+/// public data. On ECS it is kept beside the config in S3 as
+/// `paper_state_rs.json`; a local run keeps it in memory.
+#[cfg(feature = "engine-v9")]
+async fn paper_exchange(
+    cfg: &pb_runner::v9::bot_params::ConfigV9,
+    public: std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
+    balance: f64,
+) -> Result<std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>> {
+    use pb_runner::paper::{MemoryStore, PaperExchange, PaperStore, S3Store};
+    use std::sync::Arc;
+
+    let store: Arc<dyn PaperStore> = match pb_runner::startup::s3_inputs_from_env() {
+        Ok(Some(inputs)) => {
+            let shared = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+            let key = format!("{}/{}/paper_state_rs.json", inputs.user_id, inputs.bot_id);
+            tracing::info!(bucket = %inputs.bucket, %key, "[paper] account store");
+            Arc::new(S3Store::new(
+                aws_sdk_s3::Client::new(&shared),
+                inputs.bucket,
+                key,
+            ))
+        }
+        _ => {
+            tracing::warn!("[paper] no BUCKET/USER_ID/BOT_ID: the account is not saved");
+            Arc::new(MemoryStore::default())
+        }
+    };
+    let buffer = cfg
+        .config()
+        .pointer("/backtest/limit_order_fill_buffer_fraction")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    let exchange = PaperExchange::open(
+        public,
+        store,
+        balance,
+        buffer,
+        Arc::new(pb_runner::startup::now_ms),
+    )
+    .await
+    .context("paper account")?;
+    tracing::info!(
+        balance,
+        buffer,
+        "[paper] trading a simulated account on live market data"
+    );
+    Ok(Arc::new(exchange))
+}
+
 /// One line-9 bot lifetime: warmup, hedge mode (live), then plan every
-/// cycle and, with `--live`, send the plan. A dry run logs the plan and
+/// cycle and, with `--live` or on a paper account, send the plan. A dry run logs the plan and
 /// sends nothing, so its account never moves and its churn gate sees no
 /// attempts.
 #[cfg(feature = "engine-v9")]
 async fn run_bot_v9(
     args: &Args,
     cfg: pb_runner::v9::bot_params::ConfigV9,
-    client: std::sync::Arc<pb_exchange_bybit::bybit::BybitClient>,
+    client: std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
+    paper: bool,
 ) -> BotExit {
     use pb_runner::startup::now_ms;
     use pb_runner::v9::live::{executor, release_after_execute, LiveRunner9};
     use std::sync::Arc;
 
-    let dry_run = !args.live;
+    // A paper account always trades: its orders reach no exchange.
+    let dry_run = !args.live && !paper;
     let delay = cfg
         .live_value("execution_delay_seconds")
         .ok()

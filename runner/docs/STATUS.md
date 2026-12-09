@@ -2,6 +2,22 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- paper accounts for line 9 (L9.4c)
+
+**Changed.** `paper::PaperExchange` (D35): a bot with API key `paper`
+trades a simulated account (start balance = the key's secret) on Bybit's
+public data with the Python paper mode's fill rule, saved after every
+change to `paper_state_rs.json` beside the config in S3. A paper account
+sends its plan without `--live`.
+
+**Verified.** Unit tests: fills, fees and netting; the whole-candle fill
+rule with a buffer; JSON round trip (exact floats); an end-to-end paper
+exchange over a stub public client (refused reduce-only, taker cross,
+maker fill two minutes on, resume from the store).
+
+**Next.** L9.4b: build `v900`, add `9rs` without `--live`, apply; then a
+paper bot on `9rs` beside the Python v9 paper bots with the same config.
+
 ## 2026-12-09 -- line 9 live loop (L9.4a)
 
 **Changed.** `pb-runner` with an engine-v9 config runs the line-8 lifetime

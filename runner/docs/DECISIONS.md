@@ -1552,3 +1552,27 @@ Decision:
   fill-confirmation gate and the EMA fallbacks are still not ported (D32,
   D33).
 
+## D35 (2026-12-09) Paper accounts for the runner (line 9)
+
+- A bot whose API key is the word `paper` trades a simulated account whose
+  start balance is the key's secret (`paper::starting_balance`, default
+  1000), the pbtb paper mode of the Python v9 image
+  (`deploy/passivbot-image-v9/pbtb_paper.py`). Markets, tickers and candles
+  come from Bybit's public endpoints; the clock is the wall clock.
+- Account model and fill rule are the Python paper mode's: passivbot's fake
+  `_fill_order`; a resting order fills at its price on the first whole 1m
+  candle after the one it was placed in that trades through
+  `price * (1 -/+ backtest.limit_order_fill_buffer_fraction)`; a crossing
+  limit or a market order fills at the last price as taker; no funding,
+  liquidation or partial fills.
+- A paper account always sends its plan, `--live` or not: its orders reach
+  no exchange. So the `9rs` task definition can stay without `--live` and
+  still run paper bots, while a real key on it only plans.
+- The account is saved after every change to
+  `s3://$BUCKET/$USER_ID/$BOT_ID/paper_state_rs.json`, beside the Python
+  paper account (`paper_state.json`), whose format it does not read: a bot
+  moved between runtimes starts a new paper account on each. A missing
+  object starts a new account; any other read failure stops the start, so
+  an unreadable account is never overwritten. Floats are parsed exactly
+  (`jsonexact`), so a restart does not move the balance.
+

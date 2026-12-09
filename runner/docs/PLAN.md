@@ -230,9 +230,10 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       9, promote with `accept_binary_change` the first time: the tag does
       not exist yet); a `9rs` entry in `passivbot_engines` without `--live`;
       scoped apply on the owner's machine; measure memory.
-- [ ] **L9.4c paper account for rs.** The Python v9 paper bots trade a
-      simulated account (API key `paper`), which a dry-run rs shadow cannot
-      read; rs needs the same paper mode before it can shadow them.
+- [x] **L9.4c paper account for rs.** `paper::PaperExchange`: API key
+      `paper` trades a simulated account on Bybit public data, saved to S3
+      as `paper_state_rs.json`, with the Python paper mode's fill rule; a
+      paper account sends without `--live` (D35).
 - [ ] **L9.5 shadow and switch.** Dry-run shadow beside a TM bot with its
       final v9 config, then move the TM bots one by one.
 
