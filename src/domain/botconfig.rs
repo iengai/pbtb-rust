@@ -185,11 +185,10 @@ const LAB_KEY: &str = "lab";
 /// `bot.<side>.risk` (a side override) or `bot.global.risk` (the shared value).
 const V9_EXPOSURE_KEY: &str = "total_wallet_exposure_limit_ratio";
 
-/// Config paths of one side in the v9 schema. v9 renamed and regrouped every
-/// field this type touches: exposure is a ratio under `bot.<side>.risk` that
-/// falls back to `bot.global.risk`, coins live under `bot.<side>.universe`
-/// with the same fallback, and the account fields moved under
-/// `live.account`. v9 also refuses unknown keys, so writing a v8 path into a
+/// Config paths of one side in the v9 schema: exposure is a ratio under
+/// `bot.<side>.risk` that falls back to `bot.global.risk`, coins live under
+/// `bot.<side>.universe` with the same fallback, and the account fields live
+/// under `live.account`. v9 refuses unknown keys, so writing a v8 path into a
 /// v9 config does not merely go unread, it stops the bot from starting.
 struct V9Side {
     side: &'static str,
