@@ -137,7 +137,8 @@ Bucket: {project}-{env}-bot-configs
 └── {user_id}/              # User-specific data
     └── {bot_id}/
         ├── {bot_id}.json   # Bot configuration
-        └── api-keys.json   # API credentials
+        ├── api-keys.json   # API credentials
+        └── paper_state.json # Paper bot's simulated account (v9 image)
 ```
 
 - `predefined/` — reusable configuration templates. The key is the template's
@@ -170,6 +171,13 @@ Bucket: {project}-{env}-bot-configs
   the shape passivbot reads: `{"<bot_id>": {"exchange": "bybit", "key", "secret"}}`,
   or on Hyperliquid `{"<bot_id>": {"exchange": "hyperliquid", "wallet_address",
   "private_key", "is_vault": false}}`. A file without `exchange` is Bybit's.
+  A Bybit entry whose `key` is `paper` is a paper bot (no exchange account;
+  the `secret` is its starting balance), which only the v9 image runs.
+- `{user_id}/{bot_id}/paper_state.json` — a paper bot's simulated account
+  (balance, positions, resting orders, fills), written by the v9 task's
+  entrypoint (`deploy/passivbot-image-v9/pbtb_paper.py`) and read back when
+  the task restarts. Deleting the bot leaves it behind; delete it to start the
+  account over.
 
 ## S3 (market data)
 

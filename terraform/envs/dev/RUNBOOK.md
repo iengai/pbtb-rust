@@ -370,6 +370,14 @@ Same S3 contract as the v7/v8 image; what differs at launch:
 - The telebot writes v9 paths for v9 configs (`live.account.user`,
   `live.account.leverage` as an integer, `bot.<side>.risk.total_wallet_exposure_limit_ratio`,
   `live.modes.<side>`); a v8 path in a v9 config would stop it at validation.
+- **Paper bots.** A Bybit bot added with API key `paper` (secret: the
+  starting balance in USDT, e.g. `1000`; anything else means 1000) has no
+  exchange account. `pbtb_prepare.py` switches it to passivbot's `fake`
+  exchange and the entrypoint runs `pbtb_paper.py`: live Bybit market data
+  through the public API, a simulated account (fill rule in its docstring;
+  no funding, no liquidation, no partial fills), log line `PAPER bot`. The
+  account is `s3://<bucket>/<user>/<bot>/paper_state.json`, uploaded each
+  minute it changes and at exit; delete it to start the account over.
 - **Bybit Demo Trading.** `pbtb_prepare.py` probes the bot's key on
   api.bybit.com and api-demo.bybit.com. A key only the demo host accepts is a
   Demo Trading key, and the task is pointed at the demo hosts (log line
@@ -378,7 +386,7 @@ Same S3 contract as the v7/v8 image; what differs at launch:
   demo. Demo keys come from the Bybit site in Demo Trading mode (avatar ->
   API); one demo account per bot, since bots on one account share positions.
   The telebot's own balance/PnL views read api.bybit.com and show nothing for
-  a demo bot.
+  a paper or demo bot.
 - Memory is provisional (1024 MiB). The ECS pool takes at most two Python
   bots at once; check `bot-status all --memory` before starting a second.
 

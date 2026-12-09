@@ -74,7 +74,7 @@ RUN pip install --no-cache-dir --find-links /tmp/wheels /tmp/wheels/passivbot-*.
     && rm -rf /tmp/* ~/.cache/pip \
     && passivbot --version
 
-COPY pbtb_prepare.py /app/pbtb_prepare.py
+COPY pbtb_prepare.py pbtb_paper.py /app/
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
