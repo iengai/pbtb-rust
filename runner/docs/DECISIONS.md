@@ -1380,7 +1380,8 @@ recordings by `tools/v9_check_fake_emas.py`, an independent rebuild):
   log range (metric `forager_log_range`) are `ema_last` (normalised
   bootstrap over the same window). `emas.m1.log_range` holds the strategy
   spans plus the forager spans, the strategy fold winning where both ask for
-  one span; `forager_m1.log_range` is always the `ema_last` fold. The two
+  one span; in forager mode `forager_m1.log_range` is the `ema_last` fold,
+  otherwise a copy of `emas.m1.log_range` over the forager spans. The two
   folds differ by about one ulp, so the distinction is visible in an exact
   diff only.
 - Signed RMS directionality is `rms_directionality::signed_rms` over the last

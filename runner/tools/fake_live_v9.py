@@ -1,7 +1,7 @@
 """Run passivbot v9's fake-live harness and record every orchestrator call.
 
-Line-9 counterpart of `fake_live_clock.py`: rebinds the wall-clock helpers
-that the harness leaves on real time to the fake exchange's clock, wraps
+Rebinds the wall-clock helpers that passivbot v9's fake-live harness leaves
+on real time to the fake exchange's clock, wraps
 `passivbot_rust.compute_ideal_orders_json` with the same recorder as
 `pb_recorder_plugin.py` (accepted calls in PB_RUNNER_RECORD_DIR, refused ones
 in its `rejected/`), gives `fetch_ohlcv` ccxt's `since`/`limit` paging,
