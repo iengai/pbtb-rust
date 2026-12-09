@@ -3,5 +3,6 @@
 
 pub mod bot_params;
 pub mod emas;
+pub mod realized;
 pub mod snapshot;
 pub mod universe;

@@ -1,0 +1,72 @@
+{
+ "_note": "fake_v9/tm fills.json as ledger rows (fee_paid = -fee.cost); realized-memory origin 1753488000000",
+ "origin_ms": 1753488000000,
+ "fills": [
+  {
+   "symbol": "AVAX/USDT:USDT",
+   "position_side": "long",
+   "id": "1",
+   "timestamp": 1761264120000,
+   "pnl": 0.0,
+   "fee_paid": -0.0015296,
+   "side": "buy",
+   "qty": 0.8,
+   "price": 19.12
+  },
+  {
+   "symbol": "XRP/USDT:USDT",
+   "position_side": "long",
+   "id": "2",
+   "timestamp": 1761264360000,
+   "pnl": 0.0,
+   "fee_paid": -0.001624112,
+   "side": "buy",
+   "qty": 6.8,
+   "price": 2.3884
+  },
+  {
+   "symbol": "LINK/USDT:USDT",
+   "position_side": "long",
+   "id": "3",
+   "timestamp": 1761264420000,
+   "pnl": 0.0,
+   "fee_paid": -0.00155988,
+   "side": "buy",
+   "qty": 0.9,
+   "price": 17.332
+  },
+  {
+   "symbol": "HYPE/USDT:USDT",
+   "position_side": "long",
+   "id": "4",
+   "timestamp": 1761275580000,
+   "pnl": 0.0,
+   "fee_paid": -0.0016120379999999999,
+   "side": "buy",
+   "qty": 0.41,
+   "price": 39.318
+  },
+  {
+   "symbol": "ADA/USDT:USDT",
+   "position_side": "long",
+   "id": "5",
+   "timestamp": 1761277800000,
+   "pnl": 0.0,
+   "fee_paid": -0.0015970000000000001,
+   "side": "buy",
+   "qty": 25.0,
+   "price": 0.6388
+  },
+  {
+   "symbol": "HYPE/USDT:USDT",
+   "position_side": "long",
+   "id": "6",
+   "timestamp": 1761282060000,
+   "pnl": 0.2956100000000015,
+   "fee_paid": -0.001641599,
+   "side": "sell",
+   "qty": 0.41,
+   "price": 40.039
+  }
+ ]
+}
