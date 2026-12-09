@@ -142,7 +142,8 @@ Bucket: {project}-{env}-bot-configs
     └── {bot_id}/
         ├── {bot_id}.json   # Bot configuration
         ├── api-keys.json   # API credentials
-        └── paper_state.json # Paper bot's simulated account (v9 image)
+        ├── paper_state.json # Paper bot's simulated account (v9 image)
+        └── paper_state_rs.json # Paper bot's simulated account (rs runner, 9rs)
 ```
 
 - `predefined/` — reusable configuration templates. The key is the template's
@@ -176,12 +177,18 @@ Bucket: {project}-{env}-bot-configs
   or on Hyperliquid `{"<bot_id>": {"exchange": "hyperliquid", "wallet_address",
   "private_key", "is_vault": false}}`. A file without `exchange` is Bybit's.
   A Bybit entry whose `key` is `paper` is a paper bot (no exchange account;
-  the `secret` is its starting balance), which only the v9 image runs.
+  the `secret` is its starting balance, matched trimmed and case-insensitive),
+  which the v9 image and the line-9 rs runner run.
 - `{user_id}/{bot_id}/paper_state.json` — a paper bot's simulated account
   (balance, positions, resting orders, fills), written by the v9 task's
   entrypoint (`deploy/passivbot-image-v9/pbtb_paper.py`) and read back when
   the task restarts. Deleting the bot leaves it behind; delete it to start the
   account over.
+- `{user_id}/{bot_id}/paper_state_rs.json` — the same for a paper bot on the
+  rs runner (`runner/crates/runner/src/paper.rs`, saved after every change).
+  The two runtimes keep separate accounts and neither reads the other's, so a
+  bot moved between them starts a new paper account; deleting the bot leaves
+  both behind.
 
 ## S3 (market data)
 

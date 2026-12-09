@@ -45,7 +45,8 @@ struct Args {
     /// Validate the config and exit without connecting to the exchange.
     #[arg(long)]
     check_only: bool,
-    /// Send orders. Without this flag the loop only plans and logs (dry run).
+    /// Send orders. Without this flag the loop only plans and logs (dry run),
+    /// except on a paper account (API key `paper`), which always sends.
     #[arg(long)]
     live: bool,
     /// Run a single planning cycle and exit (with --dry-run).
@@ -536,7 +537,7 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
         "only bybit is supported (got {})",
         key.exchange
     );
-    let paper = (key.key == pb_runner::paper::PAPER_API_KEY)
+    let paper = pb_runner::paper::is_paper_key(&key.key)
         .then(|| pb_runner::paper::starting_balance(&key.secret));
     let mut bybit_cfg = BybitConfig::mainnet(key.key, key.secret);
     if let Some(ms) = cfg
@@ -594,8 +595,8 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
 }
 
 /// A paper account (API key `paper`, secret = start balance) over Bybit's
-/// public data. On ECS it is kept beside the config in S3 as
-/// `paper_state_rs.json`; a local run keeps it in memory.
+/// public data. On ECS it is kept at `<user_id>/<bot_id>/paper_state_rs.json`
+/// in the bot bucket, beside the config; a local run keeps it in memory.
 #[cfg(feature = "engine-v9")]
 async fn paper_exchange(
     cfg: &pb_runner::v9::bot_params::ConfigV9,
@@ -644,9 +645,9 @@ async fn paper_exchange(
 }
 
 /// One line-9 bot lifetime: warmup, hedge mode (live), then plan every
-/// cycle and, with `--live` or on a paper account, send the plan. A dry run logs the plan and
-/// sends nothing, so its account never moves and its churn gate sees no
-/// attempts.
+/// cycle and, with `--live` or on a paper account, send the plan. A dry
+/// run logs the plan and sends nothing, so its account never moves and its
+/// churn gate sees no attempts.
 #[cfg(feature = "engine-v9")]
 async fn run_bot_v9(
     args: &Args,
