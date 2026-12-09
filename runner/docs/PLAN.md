@@ -188,6 +188,11 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       semantics done 2026-12-09 (D30: `fake_v9/tm`,
       `tools/v9_check_fake_emas.py`); input builder done 2026-12-09
       (`v9::snapshot`, `pb-snapcheck9` 30/30 on `fake_v9/tm`).
+      Before the builder is wired into the live loop: port passivbot's
+      EMA fallbacks it does not have yet (previous close EMA within
+      `_close_ema_fallback_max_age_ms`, cached forager/h1 metrics, the
+      open-tail projection, the unverified-gap budget); until then those
+      spans come out missing in `missing_required()`.
 - [ ] **L9.2 HSL and realized-loss memory.** Feed the engine
       through its pure-Rust entry points: `HslV9Replay::evaluate_grids_json`
       / `hsl_v9_live::evaluate_grids_json` and `hsl_v9_live::realized_memory_json`
