@@ -612,6 +612,9 @@ fn pairs(map: &BTreeMap<u64, f64>) -> Value {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MissingInputs {
     pub close: Vec<f64>,
+    /// Unstuck close spans without a value: always "allow missing strategy
+    /// inputs", never EMA-unavailable (`load_unstuck_close_map`).
+    pub unstuck_close: Vec<f64>,
     pub m1_log_range: Vec<f64>,
     pub h1_log_range: Vec<f64>,
     pub forager_volume: Vec<f64>,
@@ -621,6 +624,7 @@ pub struct MissingInputs {
 impl MissingInputs {
     pub fn is_empty(&self) -> bool {
         self.close.is_empty()
+            && self.unstuck_close.is_empty()
             && self.m1_log_range.is_empty()
             && self.h1_log_range.is_empty()
             && self.forager_volume.is_empty()
@@ -629,7 +633,7 @@ impl MissingInputs {
 }
 
 /// A required family is all or nothing (`fetch_close_map` /
-/// `fetch_required_map` raise on the first missing span): empty `map` when a
+/// `fetch_required_map` raise when any span is missing): empty `map` when a
 /// span of `required` is absent and return the absent spans.
 fn require_all(map: &mut BTreeMap<u64, f64>, required: &[f64]) -> Vec<f64> {
     let missing = absent(required, map);
@@ -725,6 +729,7 @@ impl InputBuilder {
                 );
                 insert_finite(&mut close, s, v);
             }
+            missing.unstuck_close = absent(&spans.unstuck_close, &close);
             for &s in &forager.volume {
                 let v = self.ema(
                     symbol,
@@ -1263,5 +1268,18 @@ mod tests {
         let missing = &builder.missing_required()["ADA/USDT:USDT"];
         assert_eq!(missing.h1_log_range, [954.84237]);
         assert!(missing.close.is_empty() && missing.m1_log_range.is_empty());
+        assert!(missing.unstuck_close.is_empty());
+
+        // A held side without history reports its unstuck spans apart.
+        let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
+        builder
+            .build(&cfg, &account(approved), &[symbol(10.0)])
+            .unwrap();
+        let missing = &builder.missing_required()["ADA/USDT:USDT"];
+        assert_eq!(missing.close.len(), 3);
+        assert_eq!(
+            missing.unstuck_close,
+            [431.30526, 1030.0788291764459, 2460.1193]
+        );
     }
 }
