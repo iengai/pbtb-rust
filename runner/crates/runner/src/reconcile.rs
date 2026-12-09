@@ -775,7 +775,7 @@ pub fn cap_cancels(plan: &mut Plan, max_cancels: usize) {
     plan.cancels = ro;
 }
 
-/// passivbot v9's [`admit_and_cap`]: an uncovered close is exempt from an
+/// passivbot v9's churn admission and create capacity: an uncovered close is exempt from an
 /// exhausted churn allowance, and the creates are always put in stable
 /// priority order (risk-critical, then uncovered closes, then the rest)
 /// before the batch capacity (`_apply_creation_batch_capacity`). Attempts are

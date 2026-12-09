@@ -217,12 +217,15 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       fake run's recordings and order calls (D32).
 - [x] **L9.3b execution delta.** Read the v8.1.0..v9.0.0 diff of
       `live/reconciler.py` and `live/executor.py`; port behaviour changes;
-      `pb-mockrun` end to end. `LiveRunner9::plan_orders` and
+      `pb-mockrun9 --execute` end to end. `LiveRunner9::plan_orders` and
       `v9::live::executor` reuse the line-8 reconcile/execute modules with
       the v9 rules (D33); `pb-mockrun9 --execute` sends the runner's own
       writes. `--live` stays refused for line 9 until L9.4.
 - [ ] **L9.4 image and control plane.** `v900` image in the build matrix;
       pbtb-rust `9rs` task definition; strip the `pbtb` block before launch.
+      Before `--live`: release close-first's postponed cancels in the same
+      cycle when the executor sends no close-first create or the exchange
+      rejects them all (`_AllCreatesDeferredOrRejected`).
 - [ ] **L9.5 shadow and switch.** Dry-run shadow beside a TM bot with its
       final v9 config, then move the TM bots one by one.
 

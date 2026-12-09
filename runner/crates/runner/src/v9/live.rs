@@ -33,6 +33,9 @@
 //!   every resting order stays.
 //! - Orders are sorted by market distance at the planning quotes, not at a
 //!   quote fetched for the sort.
+//! - Close-first's postponed cancels are released only when no close-first
+//!   create survives planning, not when the executor drops or the exchange
+//!   rejects every one of them (`_AllCreatesDeferredOrRejected`).
 
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::Candle;
