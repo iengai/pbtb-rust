@@ -2,6 +2,24 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 symbol universe and mode overrides (L9.1)
+
+**Changed.** `v9::universe`: approved/ignored coins from explicit lists
+(`"all"` and coin-list files refused), `always_include`, `is_approved`
+(coin age through the engine's admission predicate), the live symbol
+universe, `_orchestrator_mode_override` (configured and coin-override modes,
+inactive and ineligible markets, the disapproved-position mode) and the
+entry-cooldown restriction while fill history is unconfirmed.
+`pb-snapcheck9` now derives the symbol list and every mode override.
+
+**Verified.** `pb-snapcheck9` on `fake_v9/tm`: 30 files, 0 mismatches,
+including the 5 cycles the fill-history restriction put on `tp_only`.
+Unit tests cover the refusals, coin mapping, each mode branch and the
+cooldown lookback.
+
+**Next.** L9.2 HSL and realized-loss memory; before wiring the builder,
+the EMA fallbacks listed in PLAN L9.1.
+
 ## 2026-12-09 -- line 9 orchestrator input builder and snapcheck (L9.1)
 
 **Changed.** `v9::snapshot::InputBuilder` assembles passivbot v9's

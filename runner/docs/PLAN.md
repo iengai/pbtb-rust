@@ -187,7 +187,8 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       `fake_v9/tm*` + snapcheck/plancheck identical. Recordings and the EMA
       semantics done 2026-12-09 (D30: `fake_v9/tm`,
       `tools/v9_check_fake_emas.py`); input builder done 2026-12-09
-      (`v9::snapshot`, `pb-snapcheck9` 30/30 on `fake_v9/tm`).
+      (`v9::snapshot`, `pb-snapcheck9` 30/30 on `fake_v9/tm`); universe and
+      mode overrides done 2026-12-09 (`v9::universe`, explicit coin lists only).
       Before the builder is wired into the live loop: port passivbot's
       EMA fallbacks it does not have yet (previous close EMA within
       `_close_ema_fallback_max_age_ms`, cached forager/h1 metrics, the
