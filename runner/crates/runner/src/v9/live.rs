@@ -20,7 +20,7 @@
 //!   from an earlier cycle within the fallback age (D38).
 //! - The trailing anchor's running fill sizes start flat at the first fill
 //!   of the runner's fill history, not of passivbot's persisted fill cache,
-//!   and a same-millisecond cohort is taken in fetch order. The degraded
+//!   and a same-millisecond cohort is taken in execution-id order. The degraded
 //!   anchor ignores the exchange's position open time, which the runner's
 //!   position rows do not carry (the update time is never earlier).
 //! - `forager_ranking_ready` turns true from the second cycle (one full
@@ -329,17 +329,25 @@ impl LiveRunner9 {
 
     /// The oldest fill the planner reads: the realized-memory origin and the
     /// HSL history start.
+    /// `_pnl_history_acquisition_lookback`: the earliest start the realized
+    /// memory and HSL need, else the risk bootstrap horizon (the window a
+    /// fresh passivbot fill cache is built from, which the trailing anchors'
+    /// running sizes count from).
     fn fill_history_start(&mut self, now: u64) -> Result<u64> {
-        let mut start = now;
+        let mut starts = Vec::new();
         if realized::uses_realized_pnl(&self.cfg)? {
             let origin = self.realized.start_ms(&self.cfg, now as i64)?;
-            start = start.min(origin.max(0) as u64);
+            starts.push(origin.max(0) as u64);
         }
         if hsl::enabled(&self.cfg)? {
             let h = hsl::history_start_ms(&self.cfg, now as i64)?;
-            start = start.min(h.max(0) as u64);
+            starts.push(h.max(0) as u64);
         }
-        Ok(start)
+        if starts.is_empty() {
+            let (minutes, _) = realized::bootstrap_horizon_minutes(&self.cfg)?;
+            starts.push(now.saturating_sub((minutes * 60_000.0 + 0.5).floor() as u64));
+        }
+        Ok(starts.into_iter().min().unwrap_or(now))
     }
 
     /// Startup: markets, universe, fill history.
@@ -768,6 +776,7 @@ impl LiveRunner9 {
         for key in self.trailing_held.difference(&held_now) {
             self.trailing
                 .insert(key.clone(), TrailingPriceBundle::default());
+            self.anchors.forget(key);
         }
         self.trailing_held = held_now;
 
