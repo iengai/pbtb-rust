@@ -198,8 +198,10 @@ impl Executor {
             v
         };
         // SPEC 3.1 step 6: creates on dirty symbols wait for the next cycle
-        // (executor.py:808-850; the dedicated-protective-market-panic bypass
-        // only exists on the protective supervisor path, never here).
+        // (executor.py:808-850). A market panic close of the line-9
+        // protective wave skips the cancel-first barrier at planning
+        // (`v9::live::protective_barrier`) but not this skip: Python's
+        // `_is_dedicated_protective_market_panic` bypass of it is not ported.
         let mut creates: Vec<&OrderRec> = plan.creates.iter().collect();
         if !dirty.is_empty() {
             let before = creates.len();
