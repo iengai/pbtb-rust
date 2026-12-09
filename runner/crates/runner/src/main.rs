@@ -125,9 +125,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         if args.live {
-            anyhow::bail!(
-                "line 9 does not send orders yet (docs/PLAN.md L9.3b); run without --live"
-            )
+            anyhow::bail!("line 9 does not send orders yet (docs/PLAN.md L9.4); run without --live")
         }
         return run_dry_v9(&args, v9).await;
     }

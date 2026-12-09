@@ -4,10 +4,11 @@
 //! input and output are compared with the recording of the same scenario
 //! minute.
 //!
-//! The runner does not execute here: after each step the harness replays the
+//! By default the runner does not execute: after each step the harness replays the
 //! Python bot's own `create_order` / `cancel_order` requests of that minute
 //! (`remote_calls.json`), so the account evolves exactly as it did in the
-//! recorded run and every later step is compared on the same state.
+//! recorded run and every later step is compared on the same state. See
+//! `--execute` below for the alternative.
 //!
 //! Each cycle's order plan (`LiveRunner9::plan_orders`) is compared with the
 //! requests the Python bot sent in that cycle: the creates by symbol, sides,
@@ -327,7 +328,8 @@ async fn main() -> Result<()> {
             let last_cycle = std::ptr::eq(cycle_calls, cycles.last().expect("nonempty"));
             if !wrote && !last_cycle {
                 if !args.execute {
-                    replay_requests(&mock, cycle_calls).await?;
+                    let (created, _) = replay_requests(&mock, cycle_calls).await?;
+                    runner.record_sent_creates(created);
                 }
                 continue;
             }
@@ -342,9 +344,11 @@ async fn main() -> Result<()> {
                 for o in &plan.creates {
                     rs_writes.push(format!("create {:?}", planned_create(o)));
                 }
-                exec.execute(&plan, now)
+                let report = exec
+                    .execute(&plan, now)
                     .await
                     .map_err(|e| anyhow!("executor: {e}"))?;
+                runner.record_sent_creates(report.creates_sent);
                 for c in requested_creates(cycle_calls) {
                     py_writes.push(format!("create {c:?}"));
                 }
@@ -385,7 +389,8 @@ async fn main() -> Result<()> {
                 });
             }
             recent.retain(|r| now.saturating_sub(r.timestamp_ms) < 15_000);
-            replay_requests(&mock, cycle_calls).await?;
+            let (created, _) = replay_requests(&mock, cycle_calls).await?;
+            runner.record_sent_creates(created);
         }
         if args.execute && (!rs_writes.is_empty() || !py_writes.is_empty()) {
             minutes_cmp += 1;
