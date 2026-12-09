@@ -741,8 +741,9 @@ impl LiveRunner9 {
             self.refresh_hsl_sources(now, &positions).await?;
         }
         let ledger = self.ledger();
+        let captured_ms = (self.wall)().max(quoted_ms);
         let wave = self.hsl_wave(
-            now,
+            (now, captured_ms),
             raw,
             &positions,
             &open_orders,
@@ -1163,9 +1164,13 @@ impl LiveRunner9 {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// `times`: (when the account was read, when the wave is captured). The
+    /// capture clock is read after the quotes (passivbot takes
+    /// `get_exchange_time()` in `capture`), so a quote is never newer than
+    /// the wave that judges it.
     fn hsl_wave(
         &mut self,
-        now: u64,
+        times: (u64, u64),
         balance: f64,
         positions: &[Position],
         open_orders: &[OpenOrder],
@@ -1176,6 +1181,7 @@ impl LiveRunner9 {
         if !hsl::enabled(&self.cfg)? {
             return Ok(Wave::default());
         }
+        let (account_ms, now) = times;
         let c_mults: BTreeMap<String, f64> = self
             .markets
             .iter()
@@ -1240,16 +1246,16 @@ impl LiveRunner9 {
             now_ms: now as i64,
             max_current_age_ms: 10_000,
             balance,
-            balance_observed_ms: now as i64,
+            balance_observed_ms: account_ms as i64,
             balance_invalidated: false,
             positions: &pos,
-            positions_observed_ms: now as i64,
+            positions_observed_ms: account_ms as i64,
             positions_revision: self.cycles,
             positions_invalidated: false,
             open_order_pairs: &order_pairs,
             eligible: &self.universe.approved_minus_ignored,
             fills: &events,
-            fill_interval: Some((self.fills_floor_ms as i64, now as i64)),
+            fill_interval: Some((self.fills_floor_ms as i64, account_ms as i64)),
             quotes: &quotes,
             sources: &sources,
             c_mults: &c_mults,

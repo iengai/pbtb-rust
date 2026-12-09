@@ -55,6 +55,11 @@ struct Args {
     /// Execute the runner's own plan instead of replaying the Python requests.
     #[arg(long)]
     execute: bool,
+    /// Advance the runner's wall clock by this many ms on every read within
+    /// a scenario minute, as a live clock moves while a cycle fetches; 0
+    /// freezes it at the minute, as the fake exchange does.
+    #[arg(long, default_value_t = 0)]
+    wall_tick_ms: u64,
 }
 
 /// `(path, message)` per mismatching leaf.
@@ -254,7 +259,19 @@ async fn main() -> Result<()> {
         calls.entry(ts).or_default().push(c.clone());
     }
     let m = mock.clone();
-    let mut runner = LiveRunner9::new(cfg, mock.clone(), Arc::new(move || m.now_ms()), false)?;
+    let tick = args.wall_tick_ms;
+    let reads = std::sync::Mutex::new((0u64, 0u64));
+    let wall = move || {
+        let bar = m.now_ms();
+        let mut r = reads.lock().unwrap_or_else(|e| e.into_inner());
+        if r.0 != bar {
+            *r = (bar, 0);
+        }
+        let t = bar + r.1 * tick;
+        r.1 += 1;
+        t
+    };
+    let mut runner = LiveRunner9::new(cfg, mock.clone(), Arc::new(wall), false)?;
     let m = mock.clone();
     runner.set_monotonic_clock(Arc::new(move || m.now_ms() as f64 / 1000.0));
     runner.warmup().await?;

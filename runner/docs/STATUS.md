@@ -2,6 +2,20 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- HSL capture clock (first rs paper bot)
+
+**Changed.** The line-9 HSL wave is captured after the tickers (D37). The
+first rs paper bot (`v9rs-paper-3c96`, `9rs`, 28 MB of 256 MiB) planned no
+order: every flat coin lost its mark to a capture clock older than its
+quote. `pb-mockrun9 --wall-tick-ms` runs the fake scenario on a moving
+clock.
+
+**Verified.** `fakev9/hsl3`, 15 steps, `--wall-tick-ms 1`: plans 1/26 identical
+before, 23/26 after; unit tests.
+
+**Next.** Rebuild `v900`, restart the paper bot, compare it with
+`v9paper-3c96`.
+
 ## 2026-12-09 -- `9rs` rolled out (L9.4b)
 
 **Changed.** On the owner's machine: `runner-image` line 9 promoted

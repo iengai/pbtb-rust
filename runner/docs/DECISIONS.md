@@ -1619,3 +1619,20 @@ Decision:
   as Python's `json.loads` reads it. The serde parse (no `float_roundtrip`,
   D8) moved `realized_pnl_drawdown` by an ulp, which changed engine inputs
   on 39 of 173 calls of that run.
+
+## D37 (2026-12-09) Line-9 HSL capture clock
+
+- The HSL wave is captured at a wall-clock read taken after the cycle's
+  tickers (`captured_ms`), as passivbot reads `get_exchange_time()` inside
+  `capture`; the account observations keep the time they were read
+  (`balance_observed_ms`, `positions_observed_ms`, the fill interval).
+- With the capture stamped at the start of the cycle, every ticker was newer
+  than the wave (`fetched_ms <= now` failed), so a flat coin with no HSL
+  candle source had no mark: `current_mark_unavailable`, then
+  `tp_only_with_active_entry_cancellation`, so a new account never opened a
+  first position (`v9rs-paper-3c96`, 2026-12-09: `ideal=0` for every cycle).
+  The fake exchange's frozen minute hid it.
+- `pb-mockrun9 --wall-tick-ms N` advances the runner's clock by N ms per read
+  within a minute. On `fakev9/hsl3`, 15 steps at 1 ms: 1/26 plans identical
+  before the fix, 23/26 after (the same as with a frozen clock); the inputs
+  then differ only in `timestamp_ms`.
