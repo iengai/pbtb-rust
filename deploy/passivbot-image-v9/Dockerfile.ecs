@@ -1,0 +1,81 @@
+# passivbot v9 live-trading image for the pbtb-rust ECS task (linux/arm64 / Graviton).
+#
+# Contract (the same as deploy/passivbot-image, so launchers need no change):
+#   - ECS injects BUCKET / USER_ID / BOT_ID.
+#   - entrypoint.sh pulls s3://$BUCKET/$USER_ID/$BOT_ID/$BOT_ID.json + api-keys.json,
+#     pbtb_prepare.py adapts them to v9 (see there), then
+#     `passivbot live configs/$BOT_ID.json -u $BOT_ID` runs. The config must be
+#     v9 (config_version v9.x); migrate v8 configs with `passivbot tool migrate-config-v9`.
+#
+# Follows upstream's Dockerfile_live for the build stage: v9 pins its Rust
+# toolchain in rust-toolchain.toml and ships the config schema inside the wheel.
+# Build ONLY for arm64: the awscli bundle below is the aarch64 one.
+
+FROM public.ecr.aws/docker/library/python:3.12-slim-bookworm AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        python3-dev \
+        pkg-config \
+        libssl-dev \
+        curl \
+        git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY rust-toolchain.toml rust-toolchain.toml
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain none --profile minimal \
+    && rustup toolchain install --profile minimal --no-self-update \
+    && rustc --version
+
+COPY pyproject.toml setup.py MANIFEST.in ./
+COPY schemas/config-v9.schema.json schemas/config-v9.schema.json
+COPY requirements-dev.txt requirements-full.txt requirements-live.txt requirements-rust.txt ./
+COPY src src
+COPY passivbot-rust/Cargo.toml passivbot-rust/Cargo.toml
+COPY passivbot-rust/Cargo.lock passivbot-rust/Cargo.lock
+COPY passivbot-rust/build.rs passivbot-rust/build.rs
+COPY passivbot-rust/src passivbot-rust/src
+
+# The passivbot wheel (with the compiled passivbot_rust ext) and a wheel for
+# every live dependency, so the slim stage below never compiles anything.
+RUN pip install --no-cache-dir -r requirements-rust.txt setuptools-rust wheel \
+    && python -m pip wheel . --no-deps --no-build-isolation -w /tmp/wheels \
+    && python -m pip wheel -r requirements-live.txt -w /tmp/wheels
+
+FROM public.ecr.aws/docker/library/python:3.12-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV SKIP_RUST_COMPILE=true
+# Upstream's container sets this too: the CLI's virtualenv-mismatch check is
+# for workstation installs, and the image has one interpreter and no venv.
+ENV PASSIVBOT_IGNORE_ENV_MISMATCH=1
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl unzip ca-certificates \
+    && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip" -o /tmp/awscliv2.zip \
+    && unzip -q /tmp/awscliv2.zip -d /tmp \
+    && /tmp/aws/install \
+    && rm -rf /tmp/awscliv2.zip /tmp/aws \
+    && apt-get purge -y unzip \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+
+# Read from the working directory at startup (procedures.load_broker_codes).
+COPY broker_codes.hjson broker_codes.hjson
+
+COPY --from=builder /tmp/wheels/*.whl /tmp/wheels/
+RUN pip install --no-cache-dir --find-links /tmp/wheels /tmp/wheels/passivbot-*.whl \
+    && rm -rf /tmp/* ~/.cache/pip \
+    && passivbot --version
+
+COPY pbtb_prepare.py /app/pbtb_prepare.py
+COPY entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+
+ENTRYPOINT ["/app/entrypoint.sh"]

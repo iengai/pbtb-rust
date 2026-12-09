@@ -10,9 +10,14 @@ under deploy/passivbot-image/ and are the source of truth. The upstream passivbo
 code comes from --passivbot-dir. This script overlays the former onto a subset of
 the latter, zips it, uploads it as the CodeBuild source, and starts the build.
 
+The build files come from deploy/passivbot-image-v<major>/ when that directory
+exists for the tag's major (v9 has its own: a different build and entrypoint),
+else from deploy/passivbot-image/.
+
 Usage:
   python scripts/build_passivbot_image.py --tag v8.1.0-arm64
   python scripts/build_passivbot_image.py --tag v8.2.0-arm64 --passivbot-dir E:/projects/passivbot
+  python scripts/build_passivbot_image.py --tag v9.0.0-arm64 --passivbot-dir E:/projects/pb-v900
 """
 
 import argparse
@@ -26,10 +31,20 @@ import time
 import zipfile
 
 REPO_ROOT = posixpath.dirname(posixpath.dirname(__file__.replace("\\", "/")))
-DEPLOY_DIR = posixpath.join(REPO_ROOT, "deploy", "passivbot-image")
+
+
+def tag_major(tag: str) -> int:
+    return int(tag.lstrip("vV").split(".")[0])
+
+
+def deploy_dir(tag: str) -> str:
+    versioned = posixpath.join(REPO_ROOT, "deploy", f"passivbot-image-v{tag_major(tag)}")
+    if os.path.isdir(versioned):
+        return versioned
+    return posixpath.join(REPO_ROOT, "deploy", "passivbot-image")
 
 # Our build files (overlaid from this repo) and the upstream subset we ship.
-OUR_FILES = ["Dockerfile.ecs", "buildspec.yml", "entrypoint.sh"]
+# Every file in the chosen deploy directory except its README is ours.
 UPSTREAM_FLAT = [
     ".dockerignore", "broker_codes.hjson", "pyproject.toml", "setup.py",
     "requirements-dev.txt", "requirements-full.txt",
@@ -37,6 +52,11 @@ UPSTREAM_FLAT = [
 ]
 UPSTREAM_TREES = ["src", "passivbot-rust/src"]
 UPSTREAM_EXTRA = ["passivbot-rust/Cargo.toml", "passivbot-rust/Cargo.lock"]
+# v9's wheel build reads these as well (rust-toolchain pin, packaged schema).
+UPSTREAM_V9 = [
+    "MANIFEST.in", "rust-toolchain.toml", "schemas/config-v9.schema.json",
+    "passivbot-rust/build.rs",
+]
 
 PROJECT = "pbtb-passivbot-image-builder"
 SRC_BUCKET = "scalable-cluster-dev-lambda-code"
@@ -54,15 +74,23 @@ def _skip(rel: str) -> bool:
     return False
 
 
-def stage_zip(passivbot_dir: str, out_zip: str) -> int:
+def stage_zip(passivbot_dir: str, out_zip: str, tag: str) -> int:
     added = 0
+    ours = deploy_dir(tag)
+    upstream = UPSTREAM_FLAT + UPSTREAM_EXTRA + (UPSTREAM_V9 if tag_major(tag) >= 9 else [])
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in OUR_FILES:
-            z.write(posixpath.join(DEPLOY_DIR, f), f)
+        for f in sorted(os.listdir(ours)):
+            if f == "README.md":
+                continue
+            z.write(posixpath.join(ours, f), f)
             added += 1
-        for f in UPSTREAM_FLAT + UPSTREAM_EXTRA:
+        for f in upstream:
+            if os.path.isfile(posixpath.join(ours, f)):
+                continue  # ours replaces upstream's (v9's .dockerignore)
             src = posixpath.join(passivbot_dir, f)
             if not os.path.isfile(src):
+                if f in UPSTREAM_V9:
+                    raise SystemExit(f"MISSING upstream file the v9 build needs: {f}")
                 print(f"MISSING upstream file: {f}", file=sys.stderr)
                 continue
             z.write(src, f)
@@ -102,9 +130,9 @@ def main() -> int:
     with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
         zip_path = tmp.name
     try:
-        n = stage_zip(pdir, zip_path)
+        n = stage_zip(pdir, zip_path, args.tag)
         mb = round(os.path.getsize(zip_path) / (1024 * 1024), 2)
-        print(f"staged {n} files, {mb} MB")
+        print(f"staged {n} files from {deploy_dir(args.tag)}, {mb} MB")
 
         print(f"uploading s3://{SRC_BUCKET}/{SRC_KEY}")
         aws(["s3", "cp", zip_path, f"s3://{SRC_BUCKET}/{SRC_KEY}"], args.profile, args.region)
