@@ -7,9 +7,9 @@
 //! sends it.
 //!
 //! Cross-cycle state kept here: the markets, 1m/1h candle buffers, fills and
-//! closed pnl since the realized-memory origin, the EMA cache, the symbols
-//! the process has tracked, the hysteresis balance, the trailing bundles,
-//! the entry-cooldown position-delta guard, the realized-loss memory origin
+//! closed pnl since the fill-history start (`fill_history_start`), the EMA
+//! cache, the symbols the process has tracked, the hysteresis balance, the
+//! trailing bundles and anchors, the entry-cooldown position-delta guard, the realized-loss memory origin
 //! and the coin HSL replays.
 //!
 //! Known differences from passivbot v9.0.0, each a degraded path the
@@ -272,7 +272,8 @@ impl LiveRunner9 {
         self.live_f64("max_n_cancellations_per_batch", 5.0).max(0.0) as usize
     }
 
-    /// Replace the churn gate's monotonic clock (a replay harness).
+    /// Replace the monotonic clock of the churn gate and of the trailing
+    /// anchors' fill-confirmation wait (a replay harness).
     pub fn set_monotonic_clock(&mut self, mono: Arc<dyn Fn() -> f64 + Send + Sync>) {
         self.mono = mono;
     }
@@ -327,9 +328,7 @@ impl LiveRunner9 {
         Ok(())
     }
 
-    /// The oldest fill the planner reads: the realized-memory origin and the
-    /// HSL history start.
-    /// `_pnl_history_acquisition_lookback`: the earliest start the realized
+    /// The oldest fill the planner reads, `_pnl_history_acquisition_lookback`: the earliest start the realized
     /// memory and HSL need, else the risk bootstrap horizon (the window a
     /// fresh passivbot fill cache is built from, which the trailing anchors'
     /// running sizes count from).
