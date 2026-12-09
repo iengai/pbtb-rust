@@ -1479,3 +1479,39 @@ Decision:
   596 recorded engine calls are identical; the 18 others are passivbot
   transients (cold EMAs at start, fill-confirmation cycles, one position
   view lagging a fill).
+
+## D33 (2026-12-09) Line-9 execution: one write per cycle, and what else changed from v8
+
+- The reconcile, churn, cooldown, market-filter, exchange-config and execute
+  modules serve both engine lines; their config reads are constructors the
+  line-8 build keeps (`from_config`) and line 9 fills from its own keys
+  (`*_fraction` names).
+- passivbot v9 admits one connector write per account cohort: each write
+  asks for a confirming account read, and until it lands the next write of
+  the wave is deferred (`hsl_live.connector_write`,
+  `_current_account_unavailable`; logged as `write_confirm`). Line 9 sends
+  the first cancel, or with none the first create, per cycle.
+- Reconciliation: reduce-only `close_unstuck_*` orders are never
+  tolerance-matched. On a side the engine reports `close_unavailable`,
+  resting non-reduce-only orders never match, the nearest resting closes
+  within the held size stay, and the other cancels skip tolerance matching.
+- Execution: close-first creations (uncovered closes outside every cancel
+  scope go alone and the cancels wait), uncovered closes exempt from an
+  exhausted churn allowance, and the creates always in stable priority
+  order (risk-critical, uncovered closes, the rest) before the batch cap.
+  The cancel-first barrier runs after close-first, as in `execute_order_plan`.
+- `PB_modes`: the cycle's mode override, else `normal` for an active side,
+  else `live.modes.disapproved_position`.
+- Not ported (no Bybit path, or the loss gate, which the TM configs leave
+  off): Hyperliquid close priority, Bitunix ordinary waves, realized-close
+  admission. Differences kept in `v9/live.rs`'s list: no fill-confirmation
+  gate, no authorized EMA-unavailable entry cancellations, sorting at the
+  planning quotes.
+- Evidence: `pb-mockrun9` on a 400-minute 3-coin TM fake run recorded with
+  the churn gate on the fake clock (`tools/fake_live_v9.py`): 737 of 742
+  write decisions identical; with `--execute` (the runner's own writes on
+  the mock), 130 of 139 minutes with writes identical. Every difference is
+  the cold start (minutes 0-2) or a minute where Python held an entry
+  change for an unconfirmed fill (the fill-confirmation gate). Python's
+  candle disk cache is shared between fake runs, so engine-input parity is
+  read from the original TM run (578/596, D32).

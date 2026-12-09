@@ -21,6 +21,7 @@ use crate::market_filter::{
     fetch_max_age_ms, MarketFilter, MarketSnapshot, SnapshotProvider,
     LIVE_MARKET_SNAPSHOT_MAX_AGE_MS,
 };
+pub use crate::reconcile::PlannedOrder;
 use crate::reconcile::{self, OrderRec, PbMode, Plan, RecentExecution, ReconcileParams};
 use crate::snapshot::{
     trailing_bundle, AccountState, CycleState, MarketParams, SideState, SnapshotBuilder,
@@ -42,20 +43,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use crate::startup::{load_api_key, now_ms, ApiKey};
-
-/// One planned exchange action derived from an engine order.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlannedOrder {
-    pub symbol: String,
-    pub side: Side,
-    pub pside: PositionSide,
-    pub qty: f64,
-    pub price: f64,
-    pub order_type: String,
-    pub reduce_only: bool,
-    pub market: bool,
-    pub risk_critical: bool,
-}
 
 /// Result of one planning cycle.
 pub struct CyclePlan {
@@ -1294,6 +1281,8 @@ impl LiveRunner {
                 .live("max_n_creations_per_batch")
                 .and_then(Value::as_u64)
                 .unwrap_or(3) as usize,
+            exact_unstuck_closes: false,
+            inline_barrier: true,
         };
         let pos_size = |symbol: &str, pside: PositionSide| -> f64 {
             positions

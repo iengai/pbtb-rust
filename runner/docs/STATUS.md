@@ -2,6 +2,26 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 execution (L9.3b)
+
+**Changed.** The reconcile, churn, cooldown, market-filter, exchange-config
+and execute modules build for both engine lines. `LiveRunner9::plan_orders`
+turns a cycle into passivbot v9's order plan (D33): close-unavailable
+handling, exact unstuck closes, close-first creations, uncovered-close
+churn exemption and priority, the cancel-first barrier, one write per
+cycle. `v9::live::executor` sends it. The dry run logs the plan;
+`--live` stays refused for line 9. `pb-mockrun9` compares each cycle's
+plan with the Python bot's requests, and `--execute` runs the runner's own
+writes on the mock. `tools/fake_live_v9.py` puts the churn gate on the fake
+clock.
+
+**Verified.** 400-minute TM fake run: 737 of 742 write decisions and 130 of
+139 minutes of executed writes identical; the rest are the cold start and
+Python's fill-confirmation gate (D33).
+
+**Next.** The coin-HSL fake run through the same checks; then L9.4 (v900
+image, `9rs` task definition, a paper exchange for rs).
+
 ## 2026-12-09 -- line 9 live loop, dry-run (L9.3a)
 
 **Changed.** `v9::live::LiveRunner9` runs passivbot v9's planning cycle:

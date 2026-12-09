@@ -15,8 +15,10 @@
 //! (`_pending_exchange_config_consumes_error_budget` returns `False`,
 //! 10245-10249). Nothing here ever aborts the process.
 
+#[cfg(feature = "engine-v8")]
 use crate::bot_params::ConfigView;
 use pb_exchange_bybit::{ExchangeClient, MarginMode, MarketSpec};
+#[cfg(feature = "engine-v8")]
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -73,6 +75,7 @@ pub struct ExchangeConfigurator {
 impl ExchangeConfigurator {
     /// `live.leverage` from the config and `coin_overrides[coin].live.leverage`
     /// (`config_get(["live", "leverage"], symbol)`, passivbot.py:4561-4590).
+    #[cfg(feature = "engine-v8")]
     pub fn from_config(cfg: &ConfigView) -> Self {
         let default_leverage = cfg.live("leverage").and_then(Value::as_f64).unwrap_or(10.0);
         let mut leverage_by_symbol = HashMap::new();
@@ -87,6 +90,11 @@ impl ExchangeConfigurator {
                 }
             }
         }
+        Self::new(default_leverage, leverage_by_symbol)
+    }
+
+    /// The configured leverage, and per-symbol overrides of it.
+    pub fn new(default_leverage: f64, leverage_by_symbol: HashMap<String, f64>) -> Self {
         Self {
             leverage_by_symbol,
             default_leverage,
@@ -212,7 +220,7 @@ fn jitter_s() -> f64 {
     (nanos % 500_000) as f64 / 1_000_000.0
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-v8"))]
 mod tests {
     use super::*;
     use async_trait::async_trait;

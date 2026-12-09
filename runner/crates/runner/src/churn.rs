@@ -20,9 +20,11 @@
 //! All timestamps are seconds on one monotonic clock (Python uses
 //! `time.monotonic()`); only differences matter.
 
+#[cfg(feature = "engine-v8")]
 use crate::bot_params::ConfigView;
 use crate::reconcile::OrderRec;
 use pb_exchange_bybit::{PositionSide, Side};
+#[cfg(feature = "engine-v8")]
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::OnceLock;
@@ -54,6 +56,7 @@ pub struct ChurnParams {
 }
 
 impl ChurnParams {
+    #[cfg(feature = "engine-v8")]
     pub fn from_config(cfg: &ConfigView) -> Self {
         let f = |key: &str, default: f64| cfg.live(key).and_then(Value::as_f64).unwrap_or(default);
         Self {
@@ -544,6 +547,18 @@ impl ChurnGate {
         market_dist: &dyn Fn(&OrderRec) -> Option<f64>,
         now: f64,
     ) -> (Vec<OrderRec>, Vec<OrderRec>) {
+        self.admit_with(creates, market_dist, &|_| false, now)
+    }
+
+    /// [`Self::admit`] where `uncovered_close` exempts a create from an
+    /// exhausted allowance (passivbot v9 `uncovered_close_exempt`).
+    pub fn admit_with(
+        &mut self,
+        creates: Vec<OrderRec>,
+        market_dist: &dyn Fn(&OrderRec) -> Option<f64>,
+        uncovered_close: &dyn Fn(&OrderRec) -> bool,
+        now: f64,
+    ) -> (Vec<OrderRec>, Vec<OrderRec>) {
         if creates.is_empty() || !self.enabled() {
             return (creates, Vec::new());
         }
@@ -566,7 +581,11 @@ impl ChurnGate {
                     }
                 }
             };
-            if o.churn_evidenced && !exempt && projected_usage + 1 > self.params.activation_count {
+            if o.churn_evidenced
+                && !exempt
+                && projected_usage + 1 > self.params.activation_count
+                && !uncovered_close(&o)
+            {
                 deferred.push(o);
                 continue;
             }

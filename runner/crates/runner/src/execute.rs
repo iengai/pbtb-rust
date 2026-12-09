@@ -311,7 +311,7 @@ impl Executor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-v8"))]
 mod tests {
     use super::*;
     use crate::bot_params::ConfigView;

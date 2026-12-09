@@ -76,7 +76,7 @@ cargo run -p pb-runner --bin pb-mockrun -- --run .local/fake_v8_public/grid_v7 -
 # line 9: follow a tools/fake_live_v9.py run (recordings + remote_calls.json)
 cargo run --release -p pb-runner --features engine-v9 --bin pb-mockrun9 -- \
   --config run/config.json --scenario run/scenario.json \
-  --recordings run/rec --calls run/art/<id>/remote_calls.json
+  --recordings run/rec --calls run/art/<id>/remote_calls.json [--execute]
 
 # plan against a live account with a read-only key, never sends anything
 cargo run -p pb-runner -- config.json --once --api-keys api-keys.json

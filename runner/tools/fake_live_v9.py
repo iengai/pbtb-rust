@@ -1,7 +1,8 @@
 """Run passivbot v9's fake-live harness and record every orchestrator call.
 
 Rebinds the wall-clock helpers that passivbot v9's fake-live harness leaves
-on real time to the fake exchange's clock, wraps
+on real time (and the order churn gate's `time.monotonic`) to the fake
+exchange's clock, wraps
 `passivbot_rust.compute_ideal_orders_json` with the same recorder as
 `pb_recorder_plugin.py` (accepted calls in PB_RUNNER_RECORD_DIR, refused ones
 in its `rejected/`), gives `fetch_ohlcv` ccxt's `since`/`limit` paging,
@@ -54,8 +55,25 @@ def fake_int_ms() -> int:
     return int(fake_utc_ms())
 
 
+class _ChurnClock:
+    """`time` for the order churn gate: `monotonic()` reads the fake clock, so
+    its rolling window counts fake minutes, as a live bot's counts real ones."""
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    @staticmethod
+    def monotonic() -> float:
+        return fake_utc_ms() / 1000.0
+
+
 def install() -> int:
     patched = 0
+    from live import executor, reconciler
+
+    for module in (executor, reconciler):
+        module.time = _ChurnClock()
+        patched += 1
     for module in list(sys.modules.values()):
         if module is None:
             continue
