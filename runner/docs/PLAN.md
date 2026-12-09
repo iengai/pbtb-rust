@@ -186,7 +186,8 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       `always_include`, no `volume_drop`). Fake-exchange recordings
       `fake_v9/tm*` + snapcheck/plancheck identical. Recordings and the EMA
       semantics done 2026-12-09 (D30: `fake_v9/tm`,
-      `tools/v9_check_fake_emas.py`).
+      `tools/v9_check_fake_emas.py`); input builder done 2026-12-09
+      (`v9::snapshot`, `pb-snapcheck9` 30/30 on `fake_v9/tm`).
 - [ ] **L9.2 HSL and realized-loss memory.** Feed the engine
       through its pure-Rust entry points: `HslV9Replay::evaluate_grids_json`
       / `hsl_v9_live::evaluate_grids_json` and `hsl_v9_live::realized_memory_json`

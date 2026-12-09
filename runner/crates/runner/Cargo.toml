@@ -19,6 +19,11 @@ path = "src/bin/snapcheck.rs"
 required-features = ["engine-v8"]
 
 [[bin]]
+name = "pb-snapcheck9"
+path = "src/bin/snapcheck9.rs"
+required-features = ["engine-v9"]
+
+[[bin]]
 name = "pb-plancheck"
 path = "src/bin/plancheck.rs"
 required-features = ["engine-v8"]
