@@ -1664,3 +1664,29 @@ Decision:
   loses its 1m log range in that case and stays EMA-unavailable for the
   cycle, because the log-range families are not carried.
 
+## D39 (2026-12-09) Line-9 trailing anchor confirmation
+
+- A trailing side's anchor is the newest fill of the side only once that
+  fill's running position size matches the exchange position within half a
+  quantity step (`_resolve_trailing_anchor`, `_fill_anchor_matches_size`);
+  running sizes follow `compute_psize_pprice` from flat at the first fill of
+  the runner's history. A new (size, price) starts a new anchor and resets
+  the side's trailing bundle. Until a matching fill arrives the side is
+  trailing-unavailable for up to 15 s (`position_fill_sync.MAX_WAIT_SECONDS`,
+  on the runner's monotonic clock; a wait keeps running across a second
+  unresolved change), then anchors for good on the latest of its first
+  observation, the fill time and the exchange's position update time.
+- The runner refreshes fills after the position read in every cycle, so
+  passivbot's fill-fetch generation check (`post_snapshot_fill_refresh_pending`)
+  always holds. A same-millisecond cohort is taken in fetch order: a Bybit
+  fill carries no position chain (`_fill_position_size_chain` reads
+  Hyperliquid's `startPosition` only). The degraded anchor leaves out the
+  exchange's position open time, which the runner's position rows lack and
+  which is never later than the update time.
+- A fill history that starts inside a position never matches, so after a
+  start the side anchors on its first observation after 15 s, as passivbot
+  does when its persisted fill cache starts inside the position.
+- Evidence: unit tests; `pb-mockrun9` on `fakev9/tm3b` and `fakev9/hsl3`
+  unchanged (their plan differences come from the order-stream fill gate,
+  D33, not from trailing anchors).
+
