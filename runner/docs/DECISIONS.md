@@ -1693,8 +1693,8 @@ fill-confirmation state D32 lists is still not ported.
   history starts where passivbot's fresh fill cache does
   (`_pnl_history_acquisition_lookback`): the realized-memory and HSL
   starts, else the risk bootstrap horizon (`5 * max memory span`, capped by
-  `live.startup.risk_bootstrap_max_lookback_minutes`); a config with neither
-  feature used to load no history at all.
+  `live.startup.risk_bootstrap_max_lookback_minutes`), so a config with
+  neither feature loads five minutes of fills.
 - A pair that stops being a held trailing side is forgotten, so a new
   position waits afresh (`_trailing_anchors` is pruned the same way).
 - Evidence: unit tests; `pb-mockrun9` on `fakev9/tm3b` and `fakev9/hsl3`
