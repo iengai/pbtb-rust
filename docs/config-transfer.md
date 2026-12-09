@@ -11,12 +11,14 @@ Bucket: `scalable-cluster-dev-bot-configs`
 | Stage | S3 key | Who writes it | Custom properties touched |
 |-------|--------|---------------|---------------------------|
 | Predefined strategy | `predefined/<id>.json` | `scripts/transfer_config_to_s3.py` | `pbtb`, `lab` (and nothing else) |
-| Per-bot config | `<user_id>/<bot_id>/<bot_id>.json` | telebot use cases | `live.user`, `live.forced_mode_<side>`, `bot.<side>.total_wallet_exposure_limit` (v8: `bot.<side>.risk.total_wallet_exposure_limit`), `live.leverage` |
+| Per-bot config | `<user_id>/<bot_id>/<bot_id>.json` | telebot use cases | `live.user`, `live.forced_mode_<side>`, `bot.<side>.total_wallet_exposure_limit` (v8: `bot.<side>.risk.total_wallet_exposure_limit`), `live.leverage`; on v9 the paths in the table below |
 | API keys | `<user_id>/<bot_id>/api-keys.json` | provided per bot | — |
 
 At runtime the ECS task's `entrypoint.sh` downloads `<user_id>/<bot_id>/<bot_id>.json`
 and `<user_id>/<bot_id>/api-keys.json`, then runs `python src/main.py configs/<bot_id>.json`,
-which launches passivbot live (the user is read from `live.user`).
+which launches passivbot live (the user is read from `live.user`). The v9 image
+(`deploy/passivbot-image-v9/`) first drops `pbtb`/`lab` from its local copy, then
+runs `passivbot live configs/<bot_id>.json -u <bot_id>`.
 
 ## Stage 1 — predefined transfer (the only schema addition)
 
@@ -291,6 +293,16 @@ These are applied to the per-bot config by the bot, never at transfer time:
 | `live.forced_mode_<side>` | `SetStrategySideUseCase` (Telegram **Sides**) | `""`/`"normal"` = side on; `"graceful_stop"` = side off (close out, no new entries) |
 | `bot.<side>.total_wallet_exposure_limit` (v7) / `bot.<side>.risk.total_wallet_exposure_limit` (v8) | `apply_risk_level` (no adapter calls it; the template's value stands) | risk per side; the path follows the config's schema (see below) |
 | `live.leverage` | `apply_risk_level` | derived: `max(long, short) + 1.0` |
+
+A v9 config (`config_version` v9.x) refuses unknown keys, so the same operations
+write v9 paths instead:
+
+| Property (v9) | Meaning |
+|---------------|---------|
+| `live.account.user` | identity = `bot_id` |
+| `live.modes.<side>` | `null`/`"normal"` = on, `"graceful_stop"` = off; a side reads on only when `bot.<side>.enabled` is also true, and turning on a side whose `bot.<side>.enabled` is not true is refused |
+| `bot.<side>.risk.total_wallet_exposure_limit_ratio` | risk per side; read falls back to `bot.global.risk.…` when the side sets none |
+| `live.account.leverage` | derived as above, rounded up to the integer v9 requires |
 
 Code: `src/domain/botconfig.rs`, `src/usecase/apply_template.rs`,
 `src/usecase/set_strategy_side.rs`.

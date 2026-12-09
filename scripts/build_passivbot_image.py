@@ -44,7 +44,8 @@ def deploy_dir(tag: str) -> str:
     return posixpath.join(REPO_ROOT, "deploy", "passivbot-image")
 
 # Our build files (overlaid from this repo) and the upstream subset we ship.
-# Every file in the chosen deploy directory except its README is ours.
+# Every regular file in the chosen deploy directory except its README is ours,
+# through the same `_skip` filter as upstream's (keys, bytecode).
 UPSTREAM_FLAT = [
     ".dockerignore", "broker_codes.hjson", "pyproject.toml", "setup.py",
     "requirements-dev.txt", "requirements-full.txt",
@@ -80,7 +81,7 @@ def stage_zip(passivbot_dir: str, out_zip: str, tag: str) -> int:
     upstream = UPSTREAM_FLAT + UPSTREAM_EXTRA + (UPSTREAM_V9 if tag_major(tag) >= 9 else [])
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(os.listdir(ours)):
-            if f == "README.md":
+            if f == "README.md" or _skip(f) or not os.path.isfile(posixpath.join(ours, f)):
                 continue
             z.write(posixpath.join(ours, f), f)
             added += 1
