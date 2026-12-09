@@ -5,12 +5,13 @@
 //! `bot_params`, `strategy_params`, `minimum_coin_age_days`, `exchange` key
 //! set), the EMA and RMS bundles (`emas`, `forager_m1`,
 //! `rms_directionality_unavailable`), `effective_min_cost`, `tradable`,
-//! `peek_hints`, and the global unstuck / loss-gate fields.
+//! `peek_hints`, and the loss-gate cap.
 //!
 //! Taken from the recording (exchange, account and fill-manager state):
 //! balances, positions, trailing extrema and availability, mode overrides,
 //! last increase fills, order book, market specs, inception, ranking
-//! readiness, the realized-memory drawdown, resting entries (forager
+//! readiness, the realized memory (its drawdown, and `auto_unstuck_allowed`
+//! as whether it is exposed), resting entries (forager
 //! incumbents), `allow_missing_strategy_inputs`, and which symbols had no EMA
 //! bundle this cycle (a non-tradable symbol with empty strategy EMAs).
 //!
@@ -198,6 +199,7 @@ fn side_state(rec: &Value, sym: &Value, pside: &str, idx: u64) -> Result<SideSta
         .ok_or_else(|| anyhow!("recording: no incumbent_{pside}"))?;
     Ok(SideState {
         mode: s.get("mode").and_then(Value::as_str).map(str::to_string),
+        prepared_mode: s.get("mode").and_then(Value::as_str).map(str::to_string),
         size: f(s, "/position/size")?,
         price: f(s, "/position/price")?,
         trailing: s.get("trailing").cloned().unwrap_or(Value::Null),
@@ -380,6 +382,7 @@ fn main() -> Result<()> {
             auto_unstuck_configured: memory_exposed,
             exchange_hedge_mode: true,
             approved: approved.clone(),
+            prepared_symbols: symbols.len(),
         };
         builder.clear_caches();
         let got = builder.build(&cfg, &account, &symbols)?;
@@ -395,6 +398,9 @@ fn main() -> Result<()> {
                 .or_default()
                 .push(format!("{name} {p}: {m}"));
         }
+    }
+    if compared == 0 {
+        bail!("{}: no *.in.json recordings", args.recordings.display());
     }
     for (class, lines) in &by_class {
         println!("MISMATCH {class}: {}", lines.len());
