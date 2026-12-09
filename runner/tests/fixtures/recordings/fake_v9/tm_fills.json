@@ -1,5 +1,5 @@
 {
- "_note": "fake_v9/tm fills.json as ledger rows (fee_paid = -fee.cost); realized-memory origin 1753488000000",
+ "_note": "Fills of the fake_v9/tm recording as fill-ledger rows (fee_paid = -fee.cost). origin_ms is the replay origin the recorded run logged.",
  "origin_ms": 1753488000000,
  "fills": [
   {

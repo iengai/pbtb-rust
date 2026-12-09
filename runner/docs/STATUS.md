@@ -16,7 +16,7 @@ recorded `realized_pnl_drawdown` bit for bit from the logged origin
 (`tests/fixtures/recordings/fake_v9/tm_fills.json`). Unit tests cover
 ordering, duplicates, conflicts, income rows and span limits.
 
-**Next.** Portfolio-scope HSL (the TM configs' scope), checked against a new
+**Next.** Portfolio-scope HSL (the scope of the three tuned TM configs), checked against a new
 fake recording with HSL enabled.
 
 ## 2026-12-09 -- line 9 symbol universe and mode overrides (L9.1)
