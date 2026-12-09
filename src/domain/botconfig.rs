@@ -181,6 +181,86 @@ const SHORT_EXPOSURE: ExposurePaths = ExposurePaths {
 /// A template's internal record, kept out of every bot built from it.
 const LAB_KEY: &str = "lab";
 
+/// Key of one side's wallet-exposure limit in the v9 schema, under
+/// `bot.<side>.risk` (a side override) or `bot.global.risk` (the shared value).
+const V9_EXPOSURE_KEY: &str = "total_wallet_exposure_limit_ratio";
+
+/// Config paths of one side in the v9 schema. v9 renamed and regrouped every
+/// field this type touches: exposure is a ratio under `bot.<side>.risk` that
+/// falls back to `bot.global.risk`, coins live under `bot.<side>.universe`
+/// with the same fallback, and the account fields moved under
+/// `live.account`. v9 also refuses unknown keys, so writing a v8 path into a
+/// v9 config does not merely go unread, it stops the bot from starting.
+struct V9Side {
+    side: &'static str,
+    exposure: &'static str,
+    coins: &'static str,
+}
+
+const V9_LONG: V9Side = V9Side {
+    side: "long",
+    exposure: "bot.long.risk.total_wallet_exposure_limit_ratio",
+    coins: "bot.long.universe.approved_coins",
+};
+
+const V9_SHORT: V9Side = V9Side {
+    side: "short",
+    exposure: "bot.short.risk.total_wallet_exposure_limit_ratio",
+    coins: "bot.short.universe.approved_coins",
+};
+
+/// True for a config on engine line 9 or later. A config whose stamp does not
+/// parse keeps the pre-v9 paths: launching it fails on the stamp anyway.
+fn is_v9_schema(config_data: &Value) -> bool {
+    EngineVersion::of_config(config_data).is_ok_and(|v| v.major() >= 9)
+}
+
+/// `config.<a>.<b>...`, or `None` where any step is missing.
+fn at<'a>(config_data: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(config_data, |node, key| node.get(key))
+}
+
+/// The object at `path`, created (with every missing parent) when absent.
+/// Errors when a step exists but is not an object.
+fn object_at<'a>(
+    config_data: &'a mut Value,
+    path: &[&str],
+) -> Result<&'a mut serde_json::Map<String, Value>, DomainError> {
+    let mut node = config_data;
+    for key in path {
+        let obj = node.as_object_mut().ok_or_else(|| {
+            DomainError::InvalidConfig(format!("config path before {key} is not an object"))
+        })?;
+        node = obj
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    }
+    node.as_object_mut().ok_or_else(|| {
+        DomainError::InvalidConfig(format!("config.{} is not an object", path.join(".")))
+    })
+}
+
+fn v9_side(side: &str) -> Result<&'static V9Side, DomainError> {
+    match side {
+        "long" => Ok(&V9_LONG),
+        "short" => Ok(&V9_SHORT),
+        other => Err(DomainError::InvalidConfig(format!("invalid side: {other}"))),
+    }
+}
+
+/// A v9 `live.modes.<side>` value that leaves the side trading: unset, or
+/// passivbot's `normal` (shorthand `n`), case and whitespace ignored.
+fn v9_mode_is_normal(mode: Option<&Value>) -> bool {
+    match mode {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => {
+            let s = s.trim().to_ascii_lowercase();
+            s.is_empty() || s == "n" || s == "normal"
+        }
+        Some(_) => false,
+    }
+}
+
 impl BotConfig {
     /// Create a new BotConfig from a template.
     /// The live.user field is overridden with the bot_id so the running task
@@ -223,6 +303,12 @@ impl BotConfig {
     /// Get risk level from config data: the wallet-exposure limit of each side,
     /// read from whichever schema the config uses (see `ExposurePaths`).
     pub fn risk_level(&self) -> Result<RiskLevel, DomainError> {
+        if is_v9_schema(&self.config_data) {
+            return RiskLevel::new(
+                self.v9_side_exposure(&V9_LONG)?,
+                self.v9_side_exposure(&V9_SHORT)?,
+            );
+        }
         let long = self.side_exposure(&LONG_EXPOSURE)?;
         let short = self.side_exposure(&SHORT_EXPOSURE)?;
         RiskLevel::new(long, short)
@@ -246,10 +332,33 @@ impl BotConfig {
             .ok_or(DomainError::MissingConfigPath(path))
     }
 
-    /// Get leverage from config data
-    /// Extracts from config["live"]["leverage"]
-    /// Uses the same value for both long and short
+    /// v9 exposure of one side: the side's own ratio when it sets one, else
+    /// the shared `bot.global.risk` value it inherits.
+    fn v9_side_exposure(&self, side: &V9Side) -> Result<f64, DomainError> {
+        at(
+            &self.config_data,
+            &["bot", side.side, "risk", V9_EXPOSURE_KEY],
+        )
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            at(
+                &self.config_data,
+                &["bot", "global", "risk", V9_EXPOSURE_KEY],
+            )
+            .and_then(Value::as_f64)
+        })
+        .ok_or(DomainError::MissingConfigPath(side.exposure))
+    }
+
+    /// Get leverage from config data: `live.leverage`, or
+    /// `live.account.leverage` on v9. Uses the same value for both sides.
     pub fn leverage(&self) -> Result<Leverage, DomainError> {
+        if is_v9_schema(&self.config_data) {
+            let value = at(&self.config_data, &["live", "account", "leverage"])
+                .and_then(Value::as_f64)
+                .ok_or(DomainError::MissingConfigPath("live.account.leverage"))?;
+            return Leverage::uniform(value);
+        }
         let leverage_value = self
             .config_data
             .get("live")
@@ -264,6 +373,12 @@ impl BotConfig {
     /// Extracts from config["live"]["approved_coins"]["long"] and
     /// config["live"]["approved_coins"]["short"]
     pub fn coins(&self) -> Result<Coins, DomainError> {
+        if is_v9_schema(&self.config_data) {
+            return Ok(Coins::new(
+                self.v9_side_coins(&V9_LONG)?,
+                self.v9_side_coins(&V9_SHORT)?,
+            ));
+        }
         let long_coins = self
             .config_data
             .get("live")
@@ -289,9 +404,42 @@ impl BotConfig {
         Ok(Coins::new(long_coins, short_coins))
     }
 
+    /// v9 approved coins of one side: the side's own list when it sets one,
+    /// else the `bot.global.universe` list. A source given as a file path
+    /// (a string) is not a list this service can show or edit.
+    fn v9_side_coins(&self, side: &V9Side) -> Result<Vec<String>, DomainError> {
+        let own = at(
+            &self.config_data,
+            &["bot", side.side, "universe", "approved_coins"],
+        )
+        .filter(|v| !v.is_null());
+        let source = own
+            .or_else(|| {
+                at(
+                    &self.config_data,
+                    &["bot", "global", "universe", "approved_coins"],
+                )
+            })
+            .and_then(Value::as_array)
+            .ok_or(DomainError::MissingConfigPath(side.coins))?;
+        Ok(source
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect())
+    }
+
     /// Update risk level in config data, writing each side's wallet-exposure
-    /// limit at the path its schema uses (see `ExposurePaths`).
+    /// limit at the path its schema uses (see `ExposurePaths`). On v9 each
+    /// side gets its own `bot.<side>.risk` ratio, which overrides the shared
+    /// one for that side only.
     pub fn set_risk_level(&mut self, risk_level: &RiskLevel) -> Result<(), DomainError> {
+        if is_v9_schema(&self.config_data) {
+            for (side, value) in [(&V9_LONG, risk_level.long), (&V9_SHORT, risk_level.short)] {
+                object_at(&mut self.config_data, &["bot", side.side, "risk"])?
+                    .insert(V9_EXPOSURE_KEY.to_string(), serde_json::json!(value));
+            }
+            return Ok(());
+        }
         let bot = self
             .config_data
             .get_mut("bot")
@@ -329,6 +477,14 @@ impl BotConfig {
 
     /// Update leverage in config data
     pub fn set_leverage(&mut self, leverage: &Leverage) -> Result<(), DomainError> {
+        if is_v9_schema(&self.config_data) {
+            // v9 types leverage as an integer and rejects a float; round up so
+            // the exchange never caps a position below the exposure limit.
+            let whole = leverage.long.ceil() as u64;
+            object_at(&mut self.config_data, &["live", "account"])?
+                .insert("leverage".to_string(), serde_json::json!(whole));
+            return Ok(());
+        }
         // For passivbot, we typically use a single leverage value
         // We'll use the long value as the primary leverage
         let live = self
@@ -487,7 +643,16 @@ impl BotConfig {
     /// Whether a side (`"long"`/`"short"`) is enabled, read from passivbot's
     /// `live.forced_mode_<side>`. Enabled when the mode is empty or `"normal"`;
     /// any other mode (e.g. `"graceful_stop"`) means the side is turned off.
+    ///
+    /// On v9 a side trades only when `bot.<side>.enabled` is true and
+    /// `live.modes.<side>` is unset or `normal`.
     pub fn side_enabled(&self, side: &str) -> bool {
+        if is_v9_schema(&self.config_data) {
+            let permitted = at(&self.config_data, &["bot", side, "enabled"])
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            return permitted && v9_mode_is_normal(at(&self.config_data, &["live", "modes", side]));
+        }
         let key = format!("forced_mode_{side}");
         let mode = self
             .config_data
@@ -511,6 +676,9 @@ impl BotConfig {
         if side != "long" && side != "short" {
             return Err(DomainError::InvalidConfig(format!("invalid side: {side}")));
         }
+        if is_v9_schema(&self.config_data) {
+            return self.v9_set_side_enabled(v9_side(side)?, enabled, now);
+        }
 
         let live = self
             .config_data
@@ -530,9 +698,50 @@ impl BotConfig {
         Ok(())
     }
 
-    /// Override the `live.user` field with the given bot id.
-    /// Errors if the `live` section is missing or is not a JSON object.
+    /// v9 side switch through `live.modes.<side>`: off forces
+    /// `graceful_stop`, on clears the forced mode. Turning on a side the
+    /// strategy does not permit (`bot.<side>.enabled` not true) is refused:
+    /// flipping that permission would trade a side with untuned parameters.
+    fn v9_set_side_enabled(
+        &mut self,
+        side: &V9Side,
+        enabled: bool,
+        now: i64,
+    ) -> Result<(), DomainError> {
+        if self.config_data.get("live").is_none() {
+            return Err(DomainError::MissingConfigPath("live"));
+        }
+        if enabled
+            && at(&self.config_data, &["bot", side.side, "enabled"]).and_then(Value::as_bool)
+                != Some(true)
+        {
+            return Err(DomainError::InvalidConfig(format!(
+                "this strategy does not trade the {} side (bot.{}.enabled is not true)",
+                side.side, side.side
+            )));
+        }
+        let mode = if enabled {
+            Value::Null
+        } else {
+            Value::String("graceful_stop".to_string())
+        };
+        object_at(&mut self.config_data, &["live", "modes"])?.insert(side.side.to_string(), mode);
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Override the `live.user` field (`live.account.user` on v9) with the
+    /// given bot id. Errors if the `live` section is missing or is not a JSON
+    /// object.
     pub fn set_live_user(&mut self, bot_id: &str) -> Result<(), DomainError> {
+        if is_v9_schema(&self.config_data) {
+            if !self.config_data.get("live").is_some_and(Value::is_object) {
+                return Err(DomainError::MissingConfigPath("live"));
+            }
+            object_at(&mut self.config_data, &["live", "account"])?
+                .insert("user".to_string(), Value::String(bot_id.to_string()));
+            return Ok(());
+        }
         let live = self
             .config_data
             .get_mut("live")
@@ -968,5 +1177,113 @@ mod tests {
         assert_eq!(config.engine_version().unwrap(), EngineVersion::new(7));
         config.config_data["config_version"] = json!("v8.1.0");
         assert_eq!(config.engine_version().unwrap(), EngineVersion::new(8));
+    }
+
+    fn v9_config() -> BotConfig {
+        let mut config = sample_config(0);
+        config.config_data = json!({
+            "config_version": "v9.0.0",
+            "bot": {
+                "global": {
+                    "risk": { "total_wallet_exposure_limit_ratio": 1.5 },
+                    "universe": { "approved_coins": ["BTC", "ETH"] }
+                },
+                "long": { "enabled": true },
+                "short": { "enabled": false }
+            },
+            "live": { "account": { "user": "tpl", "leverage": 10 }, "modes": {} }
+        });
+        config
+    }
+
+    #[test]
+    fn v9_reads_inherit_from_global_and_honour_side_overrides() {
+        let mut config = v9_config();
+        assert_eq!(
+            config.risk_level().unwrap(),
+            RiskLevel::new(1.5, 1.5).unwrap()
+        );
+        assert_eq!(config.leverage().unwrap().long, 10.0);
+        let coins = config.coins().unwrap();
+        assert_eq!(coins.long, vec!["BTC", "ETH"]);
+        assert_eq!(coins.short, vec!["BTC", "ETH"]);
+
+        config.config_data["bot"]["long"]["risk"] =
+            json!({ "total_wallet_exposure_limit_ratio": 2.0 });
+        config.config_data["bot"]["short"]["universe"] = json!({ "approved_coins": ["SOL"] });
+        assert_eq!(
+            config.risk_level().unwrap(),
+            RiskLevel::new(2.0, 1.5).unwrap()
+        );
+        assert_eq!(config.coins().unwrap().short, vec!["SOL"]);
+    }
+
+    #[test]
+    fn v9_coins_from_a_file_source_are_reported_missing() {
+        let mut config = v9_config();
+        config.config_data["bot"]["global"]["universe"]["approved_coins"] =
+            json!("configs/approved_coins.json");
+        match config.coins() {
+            Err(DomainError::MissingConfigPath("bot.long.universe.approved_coins")) => {}
+            other => panic!("expected MissingConfigPath, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v9_writes_land_on_v9_paths_only() {
+        let mut config = v9_config();
+        config.set_live_user("bot-1").unwrap();
+        config
+            .apply_risk_level(&RiskLevel::new(1.2, 0.0).unwrap(), 5)
+            .unwrap();
+        let data = &config.config_data;
+        assert_eq!(data["live"]["account"]["user"], json!("bot-1"));
+        assert_eq!(
+            data["bot"]["long"]["risk"]["total_wallet_exposure_limit_ratio"],
+            json!(1.2)
+        );
+        assert_eq!(
+            data["bot"]["short"]["risk"]["total_wallet_exposure_limit_ratio"],
+            json!(0.0)
+        );
+        assert_eq!(
+            data["bot"]["global"]["risk"]["total_wallet_exposure_limit_ratio"],
+            json!(1.5)
+        );
+        // 1.2 + 1 rounds up to the integer v9 requires.
+        assert_eq!(data["live"]["account"]["leverage"], json!(3));
+        assert!(data["live"].get("user").is_none());
+        assert!(data["live"].get("leverage").is_none());
+        assert!(
+            data["bot"]["long"]
+                .get("total_wallet_exposure_limit")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn v9_side_switch_uses_live_modes_and_refuses_an_unpermitted_side() {
+        let mut config = v9_config();
+        assert!(config.side_enabled("long"));
+        assert!(!config.side_enabled("short"));
+
+        config.set_side_enabled("long", false, 7).unwrap();
+        assert_eq!(
+            config.config_data["live"]["modes"]["long"],
+            json!("graceful_stop")
+        );
+        assert!(!config.side_enabled("long"));
+        assert!(config.config_data["live"].get("forced_mode_long").is_none());
+
+        config.set_side_enabled("long", true, 8).unwrap();
+        assert_eq!(config.config_data["live"]["modes"]["long"], Value::Null);
+        assert!(config.side_enabled("long"));
+
+        assert!(matches!(
+            config.set_side_enabled("short", true, 9),
+            Err(DomainError::InvalidConfig(_))
+        ));
+        config.config_data["live"]["modes"]["long"] = json!(" Normal ");
+        assert!(config.side_enabled("long"));
     }
 }
