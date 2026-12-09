@@ -148,7 +148,8 @@ async fn replay_requests(mock: &MockExchange, calls: &[Value]) -> Result<(usize,
 }
 
 /// A create as compared: symbol, side, position side, reduce-only, order
-/// type, quantity and price in Python's `repr`.
+/// type, quantity and price in Python's `repr` (`market` for a market
+/// order: the fake exchange logs its fill price there, and Bybit ignores it).
 type CreateKey = (String, String, String, bool, String, String, String);
 
 fn repr(x: f64) -> String {
@@ -177,7 +178,11 @@ fn planned_create(o: &OrderRec) -> CreateKey {
         o.reduce_only,
         o.pb_order_type.clone(),
         repr(o.qty),
-        repr(o.price),
+        if o.limit {
+            repr(o.price)
+        } else {
+            "market".into()
+        },
     )
 }
 
@@ -193,7 +198,11 @@ fn requested_creates(calls: &[Value]) -> Vec<CreateKey> {
                 c["reduce_only"].as_bool().unwrap_or(false),
                 pb_order_type_from_custom_id(c["client_order_id"].as_str()),
                 repr(c["amount"].as_f64().unwrap_or(0.0)),
-                repr(c["price"].as_f64().unwrap_or(0.0)),
+                if c["order_type"] == "market" {
+                    "market".into()
+                } else {
+                    repr(c["price"].as_f64().unwrap_or(0.0))
+                },
             )
         })
         .collect()

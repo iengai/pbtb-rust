@@ -207,6 +207,8 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       came first; portfolio and position-side scope are refused at start until
       checked against their own recording (the three tuned TM configs of the
       v9 baseline still use `scope: portfolio`).
+      Coin-scope loop parity 2026-12-09 (`fakev9/hsl3`, D36): the RED
+      supervisor's protective wave sends every panic close at once.
       Order towards a paper dry-run: coin HSL, then the v9 live loop in
       dry-run (L9.3a), then the execution delta (L9.3b) and the image
       (L9.4); the EMA fallbacks and portfolio scope follow.
@@ -226,10 +228,12 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       execution (`_AllCreatesDeferredOrRejected`); the `pbtb` block is
       ignored, so nothing strips it; `runner-image` builds line 9 as `v900`
       (D34).
-- [ ] **L9.4b image and control plane.** Build `v900` (`runner-image`, line
+- [x] **L9.4b image and control plane.** Build `v900` (`runner-image`, line
       9, promote with `accept_binary_change` the first time: the tag does
       not exist yet); a `9rs` entry in `passivbot_engines` without `--live`;
-      scoped apply on the owner's machine; measure memory.
+      scoped apply on the owner's machine; measure memory. Rolled out
+      2026-12-09 (`v900` digest `sha256:e6d5d75c…`, task definition
+      `passivbot-v9-rs:1`); memory measured with the first paper bot.
 - [x] **L9.4c paper account for rs.** `paper::PaperExchange`: API key
       `paper` trades a simulated account on Bybit public data, saved to S3
       as `paper_state_rs.json`, with the Python paper mode's fill rule; a
