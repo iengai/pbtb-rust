@@ -140,6 +140,7 @@ module "passivbot_task" {
   container_image    = "${module.ecr.repository_urls[each.value.image_repo]}:${each.value.image_tag}"
   command            = each.value.command
   memory             = each.value.memory
+  cpu                = each.value.cpu
   # coalesce() would skip an explicit "" (the original-family line), so test null.
   family_suffix      = each.value.family_suffix != null ? each.value.family_suffix : "-v${each.key}"
   log_retention_days = var.log_retention_days

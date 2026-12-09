@@ -17,7 +17,8 @@ resource "aws_ecs_task_definition" "main" {
   family                   = "${var.project}-${var.env}-passivbot${var.family_suffix}"
   network_mode             = "bridge"
   requires_compatibilities = ["EC2"]
-  cpu                      = 128
+  # On EC2 the task-level cpu is a hard cap (CFS quota), not only a reservation.
+  cpu = var.cpu
   # Task-level hard limit, set per engine line. The v7 line's 400 MB came from an
   # observed peak (incl. startup) of ~357 MB on the heaviest bot (dual-sided
   # DollarDigger): ~12% headroom while keeping placement dense (~9 tasks/host on the
@@ -33,7 +34,7 @@ resource "aws_ecs_task_definition" "main" {
     merge({
       name      = var.container_name
       image     = var.container_image
-      cpu       = 128
+      cpu       = var.cpu
       essential = true
       # No container-level memory/memoryReservation: the single container is capped
       # by the task-level `memory` (400). The old memoryReservation (256, soft) was
