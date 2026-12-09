@@ -358,6 +358,30 @@ still works once telebot-deploy is done).
 Memory: size each line from its own observed RSS. The v8 entry starts as a copy
 of v7's 400 MB -- measure after the first v8 bot start and adjust.
 
+### Line 9 (passivbot v9, Python)
+
+Built from `deploy/passivbot-image-v9/` (the build script picks the directory
+by the tag's major) out of a v9.0.0 checkout:
+`python scripts/build_passivbot_image.py --tag v9.0.0-arm64 --passivbot-dir E:/projects/pb-v900 --no-wait`.
+Same S3 contract as the v7/v8 image; what differs at launch:
+
+- v9 refuses unknown config keys, so `pbtb_prepare.py` drops the top-level
+  `pbtb` and `lab` blocks from the task's local copy (S3 keeps them).
+- The telebot writes v9 paths for v9 configs (`live.account.user`,
+  `live.account.leverage` as an integer, `bot.<side>.risk.total_wallet_exposure_limit_ratio`,
+  `live.modes.<side>`); a v8 path in a v9 config would stop it at validation.
+- **Bybit Demo Trading.** `pbtb_prepare.py` probes the bot's key on
+  api.bybit.com and api-demo.bybit.com. A key only the demo host accepts is a
+  Demo Trading key, and the task is pointed at the demo hosts (log line
+  `bybit DEMO TRADING key`). A paper bot is therefore just a bot added with a
+  Demo Trading key: nothing to toggle, and a live key can never end up on
+  demo. Demo keys come from the Bybit site in Demo Trading mode (avatar ->
+  API); one demo account per bot, since bots on one account share positions.
+  The telebot's own balance/PnL views read api.bybit.com and show nothing for
+  a demo bot.
+- Memory is provisional (1024 MiB). The ECS pool takes at most two Python
+  bots at once; check `bot-status all --memory` before starting a second.
+
 ### pb-runner runtime (`rs`): the pure-Rust image of a line
 
 A line can carry a second image: the pure-Rust runner (`runner/`), which
