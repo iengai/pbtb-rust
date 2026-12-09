@@ -192,6 +192,10 @@ def main() -> int:
         extras["hsl_trace_lines"] = compact_trace(src, dst, kept_hashes)
         shutil.copy2(src / "fills.json", dst / "fills.json")
         extras["fills"] = len(json.loads((src / "fills.json").read_text(encoding="utf-8")))
+    if (src / "h1_fetches.json").exists():
+        # Line 9: the 1h store start per symbol over time (D30).
+        shutil.copy2(src / "h1_fetches.json", dst / "h1_fetches.json")
+        extras["h1_fetches"] = True
 
     manifest = {}
     src_manifest = src / "MANIFEST.json"

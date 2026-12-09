@@ -1362,3 +1362,62 @@ Decision:
 4. `pb-runner` gets `engine-v9` (exclusive with `engine-v8` by
    `compile_error!`; build with `--no-default-features --features
    engine-v9`). Until L9.3 the line-9 binary only does `--check-only`.
+
+## D30 (2026-12-08) Line-9 EMAs: what passivbot v9 folds, and the window the runner keeps
+
+Facts (v9.0.0 at `066966f`; checked value-for-value against the fake-exchange
+recordings by `tools/v9_check_fake_emas.py`, an independent rebuild):
+
+- Candles are the candle manager's `CANDLE_DTYPE`: OHLCV are **float32**.
+  Every EMA input is the float32 value widened to f64; folding the f64
+  source candles is off by ~1e-9 relative.
+- The window is the last `ceil(2 * span)` completed candles ending at the
+  last completed bucket (cm `_latest_finalized_range`), not `ceil(span)` as
+  on line 8; `ceil(span)` is only the coverage the value needs to exist.
+- Folds by consumer: strategy log range (1m and 1h) is the bias-corrected
+  numerator/denominator fold (`_ema_from_completed_window`, metric
+  `log_range`); close, quote volume (`bv * (h + l + c) / 3`) and the forager
+  log range (metric `forager_log_range`) are `ema_last` (normalised
+  bootstrap over the same window). `emas.m1.log_range` holds the strategy
+  spans plus the forager spans, the strategy fold winning where both ask for
+  one span; `forager_m1.log_range` is always the `ema_last` fold. The two
+  folds differ by about one ulp, so the distinction is visible in an exact
+  diff only.
+- Signed RMS directionality is `rms_directionality::signed_rms` over the last
+  `warmup_returns(span) + 1` completed closes (recomputed, not continued).
+- A live candle manager does not refold the window every cycle: once an EMA
+  is cached and the candles before its last end are unchanged,
+  `_ema_from_completed_window` continues it with the new candles (scalar
+  `(1 - a) * v + a * x` for the `ema_last` folds; numerator/denominator for
+  the bias-corrected one). After hours the value carries history older than
+  the window. `run_fake_live.py` pops the EMA cache every step, so every
+  recorded value is a fresh fold.
+- The 1h store starts where its first fetch started: the boot warmup asks
+  for `ceil((1 + activation_span_fraction) * span)` hours (1242 for span
+  954.8 and fraction 0.3), a later EMA read for the full `ceil(2 * span)`.
+  The 1h EMA folds whatever the store holds inside its window, so a symbol
+  warmed at boot folds 1242 hours and one first read later folds 1910. On a
+  real exchange the store also persists on disk across restarts. The
+  recorder keeps the harness' 1h fetches (`h1_fetches.json`) so a check can
+  rebuild the store's start at each recording.
+
+Decision:
+
+1. The runner folds exactly what passivbot folds: float32 candles, the
+   `ceil(2 * span)` window, the per-consumer fold above, the engine's own
+   `utils::ema_last_f64` / `update_bias_corrected_ema` /
+   `rms_directionality::signed_rms`.
+2. It always fetches the full `ceil(2 * span)` window (1h included). A
+   Python bot reaches the same window once its store holds that much
+   history; the runner does not reproduce the boot-warmup shortfall, which
+   depends on the age of a disk cache.
+3. It keeps the live continuation: the first value of a
+   `(symbol, metric, span, timeframe)` after start-up or after a change in
+   the already-folded candles is the fresh window fold, later values
+   continue it with the new completed candles. This follows the live Python
+   bot and the backtester (which folds the whole history), not the harness.
+4. Acceptance: the fresh fold is checked against the fake-exchange
+   recordings (`fake_v9/tm`, the 1h start from `h1_fetches.json`); the
+   continuation against fixtures written by passivbot's own
+   `_ema_from_completed_window` over a candle sequence, since the harness
+   never exercises it.

@@ -27,6 +27,11 @@ the harness artifacts under `<out>/<name>/artifacts/`, and the recordings plus
 a `MANIFEST.json` under `<out>/<name>/recordings/`. The recordings directory is
 what `pb-diffcheck --dir` consumes.
 
+Line 9 (a config with `config_version` v9.*, D30): the harness runs through
+`tools/fake_live_v9.py` instead, which wraps the engine call itself (no
+checkout patch; run it from a v9 checkout and venv), and the overrides below
+go to `bot.global.universe.minimum_coin_age_days` and `live.account.user`.
+
 Config overrides applied (recorded in MANIFEST.json):
 - `live.minimum_coin_age_days = 0`: the fake exchange derives a coin's first
   timestamp from the first replay candle, and `is_old_enough` compares it with
@@ -61,6 +66,13 @@ BYBIT_MARKETS = {
     "XLM": {"qty_step": 1.0, "price_step": 0.0001, "min_qty": 1.0},
     "HBAR": {"qty_step": 1.0, "price_step": 0.00001, "min_qty": 1.0},
     "DOT": {"qty_step": 0.1, "price_step": 0.0001, "min_qty": 0.1},
+    # Line-9 fixture universe (2026-12-08); approximate steps, fake-only.
+    "AVAX": {"qty_step": 0.1, "price_step": 0.001, "min_qty": 0.1},
+    "BNB": {"qty_step": 0.01, "price_step": 0.01, "min_qty": 0.01},
+    "HYPE": {"qty_step": 0.01, "price_step": 0.001, "min_qty": 0.01},
+    "LINK": {"qty_step": 0.1, "price_step": 0.001, "min_qty": 0.1},
+    "LTC": {"qty_step": 0.1, "price_step": 0.01, "min_qty": 0.1},
+    "SUI": {"qty_step": 10.0, "price_step": 0.0001, "min_qty": 10.0},
 }
 COMMON_MARKET = {"min_cost": 5.0, "contractSize": 1.0, "maker_fee": 0.0001, "taker_fee": 0.0006}
 
@@ -82,7 +94,17 @@ def date_range(spec: str) -> list[str]:
     return out
 
 
+def is_v9(config: dict) -> bool:
+    return str(config.get("config_version", "")).startswith("v9")
+
+
 def approved_coins(config: dict) -> list[str]:
+    if is_v9(config):
+        bot = config["bot"]
+        coins = set(bot["global"]["universe"]["approved_coins"] or [])
+        for side in ("long", "short"):
+            coins |= set((bot.get(side, {}).get("universe") or {}).get("approved_coins") or [])
+        return sorted(coins)
     approved = config["live"]["approved_coins"]
     if isinstance(approved, dict):
         coins = set(approved.get("long") or []) | set(approved.get("short") or [])
@@ -228,9 +250,14 @@ def run_one(args, name: str, config_path: Path) -> dict:
     original = json.loads(config_path.read_text(encoding="utf-8"))
     config = json.loads(json.dumps(original))
     user = f"fake_{name}"
-    overrides = {"live.minimum_coin_age_days": 0, "live.user": user}
-    config["live"]["minimum_coin_age_days"] = 0
-    config["live"]["user"] = user
+    if is_v9(config):
+        overrides = {"bot.global.universe.minimum_coin_age_days": 0, "live.account.user": user}
+        config["bot"]["global"]["universe"]["minimum_coin_age_days"] = 0
+        config["live"]["account"]["user"] = user
+    else:
+        overrides = {"live.minimum_coin_age_days": 0, "live.user": user}
+        config["live"]["minimum_coin_age_days"] = 0
+        config["live"]["user"] = user
     cfg_out = out_dir / "config.json"
     cfg_out.write_text(json.dumps(config, indent=2), encoding="utf-8")
 
@@ -258,7 +285,8 @@ def run_one(args, name: str, config_path: Path) -> dict:
     # HSL state-machine trace (fake_live_clock.py) next to the recordings;
     # empty when HSL is disabled, consumed by `pb-snapcheck --hsl-trace`.
     env["PB_RUNNER_HSL_TRACE"] = str(rec_dir / "hsl_trace.jsonl")
-    wrapper = Path(__file__).resolve().with_name("fake_live_clock.py")
+    wrapper_name = "fake_live_v9.py" if is_v9(config) else "fake_live_clock.py"
+    wrapper = Path(__file__).resolve().with_name(wrapper_name)
     cmd = [args.python, str(wrapper), str(cfg_out), str(scn_out),
            "--max-steps", str(args.max_steps), "--output-dir", str(artifacts),
            "--log-level", str(args.log_level)]

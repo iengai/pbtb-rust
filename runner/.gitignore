@@ -8,6 +8,7 @@
 !/tests/fixtures/recordings/synthetic_v8/
 !/tests/fixtures/recordings/synthetic_v9/
 !/tests/fixtures/recordings/fake_v8/
+!/tests/fixtures/recordings/fake_v9/
 /.env
 *.log
 /configs/*.json
