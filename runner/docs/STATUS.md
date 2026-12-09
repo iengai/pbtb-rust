@@ -10,7 +10,10 @@ on a held EMA-gated side, strategy 1m/1h log-range spans with their slope
 rule, forager volume and log-range spans), the EMA and RMS bundles, the
 `global` block (config policy, unstuck/loss-gate fields from the realized
 memory, effective hedge mode), `effective_min_cost`, `tradable` and the
-peek hints. Exchange, account and fill-manager state is the caller's input.
+peek hints. Exchange, account and fill-manager state is the caller's input;
+stale or missing windows give no value (never `null`), and
+`missing_required()` reports the required spans left empty so the caller
+can apply passivbot's ema-unavailable / allow-missing rule.
 New bin `pb-snapcheck9` rebuilds each recording from the replay candles and
 diffs every field.
 
