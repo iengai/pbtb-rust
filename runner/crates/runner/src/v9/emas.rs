@@ -71,10 +71,20 @@ pub fn series(metric: Metric, rows: &[Candle]) -> Vec<f64> {
             match metric {
                 Metric::Close => c,
                 Metric::QuoteVolume => r.bv as f64 * (h + l + c) / 3.0,
-                Metric::LogRange => (h.max(1e-12) / l.max(1e-12)).ln(),
+                Metric::LogRange => (np_maximum(h, 1e-12) / np_maximum(l, 1e-12)).ln(),
             }
         })
         .collect()
+}
+
+/// `np.maximum`: a NaN operand gives NaN (`f64::max` would drop it), so a NaN
+/// high or low makes the sample NaN and the fold skips it.
+fn np_maximum(x: f64, floor: f64) -> f64 {
+    if x.is_nan() {
+        x
+    } else {
+        x.max(floor)
+    }
 }
 
 pub fn window_len(span: f64) -> usize {
@@ -113,16 +123,20 @@ pub fn fresh(values: &[f64], span: f64, fold: Fold) -> f64 {
 }
 
 /// Signed RMS directionality over the last `warmup_returns(span) + 1` closes
-/// (`CandlestickManager.get_rms_emas`); `None` while that history is short.
+/// of `rows` (`CandlestickManager.get_rms_emas`). `None` while that history
+/// is short or has a gap: Python only scores a run of consecutive 1m
+/// candles, and choosing an older complete run is the caller's business.
 pub fn signed_rms_directionality(rows: &[Candle], span: f64) -> Option<f64> {
+    const ONE_MIN_MS: u64 = 60_000;
     let count = warmup_returns(span).ok()? + 1;
     if rows.len() < count {
         return None;
     }
-    let closes: Vec<f64> = rows[rows.len() - count..]
-        .iter()
-        .map(|r| r.c as f64)
-        .collect();
+    let run = &rows[rows.len() - count..];
+    if run.windows(2).any(|w| w[1].ts != w[0].ts + ONE_MIN_MS) {
+        return None;
+    }
+    let closes: Vec<f64> = run.iter().map(|r| r.c as f64).collect();
     signed_rms(&closes, span).ok()
 }
 
@@ -255,6 +269,30 @@ impl EmaCache {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn nan_high_is_skipped_and_rms_needs_a_gap_free_run() {
+        let mut c = Candle::new([0.0, 1.0, 1.1, 0.9, 1.0, 5.0]);
+        c.h = f32::NAN;
+        assert!(series(Metric::LogRange, &[c])[0].is_nan());
+        let span = 30.0;
+        let count = warmup_returns(span).unwrap() + 1;
+        let mut rows: Vec<Candle> = (0..count as u64)
+            .map(|i| {
+                Candle::new([
+                    (i * 60_000) as f64,
+                    1.0,
+                    1.1,
+                    0.9,
+                    1.0 + i as f64 * 1e-3,
+                    5.0,
+                ])
+            })
+            .collect();
+        assert!(signed_rms_directionality(&rows, span).is_some());
+        rows[1].ts += 1;
+        assert_eq!(signed_rms_directionality(&rows, span), None);
+    }
 
     /// `tests/fixtures/emas/v9_continuation.json`, written by passivbot v9's
     /// own `_ema_from_completed_window` (`tools/v9_ema_fixtures.py`): fresh

@@ -2,6 +2,21 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 EMA folds and live continuation (L9.1)
+
+**Changed.** `v9::emas`: float32 candles, the `ceil(2 * span)` window,
+`ema_last` vs bias-corrected folds, signed RMS over a gap-free run, and
+`EmaCache`, which continues a cached value like the live candle manager
+(D30). Fixtures `tests/fixtures/emas/v9_continuation.json` come from
+passivbot's own `_ema_from_completed_window` (`tools/v9_ema_fixtures.py`).
+
+**Verified.** 48 calls (4 folds x next/skip/same/revised/gap): close and
+quote volume bit-exact, log range within 1e-13 (numpy's CPU-dispatched
+`np.log`, D30).
+
+**Next.** v9 snapshot builder and a v9 snapcheck over `fake_v9/tm`; market
+filter.
+
 ## 2026-12-09 -- line 9 fake-exchange recordings; v9 EMA semantics pinned down (L9.1)
 
 **Changed.** `tools/fake_live_v9.py` runs passivbot v9's fake-exchange
