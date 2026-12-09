@@ -1650,8 +1650,8 @@ Decision:
   `close_ema_fallback_max_age_ms` old (`live.candles.max_forager_candle_staleness_minutes`;
   `inactive_coin_candle_ttl_minutes` only when that key is absent; null,
   the schema default, or any other non-positive value counts as 10; at
-  least one minute). A carried value never renews the time, so a longer gap
-  blocks as before. An unstuck span that is also a strategy span is read
+  least one minute). A carried value never renews the time, so a gap longer
+  than the limit blocks. An unstuck span that is also a strategy span is read
   and remembered only by the strategy family, as `load_unstuck_close_map`
   skips spans already present.
 - passivbot first tries an open-tail projection of the candles and carries
@@ -1662,5 +1662,5 @@ Decision:
   limit on one candle fetch marked the coin EMA-unavailable for that cycle.
   The carry covers its close spans only: a flat coin of a forager bot still
   loses its 1m log range in that case and stays EMA-unavailable for the
-  cycle until the log-range family is carried too.
+  cycle, because the log-range families are not carried.
 
