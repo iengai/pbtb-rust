@@ -287,6 +287,8 @@ fn main() -> Result<()> {
         .collect();
     files.sort();
     let mut builder = InputBuilder::new();
+    // Symbols of earlier cycles (passivbot's `positions` keys only grow).
+    let mut tracked: BTreeSet<String> = BTreeSet::new();
     let mut by_class: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let (mut compared, mut bad_files, mut leaves) = (0usize, 0usize, 0usize);
     for path in &files {
@@ -325,6 +327,7 @@ fn main() -> Result<()> {
         let mut mismatches = Vec::new();
         let mut view = AccountView {
             now_ms: now,
+            tracked: tracked.clone(),
             ..Default::default()
         };
         for (i, sym) in rec_symbols.iter().enumerate() {
@@ -338,7 +341,7 @@ fn main() -> Result<()> {
                     .and_then(Value::as_array)
                     .is_some_and(|a| a.iter().any(|x| x.as_u64() == Some(i as u64)));
                 if incumbent {
-                    view.open_orders.insert(symbol.clone());
+                    view.tracked.insert(symbol.clone());
                 }
             }
             view.markets.insert(
@@ -366,6 +369,7 @@ fn main() -> Result<()> {
                 format!("recorded={recorded:?} rebuilt={live:?}"),
             ));
         }
+        tracked.extend(recorded.iter().cloned());
         let prepared = planner.mode_overrides(&recorded)?;
         let mut modes = prepared.clone();
         // Fill-history readiness is fill-manager state: a cycle counts as
