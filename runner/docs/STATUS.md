@@ -5,10 +5,13 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 ## 2026-12-09 -- close EMA carry-forward; rs paper bot trading
 
 **Changed.** A close EMA a cycle cannot compute is carried from the last
-cycle that had it, for up to 10 minutes by default (D38). `v900` rebuilt
-from `42c2ce9` (`sha256:84d1cac5…`); `v9rs-paper-3c96` restarted
-14:39Z: from its second cycle it plans and rests entries (HBAR, UNI, XRP,
-then XLM), `paper_state_rs.json` exists, 29-31 MB.
+cycle that had it, for up to 10 minutes by default (D38); not yet in
+`v900`.
+
+**Deployed.** `v900` rebuilt from `42c2ce9` (`sha256:84d1cac5…`, without
+the carry-forward); `v9rs-paper-3c96` restarted 14:39Z: from its second
+cycle it plans and rests entries (HBAR, UNI, XRP, then XLM),
+`paper_state_rs.json` exists, 29-31 MB.
 
 **Verified.** Unit tests; `fakev9/tm3b` plans 737/742 and execute 130/139,
 `fakev9/hsl3` inputs 166/173, plans 205/209 and execute 35/42, all
