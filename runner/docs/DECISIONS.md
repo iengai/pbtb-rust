@@ -1581,19 +1581,22 @@ Decision:
 
 - The HSL RED supervisor's wave (`HslRuntime.protect`) targets the
   (symbol, side) pairs the HSL wave puts in `panic` or `halted`
-  (`Cycle::hsl_panic`) and the pairs of planned `close_panic_*` closes. A
-  mode forced to `panic` by config is not a target: it plans through the
-  ordinary path.
-- The cycle is that wave when a panic close is planned or a planned cancel
-  falls on a target pair; a planned non-panic create on one does not start
-  it. In the wave: close-first does not run; a market panic close skips the
-  cancel-first barrier (`_is_dedicated_protective_market_panic`), a limit
-  one waits for its pair's cancels; then only the target pairs' cancels and
-  the panic closes remain, every other order deferred (`hsl_protective`),
-  before the market filter and the create capacity; the cancel capacity
-  takes entries before reduce-only orders (`execute_cancellations_parent`
-  with a protective batch), so no entry is left resting on a RED pair; and
-  there is no one-write rule (D33).
+  (`Cycle::hsl_panic`). A mode forced to `panic` by config is not a target:
+  its panic close plans through the ordinary path.
+- The cycle is that wave when a panic close or a cancel is planned on a
+  target pair; a planned non-panic create on one does not start it. In the
+  wave: close-first does not run; only the target pairs' cancels and their
+  panic closes remain, every other order deferred (`hsl_protective`); then
+  the cancel-first barrier, which a market panic close skips
+  (`_is_dedicated_protective_market_panic`) and a limit one waits on, sees
+  only those cancels; the market filter and the create capacity follow;
+  the cancels go entries first (`execute_cancellations_parent` with a
+  protective batch), so over the cancel capacity no entry is left resting
+  on a RED pair; and there is no one-write rule (D33).
+- Not ported: Python's bypass of the state-change skip for a market panic
+  close (`executor.py` state_change_detected_by_symbol): a market panic
+  close on a symbol whose cancel failed or was already gone in the same
+  wave waits for the next cycle.
 - Without it, a RED coin with resting orders sent one cancel per cycle
   before its panic close, and coins that turned RED together were closed
   one per minute. In the `tm_hslcoin` fake run Python sent the ADA and AVAX

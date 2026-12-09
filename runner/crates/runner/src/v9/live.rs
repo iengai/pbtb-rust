@@ -1121,8 +1121,8 @@ impl LiveRunner9 {
         let is_uncovered = |o: &OrderRec| uncovered.iter().any(|u| same_order(u, o));
         let protective = protective_targets(&plan, &cycle.hsl_panic);
         let postponed = if let Some(targets) = &protective {
-            protective_barrier(&mut plan, hedge_mode);
             protective_wave(&mut plan, targets);
+            protective_barrier(&mut plan, hedge_mode);
             Vec::new()
         } else {
             let postponed = close_first(&mut plan, &is_uncovered, hedge_mode);
@@ -1582,28 +1582,19 @@ fn is_panic_close(o: &OrderRec) -> bool {
 }
 
 /// The (symbol, side) pairs of the HSL RED supervisor's protective wave
-/// (`HslRuntime.protect`): those the HSL wave puts in panic or halted, and
-/// those of planned panic closes. The wave runs when a panic close is
-/// planned or a planned cancel falls on one of them.
+/// (`HslRuntime.protect`): those the HSL wave puts in panic or halted. The
+/// wave runs when a panic close or a cancel is planned on one of them.
 fn protective_targets(
     plan: &Plan,
     hsl_panic: &BTreeSet<(String, PositionSide)>,
 ) -> Option<HashSet<(String, PositionSide)>> {
-    let targets: HashSet<(String, PositionSide)> = hsl_panic
+    let targets: HashSet<(String, PositionSide)> = hsl_panic.iter().cloned().collect();
+    let on_target = |o: &OrderRec| targets.contains(&(o.symbol.clone(), o.pside));
+    let applies = plan
+        .creates
         .iter()
-        .cloned()
-        .chain(
-            plan.creates
-                .iter()
-                .filter(|o| is_panic_close(o))
-                .map(|o| (o.symbol.clone(), o.pside)),
-        )
-        .collect();
-    let applies = plan.creates.iter().any(is_panic_close)
-        || plan
-            .cancels
-            .iter()
-            .any(|o| targets.contains(&(o.symbol.clone(), o.pside)));
+        .any(|o| is_panic_close(o) && on_target(o))
+        || plan.cancels.iter().any(on_target);
     applies.then_some(targets)
 }
 
@@ -1620,7 +1611,8 @@ fn protective_barrier(plan: &mut Plan, hedge_mode: bool) {
 
 /// The protective wave: the panic closes and the cancels of the target
 /// pairs go out as one batch, outside the one-write rule; every other order
-/// waits for the next cycle.
+/// waits for the next cycle. It runs before the barrier, so only the target
+/// pairs' cancels can hold a panic close.
 fn protective_wave(plan: &mut Plan, targets: &HashSet<(String, PositionSide)>) {
     for o in std::mem::take(&mut plan.cancels) {
         if targets.contains(&(o.symbol.clone(), o.pside)) {
@@ -1630,7 +1622,7 @@ fn protective_wave(plan: &mut Plan, targets: &HashSet<(String, PositionSide)>) {
         }
     }
     for o in std::mem::take(&mut plan.creates) {
-        if is_panic_close(&o) {
+        if is_panic_close(&o) && targets.contains(&(o.symbol.clone(), o.pside)) {
             plan.creates.push(o);
         } else {
             plan.deferred_orders.push((o, "hsl_protective"));
@@ -1638,18 +1630,15 @@ fn protective_wave(plan: &mut Plan, targets: &HashSet<(String, PositionSide)>) {
     }
 }
 
-/// The cancel capacity of a protective wave: entries go before reduce-only
-/// orders (`execute_cancellations_parent` with a protective batch), so no
-/// entry is left resting on a RED pair.
+/// The cancels of a protective wave: entries go before reduce-only orders
+/// (`execute_cancellations_parent` with a protective batch), so over the
+/// capacity no entry is left resting on a RED pair.
 fn cap_protective_cancels(plan: &mut Plan, max_cancels: usize) {
-    if plan.cancels.len() <= max_cancels {
-        return;
-    }
     let (mut entries, closes): (Vec<OrderRec>, Vec<OrderRec>) = std::mem::take(&mut plan.cancels)
         .into_iter()
         .partition(|o| !o.reduce_only);
     entries.extend(closes);
-    let held = entries.split_off(max_cancels);
+    let held = entries.split_off(max_cancels.min(entries.len()));
     plan.deferred_capacity += held.len();
     plan.deferred_orders
         .extend(held.into_iter().map(|o| (o, "cancel_capacity")));
@@ -1866,8 +1855,8 @@ mod tests {
             .collect();
         let run = |plan: &mut Plan| {
             let targets = protective_targets(plan, &hsl_panic)?;
-            protective_barrier(plan, true);
             protective_wave(plan, &targets);
+            protective_barrier(plan, true);
             cap_protective_cancels(plan, 2);
             Some(())
         };
@@ -1880,10 +1869,10 @@ mod tests {
             ..Default::default()
         };
         assert!(run(&mut plan).is_some());
-        assert_eq!(plan.cancels, vec![tp("A/USDT:USDT"), entry("A/USDT:USDT")]);
+        assert_eq!(plan.cancels, vec![entry("A/USDT:USDT"), tp("A/USDT:USDT")]);
         assert_eq!(plan.creates, vec![panic("A/USDT:USDT", false)]);
         let why: Vec<_> = plan.deferred_orders.iter().map(|(_, w)| *w).collect();
-        assert_eq!(why, vec!["barrier", "hsl_protective"]);
+        assert_eq!(why, vec!["hsl_protective", "hsl_protective"]);
         let mut plan = Plan {
             cancels: vec![tp("A/USDT:USDT")],
             creates: vec![panic("A/USDT:USDT", true)],
@@ -1923,6 +1912,36 @@ mod tests {
             ..Default::default()
         };
         assert!(protective_targets(&plan, &hsl_panic).is_none());
+
+        // A panic forced by config (a panic close outside the HSL pairs)
+        // plans through the ordinary path.
+        let plan = Plan {
+            creates: vec![panic("C/USDT:USDT", false)],
+            ..Default::default()
+        };
+        assert!(protective_targets(&plan, &hsl_panic).is_none());
+
+        // One-way mode: a cancel on the other side of a RED pair is deferred
+        // by the wave and does not hold the pair's limit panic close.
+        let other_side = on(
+            "A/USDT:USDT",
+            rec(
+                PositionSide::Short,
+                Side::Sell,
+                "entry_initial_normal_short",
+                3.0,
+            ),
+        );
+        let mut plan = Plan {
+            cancels: vec![other_side],
+            creates: vec![panic("A/USDT:USDT", true)],
+            ..Default::default()
+        };
+        let targets = protective_targets(&plan, &hsl_panic).unwrap();
+        protective_wave(&mut plan, &targets);
+        protective_barrier(&mut plan, false);
+        assert!(plan.cancels.is_empty());
+        assert_eq!(plan.creates, vec![panic("A/USDT:USDT", true)]);
     }
 
     #[test]
