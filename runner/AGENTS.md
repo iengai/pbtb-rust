@@ -19,7 +19,8 @@ lives in `docs/`; nothing lives only in chat.
    was verified, exact next action), and commit. A session that leaves
    `STATUS.md` stale has not finished.
 4. New facts that change a decision go into `docs/DECISIONS.md` as a new
-   entry (never silently edit an old one).
+   entry (never silently edit an old one); the new entry names the entry
+   and the statement it supersedes.
 5. Reply to the user in Chinese. Docs and code comments in English.
 
 ## Map of sibling repositories (local paths on the dev machine)

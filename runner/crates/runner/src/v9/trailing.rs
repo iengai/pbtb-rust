@@ -220,7 +220,8 @@ pub struct FillAnchor {
 /// an adding fill and reduced (never below zero) by a reducing one, rounded
 /// to 12 decimals. Returns the newest fill of every pair; within one
 /// millisecond the last in order (a Bybit fill carries no position chain to
-/// order a same-millisecond cohort by).
+/// order a same-millisecond cohort by; the cohort's last running size is
+/// its sum in any order).
 pub fn latest_fill_anchors<'f>(
     fills: impl IntoIterator<Item = (&'f str, &'static str, bool, f64, u64)>,
 ) -> BTreeMap<(String, &'static str), FillAnchor> {
@@ -320,6 +321,12 @@ impl TrailingAnchors {
             },
         );
         true
+    }
+
+    /// Drop a pair that is no longer a held trailing side, so a later
+    /// position starts afresh.
+    pub fn forget(&mut self, key: &(String, &'static str)) {
+        self.states.remove(key);
     }
 
     /// `_resolve_trailing_anchor` after [`Self::observe`]: a newer fill whose
@@ -494,6 +501,27 @@ mod tests {
         assert_eq!(
             anchors.resolve(&key, Some(&late), matches(4.0), None, 30.0),
             Some(5_000)
+        );
+    }
+
+    #[test]
+    fn a_forgotten_pair_waits_afresh() {
+        let key = ("A".to_string(), "long");
+        let mut anchors = TrailingAnchors::default();
+        let matches = |f: &FillAnchor| fill_matches_size(f, 1.0, 0.1, 1.0);
+        anchors.observe(&key, (2.0, 10.0), 1_000, 0.0);
+        assert_eq!(anchors.resolve(&key, None, matches, None, 1.0), None);
+        // Flat while pending, reopened 60 s later before its fill is fetched.
+        anchors.forget(&key);
+        assert!(anchors.observe(&key, (1.0, 11.0), 61_000, 60.0));
+        assert_eq!(anchors.resolve(&key, None, matches, None, 61.0), None);
+        let fill = FillAnchor {
+            timestamp_ms: 60_500,
+            psize: 1.0,
+        };
+        assert_eq!(
+            anchors.resolve(&key, Some(&fill), matches, None, 62.0),
+            Some(60_500)
         );
     }
 
