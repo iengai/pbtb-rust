@@ -202,6 +202,12 @@ vectorises the priming (items 1, 3 and 5 above), and also:
    (boot warmup `ceil(1.3 * span)` hours, a later read `ceil(2 * span)`).
    The wrapper writes `h1_fetches.json` (`{symbol: [[wall_ms, since]]}`)
    next to the recordings; `select_fixtures.py` keeps it.
+9. **HSL engine calls.** Every `HslV9Replay.evaluate_grids` /
+   `hsl_v9_evaluate_grids` call is appended to `hsl_calls.jsonl` (metadata,
+   output, and per price grid its length, edges and the SHA-256 of its
+   little-endian `(i64 ts, f64 price)` rows). `pb-hslcheck9 --config
+   <config> --calls <hsl_calls.jsonl> --scenario <run>/scenario.json`
+   replays them (D31).
 
 ```bash
 python tools/record_fake_v8.py --checkout /home/user/passivbot --python /home/user/venv9/bin/python \

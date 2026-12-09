@@ -130,6 +130,75 @@ run_fake_live._prime_fake_candles = fast_prime_fake_candles
 FAKE_CACHE_DIRS = ("caches/fake", "caches/ohlcv/fake", "caches/runtime/fake", "caches/fill_events/fake")
 
 
+# HSL native calls, recorded when PB_RUNNER_RECORD_DIR is set: one JSON line
+# per evaluation in `hsl_calls.jsonl` (wall and fake clocks, metadata, a digest
+# of each price grid, output). A grid spans up to 90 days of minutes, so it is
+# kept as its length, edges and the SHA-256 of its (i64 ts, f64 price)
+# little-endian rows in timestamp order, which a Rust check recomputes from the
+# same candles.
+def _grid_digest(grid) -> dict:
+    import hashlib
+    import struct
+
+    values = sorted((int(t), float(p)) for t, p in grid.values().items())
+    h = hashlib.sha256()
+    for t, p in values:
+        h.update(struct.pack("<qd", t, p))
+    return {
+        "len": len(values),
+        "first": list(values[0]) if values else None,
+        "last": list(values[-1]) if values else None,
+        "sha256": h.hexdigest(),
+    }
+
+
+def install_hsl_recorder(record_dir: str) -> None:
+    import passivbot_rust as pbr
+
+    path = os.path.join(record_dir, "hsl_calls.jsonl")
+    native_replay = pbr.HslV9Replay
+    native_grids = pbr.hsl_v9_evaluate_grids
+
+    def record(kind, replay_id, metadata, grids, output):
+        row = {
+            "wall_ms": int(time.time() * 1000),
+            "fake_ms": fake_int_ms(),
+            "kind": kind,
+            "replay": replay_id,
+            "metadata": json.loads(metadata),
+            "grids": [_grid_digest(g) for g in grids],
+            "output": json.loads(output),
+        }
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, allow_nan=False) + "\n")
+
+    class RecordingReplay:
+        """`HslV9Replay` that records each `evaluate_grids` call."""
+
+        _next = 0
+
+        def __init__(self):
+            self._native = native_replay()
+            RecordingReplay._next += 1
+            self._id = RecordingReplay._next
+
+        def evaluate_grids(self, metadata, grids):
+            output = self._native.evaluate_grids(metadata, grids)
+            record("replay", self._id, metadata, grids, output)
+            return output
+
+        def __getattr__(self, name):
+            return getattr(self._native, name)
+
+    def recording_grids(metadata, grids):
+        output = native_grids(metadata, grids)
+        record("one_shot", None, metadata, grids, output)
+        return output
+
+    pbr.HslV9Replay = RecordingReplay
+    pbr.hsl_v9_evaluate_grids = recording_grids
+
+
 def clear_fake_caches() -> None:
     for rel in FAKE_CACHE_DIRS:
         shutil.rmtree(os.path.join(os.getcwd(), rel), ignore_errors=True)
@@ -138,6 +207,8 @@ def clear_fake_caches() -> None:
 if __name__ == "__main__":
     clear_fake_caches()
     print(f"[fake_live_v9] patched {install()} clock bindings", flush=True)
+    if os.environ.get("PB_RUNNER_RECORD_DIR"):
+        install_hsl_recorder(os.environ["PB_RUNNER_RECORD_DIR"])
     sys.argv = [run_fake_live.__file__, *sys.argv[1:]]
     result = run_fake_live.main()
     record_dir = os.environ.get("PB_RUNNER_RECORD_DIR")

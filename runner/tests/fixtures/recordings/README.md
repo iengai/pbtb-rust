@@ -30,6 +30,10 @@ un-ignored and committed:
   12 coins), checked with `--features engine-v9`; carries
   `h1_fetches.json`, the harness' 1h fetches that fix each recording's 1h
   store start (D30). `tools/v9_check_fake_emas.py` rebuilds its EMAs.
+- `fake_v9/tm_hslcoin/hsl_calls.jsonl` - the HSL engine calls of a 300-step
+  coin-HSL run (config `tests/fixtures/configs/fake_v9/tm_hslcoin.json`,
+  3 seeded losing positions; ADA and BTC scopes kept), replayed by
+  `pb-hslcheck9` with the run's `scenario.json` (D31).
 
 Anything else must be scrubbed with `tools/scrub.py` (P2.3) before it is
 un-ignored.

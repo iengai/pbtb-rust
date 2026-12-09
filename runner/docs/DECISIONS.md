@@ -1427,3 +1427,26 @@ Decision:
    continuation against fixtures written by passivbot's own
    `_ema_from_completed_window` over a candle sequence, since the harness
    never exercises it.
+
+## D31 (2026-12-09) Line-9 HSL: coin scope first; engine JSON in Python's spelling
+
+- Scope: the v9 retune selected coin-scope HSL (threshold 0.15, 90-day
+  memory, unstuck off), so the runner evaluates coin scope only and refuses
+  portfolio and position-side scope at start (`v9::hsl::check_supported`)
+  until each is checked against its own fake recording.
+- The engine reads its JSON with `serde_json`'s default float parser (D8),
+  which is not correctly rounded, so `1e-05` and `1e-5` can parse apart. The
+  HSL engine input is written with `pyjson::dumps` (Python's `json.dumps`:
+  float `repr`, `", "` / `": "` separators, ASCII escapes), the text passivbot
+  sends. Its output is read with `jsonexact::parse_exact`, as Python's
+  `json.loads` reads it: with `serde_json::from_str` 425 of 2226 recorded
+  outputs differed in the last bit although the engine's output text was
+  identical.
+- The runner reads every HSL fact on the exchange clock, so the capture has
+  no synthetic clock offset or fact projector (those exist for passivbot's
+  offline harnesses).
+- Evidence: `pb-hslcheck9` replays `hsl_calls.jsonl` call by call (metadata,
+  output, replay-owner creation); the price grids are projected from the fake
+  exchange's candles with the newest 0..=3 minutes withheld, the lag whose
+  digest matches being the source lag the live run had.
+

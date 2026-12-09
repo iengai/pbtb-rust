@@ -36,6 +36,7 @@ pub mod live;
 pub mod market_filter;
 pub mod mem;
 pub mod mock_exchange;
+pub mod pyjson;
 #[cfg(feature = "engine-v8")]
 pub mod reconcile;
 #[cfg(feature = "engine-v8")]
