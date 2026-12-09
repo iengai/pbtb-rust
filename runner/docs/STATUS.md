@@ -8,8 +8,10 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 and execute modules build for both engine lines. `LiveRunner9::plan_orders`
 turns a cycle into passivbot v9's order plan (D33): close-unavailable
 handling, exact unstuck closes, close-first creations, uncovered-close
-churn exemption and priority, the cancel-first barrier, one write per
-cycle. `v9::live::executor` sends it. The dry run logs the plan;
+churn exemption and priority, the cancel-first barrier, postponed
+cancels released when no close-first create survives, the cancel cap
+after the barrier, churn attempts recorded on send, one write per cycle;
+loss-gate configs are refused. `v9::live::executor` sends it. The dry run logs the plan;
 `--live` stays refused for line 9. `pb-mockrun9` compares each cycle's
 plan with the Python bot's requests, and `--execute` runs the runner's own
 writes on the mock. `tools/fake_live_v9.py` puts the churn gate on the fake

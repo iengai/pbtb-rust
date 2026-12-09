@@ -1496,17 +1496,28 @@ Decision:
   resting non-reduce-only orders never match, the nearest resting closes
   within the held size stay, and the other cancels skip tolerance matching.
 - Execution: close-first creations (uncovered closes outside every cancel
-  scope go alone and the cancels wait), uncovered closes exempt from an
-  exhausted churn allowance, and the creates always in stable priority
-  order (risk-critical, uncovered closes, the rest) before the batch cap.
-  The cancel-first barrier runs after close-first, as in `execute_order_plan`.
+  scope go alone and the cancels are postponed), uncovered closes exempt
+  from an exhausted churn allowance, and the creates always in stable
+  priority order (risk-critical, uncovered closes, the rest) before the
+  batch cap. The cancel-first barrier runs after close-first, as in
+  `execute_order_plan`. When no close-first create survives the market
+  filter, churn admission and the create cap, the postponed cancels go out
+  that cycle (`release_cancels`). The cancel cap runs last, after the
+  barrier has read every planned cancel's scope
+  (`execute_cancellations_parent`). Churn attempts are recorded by the
+  caller for the creates actually sent (`record_sent_creates`); a dry run
+  records none.
+- A config with `loss_realization.loss_gate.enabled` is refused at
+  construction: the gate changes close-first, capacity priority, close
+  matching and the barrier, and none of that is ported.
 - `PB_modes`: the cycle's mode override, else `normal` for an active side,
   else `live.modes.disapproved_position`.
-- Not ported (no Bybit path, or the loss gate, which the TM configs leave
-  off): Hyperliquid close priority, Bitunix ordinary waves, realized-close
-  admission. Differences kept in `v9/live.rs`'s list: no fill-confirmation
-  gate, no authorized EMA-unavailable entry cancellations, sorting at the
-  planning quotes.
+- Not ported (no Bybit path, or loss gate only): Hyperliquid close
+  priority, Bitunix ordinary waves, realized-close admission. Differences
+  kept in `v9/live.rs`'s list: no fill-confirmation gate, no authorized
+  EMA-unavailable entry cancellations, sorting at the planning quotes, and
+  postponed cancels not released when the executor drops or the exchange
+  rejects every close-first create (L9.4 ports that before `--live`).
 - Evidence: `pb-mockrun9` on a 400-minute 3-coin TM fake run recorded with
   the churn gate on the fake clock (`tools/fake_live_v9.py`): 737 of 742
   write decisions identical; with `--execute` (the runner's own writes on
