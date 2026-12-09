@@ -2,6 +2,19 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- trailing anchor confirmation
+
+**Changed.** A trailing side anchors on its newest fill only once the
+fill's running size matches the position; otherwise it waits up to 15 s,
+then anchors on its first observation (D39).
+
+**Verified.** Unit tests; `fakev9/tm3b` plans 737/742 and execute 130/139,
+`fakev9/hsl3` inputs 166/173, plans 205/209 and execute 35/42, all
+unchanged.
+
+**Next.** The order-stream fill gate (D33's remaining plan differences),
+then `v900` rebuild with D38/D39 and a paper-bot check.
+
 ## 2026-12-09 -- close EMA carry-forward; rs paper bot trading
 
 **Changed.** A close EMA a cycle cannot compute is carried from the last

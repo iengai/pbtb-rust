@@ -18,8 +18,11 @@
 //!   budget): a symbol whose candles do not reach the last finalized minute
 //!   has missing inputs instead, except for close spans, which are carried
 //!   from an earlier cycle within the fallback age (D38).
-//! - The trailing anchor is the newest fill of the side, not the fill whose
-//!   running size matches the position (`_resolve_trailing_anchor`).
+//! - The trailing anchor's running fill sizes start flat at the first fill
+//!   of the runner's fill history, not of passivbot's persisted fill cache,
+//!   and a same-millisecond cohort is taken in fetch order. The degraded
+//!   anchor ignores the exchange's position open time, which the runner's
+//!   position rows do not carry (the update time is never earlier).
 //! - `forager_ranking_ready` turns true from the second cycle (one full
 //!   candle sweep), not when the background forager refresh latches it.
 //! - Fee normalisation of the fill ledger: `fee_paid = -fee` as reported.
@@ -44,7 +47,9 @@ use super::snapshot::{
     candle_needs, AccountState, ExchangeSpec, InputBuilder, SideState, SymbolState, ONE_HOUR_MS,
     ONE_MIN_MS,
 };
-use super::trailing::{self, bundle_value, fill_increases_position, merge_anchor, DeltaGuard};
+use super::trailing::{
+    self, bundle_value, fill_increases_position, merge_anchor, DeltaGuard, TrailingAnchors,
+};
 use super::universe::{AccountView, MarketInfo, Modes, Universe};
 use crate::churn::{ChurnGate, ChurnParams};
 use crate::exchange_config::ExchangeConfigurator;
@@ -139,6 +144,7 @@ pub struct LiveRunner9 {
     previous_balance: Option<f64>,
     trailing: BTreeMap<(String, &'static str), TrailingPriceBundle>,
     trailing_held: BTreeSet<(String, &'static str)>,
+    anchors: TrailingAnchors,
     delta_guard: DeltaGuard,
     realized: RealizedMemory,
     hsl: HslState,
@@ -213,6 +219,7 @@ impl LiveRunner9 {
             previous_balance: None,
             trailing: BTreeMap::new(),
             trailing_held: BTreeSet::new(),
+            anchors: TrailingAnchors::default(),
             delta_guard: DeltaGuard::default(),
             realized: RealizedMemory::new(),
             hsl: HslState::default(),
@@ -512,15 +519,21 @@ impl LiveRunner9 {
         Ok(())
     }
 
-    /// The newest fill time of a position side, else the exchange's position
-    /// timestamp.
-    fn position_anchor(&self, p: &Position) -> Option<u64> {
-        self.fills
-            .iter()
-            .filter(|f| f.symbol == p.symbol && f.pside == p.pside)
-            .map(|f| f.timestamp_ms)
-            .max()
-            .or(p.updated_ms)
+    /// The newest fill of every position side with its running size
+    /// (contracts times `c_mult`).
+    fn fill_anchors(&self) -> BTreeMap<(String, &'static str), trailing::FillAnchor> {
+        trailing::latest_fill_anchors(self.fills.iter().map(|f| {
+            let pside = pside_name(f.pside);
+            let c_mult = self.markets.get(&f.symbol).map_or(1.0, |m| m.contract_size);
+            let adds = fill_increases_position(pside, side_name(f.side), 0.0);
+            (
+                f.symbol.as_str(),
+                pside,
+                adds,
+                f.qty * c_mult,
+                f.timestamp_ms,
+            )
+        }))
     }
 
     /// `_get_last_increase_fill_timestamps` for one pair.
@@ -704,14 +717,34 @@ impl LiveRunner9 {
         for buf in self.candles.values_mut() {
             buf.trailing_floor = None;
         }
+        let fill_anchors = self.fill_anchors();
+        let mono = (self.mono)();
         for p in &positions {
             let pside = pside_name(p.pside);
             if !trailing::is_trailing(&self.cfg, &p.symbol, pside)? {
                 continue;
             }
-            held_now.insert((p.symbol.clone(), pside));
-            let Some(anchor) = self.position_anchor(p) else {
-                unavailable.insert((p.symbol.clone(), pside));
+            let key = (p.symbol.clone(), pside);
+            held_now.insert(key.clone());
+            if self
+                .anchors
+                .observe(&key, (p.size, p.entry_price), now, mono)
+            {
+                self.trailing
+                    .insert(key.clone(), TrailingPriceBundle::default());
+            }
+            let (qty_step, c_mult) = self
+                .markets
+                .get(&p.symbol)
+                .map_or((0.0, 1.0), |m| (m.qty_step, m.contract_size));
+            let Some(anchor) = self.anchors.resolve(
+                &key,
+                fill_anchors.get(&key),
+                |f| trailing::fill_matches_size(f, p.size, qty_step, c_mult),
+                p.updated_ms,
+                mono,
+            ) else {
+                unavailable.insert(key);
                 continue;
             };
             if let Err(e) = self.backfill_m1(&p.symbol, anchor).await {
