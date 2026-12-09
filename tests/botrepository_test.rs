@@ -15,7 +15,7 @@ use pbtb_rust::domain::configswitch::{
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::runtime::{
-    BotRuntime, BotRuntimeRepository, RuntimePhase, StartClaim, StartLockRepository,
+    BotRuntime, BotRuntimeRepository, ClaimNote, RuntimePhase, StartClaim, StartLockRepository,
 };
 use pbtb_rust::infra::botrepository::DynamoBotRepository;
 
@@ -325,6 +325,194 @@ async fn start_lock_cas_and_lifecycle() {
     assert_eq!(
         repo.try_acquire_start(u, b, 2700, 600).await.unwrap(),
         StartClaim::Acquired
+    );
+}
+
+/// A launcher whose clock runs ahead stamps its claim after the ECS event time
+/// of the task it launched; that RUNNING still settles the claim to running,
+/// before or after the id is attached, while a RUNNING of another task does not.
+#[tokio::test]
+async fn running_settles_a_claim_stamped_ahead_of_the_event() {
+    let Some(db) = common::dynamo::start().await else {
+        return; // Docker unavailable: skip gracefully.
+    };
+    let repo = DynamoBotRepository::new(db.client.clone(), db.table.clone());
+    let u = "user-1";
+
+    // Attached claim: the RUNNING of the claimed task lands; another task's does not.
+    let b = "skew-attached";
+    assert_eq!(
+        repo.try_acquire_start(u, b, 2010, 600).await.unwrap(),
+        StartClaim::Acquired
+    );
+    repo.attach_started_task(u, b, "task-new").await.unwrap();
+    BotRuntimeRepository::record(
+        &repo,
+        &BotRuntime::running(u.into(), b.into(), "task-old".into(), 1, 2001),
+    )
+    .await
+    .unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rt.phase, RuntimePhase::Starting);
+    BotRuntimeRepository::record(
+        &repo,
+        &BotRuntime::running(u.into(), b.into(), "task-new".into(), 1, 2001),
+    )
+    .await
+    .unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rt.phase, RuntimePhase::Running);
+    assert_eq!(rt.task_id.as_deref(), Some("task-new"));
+
+    let phase_and_task = |rt: BotRuntime| (rt.phase, rt.task_id);
+
+    // RUNNING before attach: kept on the claim, settled by the attach of that id.
+    // A late RUNNING of another task beside it does not displace it.
+    let b = "pending-then-attach";
+    repo.try_acquire_start(u, b, 10_000, 600).await.unwrap();
+    repo.note_running_on_claim(u, b, "task-old").await.unwrap();
+    repo.note_running_on_claim(u, b, "task-new").await.unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phase_and_task(rt), (RuntimePhase::Starting, None));
+    repo.attach_started_task(u, b, "task-new").await.unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rt.version, 1, "a first launch settles at generation one");
+    assert_eq!(
+        phase_and_task(rt),
+        (RuntimePhase::Running, Some("task-new".to_string()))
+    );
+
+    // Only another task's RUNNING was kept: the attach leaves the claim starting.
+    let b = "pending-other";
+    repo.try_acquire_start(u, b, 10_000, 600).await.unwrap();
+    repo.note_running_on_claim(u, b, "task-old").await.unwrap();
+    repo.attach_started_task(u, b, "task-new").await.unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        phase_and_task(rt),
+        (RuntimePhase::Starting, Some("task-new".to_string()))
+    );
+    // A new claim drops what the old one kept.
+    repo.release_start(u, b, 10_010).await.unwrap();
+    repo.try_acquire_start(u, b, 10_020, 600).await.unwrap();
+    repo.attach_started_task(u, b, "task-old").await.unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rt.phase, RuntimePhase::Starting);
+
+    // Attach first: a kept RUNNING of the attached id settles the row, another's does not.
+    let b = "attach-then-note";
+    repo.try_acquire_start(u, b, 10_000, 600).await.unwrap();
+    repo.attach_started_task(u, b, "task-new").await.unwrap();
+    repo.note_running_on_claim(u, b, "task-old").await.unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rt.phase, RuntimePhase::Starting);
+    repo.note_running_on_claim(u, b, "task-new").await.unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        phase_and_task(rt),
+        (RuntimePhase::Running, Some("task-new".to_string()))
+    );
+}
+
+/// A launch whose task stops before the launcher attaches its id: the id-less
+/// claim refuses the STOPPED, and whatever order the RUNNING, the STOPPED and
+/// the attach arrive in, the row is left `starting(X)` for the liveness-gated
+/// reclaim, never `running(X)` for a task that is gone.
+#[tokio::test]
+async fn a_stop_before_the_attach_keeps_the_claim_from_running() {
+    let Some(db) = common::dynamo::start().await else {
+        return; // Docker unavailable: skip gracefully.
+    };
+    let repo = DynamoBotRepository::new(db.client.clone(), db.table.clone());
+    let u = "user-1";
+    let starting_x = (RuntimePhase::Starting, Some("task-x".to_string()));
+
+    // RUNNING, STOPPED, attach.
+    let b = "run-stop-attach";
+    repo.try_acquire_start(u, b, 10_000, 600).await.unwrap();
+    repo.note_running_on_claim(u, b, "task-x").await.unwrap();
+    BotRuntimeRepository::settle_stopped(&repo, u, b, "task-x", 1, 9_990)
+        .await
+        .unwrap();
+    repo.attach_started_task(u, b, "task-x").await.unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((rt.phase, rt.task_id), starting_x);
+
+    // STOPPED, RUNNING, attach.
+    let b = "stop-run-attach";
+    repo.try_acquire_start(u, b, 10_000, 600).await.unwrap();
+    BotRuntimeRepository::settle_stopped(&repo, u, b, "task-x", 1, 9_990)
+        .await
+        .unwrap();
+    repo.note_running_on_claim(u, b, "task-x").await.unwrap();
+    repo.attach_started_task(u, b, "task-x").await.unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((rt.phase, rt.task_id), starting_x);
+
+    // STOPPED, attach, then a late RUNNING by either path.
+    let b = "stop-attach-run";
+    repo.try_acquire_start(u, b, 10_000, 600).await.unwrap();
+    BotRuntimeRepository::settle_stopped(&repo, u, b, "task-x", 1, 9_990)
+        .await
+        .unwrap();
+    repo.attach_started_task(u, b, "task-x").await.unwrap();
+    assert_eq!(
+        repo.note_running_on_claim(u, b, "task-x").await.unwrap(),
+        ClaimNote::Untouched
+    );
+    BotRuntimeRepository::record(
+        &repo,
+        &BotRuntime::running(u.into(), b.into(), "task-x".into(), 1, 9_980),
+    )
+    .await
+    .unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((rt.phase, rt.task_id), starting_x);
+
+    // The note reports what it did.
+    let b = "note-outcomes";
+    repo.try_acquire_start(u, b, 10_000, 600).await.unwrap();
+    assert_eq!(
+        repo.note_running_on_claim(u, b, "task-y").await.unwrap(),
+        ClaimNote::Kept
+    );
+    repo.attach_started_task(u, b, "task-x").await.unwrap();
+    assert_eq!(
+        repo.note_running_on_claim(u, b, "task-x").await.unwrap(),
+        ClaimNote::Settled
     );
 }
 

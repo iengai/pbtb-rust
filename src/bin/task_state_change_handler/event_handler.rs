@@ -177,6 +177,12 @@ pub(crate) async fn function_handler(
                         version
                     );
                 }
+                RecordRunningOutcome::NotedOnClaim => {
+                    tracing::info!(
+                        "RUNNING kept on the launch claim until its task id is attached. taskArn={}",
+                        task_arn
+                    );
+                }
                 RecordRunningOutcome::SkippedStale => {
                     tracing::warn!("Stale RUNNING event ignored. taskArn={}", task_arn);
                 }

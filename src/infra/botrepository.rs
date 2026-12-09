@@ -7,7 +7,7 @@ use crate::domain::identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };
 use crate::domain::runtime::{
-    BotRuntime, BotRuntimeRepository, RuntimePhase, StartClaim, StartLockRepository,
+    BotRuntime, BotRuntimeRepository, ClaimNote, RuntimePhase, StartClaim, StartLockRepository,
 };
 use crate::domain::user::{Role, User, UserRepository, UserStatus};
 use crate::infra::aws_error::sdk_err;
@@ -206,7 +206,9 @@ impl BotItem {
 /// Private storage/mapping struct for the observed ECS runtime of a bot.
 /// Item shape: pk = user_id#<user_id>, sk = ecs_task_metadata#<bot_id>,
 /// attributes: status (String), task_id (String), task_updated_at (Number),
-/// task_current_version (Number).
+/// task_current_version (Number), and on a `starting` claim only the string
+/// sets pending_task_ids and stopped_task_ids. The struct does not carry the
+/// sets, so every whole-row put built from it drops them; only a claim needs them.
 struct BotECSTaskMetadata {
     pk: String, // user_id#<user_id>
     sk: String, // ecs_task_metadata#<bot_id>
@@ -525,7 +527,10 @@ impl BotRuntimeRepository for DynamoBotRepository {
         //   - a strictly newer observation wins;
         //   - at an equal second a RUNNING loses to a stopped or stopping row
         //     (RUNNING always precedes STOPPED for a task, so it is the
-        //     reordered/stale one).
+        //     reordered/stale one);
+        //   - a RUNNING of the task a `starting` claim carries wins at any
+        //     stamp, since the claim's stamp is a launcher's wall clock rather
+        //     than an event time (`BotRuntime::admits_running_of`).
         // `:observed_at` is added per-arm (only the timestamp-ordered arms use it);
         // DynamoDB rejects a request whose ExpressionAttributeValues are not all
         // referenced, so the identity-guarded Stopping arm must NOT define it.
@@ -548,12 +553,30 @@ impl BotRuntimeRepository for DynamoBotRepository {
             // A same-second RUNNING must not resurrect a terminal Stopped NOR a
             // just-written Stopping (the task is on its way down), so the tie-break
             // excludes both. A strictly-newer RUNNING still wins (a real relaunch).
-            RuntimePhase::Running => put
-                .condition_expression("attribute_not_exists(task_updated_at) OR task_updated_at < :observed_at OR (task_updated_at = :observed_at AND #st <> :stopped AND #st <> :stopping)")
-                .expression_attribute_names("#st", "status")
-                .expression_attribute_values(":observed_at", observed_at)
-                .expression_attribute_values(":stopped", AttributeValue::S("stopped".to_string()))
-                .expression_attribute_values(":stopping", AttributeValue::S("stopping".to_string())),
+            // A `starting` claim admits the RUNNING of the task attached to it at
+            // any stamp, unless a STOPPED of that task reached the claim before
+            // the attach (`stopped_task_ids`).
+            RuntimePhase::Running => {
+                let claimed = if metadata.task_id.is_empty() {
+                    ""
+                } else {
+                    " OR (#st = :starting AND task_id = :tid AND NOT contains(stopped_task_ids, :tid))"
+                };
+                let put = put
+                    .condition_expression(format!(
+                        "attribute_not_exists(task_updated_at) OR task_updated_at < :observed_at OR (task_updated_at = :observed_at AND #st <> :stopped AND #st <> :stopping){claimed}"
+                    ))
+                    .expression_attribute_names("#st", "status")
+                    .expression_attribute_values(":observed_at", observed_at)
+                    .expression_attribute_values(":stopped", AttributeValue::S("stopped".to_string()))
+                    .expression_attribute_values(":stopping", AttributeValue::S("stopping".to_string()));
+                if metadata.task_id.is_empty() {
+                    put
+                } else {
+                    put.expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
+                        .expression_attribute_values(":tid", AttributeValue::S(metadata.task_id.clone()))
+                }
+            }
             // Stopping is stamped synchronously by StopBot the instant StopTask is
             // issued. IDENTITY-GUARDED: it may only mark the row while it still
             // refers to the exact task we stopped (`task_id = :expected_task`) and
@@ -581,6 +604,59 @@ impl BotRuntimeRepository for DynamoBotRepository {
         send_runtime_put(put, runtime, &metadata).await
     }
 
+    /// Adds `task_id` to the claim's `pending_task_ids` while no id is
+    /// attached; a set, so a late RUNNING of another task cannot displace the
+    /// launch's. Once an id is attached, the attach has already looked for a
+    /// pending match, so a RUNNING of that id settles the row itself, unless
+    /// the task's STOPPED reached the claim first.
+    async fn note_running_on_claim(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        task_id: &str,
+    ) -> Result<ClaimNote, DomainError> {
+        if task_id.is_empty() {
+            return Ok(ClaimNote::Untouched);
+        }
+        let pk = AttributeValue::S(BotItem::construct_pk(user_id));
+        let sk = AttributeValue::S(BotECSTaskMetadata::construct_sk(bot_id));
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table_name)
+            .key("pk", pk.clone())
+            .key("sk", sk.clone())
+            .update_expression("ADD pending_task_ids :tids")
+            .condition_expression("#st = :starting AND task_id = :empty")
+            .expression_attribute_names("#st", "status")
+            .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
+            .expression_attribute_values(":empty", AttributeValue::S(String::new()))
+            .expression_attribute_values(":tids", AttributeValue::Ss(vec![task_id.to_string()]))
+            .send()
+            .await;
+        if cas_result(res, true, false)? {
+            return Ok(ClaimNote::Kept);
+        }
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table_name)
+            .key("pk", pk)
+            .key("sk", sk)
+            .update_expression("SET #st = :running, task_current_version = if_not_exists(task_current_version, :one) REMOVE pending_task_ids, stopped_task_ids")
+            .condition_expression(
+                "#st = :starting AND task_id = :tid AND NOT contains(stopped_task_ids, :tid)",
+            )
+            .expression_attribute_names("#st", "status")
+            .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
+            .expression_attribute_values(":running", AttributeValue::S("running".to_string()))
+            .expression_attribute_values(":one", AttributeValue::N("1".to_string()))
+            .expression_attribute_values(":tid", AttributeValue::S(task_id.to_string()))
+            .send()
+            .await;
+        cas_result(res, ClaimNote::Settled, ClaimNote::Untouched)
+    }
+
     /// The atomic form of `BotRuntime::admits_stopped_of`: a row that tracks the
     /// task settles whatever either stamp says (a clock-ahead telebot's future
     /// `stopping` stamp included; with no sweeper, a dropped settlement would
@@ -605,6 +681,30 @@ impl BotRuntimeRepository for DynamoBotRepository {
             return BotRuntimeRepository::record(self, &runtime).await;
         }
         let metadata = BotECSTaskMetadata::from_domain(&runtime);
+
+        // A claim with no id attached refuses the stop, which may be the
+        // launch's own task stopped before the attach: keep it, so a RUNNING of
+        // that task kept in pending_task_ids cannot settle the claim to
+        // `running` for a task that is gone. This runs before the identity put
+        // so an attach cannot land between a refused put and the keep.
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table_name)
+            .key("pk", AttributeValue::S(metadata.pk.clone()))
+            .key("sk", AttributeValue::S(metadata.sk.clone()))
+            .update_expression("ADD stopped_task_ids :tids")
+            .condition_expression("#st = :starting AND task_id = :empty")
+            .expression_attribute_names("#st", "status")
+            .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
+            .expression_attribute_values(":empty", AttributeValue::S(String::new()))
+            .expression_attribute_values(":tids", AttributeValue::Ss(vec![task_id.to_string()]))
+            .send()
+            .await;
+        if cas_result(res, true, false)? {
+            return Ok(());
+        }
+
         let put = self
             .client
             .put_item()
@@ -702,7 +802,7 @@ impl StartLockRepository for DynamoBotRepository {
             .table_name(&self.table_name)
             .key("pk", AttributeValue::S(pk))
             .key("sk", AttributeValue::S(sk))
-            .update_expression("SET #st = :starting, task_updated_at = :now, task_id = :empty")
+            .update_expression("SET #st = :starting, task_updated_at = :now, task_id = :empty REMOVE pending_task_ids, stopped_task_ids")
             .condition_expression("attribute_not_exists(#st) OR #st = :stopped OR (#st = :starting AND task_updated_at <= :stale_cutoff) OR (#st = :stopping AND task_updated_at <= :stale_cutoff)")
             .expression_attribute_names("#st", "status")
             .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
@@ -740,7 +840,7 @@ impl StartLockRepository for DynamoBotRepository {
             .table_name(&self.table_name)
             .key("pk", AttributeValue::S(BotItem::construct_pk(user_id)))
             .key("sk", AttributeValue::S(BotECSTaskMetadata::construct_sk(bot_id)))
-            .update_expression("SET #st = :starting, task_updated_at = :now, task_id = :empty, task_current_version = if_not_exists(task_current_version, :zero) + :one")
+            .update_expression("SET #st = :starting, task_updated_at = :now, task_id = :empty, task_current_version = if_not_exists(task_current_version, :zero) + :one REMOVE pending_task_ids, stopped_task_ids")
             .condition_expression("task_id = :stopped AND (#st = :running OR #st = :starting OR #st = :stopping)")
             .expression_attribute_names("#st", "status")
             .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
@@ -763,6 +863,8 @@ impl StartLockRepository for DynamoBotRepository {
         bot_id: &str,
         task_id: &str,
     ) -> Result<(), DomainError> {
+        let pk = AttributeValue::S(BotItem::construct_pk(user_id));
+        let sk = AttributeValue::S(BotECSTaskMetadata::construct_sk(bot_id));
         // Only the task_id is set; the claim timestamp is left intact so the
         // stale-lock clock keeps running from when the launch began. Conditional
         // on the row still being `starting` so a RUNNING/STOPPED observation that
@@ -771,11 +873,8 @@ impl StartLockRepository for DynamoBotRepository {
             .client
             .update_item()
             .table_name(&self.table_name)
-            .key("pk", AttributeValue::S(BotItem::construct_pk(user_id)))
-            .key(
-                "sk",
-                AttributeValue::S(BotECSTaskMetadata::construct_sk(bot_id)),
-            )
+            .key("pk", pk.clone())
+            .key("sk", sk.clone())
             .update_expression("SET task_id = :tid")
             .condition_expression("#st = :starting")
             .expression_attribute_names("#st", "status")
@@ -783,8 +882,49 @@ impl StartLockRepository for DynamoBotRepository {
             .expression_attribute_values(":tid", AttributeValue::S(task_id.to_string()))
             .send()
             .await;
+        if !cas_result(res, true, false)? {
+            return Ok(());
+        }
 
-        cas_result(res, (), ())
+        // A RUNNING that landed before the id was attached waits in
+        // pending_task_ids; one that lands after finds the id and settles the
+        // row itself, so between them every interleaving reaches `running`. A
+        // STOPPED of the task that reached the claim first (stopped_task_ids)
+        // leaves `starting(task_id)` for the liveness-gated reclaim instead.
+        //
+        // The id is attached and the callers' later steps (the restart's
+        // post-launch disable check) must still run, and a RUNNING kept on the
+        // claim was already acknowledged, so a failed settle is retried once
+        // (its condition makes it idempotent) and then logged, not returned.
+        let mut attempt = 0;
+        loop {
+            let res = self
+                .client
+                .update_item()
+                .table_name(&self.table_name)
+                .key("pk", pk.clone())
+                .key("sk", sk.clone())
+                .update_expression("SET #st = :running, task_current_version = if_not_exists(task_current_version, :one) REMOVE pending_task_ids, stopped_task_ids")
+                .condition_expression("#st = :starting AND task_id = :tid AND contains(pending_task_ids, :tid) AND NOT contains(stopped_task_ids, :tid)")
+                .expression_attribute_names("#st", "status")
+                .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
+                .expression_attribute_values(":running", AttributeValue::S("running".to_string()))
+                .expression_attribute_values(":one", AttributeValue::N("1".to_string()))
+                .expression_attribute_values(":tid", AttributeValue::S(task_id.to_string()))
+                .send()
+                .await;
+            match cas_result(res, (), ()) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt == 0 => {
+                    tracing::warn!(user_id, bot_id, task_id, error = %e, "retrying the claim settle after attach");
+                    attempt += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(user_id, bot_id, task_id, error = %e, "claim settle after attach failed; the row stays starting");
+                    return Ok(());
+                }
+            }
+        }
     }
 
     async fn release_start(
@@ -804,7 +944,7 @@ impl StartLockRepository for DynamoBotRepository {
                 "sk",
                 AttributeValue::S(BotECSTaskMetadata::construct_sk(bot_id)),
             )
-            .update_expression("SET #st = :stopped, task_updated_at = :now, task_id = :empty")
+            .update_expression("SET #st = :stopped, task_updated_at = :now, task_id = :empty REMOVE pending_task_ids, stopped_task_ids")
             .condition_expression("#st = :starting")
             .expression_attribute_names("#st", "status")
             .expression_attribute_values(":stopped", AttributeValue::S("stopped".to_string()))

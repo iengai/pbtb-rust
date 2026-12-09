@@ -96,6 +96,37 @@ impl BotRuntime {
             observed_at: now,
         }
     }
+    /// Whether a RUNNING for `task_id`, at ECS event time `observed_at`, may
+    /// record over this row. A `starting` row's stamp is the launcher's wall
+    /// clock, not an ECS event time, so the RUNNING of the task the claim
+    /// attached records whatever either stamp says. Any other row, a claim with
+    /// no id attached included, is time-ordered: a strictly newer event wins,
+    /// and at an equal second a `stopped` or `stopping` row wins, since RUNNING
+    /// precedes STOPPED for a task and a same-second RUNNING is the reordered one.
+    ///
+    /// The DynamoDB repository can still refuse the RUNNING of the attached
+    /// task when the claim kept that task's STOPPED (`settle_stopped`), which
+    /// this row does not carry.
+    pub fn admits_running_of(&self, task_id: &str, observed_at: i64) -> bool {
+        if self.phase == RuntimePhase::Starting
+            && !task_id.is_empty()
+            && self.task_id.as_deref() == Some(task_id)
+        {
+            return true;
+        }
+        self.observed_at < observed_at
+            || (self.observed_at == observed_at
+                && !matches!(self.phase, RuntimePhase::Stopped | RuntimePhase::Stopping))
+    }
+
+    /// Whether a RUNNING this row does not admit is kept on it as a pending
+    /// observation: the row is a claim whose launched task id is not attached
+    /// yet, and the RUNNING may be that launch's, arriving before the launcher
+    /// attached the id. Only the attach, which knows the launched id, can tell.
+    pub fn holds_unattached_claim(&self) -> bool {
+        self.phase == RuntimePhase::Starting && self.task_id.is_none()
+    }
+
     /// Whether a STOPPED for `task_id` may settle this row to `stopped`: the row
     /// tracks that task, or already reads `stopped`. Any other row has moved past
     /// the task (a launch claim with no id yet, a later task), and settling it
@@ -121,12 +152,25 @@ pub trait BotRuntimeRepository: Send + Sync {
         self.find(user_id, bot_id).await
     }
     async fn record(&self, runtime: &BotRuntime) -> Result<(), DomainError>;
+    /// Keep a RUNNING of `task_id` on a claim that has no task id attached
+    /// yet, for `StartLockRepository::attach_started_task` to settle: the row
+    /// goes `running` once the launcher attaches that same id, unless a STOPPED
+    /// of it reached the claim first. If the id is already attached when this
+    /// lands, a match settles the row to `running` here instead; a row that is
+    /// no longer a claim is left alone.
+    async fn note_running_on_claim(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        task_id: &str,
+    ) -> Result<ClaimNote, DomainError>;
     /// Settle the row to `stopped` on `task_id`'s STOPPED: an absent row, or one
     /// that `BotRuntime::admits_stopped_of` the task; a row already `stopped`
-    /// moves only forward in time. The default checks that with a read before the
-    /// write, which a concurrent writer can slip between; an implementation that
-    /// can make the write conditional (the DynamoDB one) overrides it with an
-    /// atomic check.
+    /// moves only forward in time. The default checks that with a read before
+    /// the write, which a concurrent writer can slip between; the DynamoDB
+    /// implementation makes the write conditional instead, and also keeps the
+    /// stop on a claim with no task id attached, so a RUNNING of the same task
+    /// kept on it cannot settle the claim to `running` once the id is attached.
     async fn settle_stopped(
         &self,
         user_id: &str,
@@ -149,6 +193,17 @@ pub trait BotRuntimeRepository: Send + Sync {
         ))
         .await
     }
+}
+
+/// What `BotRuntimeRepository::note_running_on_claim` did with a RUNNING.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimNote {
+    /// Kept on the id-less claim for the attach to settle.
+    Kept,
+    /// The id was attached meanwhile and matched: the row reads `running`.
+    Settled,
+    /// The row is no longer a claim this RUNNING can belong to.
+    Untouched,
 }
 
 /// Outcome of attempting to claim the exclusive right to launch a bot's task.
@@ -200,8 +255,12 @@ pub trait StartLockRepository: Send + Sync {
         now: i64,
     ) -> Result<StartClaim, DomainError>;
     /// Record the launched `task_id` on the held `starting` lock so a stop issued
-    /// before the RUNNING event can still find the task. A no-op if the row has
-    /// already advanced past `starting` (a real observation won the row).
+    /// before the RUNNING event can still find the task. A RUNNING of that task
+    /// already kept on the claim (`BotRuntimeRepository::note_running_on_claim`)
+    /// settles the row to `running`, unless a STOPPED of it was refused by the
+    /// id-less claim (`settle_stopped`), which leaves `starting(task_id)` for
+    /// the liveness-gated reclaim. A no-op if the row has already advanced
+    /// past `starting` (a real observation won the row).
     async fn attach_started_task(
         &self,
         user_id: &str,
@@ -279,6 +338,14 @@ mod tests {
         async fn record(&self, runtime: &BotRuntime) -> Result<(), DomainError> {
             *self.0.lock().unwrap() = Some(runtime.clone());
             Ok(())
+        }
+        async fn note_running_on_claim(
+            &self,
+            _user_id: &str,
+            _bot_id: &str,
+            _task_id: &str,
+        ) -> Result<ClaimNote, DomainError> {
+            Ok(ClaimNote::Untouched)
         }
     }
 

@@ -265,6 +265,14 @@ mod tests {
             );
             Ok(())
         }
+        async fn note_running_on_claim(
+            &self,
+            _user_id: &str,
+            _bot_id: &str,
+            _task_id: &str,
+        ) -> Result<crate::domain::runtime::ClaimNote, DomainError> {
+            Ok(crate::domain::runtime::ClaimNote::Untouched)
+        }
     }
 
     /// A lock that always grants; the real CAS is integration-tested.
