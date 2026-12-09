@@ -184,7 +184,9 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       `OrchestratorInput` v9 fields, bias-corrected log-range EMAs + signed RMS directionality,
       market filter (per-side universe, coin age via the engine,
       `always_include`, no `volume_drop`). Fake-exchange recordings
-      `fake_v9/tm*` + snapcheck/plancheck identical.
+      `fake_v9/tm*` + snapcheck/plancheck identical. Recordings and the EMA
+      semantics done 2026-12-09 (D30: `fake_v9/tm`,
+      `tools/v9_check_fake_emas.py`).
 - [ ] **L9.2 HSL and realized-loss memory.** Feed the engine
       through its pure-Rust entry points: `HslV9Replay::evaluate_grids_json`
       / `hsl_v9_live::evaluate_grids_json` and `hsl_v9_live::realized_memory_json`

@@ -2,6 +2,27 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 fake-exchange recordings; v9 EMA semantics pinned down (L9.1)
+
+**Changed.** `tools/fake_live_v9.py` runs passivbot v9's fake-exchange
+harness with the recorder (no checkout patch); `record_fake_v8.py` takes a
+v9 config and `select_fixtures.py` keeps the 1h fetch log. New sets:
+`tests/fixtures/configs/fake_v9/tm.json` (upstream TM example, 12 coins) and
+`tests/fixtures/recordings/fake_v9/tm` (30 of 615 cycles; entries, fills,
+forager incumbents). `tools/v9_check_fake_emas.py` rebuilds every recorded
+EMA from the replay candles. `ConfigV9::global_policy` and friends derive
+the config-driven `global` inputs. D30: the v9 EMA semantics and what the
+runner keeps (full `ceil(2 * span)` window, live continuation).
+
+**Verified.** EMA rebuild: 4137 values over 30 recordings, 0 mismatches
+(float32 candles, per-consumer fold, 1h store start). `pb-diffcheck
+--features engine-v9`: 30 ok. Config fixtures assert `global_policy`,
+`config_hedge_mode` and `minimum_coin_age_days` against passivbot.
+
+**Next.** Rust `v9` EMA module (fresh fold + continuation, with
+continuation fixtures from passivbot's `_ema_from_completed_window`), then
+the v9 snapshot builder and a v9 snapcheck over `fake_v9/tm`.
+
 ## 2026-12-08 -- line 9 config -> bot_params (L9.1, first part)
 
 **Changed.** `pb-runner` feature `engine-v9` (exclusive with `engine-v8`);

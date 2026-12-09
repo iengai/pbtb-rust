@@ -186,6 +186,40 @@ limit orders fill immediately at the fake exchange), and
 `Passivbot` in the v8.1.0 checkout (hsl:4776 exists as a module function
 only), so the wrapper only patches it when present.
 
+Line 9 (2026-12-08, D30): `record_fake_v8.py` takes a v9 config too (by
+`config_version`) and then runs `tools/fake_live_v9.py` from a v9 checkout
+and venv. That wrapper needs no checkout patch: it wraps the engine call
+with `pb_recorder_plugin.py`, rebinds the clocks, restores ccxt paging,
+vectorises the priming (items 1, 3 and 5 above), and also:
+
+7. **Stale fake market cache.** v9 loads `caches/fake/markets.json` with
+   `max_age_ms=0`, but with the clock in the past `utc_ms - mtime` is
+   negative, so any earlier scenario's file reads as fresh and its symbol
+   set silently replaces the scenario's (a 12-coin run traded BTC only).
+   The wrapper deletes the fake exchange's caches before a run.
+8. **1h store start.** The 1h EMA folds whatever the candle manager's 1h
+   store holds in the window, and the store starts at its earliest fetch
+   (boot warmup `ceil(1.3 * span)` hours, a later read `ceil(2 * span)`).
+   The wrapper writes `h1_fetches.json` (`{symbol: [[wall_ms, since]]}`)
+   next to the recordings; `select_fixtures.py` keeps it.
+
+```bash
+python tools/record_fake_v8.py --checkout /home/user/passivbot --python /home/user/venv9/bin/python \
+  --candles <dir with the 12 coins> --config tm=tests/fixtures/configs/fake_v9/tm.json \
+  --dates 2025-08-01:2025-10-28 --boot-index 120960 --max-steps 400 --balance 10000 --out .local/fake_v9
+python tools/select_fixtures.py --src .local/fake_v9/tm/recordings \
+  --dst tests/fixtures/recordings/fake_v9/tm --stride 20 --max 30
+python tools/v9_check_fake_emas.py --scenario .local/fake_v9/tm/scenario.json \
+  --config tests/fixtures/configs/fake_v9/tm.json --recordings tests/fixtures/recordings/fake_v9/tm
+```
+
+`tests/fixtures/configs/fake_v9/tm.json` is the upstream
+`default_trailing_martingale_long.json` in canonical form with a 12-coin
+universe (ADA AVAX BNB BTC DOGE ETH HYPE LINK LTC SOL SUI XRP); its candles
+(2025-08-01..10-28) are the owner's `candles_v9_fixtures.tgz`. The harness
+pops the candle manager's EMA cache every step, so every recorded EMA is a
+fresh window fold; the live continuation is checked separately (D30).
+
 ### B. Real market data (local, NOT committable)
 
 Running the real bot locally needs a trading key, which we do not have on the

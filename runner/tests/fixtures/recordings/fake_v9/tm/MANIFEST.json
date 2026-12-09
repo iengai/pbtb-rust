@@ -1,0 +1,53 @@
+{
+  "producer": "tools/record_fake_v8.py + passivbot src/tools/run_fake_live.py (fake exchange, replay)",
+  "passivbot_commit": "066966fc4095ea69cbe940d3aface5b7adc15df0",
+  "passivbot_describe": "v9.0.0-5-g066966f",
+  "extension_source_fingerprint": null,
+  "python": "/home/user/venv9/bin/python",
+  "config_name": "tm",
+  "config_source": "tests/fixtures/configs/fake_v9/tm.json",
+  "config_source_sha256": "a660517cbe00d3e767714038979574e2d08fb1c76f244f667fe38257eb015700",
+  "config_overrides": {
+    "bot.global.universe.minimum_coin_age_days": 0,
+    "live.account.user": "fake_tm"
+  },
+  "scenario": {
+    "coins": [
+      "ADA",
+      "AVAX",
+      "BNB",
+      "BTC",
+      "DOGE",
+      "ETH",
+      "HYPE",
+      "LINK",
+      "LTC",
+      "SOL",
+      "SUI",
+      "XRP"
+    ],
+    "candle_dates": [
+      "2025-08-01",
+      "2025-10-28"
+    ],
+    "boot_index": 120960,
+    "balance": 10000.0,
+    "max_steps": 400,
+    "seeded_positions": []
+  },
+  "calls_recorded": 615,
+  "unique_inputs_kept": 615,
+  "duplicates_dropped": 0,
+  "hsl_trace_lines": 0,
+  "harness_seconds": 484.5,
+  "recorded_utc": "2026-12-09T00:08:47Z",
+  "selection": {
+    "source_recordings": 615,
+    "transitions_available": 405,
+    "stride": 20,
+    "max": 30,
+    "kept": 30,
+    "kept_transitions": 30,
+    "h1_fetches": true
+  }
+}

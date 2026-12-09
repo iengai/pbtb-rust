@@ -25,6 +25,11 @@ un-ignored and committed:
   enabled, booted into the 2025-10-10 crash; carries `hsl_trace.jsonl`,
   `fills.json` and a trimmed `scenario.json`, see below), `grid_v7_hsl_coin`
   (the same run in `live.hsl_signal_mode = coin` with a BTC override, D20).
+- `fake_v9/tm/` - the same for line 9 (passivbot v9.0.0 through
+  `tools/fake_live_v9.py`, config `tests/fixtures/configs/fake_v9/tm.json`,
+  12 coins), checked with `--features engine-v9`; carries
+  `h1_fetches.json`, the harness' 1h fetches that fix each recording's 1h
+  store start (D30). `tools/v9_check_fake_emas.py` rebuilds its EMAs.
 
 Anything else must be scrubbed with `tools/scrub.py` (P2.3) before it is
 un-ignored.
