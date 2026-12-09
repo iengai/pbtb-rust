@@ -1,4 +1,4 @@
-//! L9.1c acceptance: rebuild each recorded line-9 `OrchestratorInput` with
+//! L9.1 acceptance (docs/PLAN.md L9.1): rebuild each recorded line-9 `OrchestratorInput` with
 //! `v9::snapshot::InputBuilder` and diff it against the recording.
 //!
 //! Derived here (compared): every config-derived field (`global`,
@@ -363,6 +363,7 @@ fn main() -> Result<()> {
                 allow_missing_strategy_inputs: b(sym, "/allow_missing_strategy_inputs")?,
                 m1,
                 h1,
+                ranking_max_age_ms: 0,
                 long: side_state(&rec, sym, "long", idx)?,
                 short: side_state(&rec, sym, "short", idx)?,
             });
@@ -388,6 +389,17 @@ fn main() -> Result<()> {
         let got = builder.build(&cfg, &account, &symbols)?;
         let mut mismatches = Vec::new();
         diff("", &rec, &got, &mut mismatches, &mut leaves);
+        for (symbol, missing) in builder.missing_required() {
+            let allowed = rec_symbols.iter().any(|s| {
+                s["symbol"] == symbol.as_str() && s["allow_missing_strategy_inputs"] == true
+            });
+            if !allowed {
+                mismatches.push((
+                    format!("/missing_required/{symbol}"),
+                    format!("rebuilt bundle lacks {missing:?}, recording does not allow it"),
+                ));
+            }
+        }
         compared += 1;
         if !mismatches.is_empty() {
             bad_files += 1;

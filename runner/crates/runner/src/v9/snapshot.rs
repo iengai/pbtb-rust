@@ -102,10 +102,15 @@ pub struct SymbolState<'a> {
     pub ema_unavailable: bool,
     pub allow_missing_strategy_inputs: bool,
     /// Completed 1m candles, ascending, up to the last completed minute. A
-    /// window that ends earlier is stale: current-scope RMS is then missing.
+    /// window that ends earlier is stale: its EMAs and current-scope RMS are
+    /// missing (passivbot requires the expected tail candle).
     pub m1: &'a [Candle],
-    /// Completed 1h candles, ascending, ending at the last completed hour.
+    /// Completed 1h candles, ascending, up to the last completed hour; a
+    /// window that ends earlier gives no 1h EMA.
     pub h1: &'a [Candle],
+    /// How old the ranking-scope RMS may be (`forager_cached_metric_max_age`;
+    /// 0 outside forager mode).
+    pub ranking_max_age_ms: u64,
     pub long: SideState,
     pub short: SideState,
 }
@@ -272,6 +277,10 @@ pub struct SymbolSpans {
 pub struct ForagerSpans {
     pub volume: Vec<f64>,
     pub log_range: Vec<f64>,
+    /// Spans a foraging side scores with a nonzero weight
+    /// (`required_forager_volume_spans`, `required_forager_m1_lr_spans`).
+    pub required_volume: Vec<f64>,
+    pub required_log_range: Vec<f64>,
     /// `is_forager_mode()` for either side.
     pub forager_mode: bool,
 }
@@ -441,16 +450,38 @@ pub fn forager_spans(cfg: &ConfigV9, approved: &[BTreeSet<String>; 2]) -> Result
                 &format!("forager {pside}.{key}"),
             )
         };
-        insert_span(&mut out.volume, v("forager_volume_ema_span_minutes")?);
-        insert_span(&mut out.log_range, v("forager_log_range_ema_span_minutes")?);
-        out.forager_mode |= is_forager_mode(cfg, pside, &approved[side_idx(pside)])?;
+        let volume = v("forager_volume_ema_span_minutes")?;
+        let log_range = v("forager_log_range_ema_span_minutes")?;
+        insert_span(&mut out.volume, volume);
+        insert_span(&mut out.log_range, log_range);
+        if is_forager_mode(cfg, pside, &approved[side_idx(pside)])? {
+            out.forager_mode = true;
+            let weights = cfg.bot_value(pside, "forager_score_weights")?;
+            let weight = |key: &str| -> Result<f64> {
+                warmup_value(
+                    weights.get(key).ok_or_else(|| {
+                        anyhow!("missing bot.{pside}.forager_score_weights.{key}")
+                    })?,
+                    &format!("forager {pside}.score_weights.{key}"),
+                )
+            };
+            if weight("volume")? != 0.0 {
+                insert_span(&mut out.required_volume, volume);
+            }
+            if weight("log_range")? != 0.0 {
+                insert_span(&mut out.required_log_range, log_range);
+            }
+        }
     }
     out.volume = sorted(out.volume);
     out.log_range = sorted(out.log_range);
+    out.required_volume = sorted(out.required_volume);
+    out.required_log_range = sorted(out.required_log_range);
     Ok(out)
 }
 
-/// `constant_duration(params)` is `None`.
+/// Whether the entry cooldown duration varies with its inputs: no maximum,
+/// or a floor below it (passivbot: `constant_duration(params)` is `None`).
 fn cooldown_is_input_dependent(cfg: &ConfigV9, pside: &str, symbol: &str) -> Result<bool> {
     let s = Some(symbol);
     let maximum = cfg.bp(pside, "entry_cooldown_max_duration_minutes", s)?;
@@ -571,10 +602,41 @@ fn pairs(map: &BTreeMap<u64, f64>) -> Value {
     )
 }
 
+/// Required spans a symbol's bundle could not fill (no finite value). The
+/// caller applies passivbot's rule (`load_symbol_bundle`): mark the symbol
+/// EMA-unavailable or allow missing strategy inputs, then build again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MissingInputs {
+    pub close: Vec<f64>,
+    pub m1_log_range: Vec<f64>,
+    pub h1_log_range: Vec<f64>,
+    pub forager_volume: Vec<f64>,
+    pub forager_log_range: Vec<f64>,
+}
+
+impl MissingInputs {
+    pub fn is_empty(&self) -> bool {
+        self.close.is_empty()
+            && self.m1_log_range.is_empty()
+            && self.h1_log_range.is_empty()
+            && self.forager_volume.is_empty()
+            && self.forager_log_range.is_empty()
+    }
+}
+
+fn absent(spans: &[f64], map: &BTreeMap<u64, f64>) -> Vec<f64> {
+    spans
+        .iter()
+        .copied()
+        .filter(|s| !map.contains_key(&s.to_bits()))
+        .collect()
+}
+
 /// Builds `input_dict` cycle by cycle, keeping one EMA cache per symbol.
 #[derive(Debug, Default)]
 pub struct InputBuilder {
     caches: BTreeMap<String, EmaCache>,
+    missing: BTreeMap<String, MissingInputs>,
 }
 
 impl InputBuilder {
@@ -587,6 +649,12 @@ impl InputBuilder {
         self.caches.clear();
     }
 
+    /// The required spans the last `build` could not fill, by symbol (only
+    /// symbols with a bundle and something missing).
+    pub fn missing_required(&self) -> &BTreeMap<String, MissingInputs> {
+        &self.missing
+    }
+
     fn ema(&mut self, symbol: &str, key: EmaKey, rows: &[Candle], end_ts: u64) -> f64 {
         self.caches
             .entry(symbol.to_string())
@@ -596,16 +664,25 @@ impl InputBuilder {
 
     /// One symbol's `emas` and `forager_m1` sections plus its
     /// `rms_directionality_unavailable` map.
-    fn symbol_emas(
+    fn symbol_emas<'s>(
         &mut self,
         spans: &SymbolSpans,
         forager: &ForagerSpans,
         rms: (&[f64], &[f64]),
-        sym: &SymbolState,
+        sym: &SymbolState<'s>,
         end_m1: u64,
         end_h1: u64,
     ) -> (Value, Value, Value) {
         let symbol = sym.symbol.as_str();
+        let ends_at = |rows: &'s [Candle], end: u64| -> &'s [Candle] {
+            if rows.last().map(|c| c.ts) == Some(end) {
+                rows
+            } else {
+                &[]
+            }
+        };
+        let m1_rows = ends_at(sym.m1, end_m1);
+        let h1_rows = ends_at(sym.h1, end_h1);
         let mut close = BTreeMap::new();
         let mut volume = BTreeMap::new();
         let mut lr1m = BTreeMap::new();
@@ -614,14 +691,19 @@ impl InputBuilder {
         if !sym.ema_unavailable {
             let m1_key = |metric, fold, span| EmaKey::new(metric, fold, span, ONE_MIN_MS);
             for &s in &spans.close {
-                let v = self.ema(symbol, m1_key(Metric::Close, Fold::Last, s), sym.m1, end_m1);
+                let v = self.ema(
+                    symbol,
+                    m1_key(Metric::Close, Fold::Last, s),
+                    m1_rows,
+                    end_m1,
+                );
                 insert_finite(&mut close, s, v);
             }
             for &s in &forager.volume {
                 let v = self.ema(
                     symbol,
                     m1_key(Metric::QuoteVolume, Fold::Last, s),
-                    sym.m1,
+                    m1_rows,
                     end_m1,
                 );
                 insert_finite(&mut volume, s, v);
@@ -636,7 +718,7 @@ impl InputBuilder {
                 let v = self.ema(
                     symbol,
                     m1_key(Metric::LogRange, Fold::Last, s),
-                    sym.m1,
+                    m1_rows,
                     end_m1,
                 );
                 insert_finite(&mut lr1m, s, v);
@@ -645,14 +727,14 @@ impl InputBuilder {
                 let v = self.ema(
                     symbol,
                     m1_key(Metric::LogRange, Fold::BiasCorrected, s),
-                    sym.m1,
+                    m1_rows,
                     end_m1,
                 );
                 insert_finite(&mut lr1m, s, v);
             }
             for &s in &spans.h1_log_range {
                 let key = EmaKey::new(Metric::LogRange, Fold::BiasCorrected, s, ONE_HOUR_MS);
-                let v = self.ema(symbol, key, sym.h1, end_h1);
+                let v = self.ema(symbol, key, h1_rows, end_h1);
                 insert_finite(&mut h1, s, v);
             }
             for &s in &forager.log_range {
@@ -660,7 +742,7 @@ impl InputBuilder {
                     self.ema(
                         symbol,
                         m1_key(Metric::LogRange, Fold::Last, s),
-                        sym.m1,
+                        m1_rows,
                         end_m1,
                     )
                 } else {
@@ -669,20 +751,31 @@ impl InputBuilder {
                 insert_finite(&mut forager_lr1m, s, v);
             }
         }
+        if !sym.ema_unavailable {
+            let missing = MissingInputs {
+                close: absent(&spans.close, &close),
+                m1_log_range: absent(&spans.m1_log_range, &lr1m),
+                h1_log_range: absent(&spans.h1_log_range, &h1),
+                forager_volume: absent(&forager.required_volume, &volume),
+                forager_log_range: absent(&forager.required_log_range, &forager_lr1m),
+            };
+            if !missing.is_empty() {
+                self.missing.insert(symbol.to_string(), missing);
+            }
+        }
         let (current_spans, ranking_spans) = rms;
         // The current scope takes only a value ending at the last completed
-        // minute; the ranking scope accepts the newest run the window has.
-        let current_rows = if sym.m1.last().map(|c| c.ts) == Some(end_m1) {
-            sym.m1
-        } else {
-            &[]
+        // minute; the ranking scope one at most `ranking_max_age_ms` older.
+        let ranking_rows = match sym.m1.last() {
+            Some(c) if end_m1.saturating_sub(c.ts) <= sym.ranking_max_age_ms => sym.m1,
+            _ => &[],
         };
         let mut current = BTreeMap::new();
         let mut ranking = BTreeMap::new();
         let mut missing = (Vec::new(), Vec::new());
         for (rows, spans, out, miss) in [
-            (current_rows, current_spans, &mut current, &mut missing.0),
-            (sym.m1, ranking_spans, &mut ranking, &mut missing.1),
+            (m1_rows, current_spans, &mut current, &mut missing.0),
+            (ranking_rows, ranking_spans, &mut ranking, &mut missing.1),
         ] {
             for &s in spans {
                 match signed_rms_directionality(rows, s).filter(|v| v.is_finite()) {
@@ -729,6 +822,7 @@ impl InputBuilder {
         let end_m1 = (now / ONE_MIN_MS) * ONE_MIN_MS - ONE_MIN_MS;
         let end_h1 = (now / ONE_HOUR_MS) * ONE_HOUR_MS - ONE_HOUR_MS;
         let forager = forager_spans(cfg, &account.approved)?;
+        self.missing.clear();
         if account.prepared_symbols < symbols.len() {
             bail!(
                 "prepared universe ({}) is smaller than the input ({})",
@@ -928,6 +1022,7 @@ mod tests {
             allow_missing_strategy_inputs: false,
             m1: &[],
             h1: &[],
+            ranking_max_age_ms: 0,
             long: flat_side(long_size),
             short: flat_side(0.0),
         }
@@ -1019,9 +1114,14 @@ mod tests {
     fn missing_history_leaves_spans_out() {
         let cfg = tm();
         let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
-        let input = InputBuilder::new()
+        let mut builder = InputBuilder::new();
+        let input = builder
             .build(&cfg, &account(approved), &[symbol(0.0)])
             .unwrap();
+        let missing = &builder.missing_required()["ADA/USDT:USDT"];
+        assert_eq!(missing.close.len(), 3);
+        assert_eq!(missing.m1_log_range, [543.84367]);
+        assert_eq!(missing.h1_log_range, [954.84237]);
         let sym = &input["symbols"][0];
         for section in ["/emas/m1", "/emas/h1", "/forager_m1"] {
             for metric in ["close", "log_range", "volume", "signed_rms_directionality"] {
@@ -1033,6 +1133,48 @@ mod tests {
         assert_eq!(
             sym["rms_directionality_unavailable"],
             json!({"current": [2179.8856], "forager": []})
+        );
+
+        // A window that stops a minute short counts as no history.
+        let rows: Vec<Candle> = (0..3000u64)
+            .map(|i| {
+                Candle::new([
+                    (1_761_264_000_000 - 120_000 - (2999 - i) * 60_000) as f64,
+                    1.0,
+                    1.1,
+                    0.9,
+                    1.0,
+                    5.0,
+                ])
+            })
+            .collect();
+        let mut stale = symbol(0.0);
+        stale.m1 = &rows;
+        let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
+        let input = builder
+            .build(&cfg, &account(approved.clone()), &[stale.clone()])
+            .unwrap();
+        assert_eq!(input["symbols"][0]["emas"]["m1"]["close"], json!([]));
+        assert_eq!(builder.missing_required()["ADA/USDT:USDT"].close.len(), 3);
+        let fresh_rows: Vec<Candle> = rows
+            .iter()
+            .map(|c| Candle {
+                ts: c.ts + 60_000,
+                ..*c
+            })
+            .collect();
+        stale.m1 = &fresh_rows;
+        let input = builder.build(&cfg, &account(approved), &[stale]).unwrap();
+        assert_eq!(
+            input["symbols"][0]["emas"]["m1"]["close"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            builder.missing_required()["ADA/USDT:USDT"].close,
+            Vec::<f64>::new()
         );
     }
 
