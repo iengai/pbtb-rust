@@ -1593,10 +1593,16 @@ Decision:
   the cancels go entries first (`execute_cancellations_parent` with a
   protective batch), so over the cancel capacity no entry is left resting
   on a RED pair; and there is no one-write rule (D33).
+- Over the cancel capacity, a create whose scope still has a held cancel
+  waits with it, market panic closes included (`waits_for_protective_cancel`;
+  a held entry cancel holds its whole symbol, the HSL decision scope).
 - Not ported: Python's bypass of the state-change skip for a market panic
-  close (`executor.py` state_change_detected_by_symbol): a market panic
-  close on a symbol whose cancel failed or was already gone in the same
-  wave waits for the next cycle.
+  close (`_is_dedicated_protective_market_panic` in the
+  `state_change_detected_by_symbol` skip). In the same pair both wait: a
+  failed or already-gone cancel is unacknowledged, which Python's protective
+  cancel barrier holds too. The runner's skip is by symbol (`execute.rs`
+  dirty set), so in hedge mode it also holds a panic close on the other side
+  of that symbol for a cycle, which Python sends.
 - Without it, a RED coin with resting orders sent one cancel per cycle
   before its panic close, and coins that turned RED together were closed
   one per minute. In the `tm_hslcoin` fake run Python sent the ADA and AVAX

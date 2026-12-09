@@ -1148,7 +1148,7 @@ impl LiveRunner9 {
         reconcile::admit_and_cap_v9(&mut plan, &params, (&mut self.churn, mono), &is_uncovered);
         release_postponed(&mut plan, postponed);
         if protective.is_some() {
-            cap_protective_cancels(&mut plan, params.max_cancels_per_batch);
+            cap_protective_cancels(&mut plan, params.max_cancels_per_batch, hedge_mode);
         } else {
             cap_cancels(&mut plan, params.max_cancels_per_batch);
             one_write(&mut plan);
@@ -1632,17 +1632,43 @@ fn protective_wave(plan: &mut Plan, targets: &HashSet<(String, PositionSide)>) {
 
 /// The cancels of a protective wave: entries go before reduce-only orders
 /// (`execute_cancellations_parent` with a protective batch), so over the
-/// capacity no entry is left resting on a RED pair.
-fn cap_protective_cancels(plan: &mut Plan, max_cancels: usize) {
+/// capacity no entry is left resting on a RED pair. A create whose scope
+/// still has a held cancel waits with it (`waits_for_protective_cancel`;
+/// a held entry holds its whole symbol), market panic closes included.
+fn cap_protective_cancels(plan: &mut Plan, max_cancels: usize, hedge_mode: bool) {
     let (mut entries, closes): (Vec<OrderRec>, Vec<OrderRec>) = std::mem::take(&mut plan.cancels)
         .into_iter()
         .partition(|o| !o.reduce_only);
     entries.extend(closes);
     let held = entries.split_off(max_cancels.min(entries.len()));
+    plan.cancels = entries;
+    if held.is_empty() {
+        return;
+    }
+    let held_scopes: HashSet<(String, Option<PositionSide>)> = held
+        .iter()
+        .map(|o| {
+            if o.reduce_only {
+                scope(o, hedge_mode)
+            } else {
+                (o.symbol.clone(), None)
+            }
+        })
+        .collect();
+    let waits = |o: &OrderRec| {
+        held_scopes.contains(&scope(o, hedge_mode))
+            || held_scopes.contains(&(o.symbol.clone(), None))
+    };
+    for o in std::mem::take(&mut plan.creates) {
+        if waits(&o) {
+            plan.deferred_orders.push((o, "barrier"));
+        } else {
+            plan.creates.push(o);
+        }
+    }
     plan.deferred_capacity += held.len();
     plan.deferred_orders
         .extend(held.into_iter().map(|o| (o, "cancel_capacity")));
-    plan.cancels = entries;
 }
 
 /// passivbot v9 admits one connector write per account cohort: every write
@@ -1857,7 +1883,7 @@ mod tests {
             let targets = protective_targets(plan, &hsl_panic)?;
             protective_wave(plan, &targets);
             protective_barrier(plan, true);
-            cap_protective_cancels(plan, 2);
+            cap_protective_cancels(plan, 2, true);
             Some(())
         };
 
@@ -1882,13 +1908,16 @@ mod tests {
         assert_eq!(plan.cancels, vec![tp("A/USDT:USDT")]);
         assert!(plan.creates.is_empty());
 
-        // Over the cancel capacity the RED pair's entries go first.
+        // Over the cancel capacity the RED pair's entries go first, and its
+        // market panic close waits for the held cancel.
         let mut plan = Plan {
             cancels: vec![tp("A/USDT:USDT"), tp("A/USDT:USDT"), entry("A/USDT:USDT")],
+            creates: vec![panic("A/USDT:USDT", false), panic("B/USDT:USDT", false)],
             ..Default::default()
         };
         assert!(run(&mut plan).is_some());
         assert_eq!(plan.cancels, vec![entry("A/USDT:USDT"), tp("A/USDT:USDT")]);
+        assert_eq!(plan.creates, vec![panic("B/USDT:USDT", false)]);
 
         // Two RED coins: both panic closes in one wave.
         let mut plan = Plan {
