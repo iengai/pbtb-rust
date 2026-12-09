@@ -2,8 +2,9 @@
 //! (passivbot v9 `calc_ideal_orders_orchestrator` and
 //! `_calculate_prepared_ideal_orders`), and the order plan of a cycle
 //! (`plan_orders`: reconciliation and `execute_order_plan` up to the
-//! connector writes, one write per cycle). [`executor`] sends a plan; the
-//! binary logs the plan, and with `--live` sends it.
+//! connector writes, one write per cycle or the HSL protective wave).
+//! [`executor`] sends a plan; the binary logs the plan, and with `--live`
+//! sends it.
 //!
 //! Cross-cycle state kept here: the markets, 1m/1h candle buffers, fills and
 //! closed pnl since the realized-memory origin, the EMA cache, the symbols
@@ -1101,8 +1102,15 @@ impl LiveRunner9 {
         );
         let uncovered = uncovered_closes(&plan.creates, &open, &cycle.positions, hedge_mode);
         let is_uncovered = |o: &OrderRec| uncovered.iter().any(|u| same_order(u, o));
-        let postponed = close_first(&mut plan, &is_uncovered, hedge_mode);
-        cancel_first_barrier(&mut plan, hedge_mode);
+        let protective = protective_targets(&plan, &cycle.pb_modes, hedge_mode);
+        let postponed = if protective.is_some() {
+            protective_barrier(&mut plan, hedge_mode);
+            Vec::new()
+        } else {
+            let postponed = close_first(&mut plan, &is_uncovered, hedge_mode);
+            cancel_first_barrier(&mut plan, hedge_mode);
+            postponed
+        };
         let client = self.client.clone();
         let fetch = || client.fetch_tickers();
         let wall = self.wall.clone();
@@ -1121,8 +1129,11 @@ impl LiveRunner9 {
         plan.skipped_market_distance = outcome.skipped_distance;
         reconcile::admit_and_cap_v9(&mut plan, &params, (&mut self.churn, mono), &is_uncovered);
         release_postponed(&mut plan, postponed);
+        if let Some(targets) = &protective {
+            protective_wave(&mut plan, targets, hedge_mode);
+        }
         cap_cancels(&mut plan, params.max_cancels_per_batch);
-        if !protective_wave(&mut plan, &cycle.pb_modes, hedge_mode) {
+        if protective.is_none() {
             one_write(&mut plan);
         }
         Ok(plan)
@@ -1549,21 +1560,21 @@ pub fn executor(cfg: &ConfigV9, client: Arc<dyn ExchangeClient>) -> Executor {
     )
 }
 
-/// The HSL RED supervisor's protective wave (`HslRuntime.protect`): with a
-/// panic close planned, the cycle sends the panic closes and the cancels of
-/// the panic scopes as one batch, ahead of and outside the one-write rule;
-/// every other order waits for the next cycle. Returns whether it applied.
-fn protective_wave(
-    plan: &mut Plan,
+type Scope = (String, Option<PositionSide>);
+
+fn is_panic_close(o: &OrderRec) -> bool {
+    o.reduce_only && o.pb_order_type.starts_with("close_panic_")
+}
+
+/// The scopes of the HSL RED supervisor's protective wave
+/// (`HslRuntime.protect`): the panic-mode scopes and those of planned panic
+/// closes, when any planned cancel or create falls in one of them.
+fn protective_targets(
+    plan: &Plan,
     pb_modes: &BTreeMap<(String, PositionSide), PbMode>,
     hedge_mode: bool,
-) -> bool {
-    let is_panic_close =
-        |o: &OrderRec| o.reduce_only && o.pb_order_type.starts_with("close_panic_");
-    if !plan.creates.iter().any(is_panic_close) {
-        return false;
-    }
-    let targets: HashSet<(String, Option<PositionSide>)> = pb_modes
+) -> Option<HashSet<Scope>> {
+    let targets: HashSet<Scope> = pb_modes
         .iter()
         .filter(|(_, m)| **m == PbMode::Panic)
         .map(|((symbol, pside), _)| (symbol.clone(), hedge_mode.then_some(*pside)))
@@ -1574,6 +1585,28 @@ fn protective_wave(
                 .map(|o| scope(o, hedge_mode)),
         )
         .collect();
+    plan.cancels
+        .iter()
+        .chain(&plan.creates)
+        .any(|o| targets.contains(&scope(o, hedge_mode)))
+        .then_some(targets)
+}
+
+/// The cancel-first barrier of a protective wave: a market panic close does
+/// not wait for its scope's cancels (`_is_dedicated_protective_market_panic`).
+fn protective_barrier(plan: &mut Plan, hedge_mode: bool) {
+    let (bypass, rest): (Vec<OrderRec>, Vec<OrderRec>) = std::mem::take(&mut plan.creates)
+        .into_iter()
+        .partition(|o| is_panic_close(o) && !o.limit);
+    plan.creates = rest;
+    cancel_first_barrier(plan, hedge_mode);
+    plan.creates.splice(0..0, bypass);
+}
+
+/// The protective wave: the panic closes and the cancels of the target
+/// scopes go out as one batch, outside the one-write rule; every other order
+/// waits for the next cycle.
+fn protective_wave(plan: &mut Plan, targets: &HashSet<Scope>, hedge_mode: bool) {
     for o in std::mem::take(&mut plan.cancels) {
         if targets.contains(&scope(&o, hedge_mode)) {
             plan.cancels.push(o);
@@ -1588,7 +1621,6 @@ fn protective_wave(
             plan.deferred_orders.push((o, "hsl_protective"));
         }
     }
-    true
 }
 
 /// passivbot v9 admits one connector write per account cohort: every write
@@ -1768,20 +1800,16 @@ mod tests {
             symbol: symbol.into(),
             ..o
         };
-        let panic = |symbol: &str| {
+        let panic = |symbol: &str, limit: bool| {
             on(
                 symbol,
                 OrderRec {
-                    limit: false,
+                    limit,
                     risk_critical: true,
                     ..rec(PositionSide::Long, Side::Sell, "close_panic_long", 1.0)
                 },
             )
         };
-        let tp = on(
-            "A/USDT:USDT",
-            rec(PositionSide::Long, Side::Sell, "close_grid_long", 2.0),
-        );
         let entry = |symbol: &str| {
             on(
                 symbol,
@@ -1791,6 +1819,12 @@ mod tests {
                     "entry_initial_normal_long",
                     1.0,
                 ),
+            )
+        };
+        let tp = |symbol: &str| {
+            on(
+                symbol,
+                rec(PositionSide::Long, Side::Sell, "close_grid_long", 2.0),
             )
         };
         let mut modes = BTreeMap::new();
@@ -1806,31 +1840,49 @@ mod tests {
             ("C/USDT:USDT".to_string(), PositionSide::Long),
             PbMode::Normal,
         );
+        let run = |plan: &mut Plan| {
+            let targets = protective_targets(plan, &modes, true)?;
+            protective_barrier(plan, true);
+            protective_wave(plan, &targets, true);
+            Some(())
+        };
+
+        // One RED coin with resting orders: its cancels and the market panic
+        // close go out together; a limit panic close waits for the cancels.
         let mut plan = Plan {
-            cancels: vec![tp.clone(), entry("C/USDT:USDT")],
-            creates: vec![
-                panic("A/USDT:USDT"),
-                entry("C/USDT:USDT"),
-                panic("B/USDT:USDT"),
-            ],
+            cancels: vec![tp("A/USDT:USDT"), entry("A/USDT:USDT"), tp("C/USDT:USDT")],
+            creates: vec![panic("A/USDT:USDT", false), entry("C/USDT:USDT")],
             ..Default::default()
         };
-        assert!(protective_wave(&mut plan, &modes, true));
-        assert_eq!(plan.cancels, vec![tp]);
-        assert_eq!(
-            plan.creates,
-            vec![panic("A/USDT:USDT"), panic("B/USDT:USDT")]
-        );
+        assert!(run(&mut plan).is_some());
+        assert_eq!(plan.cancels, vec![tp("A/USDT:USDT"), entry("A/USDT:USDT")]);
+        assert_eq!(plan.creates, vec![panic("A/USDT:USDT", false)]);
         let why: Vec<_> = plan.deferred_orders.iter().map(|(_, w)| *w).collect();
-        assert_eq!(why, vec!["hsl_protective", "hsl_protective"]);
-
-        // Without a panic close the one-write rule applies instead.
+        assert_eq!(why, vec!["barrier", "hsl_protective"]);
         let mut plan = Plan {
+            cancels: vec![tp("A/USDT:USDT")],
+            creates: vec![panic("A/USDT:USDT", true)],
+            ..Default::default()
+        };
+        assert!(run(&mut plan).is_some());
+        assert_eq!(plan.cancels, vec![tp("A/USDT:USDT")]);
+        assert!(plan.creates.is_empty());
+
+        // Two RED coins: both panic closes in one wave.
+        let mut plan = Plan {
+            creates: vec![panic("A/USDT:USDT", false), panic("B/USDT:USDT", false)],
+            ..Default::default()
+        };
+        assert!(run(&mut plan).is_some());
+        assert_eq!(plan.creates.len(), 2);
+
+        // Nothing in a panic scope: the one-write rule applies instead.
+        let plan = Plan {
+            cancels: vec![tp("C/USDT:USDT")],
             creates: vec![entry("C/USDT:USDT"), entry("D/USDT:USDT")],
             ..Default::default()
         };
-        assert!(!protective_wave(&mut plan, &modes, true));
-        assert_eq!(plan.creates.len(), 2);
+        assert!(protective_targets(&plan, &modes, true).is_none());
     }
 
     #[test]

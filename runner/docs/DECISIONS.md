@@ -1579,17 +1579,24 @@ Decision:
 
 ## D36 (2026-12-09) Line-9 HSL protective wave; exact realized-memory output
 
-- With a panic close in the plan, the cycle is passivbot's HSL RED
-  supervisor wave (`HslRuntime.protect`): every `close_panic_*` create and
-  the cancels of the panic scopes go out together, outside the one-write
-  rule of D33; every other order is deferred (`hsl_protective`) to the next
-  cycle. Without it, coins that turn RED together were closed one per
-  minute. In the `tm_hslcoin` fake run Python sent the ADA and AVAX market
-  panics in the same minute, and the BNB panic a minute later without
-  first sending the unrelated cancel the runner put ahead of it.
-- The protective wave uses the cycle's planning quotes, not quotes fetched
-  for the wave (`acquire_quotes`); the panic closes of the tuned configs are
-  market orders (`hsl_panic_close_order_type = market`), whose price Bybit
+- When a planned cancel or create falls in an HSL panic scope (a scope in
+  `panic` mode, which includes HSL `halted`, or the scope of a planned
+  `close_panic_*`), the cycle is passivbot's RED supervisor wave
+  (`HslRuntime.protect`): close-first does not run; a market panic close
+  skips the cancel-first barrier (`_is_dedicated_protective_market_panic`),
+  a limit one waits for its scope's cancels; then the cancels of the panic
+  scopes and every panic close go out together, outside the one-write rule
+  of D33, and every other order is deferred (`hsl_protective`) to the next
+  cycle. The cancel cap applies after that filter, to the panic scopes'
+  cancels only.
+- Without it, a RED coin with resting orders sent one cancel per cycle
+  before its panic close, and coins that turned RED together were closed
+  one per minute. In the `tm_hslcoin` fake run Python sent the ADA and AVAX
+  market panics in the same minute, and the BNB panic a minute later
+  without the unrelated cancel the runner had put ahead of it.
+- The wave uses the cycle's planning quotes, not quotes fetched for the
+  wave (`acquire_quotes`); the panic closes of the tuned configs are market
+  orders (`hsl_panic_close_order_type = market`), whose price Bybit
   ignores.
 - `realized_memory_json`'s output is parsed with `jsonexact::parse_exact`,
   as Python's `json.loads` reads it. The serde parse (no `float_roundtrip`,

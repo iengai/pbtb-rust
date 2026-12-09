@@ -4,8 +4,10 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 
 ## 2026-12-09 -- coin-HSL loop parity (L9.2/L9.3)
 
-**Changed.** The HSL protective wave (D36): panic closes and the panic
-scopes' cancels go out as one batch ahead of the one-write rule. The
+**Changed.** The HSL protective wave (D36): with an order in a panic
+scope, the panic scopes' cancels and every panic close go out as one batch
+outside the one-write rule; a market panic close skips the cancel-first
+barrier. The
 realized-loss memory output is parsed exactly (D36). `pb-mockrun9` compares
 market orders without a price (the fake exchange logs the fill price).
 `tools/fake_live_v9.py` takes `PB_FAKE_STOP_AT_UNSETTLED=1` to end a fake
