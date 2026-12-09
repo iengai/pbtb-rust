@@ -2,6 +2,22 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 live loop (L9.4a)
+
+**Changed.** `pb-runner` with an engine-v9 config runs the line-8 lifetime
+loop (restart cooldown and daily cap, hourly error budget). `--live` sets
+hedge mode and sends each plan; churn attempts come from the executor's
+sent creates; close-first's postponed cancels go out when no close-first
+create was acknowledged and all were held back or definitively rejected.
+`runner-image` builds line 9 (`engine-v9`, tag `v900`). D34.
+
+**Verified.** Unit tests for the release rule and the rejection classifier;
+`pb-mockrun9 --execute` applies the same release; a config with a `pbtb`
+block passes `--check-only`.
+
+**Next.** L9.4b: build `v900`, add `9rs` (no `--live`), apply on the
+owner's machine. L9.4c: paper account for rs.
+
 ## 2026-12-09 -- line 9 execution (L9.3b)
 
 **Changed.** The reconcile, churn, cooldown, market-filter, exchange-config

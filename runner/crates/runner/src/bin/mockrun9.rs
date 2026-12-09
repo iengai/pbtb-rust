@@ -349,6 +349,18 @@ async fn main() -> Result<()> {
                     .await
                     .map_err(|e| anyhow!("executor: {e}"))?;
                 runner.record_sent_creates(report.creates_sent);
+                if let Some(release) = pb_runner::v9::live::release_after_execute(
+                    &plan,
+                    &report,
+                    runner.max_cancels_per_batch(),
+                ) {
+                    for o in &release.cancels {
+                        rs_writes.push(format!("cancel {}", o.id.as_deref().unwrap_or("?")));
+                    }
+                    exec.execute(&release, now)
+                        .await
+                        .map_err(|e| anyhow!("executor: {e}"))?;
+                }
                 for c in requested_creates(cycle_calls) {
                     py_writes.push(format!("create {c:?}"));
                 }

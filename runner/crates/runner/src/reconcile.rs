@@ -431,6 +431,11 @@ pub struct Plan {
     /// one that can be acted on -- a dry run cannot advance its own state, so
     /// a deferred create reprints every cycle with nothing naming it.
     pub deferred_orders: Vec<(OrderRec, &'static str)>,
+    /// Line 9: the cancels close-first postponed behind creates that are
+    /// planned to go out. They are sent in the same cycle when none of those
+    /// creates reaches the exchange or every one is rejected outright
+    /// (`v9::live::release_after_execute`).
+    pub postponed_cancels: Vec<OrderRec>,
 }
 
 /// A create acknowledged less than 15 s ago (SPEC 2.8).

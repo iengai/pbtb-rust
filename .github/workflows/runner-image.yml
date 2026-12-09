@@ -7,7 +7,7 @@ name: runner-image
 # builds every line (the engine is a cargo feature):
 #   src-<line tag>-<hash>  the build-relevant source; drives the skip check
 #   <line tag>-<git sha>   immutable, what a rollback points back at
-#   <line tag>             MOVING (e.g. `v810`): what the `8rs` task
+#   <line tag>             MOVING (`v810`, `v900`): what the `<line>rs` task
 #                          definition points at; moved only by `promote`
 #
 # The moving tag keeps terraform out of the deploy path: ECS re-pulls it on
@@ -32,7 +32,7 @@ on:
       line:
         description: 'Engine line to build'
         type: choice
-        options: ['8']
+        options: ['8', '9']
         default: '8'
       force:
         description: 'Build even if an image for this source already exists'
@@ -85,6 +85,7 @@ jobs:
         run: |
           case '${{ github.event.inputs.line }}' in
             8) echo "engine=engine-v8" >> "$GITHUB_OUTPUT"; echo "line_tag=v810" >> "$GITHUB_OUTPUT" ;;
+            9) echo "engine=engine-v9" >> "$GITHUB_OUTPUT"; echo "line_tag=v900" >> "$GITHUB_OUTPUT" ;;
             *) echo "unknown line '${{ github.event.inputs.line }}'" >&2; exit 1 ;;
           esac
 

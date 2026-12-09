@@ -124,10 +124,7 @@ async fn main() -> Result<()> {
             tracing::info!("check-only: config valid, exiting");
             return Ok(());
         }
-        if args.live {
-            anyhow::bail!("line 9 does not send orders yet (docs/PLAN.md L9.4); run without --live")
-        }
-        return run_dry_v9(&args, v9).await;
+        return run_v9(&args, v9).await;
     }
     #[cfg(not(feature = "engine-v9"))]
     tracing::info!(
@@ -153,7 +150,7 @@ async fn main() -> Result<()> {
 }
 
 /// Why one bot lifetime ended.
-#[cfg(feature = "engine-v8")]
+#[cfg(any(feature = "engine-v8", feature = "engine-v9"))]
 enum BotExit {
     /// `--once` completed or ctrl-c: leave the process.
     Stop,
@@ -520,13 +517,12 @@ async fn run_bot(
     }
 }
 
-/// Line 9 dry run: plan every cycle against the account and log the ideal
-/// orders and how they differ from the open orders; nothing is sent.
+/// Line 9: the bot lifetime loop with passivbot's restart budget around
+/// [`run_bot_v9`].
 #[cfg(feature = "engine-v9")]
-async fn run_dry_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result<()> {
+async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result<()> {
     use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
     use pb_runner::startup::{load_api_key, now_ms};
-    use pb_runner::v9::live::LiveRunner9;
     use std::sync::Arc;
 
     let user = cfg
@@ -548,77 +544,224 @@ async fn run_dry_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Re
     {
         bybit_cfg.recv_window_ms = ms;
     }
+    // An environment override, as on line 8: the config objects are the
+    // ones passivbot reads.
+    if let Ok(id) = std::env::var("PB_RUNNER_BROKER_ID") {
+        bybit_cfg.broker_id = id;
+    }
+    tracing::info!(
+        broker_id = %if bybit_cfg.broker_id.is_empty() { "<none>" } else { &bybit_cfg.broker_id },
+        "[config] broker attribution"
+    );
+    let client = Arc::new(BybitClient::new(bybit_cfg)?);
+    let max_restarts = cfg
+        .live_value("max_n_restarts_per_day")
+        .ok()
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(10) as usize;
+    let mut restarts: Vec<u64> = Vec::new();
+    loop {
+        match run_bot_v9(args, cfg.clone(), client.clone()).await {
+            BotExit::Stop => return Ok(()),
+            BotExit::Restart(reason) => tracing::warn!(reason = %reason, "restarting bot..."),
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(RESTART_COOLDOWN_S)) => {}
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!("shutdown requested during restart cooldown");
+                return Ok(());
+            }
+        }
+        let now = now_ms();
+        restarts.push(now);
+        restarts.retain(|t| *t > now.saturating_sub(24 * 60 * 60 * 1000));
+        if restarts.len() > max_restarts {
+            tracing::error!(
+                restarts = restarts.len(),
+                max_restarts,
+                exit = EXIT_RESTARTS_EXCEEDED,
+                "n restarts exceeded last 24h; exiting"
+            );
+            std::process::exit(EXIT_RESTARTS_EXCEEDED);
+        }
+    }
+}
+
+/// One line-9 bot lifetime: warmup, hedge mode (live), then plan every
+/// cycle and, with `--live`, send the plan. A dry run logs the plan and
+/// sends nothing, so its account never moves and its churn gate sees no
+/// attempts.
+#[cfg(feature = "engine-v9")]
+async fn run_bot_v9(
+    args: &Args,
+    cfg: pb_runner::v9::bot_params::ConfigV9,
+    client: std::sync::Arc<pb_exchange_bybit::bybit::BybitClient>,
+) -> BotExit {
+    use pb_runner::startup::now_ms;
+    use pb_runner::v9::live::{executor, release_after_execute, LiveRunner9};
+    use std::sync::Arc;
+
+    let dry_run = !args.live;
     let delay = cfg
         .live_value("execution_delay_seconds")
         .ok()
         .and_then(serde_json::Value::as_f64)
         .unwrap_or(2.0)
         .max(0.5);
-    let client = Arc::new(BybitClient::new(bybit_cfg)?);
-    let mut runner = LiveRunner9::new(cfg, client, Arc::new(now_ms), true)?;
-    runner.warmup().await?;
-    tracing::info!(dry_run = true, "line 9 warmup complete");
+    let mut exec = executor(&cfg, client.clone());
+    // A dry run never sets hedge mode, so it plans as the account would be
+    // once the live bot has set it.
+    let mut runner = match LiveRunner9::new(cfg, client, Arc::new(now_ms), true) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %format!("{e:#}"), "runner init");
+            return BotExit::Restart(format!("init: {e:#}"));
+        }
+    };
+    if let Err(e) = runner.warmup().await {
+        tracing::error!(error = %format!("{e:#}"), "warmup failed");
+        return BotExit::Restart(format!("warmup: {e:#}"));
+    }
+    if !dry_run {
+        if let Err(e) = runner.configure_exchange().await {
+            tracing::error!(error = %format!("{e:#}"), "exchange configuration failed");
+            return BotExit::Restart(format!("configure: {e:#}"));
+        }
+    }
+    tracing::info!(dry_run, "line 9 warmup complete");
+    let mut cycle_log = pb_runner::cycle_log::CyclePolicy::new();
     let mut last_plan: Option<String> = None;
     loop {
         let t0 = std::time::Instant::now();
-        match runner.plan().await {
-            Ok(cycle) => match runner.plan_orders(&cycle, &[]).await {
-                Ok(plan) => {
-                    let signature = format!("{:?}", (&plan.creates, &plan.cancels));
-                    let changed = last_plan.as_deref() != Some(signature.as_str());
-                    let ms = t0.elapsed().as_millis();
-                    if changed {
-                        tracing::info!(
-                            cycle = runner.cycles,
-                            ms,
-                            symbols = cycle.symbols.len(),
-                            ideal = cycle.orders.len(),
-                            open = cycle.open_orders.len(),
-                            matched_exact = plan.matched_exact,
-                            matched_tolerance = plan.matched_tolerance,
-                            creates = plan.creates.len(),
-                            cancels = plan.cancels.len(),
-                            deferred = plan.deferred_orders.len(),
-                            warnings = cycle.output.diagnostics.warnings.len(),
-                            "planned"
-                        );
-                        for o in &plan.cancels {
-                            tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %o.pb_order_type, "dry-run cancel");
+        let now = now_ms();
+        exec.exchange_config_mut()
+            .set_markets(runner.markets().values());
+        let recent = exec.recent_executions(now).to_vec();
+        let planned = match runner.plan().await {
+            Ok(cycle) => runner
+                .plan_orders(&cycle, &recent)
+                .await
+                .map(|p| (cycle, p)),
+            Err(e) => Err(e),
+        };
+        match planned {
+            Ok((cycle, plan)) => {
+                let ms = t0.elapsed().as_millis();
+                let signature = format!(
+                    "{:?}",
+                    (&plan.creates, &plan.cancels, &plan.deferred_orders)
+                );
+                let active = !plan.cancels.is_empty() || !plan.creates.is_empty();
+                if active || last_plan.as_deref() != Some(signature.as_str()) {
+                    tracing::info!(
+                        cycle = runner.cycles,
+                        ms,
+                        symbols = cycle.symbols.len(),
+                        ideal = cycle.orders.len(),
+                        open = cycle.open_orders.len(),
+                        matched_exact = plan.matched_exact,
+                        matched_tolerance = plan.matched_tolerance,
+                        creates = plan.creates.len(),
+                        cancels = plan.cancels.len(),
+                        deferred = plan.deferred_orders.len(),
+                        warnings = cycle.output.diagnostics.warnings.len(),
+                        "planned"
+                    );
+                    for (o, why) in &plan.deferred_orders {
+                        tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %o.pb_order_type, reason = why, "deferred");
+                    }
+                    for ((pside, symbol), reason) in &cycle.hsl_overrides {
+                        tracing::warn!(%symbol, pside, reason, "hsl mode override");
+                    }
+                    if !cycle.output.diagnostics.warnings.is_empty() {
+                        tracing::warn!(warnings = ?cycle.output.diagnostics.warnings, "engine warnings");
+                    }
+                    last_plan = Some(signature);
+                } else {
+                    tracing::debug!(cycle = runner.cycles, ms, "planned (unchanged)");
+                }
+                if let Some(hb) = cycle_log.record_cycle(std::time::Instant::now(), ms, active) {
+                    let mem_mb = pb_runner::mem::container_memory_mb()
+                        .map_or(-1, |m| i64::try_from(m).unwrap_or(i64::MAX));
+                    tracing::info!(
+                        cycle = runner.cycles,
+                        cycles = hb.cycles,
+                        active = hb.active,
+                        ms_max = hb.ms_max,
+                        ms_mean = hb.ms_mean,
+                        ideal = cycle.orders.len(),
+                        mem_mb,
+                        "heartbeat"
+                    );
+                }
+                if dry_run {
+                    for o in &plan.cancels {
+                        tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %o.pb_order_type, "dry-run cancel");
+                    }
+                    for o in &plan.creates {
+                        tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %o.pb_order_type, limit = o.limit, "dry-run create");
+                    }
+                } else if active {
+                    match exec.execute(&plan, now).await {
+                        Ok(r) => {
+                            runner.record_sent_creates(r.creates_sent);
+                            tracing::info!(
+                                cycle = runner.cycles,
+                                cancels_ok = r.cancels_ok,
+                                creates_ok = r.creates_ok,
+                                failures = r.failures,
+                                skipped_dirty = r.skipped_dirty,
+                                skipped_pending_config = r.skipped_pending_config,
+                                "wave done"
+                            );
+                            if let Some(release) =
+                                release_after_execute(&plan, &r, runner.max_cancels_per_batch())
+                            {
+                                tracing::info!(
+                                    cancels = release.cancels.len(),
+                                    "[order] releasing cancels postponed by close-first"
+                                );
+                                if let Err(e) = exec.execute(&release, now).await {
+                                    tracing::error!(error = %e, "restart requested");
+                                    return BotExit::Restart(e.to_string());
+                                }
+                            }
                         }
-                        for o in &plan.creates {
-                            tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %o.pb_order_type, limit = o.limit, "dry-run create");
+                        Err(e) => {
+                            tracing::error!(error = %e, "restart requested");
+                            return BotExit::Restart(e.to_string());
                         }
-                        for (o, why) in &plan.deferred_orders {
-                            tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %o.pb_order_type, reason = why, "deferred");
-                        }
-                        for ((pside, symbol), reason) in &cycle.hsl_overrides {
-                            tracing::warn!(%symbol, pside, reason, "hsl mode override");
-                        }
-                        if !cycle.output.diagnostics.warnings.is_empty() {
-                            tracing::warn!(warnings = ?cycle.output.diagnostics.warnings, "engine warnings");
-                        }
-                        last_plan = Some(signature);
-                    } else {
-                        tracing::debug!(cycle = runner.cycles, ms, "planned (unchanged)");
                     }
                 }
-                Err(e) => {
-                    tracing::error!(error = %format!("{e:#}"), "[error] line 9 order plan failed");
-                }
-            },
+            }
             Err(e) => {
-                tracing::error!(error = %format!("{e:#}"), "[error] line 9 planning cycle failed");
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                // run_execution_loop: a rate limit backs off 5 s, anything
+                // else 1 s; both charge the write error budget.
+                let rate_limited = e.chain().any(|c| {
+                    matches!(
+                        c.downcast_ref::<pb_exchange_bybit::ExchangeError>(),
+                        Some(pb_exchange_bybit::ExchangeError::RateLimited { .. })
+                    )
+                });
+                tracing::error!(error = %format!("{e:#}"), rate_limited, "[error] operation=run_execution_loop action=record_error_restart_backoff cycle=abandoned");
+                if let Err(e) = exec.note_error(now) {
+                    tracing::error!(error = %e, "restart requested");
+                    return BotExit::Restart(e.to_string());
+                }
+                if !args.once {
+                    let backoff = if rate_limited { 5.0 } else { 1.0 };
+                    tokio::time::sleep(std::time::Duration::from_secs_f64(backoff)).await;
+                }
             }
         }
         if args.once {
-            return Ok(());
+            return BotExit::Stop;
         }
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_secs_f64(delay)) => {}
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("shutdown requested");
-                return Ok(());
+                return BotExit::Stop;
             }
         }
     }
