@@ -48,8 +48,9 @@ fn forced(v: &Value, what: &str) -> Result<Option<&'static str>> {
     }
 }
 
-/// What the exchange's market list says about one symbol.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// What the exchange's market list says about one symbol. The default is an
+/// active, eligible market of unknown age.
+#[derive(Debug, Clone, PartialEq)]
 pub struct MarketInfo {
     /// `markets_dict[symbol]["active"]`.
     pub active: bool,
@@ -58,6 +59,16 @@ pub struct MarketInfo {
     pub ineligible: Option<String>,
     /// First candle / listing time (`inception_timestamp_ms`).
     pub inception_ms: Option<i64>,
+}
+
+impl Default for MarketInfo {
+    fn default() -> Self {
+        Self {
+            active: true,
+            ineligible: None,
+            inception_ms: None,
+        }
+    }
 }
 
 /// The approved and ignored symbols of both sides.
@@ -89,20 +100,24 @@ fn coin_list<'a>(cfg: &'a ConfigV9, pside: &str, field: &str) -> Result<Vec<&'a 
         _ => bail!("{what} must be a list of coins"),
     };
     let mut out = Vec::with_capacity(items.len());
+    // `normalize_coins_source`: each item may hold several comma-separated
+    // coins; blanks are skipped.
     for item in items {
-        let coin = item
+        let text = item
             .as_str()
             .ok_or_else(|| anyhow!("{what} must hold coin strings, got {item}"))?;
-        let lower = coin.trim().to_ascii_lowercase();
-        if lower == "all"
-            || lower.ends_with(".json")
-            || lower.ends_with(".hjson")
-            || lower.ends_with(".txt")
-            || coin.starts_with(['.', '/', '~'])
-        {
-            bail!("{what}: coin-list files and \"all\" are not supported on line 9 ({coin})");
+        for coin in text.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+            let lower = coin.to_ascii_lowercase();
+            if lower == "all"
+                || lower.ends_with(".json")
+                || lower.ends_with(".hjson")
+                || lower.ends_with(".txt")
+                || coin.starts_with(['.', '/', '~'])
+            {
+                bail!("{what}: coin-list files and \"all\" are not supported on line 9 ({coin})");
+            }
+            out.push(coin);
         }
-        out.push(coin);
     }
     Ok(out)
 }
@@ -143,7 +158,11 @@ impl Universe {
             for item in listed {
                 let id = item
                     .as_str()
+                    .map(str::trim)
                     .ok_or_else(|| anyhow!("{what} must hold strings, got {item}"))?;
+                if id.is_empty() {
+                    bail!("{what} must not hold empty identifiers");
+                }
                 // An exact market symbol is kept as given; a coin maps through
                 // the market list (`always_include_matches`).
                 if let Some(symbol) = coin_to_symbol(id) {
@@ -166,8 +185,10 @@ pub struct AccountView {
     pub now_ms: u64,
     /// Symbols with a nonzero position per side (long, short).
     pub held: [BTreeSet<String>; 2],
-    /// Symbols with any open order.
-    pub open_orders: BTreeSet<String>,
+    /// The keys of passivbot's `positions` and `open_orders`: every symbol
+    /// the process has planned, held or had an order on. They only grow, so a
+    /// symbol stays in the universe once it was in it.
+    pub tracked: BTreeSet<String>,
     pub markets: BTreeMap<String, MarketInfo>,
 }
 
@@ -255,7 +276,7 @@ impl Modes<'_> {
         for held in &self.account.held {
             out.extend(held.iter().cloned());
         }
-        out.extend(self.account.open_orders.iter().cloned());
+        out.extend(self.account.tracked.iter().cloned());
         out.extend(self.cfg.override_symbols().map(str::to_string));
         for pside in PSIDES {
             if self.side_blocks_new_entries(pside)? {
@@ -446,19 +467,16 @@ mod tests {
     }
 
     fn active() -> MarketInfo {
-        MarketInfo {
-            active: true,
-            ..Default::default()
-        }
+        MarketInfo::default()
     }
 
     #[test]
     fn coin_lists_are_explicit() {
         let c = cfg(|v| {
             v["bot"]["global"]["universe"]["approved_coins"] =
-                json!(["ADA", "PEPE", "NOPE", "BTC"]);
+                json!(["ADA, PEPE", " NOPE", "BTC", ""]);
             v["bot"]["global"]["universe"]["ignored_coins"] = json!(["BTC"]);
-            v["bot"]["global"]["forager"]["always_include"] = json!(["PEPE"]);
+            v["bot"]["global"]["forager"]["always_include"] = json!([" PEPE"]);
         });
         let u = Universe::resolve(&c, to_symbol).unwrap();
         let want: BTreeSet<String> = ["ADA/USDT:USDT", "1000PEPE/USDT:USDT"]
@@ -529,6 +547,23 @@ mod tests {
         assert_eq!(
             m.live_symbols().unwrap(),
             ["ADA/USDT:USDT", "BTC/USDT:USDT", "ETH/USDT:USDT"]
+        );
+        // ETH closes: it stays in the universe on the disapproved mode.
+        let mut closed = a.clone();
+        closed.held[0].clear();
+        closed.tracked.insert("ETH/USDT:USDT".into());
+        let m = Modes {
+            cfg: &c,
+            universe: &u,
+            account: &closed,
+        };
+        assert!(m
+            .live_symbols()
+            .unwrap()
+            .contains(&"ETH/USDT:USDT".to_string()));
+        assert_eq!(
+            m.mode_override("long", "ETH/USDT:USDT").unwrap().as_deref(),
+            Some("graceful_stop")
         );
     }
 
