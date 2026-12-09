@@ -1461,7 +1461,9 @@ Decision:
   recording fetched, live runs keep the full window. A held trailing side
   whose anchor is older than the buffer backfills only the rows before the
   buffer's first row, and the buffer then keeps rows back to the anchor
-  (capped by `live.max_memory_candles_per_symbol`, default 200000).
+  (capped by `live.max_memory_candles_per_symbol`, default 200000; an
+  anchor beyond the cap folds the capped rows only, where passivbot
+  prefixes coarser candles).
 - HSL candle sources are 1m rows only, from the history start minus one
   minute to now (`pb-hslcheck9` showed 1m alone reproduces the recorded
   grids).

@@ -19,6 +19,9 @@
 //! - `forager_ranking_ready` turns true from the second cycle (one full
 //!   candle sweep), not when the background forager refresh latches it.
 //! - Fee normalisation of the fill ledger: `fee_paid = -fee` as reported.
+//! - A trailing anchor older than the 1m buffer cap
+//!   (`live.max_memory_candles_per_symbol`) folds only the capped rows;
+//!   passivbot prefixes the older range with coarser candles.
 //! - Fills are fetched within the cycle, so there is no fill-confirmation
 //!   pending state (passivbot plans `tp_only` on every symbol and exposes no
 //!   realized memory while a fill it saw on the order stream is unconfirmed).
@@ -365,12 +368,7 @@ impl LiveRunner9 {
             let rows = self
                 .fetch_range(symbol, "1m", since, end_m1, ONE_MIN_MS)
                 .await?;
-            let cap = self
-                .cfg
-                .live_value("max_memory_candles_per_symbol")
-                .ok()
-                .and_then(Value::as_u64)
-                .unwrap_or(200_000);
+            let cap = self.m1_cap();
             let buf = self.candles.get_mut(symbol).expect("buffer");
             let keep = match buf.trailing_floor {
                 Some(floor) => (end_m1.saturating_sub(floor) / ONE_MIN_MS + 1)
@@ -422,25 +420,40 @@ impl LiveRunner9 {
         Ok(out)
     }
 
-    /// Backfill 1m candles back to a trailing anchor older than the buffer.
-    /// Only rows before the buffer's first row are taken: the buffer already
-    /// holds finalized rows from there on, and a page reaching the present
-    /// would carry the still-open minute.
+    /// Most 1m rows a symbol's buffer keeps
+    /// (`live.max_memory_candles_per_symbol`).
+    fn m1_cap(&self) -> u64 {
+        self.cfg
+            .live_value("max_memory_candles_per_symbol")
+            .ok()
+            .and_then(Value::as_u64)
+            .filter(|&c| c > 0)
+            .unwrap_or(200_000)
+    }
+
+    /// Backfill 1m candles back to a trailing anchor older than the buffer,
+    /// or as far as the buffer cap reaches. Only rows before the buffer's
+    /// first row are taken: the buffer already holds finalized rows from
+    /// there on, and a page reaching the present would carry the still-open
+    /// minute.
     async fn backfill_m1(&mut self, symbol: &str, anchor_ms: u64) -> Result<()> {
+        let cap = self.m1_cap();
         let first = (anchor_ms / ONE_MIN_MS + 1) * ONE_MIN_MS;
         let Some(buf) = self.candles.get_mut(symbol) else {
             return Ok(());
         };
         buf.trailing_floor = Some(buf.trailing_floor.map_or(first, |f| f.min(first)));
-        let Some(until) = buf.m1.first().map(|c| c.ts) else {
+        let (Some(until), Some(newest)) = (buf.m1.first(), buf.m1.last()) else {
             return Ok(());
         };
-        if until <= first {
+        let (until, newest) = (until.ts, newest.ts);
+        let start = first.max(newest.saturating_sub((cap - 1) * ONE_MIN_MS));
+        if until <= start {
             return Ok(());
         }
-        let mut since = first;
+        let mut since = start;
         let mut rows = Vec::new();
-        for _ in 0..40 {
+        for _ in 0..cap / 1000 + 2 {
             let page = self
                 .client
                 .fetch_ohlcv(symbol, "1m", Some(since), 1000)
@@ -455,7 +468,7 @@ impl LiveRunner9 {
             since = last + ONE_MIN_MS;
         }
         let buf = self.candles.get_mut(symbol).expect("buffer");
-        prepend(&mut buf.m1, rows, first, until);
+        prepend(&mut buf.m1, rows, start, until);
         Ok(())
     }
 
