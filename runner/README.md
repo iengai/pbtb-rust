@@ -84,4 +84,5 @@ cargo run -p pb-runner -- config.json --check-only
 ```
 
 Toolchain is pinned by `rust-toolchain.toml` (1.95; the AWS SDK needs 1.94+).
-`--live` is the only way to send orders; the container starts in dry-run.
+Orders are sent only with `--live`, or on a paper account (API key `paper`,
+D35), whose orders reach no exchange; otherwise the container runs dry.

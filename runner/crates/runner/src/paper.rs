@@ -39,6 +39,11 @@ const ONE_MIN_MS: u64 = 60_000;
 /// Resting orders are checked against closed candles at most this often.
 const SWEEP_INTERVAL_MS: u64 = 10_000;
 
+/// `pbtb_prepare.py`'s match: a key typed `Paper` on a phone is still one.
+pub fn is_paper_key(key: &str) -> bool {
+    key.trim().eq_ignore_ascii_case(PAPER_API_KEY)
+}
+
 /// The start balance a paper key's secret stands for: a positive number,
 /// else [`DEFAULT_BALANCE`] (`pbtb_prepare.py`).
 pub fn starting_balance(secret: &str) -> f64 {
@@ -478,7 +483,15 @@ impl PaperExchange {
         if let Some(p) = self.prices.lock().expect("prices").get(symbol).copied() {
             return Ok(p);
         }
-        let tickers = self.fetch_tickers().await?;
+        // The public client directly: the caller holds the account lock,
+        // which `fetch_tickers`'s sweep would take again.
+        let tickers = self.public.fetch_tickers().await?;
+        if let Some(t) = tickers.iter().find(|t| t.symbol == symbol && t.last > 0.0) {
+            self.prices
+                .lock()
+                .expect("prices")
+                .insert(symbol.to_string(), t.last);
+        }
         tickers
             .iter()
             .find(|t| t.symbol == symbol)
@@ -794,6 +807,14 @@ mod tests {
             reduce_only: false,
             created_ms,
         }
+    }
+
+    #[test]
+    fn a_paper_key_is_matched_as_pbtb_prepare_does() {
+        assert!(is_paper_key("paper"));
+        assert!(is_paper_key(" Paper "));
+        assert!(!is_paper_key("paperx"));
+        assert!(!is_paper_key("AbCdEf123"));
     }
 
     #[test]
