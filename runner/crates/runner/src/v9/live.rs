@@ -9,8 +9,8 @@
 //! Cross-cycle state kept here: the markets, 1m/1h candle buffers, fills and
 //! closed pnl since the fill-history start (`fill_history_start`), the EMA
 //! cache, the symbols the process has tracked, the hysteresis balance, the
-//! trailing bundles and anchors, the entry-cooldown position-delta guard, the realized-loss memory origin
-//! and the coin HSL replays.
+//! trailing bundles and anchors, the entry-cooldown position-delta guard,
+//! the realized-loss memory origin and the coin HSL replays.
 //!
 //! Known differences from passivbot v9.0.0, each a degraded path the
 //! runner does not take:
