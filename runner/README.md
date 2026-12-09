@@ -32,7 +32,7 @@ Cargo.toml                 workspace; passivbot_rust pinned to the fork's rlib b
 crates/snapshot/           on-disk format of recorded orchestrator calls
 crates/diffcheck/          bin pb-diffcheck: replay recordings through the pinned engine
 crates/exchange-bybit/     ExchangeClient trait + hand-written Bybit v5 client (D11)
-crates/runner/             lib + bins: pb-runner (live loop), pb-snapcheck (P4.2), pb-snapcheck9 (L9.1, engine-v9), pb-hslcheck9 (L9.2, engine-v9), pb-plancheck, pb-mockrun (P5.1)
+crates/runner/             lib + bins: pb-runner (live loop), pb-snapcheck (P4.2), pb-snapcheck9 (L9.1, engine-v9), pb-hslcheck9 (L9.2, engine-v9), pb-mockrun9 (L9.3a, engine-v9), pb-plancheck, pb-mockrun (P5.1)
   src/bot_params.rs        config -> engine BotParams / strategy params (D9)
   src/emas.rs, snapshot.rs OrchestratorInput builder (SNAPSHOT_SPEC); cooldown.rs, hsl.rs = cross-cycle state
   src/reconcile.rs         cancel/create plan (RECONCILE_SPEC); churn.rs, market_filter.rs = create gates
@@ -72,6 +72,11 @@ cargo run -p pb-runner --bin pb-snapcheck -- --config tests/fixtures/configs/fak
 # fake-exchange run and must match the Python bot's requests and account state
 # step for step (needs a `tools/record_fake_v8.py` run directory, docs/MOCK_EXCHANGE.md)
 cargo run -p pb-runner --bin pb-mockrun -- --run .local/fake_v8_public/grid_v7 --diff-inputs
+
+# line 9: follow a tools/fake_live_v9.py run (recordings + remote_calls.json)
+cargo run --release -p pb-runner --features engine-v9 --bin pb-mockrun9 -- \
+  --config run/config.json --scenario run/scenario.json \
+  --recordings run/rec --calls run/art/<id>/remote_calls.json
 
 # plan against a live account with a read-only key, never sends anything
 cargo run -p pb-runner -- config.json --once --api-keys api-keys.json

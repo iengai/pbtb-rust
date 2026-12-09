@@ -346,6 +346,7 @@ mod tests {
             maker_fee: 0.0,
             taker_fee: 0.0,
             active: true,
+            launch_ms: None,
         }]);
         // Configured 10, BTC capped at the market's 5, ADA overridden to 3.
         assert_eq!(ec.leverage("BTC/USDT:USDT"), 5.0);

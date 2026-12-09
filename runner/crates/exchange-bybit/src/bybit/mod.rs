@@ -1061,6 +1061,7 @@ mod tests {
                 maker_fee: 0.0002,
                 taker_fee: 0.00055,
                 active: true,
+                launch_ms: None,
             },
         );
         let o = NewOrder {

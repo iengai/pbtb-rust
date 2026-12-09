@@ -1450,3 +1450,30 @@ Decision:
   exchange's candles with the newest 0..=3 minutes withheld, the lag whose
   digest matches being the source lag the live run had.
 
+
+## D32 (2026-12-09) Line-9 live loop: what the runner fetches, and where it differs
+
+- Candle windows: each symbol keeps enough 1m rows for every span it folds
+  (`snapshot::candle_needs`: strategy, unstuck and forager EMAs fold
+  `ceil(2 * span)` rows; RMS directionality needs `20 * span + 1`) plus a
+  120-row margin, and the full `ceil(2 * h1_span)` 1h window. Passivbot's
+  candle cache can hold less; the harness pins the 1h start to the one the
+  recording fetched, live runs keep the full window. A held trailing side
+  whose anchor is older than the buffer backfills only the rows before the
+  buffer's first row, and the buffer then keeps rows back to the anchor
+  (capped by `live.max_memory_candles_per_symbol`, default 200000).
+- HSL candle sources are 1m rows only, from the history start minus one
+  minute to now (`pb-hslcheck9` showed 1m alone reproduces the recorded
+  grids).
+- Coin inception comes from Bybit's `launchTime` (`MarketSpec::launch_ms`) and
+  is passed only for symbols the age gate needs (approved, side enabled,
+  `minimum_coin_age_days > 0`), as passivbot does.
+- Known differences, listed in `v9/live.rs`: no EMA fallbacks; the
+  trailing anchor is the side's newest fill; `forager_ranking_ready` from the
+  second cycle; fees taken as reported; no fill-confirmation pending state.
+- Evidence: `pb-mockrun9` follows a `tools/fake_live_v9.py` run minute by
+  minute, segments each minute into passivbot's cycles by `fetch_balance`,
+  plans, then replays that cycle's order calls. On the 3-coin TM run 578 of
+  596 recorded engine calls are identical; the 18 others are passivbot
+  transients (cold EMAs at start, fill-confirmation cycles, one position
+  view lagging a fill).

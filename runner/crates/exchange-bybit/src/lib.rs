@@ -217,6 +217,9 @@ pub struct MarketSpec {
     /// suspended symbol remain visible; the Python bot reads
     /// `markets_dict[symbol]["active"]` into `tradable` (passivbot.py:19903).
     pub active: bool,
+    /// Listing time (Bybit `launchTime`), when the exchange reports one.
+    #[serde(default)]
+    pub launch_ms: Option<u64>,
 }
 
 /// Per-order outcome of a batch call; order and index match the request.

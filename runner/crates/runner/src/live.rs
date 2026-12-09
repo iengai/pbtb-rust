@@ -39,49 +39,9 @@ use pb_exchange_bybit::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// `api-keys.json` entry for `live.user` (docs/CONTRACT.md).
-#[derive(Debug, Clone)]
-pub struct ApiKey {
-    pub exchange: String,
-    pub key: String,
-    pub secret: String,
-}
-
-pub fn load_api_key(path: &std::path::Path, user: &str) -> Result<ApiKey> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let v: Value = serde_json::from_str(&text)?;
-    let e = v
-        .get(user)
-        .ok_or_else(|| anyhow!("user {user:?} not in {}", path.display()))?;
-    let key = e
-        .get("key")
-        .or(e.get("apiKey"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let secret = e.get("secret").and_then(Value::as_str).unwrap_or_default();
-    if key.is_empty() || secret.is_empty() {
-        bail!("user {user:?}: key/secret missing");
-    }
-    Ok(ApiKey {
-        exchange: e
-            .get("exchange")
-            .and_then(Value::as_str)
-            .unwrap_or("bybit")
-            .to_string(),
-        key: key.to_string(),
-        secret: secret.to_string(),
-    })
-}
+pub use crate::startup::{load_api_key, now_ms, ApiKey};
 
 /// One planned exchange action derived from an engine order.
 #[derive(Debug, Clone, PartialEq)]

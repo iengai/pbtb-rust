@@ -344,7 +344,7 @@ pub fn is_forager_mode(cfg: &ConfigV9, pside: &str, approved: &BTreeSet<String>)
 }
 
 /// `Passivbot.is_pside_enabled(pside)`.
-fn is_pside_enabled(cfg: &ConfigV9, pside: &str) -> Result<bool> {
+pub fn is_pside_enabled(cfg: &ConfigV9, pside: &str) -> Result<bool> {
     Ok(side_enabled(cfg, pside)?
         && num(
             &cfg.bot_value(pside, "total_wallet_exposure_limit_ratio")?,
@@ -441,6 +441,55 @@ pub fn symbol_spans(cfg: &ConfigV9, sym: &SymbolState) -> Result<SymbolSpans> {
     out.m1_log_range = sorted(out.m1_log_range);
     out.h1_log_range = sorted(out.h1_log_range);
     Ok(out)
+}
+
+/// The 1m candle rows `symbol` can need on either side (an EMA folds
+/// `ceil(2 * span)` rows of its strategy, unstuck and forager spans; RMS
+/// directionality reads `warmup_returns(span) + 1` closes) and its longest
+/// 1h span in hours.
+pub fn candle_needs(cfg: &ConfigV9, symbol: &str) -> Result<(usize, f64)> {
+    let (mut m1, mut h1) = (0.0f64, 0.0f64);
+    let mut rms_rows = 0usize;
+    for pside in PSIDES {
+        let what = format!("strategy {pside} {symbol}");
+        let params = cfg.strategy_params(pside, Some(symbol))?;
+        let price = if cfg.strategy_kind_name == "trailing_martingale" {
+            params
+                .get("entry")
+                .ok_or_else(|| anyhow!("{what}: no entry section"))?
+        } else {
+            &params
+        };
+        for key in ["ema_span_0_minutes", "ema_span_1_minutes"] {
+            if let Some(v) = price.get(key) {
+                m1 = m1.max(warmup_value(v, &format!("{what}.{key}"))?);
+            }
+        }
+        m1 = m1.max(max_m1_log_range_span(&params, &what)?);
+        h1 = h1.max(max_h1_span(&params, &what)?);
+        for key in ["unstuck_ema_span_0_minutes", "unstuck_ema_span_1_minutes"] {
+            let v = bp_f64(cfg, pside, key, Some(symbol))?;
+            if v.is_finite() && v > 0.0 {
+                m1 = m1.max(v);
+            }
+        }
+        for key in [
+            "forager_volume_ema_span_minutes",
+            "forager_log_range_ema_span_minutes",
+        ] {
+            m1 = m1.max(warmup_value(&cfg.bot_value(pside, key)?, key)?);
+        }
+        let rms = warmup_value(
+            &cfg.bot_value(pside, "rms_directionality_ema_span_minutes")?,
+            "rms_directionality_ema_span_minutes",
+        )?;
+        if rms > 0.0 {
+            let n = passivbot_rust::rms_directionality::warmup_returns(rms)
+                .map_err(|e| anyhow!("rms_directionality_ema_span_minutes: {e}"))?;
+            rms_rows = rms_rows.max(n + 1);
+        }
+    }
+    Ok((((2.0 * m1).ceil() as usize).max(rms_rows), h1))
 }
 
 /// The forager spans of both sides and whether either side forages.

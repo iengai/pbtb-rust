@@ -1492,6 +1492,14 @@ impl ExchangeClient for MockExchange {
                 maker_fee: m.maker_fee,
                 taker_fee: m.taker_fee,
                 active: true,
+                // The fake derives a symbol's first timestamp from its first
+                // 1m candle (`fetch_ohlcv(since=1)`).
+                launch_ms: self
+                    .scenario
+                    .candles
+                    .get(symbol)
+                    .and_then(|c| c.first())
+                    .map(|c| c[0] as u64),
             })
             .collect())
     }

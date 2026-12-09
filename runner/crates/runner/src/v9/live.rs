@@ -1,0 +1,1181 @@
+//! Line-9 planning loop: exchange state -> orchestrator input -> ideal orders
+//! (passivbot v9 `calc_ideal_orders_orchestrator` and
+//! `_calculate_prepared_ideal_orders`). Execution is not wired yet (PLAN
+//! L9.3b); the binary runs the loop as a dry run and logs the plan.
+//!
+//! Cross-cycle state kept here: the markets, 1m/1h candle buffers, fills and
+//! closed pnl since the realized-memory origin, the EMA cache, the symbols
+//! the process has tracked, the hysteresis balance, the trailing bundles,
+//! the entry-cooldown position-delta guard, the realized-loss memory origin
+//! and the coin HSL replays.
+//!
+//! Known differences from passivbot v9.0.0, each a degraded path the
+//! runner does not take:
+//! - EMA fallbacks (previous close EMA, cached forager values, open-tail
+//!   projection, gap budget): a symbol whose candles do not reach the last
+//!   finalized minute has missing inputs instead.
+//! - The trailing anchor is the newest fill of the side, not the fill whose
+//!   running size matches the position (`_resolve_trailing_anchor`).
+//! - `forager_ranking_ready` turns true from the second cycle (one full
+//!   candle sweep), not when the background forager refresh latches it.
+//! - Fee normalisation of the fill ledger: `fee_paid = -fee` as reported.
+//! - Fills are fetched within the cycle, so there is no fill-confirmation
+//!   pending state (passivbot plans `tp_only` on every symbol and exposes no
+//!   realized memory while a fill it saw on the order stream is unconfirmed).
+
+use super::bot_params::{ConfigV9, PSIDES};
+use super::emas::Candle;
+use super::hsl::{self, CaptureInput, HslState, LedgerFill, Quote, Wave};
+use super::realized::{self, FactSide, RealizedFill, RealizedMemory};
+use super::snapshot::{
+    candle_needs, AccountState, ExchangeSpec, InputBuilder, SideState, SymbolState, ONE_HOUR_MS,
+    ONE_MIN_MS,
+};
+use super::trailing::{self, bundle_value, fill_increases_position, merge_anchor, DeltaGuard};
+use super::universe::{AccountView, MarketInfo, Modes, Universe};
+use anyhow::{anyhow, bail, Context, Result};
+use passivbot_rust::orchestrator::{OrchestratorInput, OrchestratorOutput};
+use passivbot_rust::types::{OrderType, TrailingPriceBundle};
+use pb_exchange_bybit::{
+    ClosedPnl, ExchangeClient, Fill, MarketSpec, OpenOrder, Position, PositionSide, Side, Ticker,
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use strum::IntoEnumIterator;
+
+/// `init_markets` cadence: once an hour.
+pub const MARKETS_RELOAD_INTERVAL_MS: u64 = 60 * 60 * 1000;
+/// Overlap of the incremental fill refetch.
+pub const FILLS_REFETCH_OVERLAP_MS: u64 = 60 * 60 * 1000;
+/// Rows kept beyond the longest EMA window.
+const CANDLE_MARGIN_ROWS: u64 = 120;
+
+fn pside_name(p: PositionSide) -> &'static str {
+    match p {
+        PositionSide::Long => "long",
+        PositionSide::Short => "short",
+    }
+}
+
+fn side_name(s: Side) -> &'static str {
+    match s {
+        Side::Buy => "buy",
+        Side::Sell => "sell",
+    }
+}
+
+/// `custom_id_to_snake`: the order type a custom id encodes (`0x` + the
+/// type's 4-hex-digit id), `unknown` otherwise.
+pub fn pb_order_type_from_custom_id(custom_id: Option<&str>) -> String {
+    let Some(cid) = custom_id else {
+        return "unknown".into();
+    };
+    let Some(pos) = cid.find("0x") else {
+        return "unknown".into();
+    };
+    let hex = &cid[pos + 2..];
+    if hex.len() < 4 {
+        return "unknown".into();
+    }
+    u16::from_str_radix(&hex[..4], 16)
+        .ok()
+        .and_then(|id| OrderType::iter().find(|t| t.id() == id))
+        .and_then(|t| serde_json::to_value(t).ok())
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// How the ideal orders differ from the open orders: an open order matches
+/// an ideal one of the same symbol, sides, reduce-only flag and quantity
+/// whose price is within `tolerance` (relative).
+#[derive(Debug, Default)]
+pub struct OrderDelta {
+    pub matched: usize,
+    pub creates: Vec<IdealOrder>,
+    pub cancels: Vec<OpenOrder>,
+}
+
+pub fn order_delta(ideal: &[IdealOrder], open: &[OpenOrder], tolerance: f64) -> OrderDelta {
+    let mut used = vec![false; open.len()];
+    let mut out = OrderDelta::default();
+    for o in ideal {
+        let hit = open.iter().enumerate().position(|(i, x)| {
+            !used[i]
+                && x.symbol == o.symbol
+                && x.side == o.side
+                && x.pside == o.pside
+                && x.reduce_only == o.reduce_only
+                && (x.qty - o.qty).abs() <= 1e-12 * o.qty.abs().max(1.0)
+                && (x.price - o.price).abs() <= tolerance * o.price.abs()
+        });
+        match hit {
+            Some(i) => {
+                used[i] = true;
+                out.matched += 1;
+            }
+            None => out.creates.push(o.clone()),
+        }
+    }
+    out.cancels = open
+        .iter()
+        .zip(&used)
+        .filter(|(_, u)| !**u)
+        .map(|(x, _)| x.clone())
+        .collect();
+    out
+}
+
+/// One engine order, resolved to its symbol.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdealOrder {
+    pub symbol: String,
+    pub pside: PositionSide,
+    pub side: Side,
+    pub qty: f64,
+    pub price: f64,
+    pub pb_order_type: String,
+    pub reduce_only: bool,
+    pub market: bool,
+}
+
+/// Result of one planning cycle.
+pub struct Cycle {
+    /// The planner's symbols; `symbol_idx` indexes it.
+    pub symbols: Vec<String>,
+    pub input: Value,
+    pub output: OrchestratorOutput,
+    pub orders: Vec<IdealOrder>,
+    pub open_orders: Vec<OpenOrder>,
+    /// HSL mode-override reasons of this cycle by (pside, symbol).
+    pub hsl_overrides: BTreeMap<(&'static str, String), String>,
+}
+
+#[derive(Debug, Default)]
+struct Buffers {
+    m1: Vec<Candle>,
+    h1: Vec<Candle>,
+    /// First 1m row a held trailing side needs; the buffer keeps rows back
+    /// to it (within `live.max_memory_candles_per_symbol`).
+    trailing_floor: Option<u64>,
+}
+
+pub struct LiveRunner9 {
+    cfg: ConfigV9,
+    client: Arc<dyn ExchangeClient>,
+    wall: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// The exchange's own hedge-mode capability.
+    exchange_hedge_mode: bool,
+    markets: BTreeMap<String, MarketSpec>,
+    markets_loaded_ms: u64,
+    universe: Universe,
+    candles: HashMap<String, Buffers>,
+    fills: Vec<Fill>,
+    closed_pnl: Vec<ClosedPnl>,
+    fills_synced_ms: Option<u64>,
+    /// Oldest fill time the ledger must cover.
+    fills_floor_ms: u64,
+    builder: InputBuilder,
+    tracked: BTreeSet<String>,
+    previous_balance: Option<f64>,
+    trailing: BTreeMap<(String, &'static str), TrailingPriceBundle>,
+    trailing_held: BTreeSet<(String, &'static str)>,
+    delta_guard: DeltaGuard,
+    realized: RealizedMemory,
+    hsl: HslState,
+    /// HSL candle sources: 1m rows over the HSL history window of every
+    /// symbol held or filled in it.
+    hsl_m1: BTreeMap<String, Vec<Candle>>,
+    /// Per-symbol start of the 1h window (`pin_h1_start`).
+    h1_start: BTreeMap<String, u64>,
+    pub cycles: u64,
+}
+
+impl LiveRunner9 {
+    pub fn new(
+        cfg: ConfigV9,
+        client: Arc<dyn ExchangeClient>,
+        wall: Arc<dyn Fn() -> u64 + Send + Sync>,
+        exchange_hedge_mode: bool,
+    ) -> Result<Self> {
+        // Coin scope is the only HSL scope with a recorded parity check.
+        hsl::check_supported(&cfg, &[hsl::Mode::Coin])?;
+        Ok(Self {
+            cfg,
+            client,
+            wall,
+            exchange_hedge_mode,
+            markets: BTreeMap::new(),
+            markets_loaded_ms: 0,
+            universe: Universe::default(),
+            candles: HashMap::new(),
+            fills: Vec::new(),
+            closed_pnl: Vec::new(),
+            fills_synced_ms: None,
+            fills_floor_ms: 0,
+            builder: InputBuilder::new(),
+            tracked: BTreeSet::new(),
+            previous_balance: None,
+            trailing: BTreeMap::new(),
+            trailing_held: BTreeSet::new(),
+            delta_guard: DeltaGuard::default(),
+            realized: RealizedMemory::new(),
+            hsl: HslState::default(),
+            hsl_m1: BTreeMap::new(),
+            h1_start: BTreeMap::new(),
+            cycles: 0,
+        })
+    }
+
+    /// Start a symbol's 1h EMA window at `start_ms` instead of the full fold
+    /// window: a replay harness reproducing a Python candle cache that holds
+    /// less 1h history than the fold reads.
+    pub fn pin_h1_start(&mut self, symbol: &str, start_ms: u64) {
+        self.h1_start.insert(symbol.to_string(), start_ms);
+    }
+
+    pub fn config(&self) -> &ConfigV9 {
+        &self.cfg
+    }
+
+    pub fn markets(&self) -> &BTreeMap<String, MarketSpec> {
+        &self.markets
+    }
+
+    fn live_f64(&self, key: &str, default: f64) -> f64 {
+        self.cfg
+            .live_value(key)
+            .ok()
+            .and_then(Value::as_f64)
+            .unwrap_or(default)
+    }
+
+    /// `filter_markets` + `coin_to_symbol`: the active linear USDT market of
+    /// a coin.
+    fn coin_symbol(markets: &BTreeMap<String, MarketSpec>, coin: &str) -> Option<String> {
+        let s = format!("{coin}/USDT:USDT");
+        markets.get(&s).filter(|m| m.active).map(|_| s)
+    }
+
+    pub async fn reload_markets(&mut self, now: u64) -> Result<()> {
+        let markets = self.client.load_markets().await?;
+        self.markets = markets.into_iter().map(|m| (m.symbol.clone(), m)).collect();
+        self.markets_loaded_ms = now;
+        let markets = &self.markets;
+        self.cfg
+            .resolve_coin_overrides(|c| Self::coin_symbol(markets, c))?;
+        self.universe = Universe::resolve(&self.cfg, |c| Self::coin_symbol(markets, c))?;
+        if !self.universe.unmapped.is_empty() {
+            tracing::warn!(coins = ?self.universe.unmapped, "[universe] listed coins without an active market");
+        }
+        tracing::info!(
+            markets = self.markets.len(),
+            approved_long = self.universe.approved_minus_ignored[0].len(),
+            approved_short = self.universe.approved_minus_ignored[1].len(),
+            "markets loaded"
+        );
+        Ok(())
+    }
+
+    /// The oldest fill the planner reads: the realized-memory origin and the
+    /// HSL history start.
+    fn fill_history_start(&mut self, now: u64) -> Result<u64> {
+        let mut start = now;
+        if realized::uses_realized_pnl(&self.cfg)? {
+            let origin = self.realized.start_ms(&self.cfg, now as i64)?;
+            start = start.min(origin.max(0) as u64);
+        }
+        if hsl::enabled(&self.cfg)? {
+            let h = hsl::history_start_ms(&self.cfg, now as i64)?;
+            start = start.min(h.max(0) as u64);
+        }
+        Ok(start)
+    }
+
+    /// Startup: markets, universe, fill history.
+    pub async fn warmup(&mut self) -> Result<()> {
+        let now = (self.wall)();
+        if let Err(e) = self.client.sync_time().await {
+            tracing::warn!(error = %e, "[time] exchange clock sync failed");
+        }
+        self.reload_markets(now).await?;
+        self.fills_floor_ms = self.fill_history_start(now)?;
+        self.refresh_fills(now).await?;
+        tracing::info!(
+            fills = self.fills.len(),
+            closed_pnl = self.closed_pnl.len(),
+            since_ms = self.fills_floor_ms,
+            "fill history loaded"
+        );
+        Ok(())
+    }
+
+    async fn refresh_fills(&mut self, now: u64) -> Result<()> {
+        let since = self
+            .fills_synced_ms
+            .map(|t| t.saturating_sub(FILLS_REFETCH_OVERLAP_MS))
+            .unwrap_or(self.fills_floor_ms)
+            .max(self.fills_floor_ms);
+        let new = self.client.fetch_fills(None, Some(since), None).await?;
+        for f in new {
+            if !self.fills.iter().any(|x| x.id == f.id) {
+                self.fills.push(f);
+            }
+        }
+        self.fills
+            .sort_by(|a, b| (a.timestamp_ms, &a.id).cmp(&(b.timestamp_ms, &b.id)));
+        let new = self.client.fetch_closed_pnl(Some(since), None).await?;
+        for p in new {
+            if !self
+                .closed_pnl
+                .iter()
+                .any(|x| x.order_id == p.order_id && x.timestamp_ms == p.timestamp_ms)
+            {
+                self.closed_pnl.push(p);
+            }
+        }
+        self.fills_synced_ms = Some(now);
+        Ok(())
+    }
+
+    /// Fetch the finalized 1m and 1h candles a symbol is missing.
+    async fn refresh_candles(&mut self, symbol: &str, now: u64) -> Result<()> {
+        let (m1_need, h1_span) = candle_needs(&self.cfg, symbol)?;
+        let m1_rows = m1_need as u64 + CANDLE_MARGIN_ROWS;
+        // A bias-corrected 1h value folds the last `ceil(2 * span)` rows.
+        let h1_rows = (2.0 * h1_span).ceil() as u64;
+        let end_m1 = now / ONE_MIN_MS * ONE_MIN_MS - ONE_MIN_MS;
+        let end_h1 = now / ONE_HOUR_MS * ONE_HOUR_MS - ONE_HOUR_MS;
+        let buf = self.candles.entry(symbol.to_string()).or_default();
+        let m1_since = match buf.m1.last() {
+            Some(c) if c.ts >= end_m1 => None,
+            Some(c) => Some(c.ts + ONE_MIN_MS),
+            None => Some(end_m1.saturating_sub((m1_rows - 1) * ONE_MIN_MS)),
+        };
+        let h1_since = if h1_rows == 0 {
+            None
+        } else {
+            match buf.h1.last() {
+                Some(c) if c.ts >= end_h1 => None,
+                Some(c) => Some(c.ts + ONE_HOUR_MS),
+                None => Some(end_h1.saturating_sub((h1_rows - 1) * ONE_HOUR_MS)),
+            }
+        };
+        if let Some(since) = m1_since {
+            let rows = self
+                .fetch_range(symbol, "1m", since, end_m1, ONE_MIN_MS)
+                .await?;
+            let cap = self
+                .cfg
+                .live_value("max_memory_candles_per_symbol")
+                .ok()
+                .and_then(Value::as_u64)
+                .unwrap_or(200_000);
+            let buf = self.candles.get_mut(symbol).expect("buffer");
+            let keep = match buf.trailing_floor {
+                Some(floor) => (end_m1.saturating_sub(floor) / ONE_MIN_MS + 1)
+                    .min(cap)
+                    .max(m1_rows),
+                None => m1_rows,
+            };
+            merge(&mut buf.m1, rows, end_m1, keep as usize);
+        }
+        if let Some(since) = h1_since {
+            let rows = self
+                .fetch_range(symbol, "1h", since, end_h1, ONE_HOUR_MS)
+                .await?;
+            let buf = self.candles.get_mut(symbol).expect("buffer");
+            merge(
+                &mut buf.h1,
+                rows,
+                end_h1,
+                (h1_rows + CANDLE_MARGIN_ROWS) as usize,
+            );
+        }
+        Ok(())
+    }
+
+    /// Rows from `since` through `end`, paging past the client's per-call cap.
+    async fn fetch_range(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        mut since: u64,
+        end: u64,
+        period: u64,
+    ) -> Result<Vec<[f64; 6]>> {
+        let mut out = Vec::new();
+        for _ in 0..100 {
+            let page = self
+                .client
+                .fetch_ohlcv(symbol, timeframe, Some(since), 1000)
+                .await?;
+            let Some(last) = page.last().map(|c| c[0] as u64) else {
+                break;
+            };
+            out.extend(page);
+            if last >= end || last < since {
+                break;
+            }
+            since = last + period;
+        }
+        Ok(out)
+    }
+
+    /// Backfill 1m candles back to a trailing anchor older than the buffer.
+    /// Only rows before the buffer's first row are taken: the buffer already
+    /// holds finalized rows from there on, and a page reaching the present
+    /// would carry the still-open minute.
+    async fn backfill_m1(&mut self, symbol: &str, anchor_ms: u64) -> Result<()> {
+        let first = (anchor_ms / ONE_MIN_MS + 1) * ONE_MIN_MS;
+        let Some(buf) = self.candles.get_mut(symbol) else {
+            return Ok(());
+        };
+        buf.trailing_floor = Some(buf.trailing_floor.map_or(first, |f| f.min(first)));
+        let Some(until) = buf.m1.first().map(|c| c.ts) else {
+            return Ok(());
+        };
+        if until <= first {
+            return Ok(());
+        }
+        let mut since = first;
+        let mut rows = Vec::new();
+        for _ in 0..40 {
+            let page = self
+                .client
+                .fetch_ohlcv(symbol, "1m", Some(since), 1000)
+                .await?;
+            let Some(last) = page.last().map(|c| c[0] as u64) else {
+                break;
+            };
+            rows.extend(page);
+            if last + ONE_MIN_MS >= until || last < since {
+                break;
+            }
+            since = last + ONE_MIN_MS;
+        }
+        let buf = self.candles.get_mut(symbol).expect("buffer");
+        prepend(&mut buf.m1, rows, first, until);
+        Ok(())
+    }
+
+    /// The newest fill time of a position side, else the exchange's position
+    /// timestamp.
+    fn position_anchor(&self, p: &Position) -> Option<u64> {
+        self.fills
+            .iter()
+            .filter(|f| f.symbol == p.symbol && f.pside == p.pside)
+            .map(|f| f.timestamp_ms)
+            .max()
+            .or(p.updated_ms)
+    }
+
+    /// `_get_last_increase_fill_timestamps` for one pair.
+    fn last_increase_fill(&self, symbol: &str, pside: PositionSide, start_ms: u64) -> Option<i64> {
+        self.fills
+            .iter()
+            .rev()
+            .filter(|f| f.timestamp_ms >= start_ms && f.symbol == symbol && f.pside == pside)
+            .find(|f| fill_increases_position(pside_name(pside), side_name(f.side), 0.0))
+            .map(|f| f.timestamp_ms as i64)
+    }
+
+    /// The fill ledger with each order's closed pnl attached to its last fill
+    /// and the fee as a signed impact.
+    fn ledger(&self) -> Vec<(Fill, f64, f64)> {
+        let mut pnl_by_order: HashMap<&str, f64> = HashMap::new();
+        for p in &self.closed_pnl {
+            *pnl_by_order.entry(p.order_id.as_str()).or_default() += p.pnl;
+        }
+        let mut last_fill: HashMap<&str, &str> = HashMap::new();
+        for f in &self.fills {
+            last_fill.insert(f.order_id.as_str(), f.id.as_str());
+        }
+        self.fills
+            .iter()
+            .map(|f| {
+                let pnl = if last_fill.get(f.order_id.as_str()) == Some(&f.id.as_str()) {
+                    pnl_by_order
+                        .get(f.order_id.as_str())
+                        .copied()
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                (f.clone(), pnl, -f.fee)
+            })
+            .collect()
+    }
+
+    /// One planning cycle.
+    pub async fn plan(&mut self) -> Result<Cycle> {
+        let now = (self.wall)();
+        if now.saturating_sub(self.markets_loaded_ms) > MARKETS_RELOAD_INTERVAL_MS {
+            if let Err(e) = self.reload_markets(now).await {
+                tracing::warn!(error = %e, "[hourly] market reload failed; keeping the previous markets");
+                self.markets_loaded_ms = now;
+            }
+        }
+        let balance = self.client.fetch_balance().await?;
+        let positions: Vec<Position> = self
+            .client
+            .fetch_positions()
+            .await?
+            .into_iter()
+            .filter(|p| p.size != 0.0)
+            .collect();
+        let open_orders = self.client.fetch_open_orders().await?;
+        self.refresh_fills(now).await?;
+        let raw = balance.total_usdt;
+        if !raw.is_finite() {
+            bail!("exchange balance is not finite");
+        }
+        let fraction = self.live_f64("balance_hysteresis_snap_fraction", 0.02);
+        let snapped = trailing::snapped_balance(raw, self.previous_balance, fraction);
+        self.previous_balance = Some(snapped);
+
+        // `_required_first_timestamp_symbols`: listing times are acquired
+        // only for the approved symbols of an enabled side with a minimum
+        // coin age.
+        let mut aged: BTreeSet<String> = BTreeSet::new();
+        for (i, pside) in PSIDES.iter().enumerate() {
+            if super::snapshot::is_pside_enabled(&self.cfg, pside)?
+                && self.cfg.minimum_coin_age_days(pside)? > 0.0
+            {
+                aged.extend(self.universe.approved_minus_ignored[i].iter().cloned());
+            }
+        }
+
+        // Universe and modes.
+        let mut view = AccountView {
+            now_ms: now,
+            tracked: self.tracked.clone(),
+            ..Default::default()
+        };
+        for p in &positions {
+            view.held[usize::from(p.pside == PositionSide::Short)].insert(p.symbol.clone());
+            view.tracked.insert(p.symbol.clone());
+        }
+        for o in &open_orders {
+            view.tracked.insert(o.symbol.clone());
+        }
+        for (s, m) in &self.markets {
+            view.markets.insert(
+                s.clone(),
+                MarketInfo {
+                    active: m.active,
+                    ineligible: (!m.active).then(|| "not active".to_string()),
+                    inception_ms: m.launch_ms.filter(|_| aged.contains(s)).map(|t| t as i64),
+                },
+            );
+        }
+        let planner = Modes {
+            cfg: &self.cfg,
+            universe: &self.universe,
+            account: &view,
+        };
+        let symbols = planner.live_symbols()?;
+        let prepared = planner.mode_overrides(&symbols)?;
+        let mut modes = prepared.clone();
+        self.tracked = view.tracked.clone();
+        self.tracked.extend(symbols.iter().cloned());
+
+        // Candles; a symbol with exposure must have them.
+        let has_exposure = |s: &str| {
+            positions.iter().any(|p| p.symbol == s) || open_orders.iter().any(|o| o.symbol == s)
+        };
+        for s in &symbols {
+            if let Err(e) = self.refresh_candles(s, now).await {
+                if has_exposure(s) && self.candles.get(s).is_none_or(|b| b.m1.is_empty()) {
+                    return Err(e.context(format!(
+                        "{s}: candles unavailable for a symbol with exposure"
+                    )));
+                }
+                tracing::warn!(symbol = %s, error = %e, "[candle] refresh failed; planning on cached candles");
+            }
+        }
+
+        // Quotes.
+        let tickers: BTreeMap<String, Ticker> = self
+            .client
+            .fetch_tickers()
+            .await?
+            .into_iter()
+            .map(|t| (t.symbol.clone(), t))
+            .collect();
+        let quoted_ms = (self.wall)();
+        let symbols: Vec<String> = symbols
+            .into_iter()
+            .filter(|s| {
+                let ok = tickers
+                    .get(s)
+                    .is_some_and(|t| t.last.is_finite() && t.last > 0.0)
+                    && self.markets.contains_key(s);
+                if !ok && has_exposure(s) {
+                    tracing::error!(symbol = %s, "managed symbol absent from the quote cohort");
+                }
+                ok
+            })
+            .collect();
+        if let Some(s) = positions
+            .iter()
+            .map(|p| &p.symbol)
+            .chain(open_orders.iter().map(|o| &o.symbol))
+            .find(|s| !symbols.contains(s))
+        {
+            bail!("managed symbol {s} absent from the planning cohort");
+        }
+
+        // Trailing bundles.
+        let max_tail = self.live_f64("max_active_candle_tail_gap_minutes", 10.0);
+        let mut held_now = BTreeSet::new();
+        let mut unavailable: BTreeSet<(String, &'static str)> = BTreeSet::new();
+        for buf in self.candles.values_mut() {
+            buf.trailing_floor = None;
+        }
+        for p in &positions {
+            let pside = pside_name(p.pside);
+            if !trailing::is_trailing(&self.cfg, &p.symbol, pside)? {
+                continue;
+            }
+            held_now.insert((p.symbol.clone(), pside));
+            let Some(anchor) = self.position_anchor(p) else {
+                unavailable.insert((p.symbol.clone(), pside));
+                continue;
+            };
+            if let Err(e) = self.backfill_m1(&p.symbol, anchor).await {
+                tracing::warn!(symbol = %p.symbol, error = %e, "[trailing] anchor backfill failed");
+            }
+            let m1 = self
+                .candles
+                .get(&p.symbol)
+                .map(|b| b.m1.as_slice())
+                .unwrap_or(&[]);
+            let last = tickers.get(&p.symbol).map(|t| t.last);
+            match trailing::trailing_bundle(m1, anchor, now, last, max_tail) {
+                Ok(b) => {
+                    self.trailing.insert((p.symbol.clone(), pside), b);
+                }
+                Err(_) => {
+                    unavailable.insert((p.symbol.clone(), pside));
+                }
+            }
+        }
+        for key in self.trailing_held.difference(&held_now) {
+            self.trailing
+                .insert(key.clone(), TrailingPriceBundle::default());
+        }
+        self.trailing_held = held_now;
+
+        // HSL wave -> mode overrides.
+        if hsl::enabled(&self.cfg)? {
+            self.refresh_hsl_sources(now, &positions).await?;
+        }
+        let ledger = self.ledger();
+        let wave = self.hsl_wave(
+            now,
+            raw,
+            &positions,
+            &open_orders,
+            &ledger,
+            &tickers,
+            quoted_ms,
+        )?;
+        let mut hsl_modes: [BTreeMap<String, String>; 2] = Default::default();
+        for (i, side) in modes.iter().enumerate() {
+            for (s, m) in side {
+                if let Some(m) = m {
+                    hsl_modes[i].insert(s.clone(), m.clone());
+                }
+            }
+        }
+        let hsl_reasons = wave.apply_mode_overrides(&symbols, &mut hsl_modes)?;
+        for (i, side) in hsl_modes.into_iter().enumerate() {
+            for (s, m) in side {
+                modes[i].insert(s, Some(m));
+            }
+        }
+
+        // Realized-loss memory.
+        let memory = if realized::uses_realized_pnl(&self.cfg)? {
+            let origin = self.realized.start_ms(&self.cfg, now as i64)?;
+            let rows: Vec<RealizedFill> = ledger
+                .iter()
+                .filter(|(f, _, _)| f.timestamp_ms as i64 >= origin)
+                .map(|(f, pnl, fee)| RealizedFill {
+                    symbol: f.symbol.clone(),
+                    position_side: match f.pside {
+                        PositionSide::Long => FactSide::Long,
+                        PositionSide::Short => FactSide::Short,
+                    },
+                    id: f.id.clone(),
+                    timestamp_ms: f.timestamp_ms as i64,
+                    pnl: *pnl,
+                    fee_paid: *fee,
+                    side: Some(side_name(f.side).to_string()),
+                    qty: Some(f.qty.abs()),
+                    price: Some(f.price),
+                })
+                .collect();
+            Some(
+                self.realized
+                    .evaluate(&self.cfg, now as i64, &rows)?
+                    .drawdown,
+            )
+        } else {
+            None
+        };
+
+        // Entry cooldowns: fill history coverage, then the anchors.
+        let covered_since = self.fills_floor_ms;
+        let planner = Modes {
+            cfg: &self.cfg,
+            universe: &self.universe,
+            account: &view,
+        };
+        planner.restrict_uncovered_entry_cooldowns(&symbols, &mut modes, |minutes| {
+            now.saturating_sub(minutes * ONE_MIN_MS) >= covered_since
+        })?;
+        let mut anchors: BTreeMap<(String, &'static str), Option<i64>> = BTreeMap::new();
+        for s in &symbols {
+            for pside in [PositionSide::Long, PositionSide::Short] {
+                let name = pside_name(pside);
+                let minutes = planner.cooldown_lookback_minutes(name, s)?;
+                if minutes == 0 {
+                    anchors.insert((s.clone(), name), None);
+                    continue;
+                }
+                let fill =
+                    self.last_increase_fill(s, pside, now.saturating_sub(minutes * ONE_MIN_MS));
+                let size = positions
+                    .iter()
+                    .find(|p| p.symbol == *s && p.pside == pside)
+                    .map_or(0.0, |p| p.size.abs());
+                let step = self.markets.get(s).map_or(0.0, |m| m.qty_step);
+                let delta = self.delta_guard.update(s, name, size, step, now as i64)?;
+                anchors.insert((s.clone(), name), merge_anchor(fill, delta));
+            }
+        }
+
+        // Orchestrator input.
+        let forager_ready = self.cycles > 0;
+        let mut states = Vec::with_capacity(symbols.len());
+        let empty: Vec<Candle> = Vec::new();
+        for s in &symbols {
+            let m = &self.markets[s];
+            let t = &tickers[s];
+            let buf = self.candles.get(s);
+            let side_state = |pside: PositionSide| -> SideState {
+                let name = pside_name(pside);
+                let pos = positions
+                    .iter()
+                    .find(|p| p.symbol == *s && p.pside == pside);
+                let size = pos.map_or(0.0, |p| p.size);
+                let resting_entry = size == 0.0
+                    && open_orders.iter().any(|o| {
+                        o.symbol == *s
+                            && o.pside == pside
+                            && !o.reduce_only
+                            && pb_order_type_from_custom_id(o.client_id.as_deref())
+                                .contains("entry")
+                    });
+                let key = (s.clone(), name);
+                SideState {
+                    mode: None,
+                    prepared_mode: None,
+                    size,
+                    price: pos.map_or(0.0, |p| p.entry_price),
+                    trailing: bundle_value(&self.trailing.get(&key).cloned().unwrap_or_default()),
+                    trailing_available: !unavailable.contains(&key),
+                    last_increase_fill_timestamp_ms: anchors.get(&key).copied().flatten(),
+                    resting_entry,
+                }
+            };
+            let mut long = side_state(PositionSide::Long);
+            let mut short = side_state(PositionSide::Short);
+            for (k, side) in [&mut long, &mut short].into_iter().enumerate() {
+                side.mode = modes[k].get(s).cloned().flatten();
+                side.prepared_mode = prepared[k].get(s).cloned().flatten();
+            }
+            let valid = t.bid.is_finite() && t.bid > 0.0 && t.ask.is_finite() && t.ask > 0.0;
+            states.push(SymbolState {
+                symbol: s.clone(),
+                inception_timestamp_ms: m.launch_ms.filter(|_| aged.contains(s)).map(|v| v as i64),
+                bid: if valid { t.bid } else { t.last },
+                ask: if valid { t.ask } else { t.last },
+                last_price: t.last,
+                exchange: ExchangeSpec {
+                    qty_step: m.qty_step,
+                    price_step: m.price_step,
+                    min_qty: m.min_qty,
+                    min_cost: m.min_cost,
+                    c_mult: m.contract_size,
+                    maker_fee_fraction: m.maker_fee,
+                    taker_fee_fraction: m.taker_fee,
+                },
+                active: m.active,
+                exchange_cooldown_blocked: false,
+                ema_unavailable: false,
+                allow_missing_strategy_inputs: false,
+                m1: buf.map_or(empty.as_slice(), |b| b.m1.as_slice()),
+                h1: buf.map_or(empty.as_slice(), |b| {
+                    let from = self.h1_start.get(s).copied().unwrap_or(0);
+                    &b.h1[b.h1.partition_point(|c| c.ts < from)..]
+                }),
+                ranking_max_age_ms: 0,
+                long,
+                short,
+            });
+        }
+        let account = AccountState {
+            timestamp_ms: now as i64,
+            balance: snapped,
+            balance_raw: raw,
+            forager_ranking_ready: [forager_ready, forager_ready],
+            realized_pnl_drawdown: memory,
+            auto_unstuck_configured: realized::unstuck_uses_realized_pnl(&self.cfg)?,
+            exchange_hedge_mode: self.exchange_hedge_mode,
+            approved: self.universe.approved_minus_ignored.clone(),
+            prepared_symbols: states.len(),
+        };
+        let mut input = self.builder.build(&self.cfg, &account, &states)?;
+        let missing = self.builder.missing_required().clone();
+        if !missing.is_empty() {
+            let forager = (0..2).any(|i| {
+                super::snapshot::is_forager_mode(
+                    &self.cfg,
+                    PSIDES[i],
+                    &self.universe.approved_minus_ignored[i],
+                )
+                .unwrap_or(false)
+            });
+            for st in states.iter_mut() {
+                let Some(m) = missing.get(&st.symbol) else {
+                    continue;
+                };
+                let strategy =
+                    !m.close.is_empty() || !m.m1_log_range.is_empty() || !m.h1_log_range.is_empty();
+                if strategy && forager && !has_exposure(&st.symbol) {
+                    st.ema_unavailable = true;
+                } else {
+                    st.allow_missing_strategy_inputs = true;
+                }
+                tracing::warn!(symbol = %st.symbol, missing = ?m, ema_unavailable = st.ema_unavailable, "[ema] strategy inputs unavailable");
+            }
+            input = self.builder.build(&self.cfg, &account, &states)?;
+        }
+        let output = run_engine(&input)?;
+        let orders = output
+            .orders
+            .iter()
+            .map(|o| {
+                let symbol = symbols
+                    .get(o.symbol_idx)
+                    .ok_or_else(|| anyhow!("order for unknown symbol_idx {}", o.symbol_idx))?
+                    .clone();
+                let pb_order_type = serde_json::to_value(o.order_type)?
+                    .as_str()
+                    .unwrap_or("unknown")
+                    .to_string();
+                let pside = match serde_json::to_value(o.pside)?.as_str() {
+                    Some("long") => PositionSide::Long,
+                    _ => PositionSide::Short,
+                };
+                Ok(IdealOrder {
+                    symbol,
+                    pside,
+                    side: if o.qty > 0.0 { Side::Buy } else { Side::Sell },
+                    qty: o.qty.abs(),
+                    price: o.price,
+                    reduce_only: pb_order_type.contains("close"),
+                    market: serde_json::to_value(o.execution_type)?.as_str() == Some("market"),
+                    pb_order_type,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.cycles += 1;
+        Ok(Cycle {
+            symbols,
+            input,
+            output,
+            orders,
+            open_orders,
+            hsl_overrides: hsl_reasons,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hsl_wave(
+        &mut self,
+        now: u64,
+        balance: f64,
+        positions: &[Position],
+        open_orders: &[OpenOrder],
+        ledger: &[(Fill, f64, f64)],
+        tickers: &BTreeMap<String, Ticker>,
+        quoted_ms: u64,
+    ) -> Result<Wave> {
+        if !hsl::enabled(&self.cfg)? {
+            return Ok(Wave::default());
+        }
+        let c_mults: BTreeMap<String, f64> = self
+            .markets
+            .iter()
+            .map(|(s, m)| (s.clone(), m.contract_size))
+            .collect();
+        let qty_steps: BTreeMap<String, f64> = self
+            .markets
+            .iter()
+            .map(|(s, m)| (s.clone(), m.qty_step))
+            .collect();
+        let pos: BTreeMap<(String, &'static str), (f64, f64)> = positions
+            .iter()
+            .map(|p| {
+                (
+                    (p.symbol.clone(), pside_name(p.pside)),
+                    (p.size, p.entry_price),
+                )
+            })
+            .collect();
+        let order_pairs: BTreeSet<(String, &'static str)> = open_orders
+            .iter()
+            .map(|o| (o.symbol.clone(), pside_name(o.pside)))
+            .collect();
+        let events: Vec<LedgerFill> = ledger
+            .iter()
+            .map(|(f, pnl, fee)| LedgerFill {
+                symbol: f.symbol.clone(),
+                position_side: pside_name(f.pside).to_string(),
+                id: f.id.clone(),
+                timestamp_ms: f.timestamp_ms as i64,
+                side: side_name(f.side).to_string(),
+                qty: if f.side == Side::Buy {
+                    f.qty.abs()
+                } else {
+                    -f.qty.abs()
+                },
+                c_mult: c_mults.get(&f.symbol).copied().unwrap_or(1.0),
+                price: f.price,
+                pnl: *pnl,
+                fee_paid: *fee,
+                current_contract: true,
+                pnl_state: hsl::PnlState::Authoritative,
+                fee_exact: true,
+                aggregate: false,
+            })
+            .collect();
+        let quotes: BTreeMap<String, Quote> = tickers
+            .iter()
+            .map(|(s, t)| {
+                (
+                    s.clone(),
+                    Quote {
+                        last: t.last,
+                        fetched_ms: quoted_ms as i64,
+                        valid: t.bid > 0.0 && t.ask > 0.0 && t.bid <= t.ask,
+                    },
+                )
+            })
+            .collect();
+        let sources = self.hsl_candle_sources();
+        let input = CaptureInput {
+            now_ms: now as i64,
+            max_current_age_ms: 10_000,
+            balance,
+            balance_observed_ms: now as i64,
+            balance_invalidated: false,
+            positions: &pos,
+            positions_observed_ms: now as i64,
+            positions_revision: self.cycles,
+            positions_invalidated: false,
+            open_order_pairs: &order_pairs,
+            eligible: &self.universe.approved_minus_ignored,
+            fills: &events,
+            fill_interval: Some((self.fills_floor_ms as i64, now as i64)),
+            quotes: &quotes,
+            sources: &sources,
+            c_mults: &c_mults,
+            qty_steps: &qty_steps,
+            target: None,
+        };
+        let (requests, unavailable) = self.hsl.capture(&self.cfg, &input)?;
+        let (decisions, more) = self.hsl.evaluate(&requests)?;
+        Ok(Wave {
+            decisions,
+            unavailable: unavailable.into_iter().chain(more).collect(),
+        })
+    }
+
+    /// `schedule_sources`: the symbols held or filled since the HSL history
+    /// start, each with its 1m rows from the minute before that start (the
+    /// left edge's close) through the last finalized minute.
+    async fn refresh_hsl_sources(&mut self, now: u64, positions: &[Position]) -> Result<()> {
+        let start = hsl::history_start_ms(&self.cfg, now as i64)?.max(0) as u64;
+        let floor = start.saturating_sub(ONE_MIN_MS) / ONE_MIN_MS * ONE_MIN_MS;
+        let end = now / ONE_MIN_MS * ONE_MIN_MS - ONE_MIN_MS;
+        let mut symbols: BTreeSet<String> = positions.iter().map(|p| p.symbol.clone()).collect();
+        symbols.extend(
+            self.fills
+                .iter()
+                .filter(|f| f.timestamp_ms >= start)
+                .map(|f| f.symbol.clone()),
+        );
+        self.hsl_m1.retain(|s, _| symbols.contains(s));
+        for symbol in symbols {
+            let since = match self.hsl_m1.get(&symbol).and_then(|r| r.last()) {
+                Some(c) if c.ts >= end => continue,
+                Some(c) => c.ts + ONE_MIN_MS,
+                None => floor,
+            };
+            let rows = self
+                .fetch_range(&symbol, "1m", since, end, ONE_MIN_MS)
+                .await?;
+            let buf = self.hsl_m1.entry(symbol).or_default();
+            let keep = ((end.saturating_sub(floor)) / ONE_MIN_MS + 1) as usize;
+            merge(buf, rows, end, keep);
+            buf.retain(|c| c.ts >= floor);
+        }
+        Ok(())
+    }
+
+    fn hsl_candle_sources(&self) -> BTreeMap<String, hsl::CandleSources> {
+        let mut sources = BTreeMap::new();
+        for (symbol, rows) in &self.hsl_m1 {
+            let out: Vec<hsl::CandleRow> = rows
+                .iter()
+                .map(|c| {
+                    let ts = c.ts as i64;
+                    let v = |x: f32| Some(f64::from(x)).filter(|x| x.is_finite());
+                    (
+                        ts,
+                        1,
+                        v(c.o),
+                        v(c.h),
+                        v(c.l),
+                        v(c.c),
+                        Some(ts + ONE_MIN_MS as i64),
+                    )
+                })
+                .collect();
+            sources.insert(
+                symbol.clone(),
+                hsl::CandleSources::new(out, BTreeSet::new()),
+            );
+        }
+        sources
+    }
+}
+
+/// Keep finalized rows up to `end`, newest `keep`, one per timestamp.
+fn merge(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, end: u64, keep: usize) {
+    let mut by_ts: BTreeMap<u64, Candle> = buf.iter().map(|c| (c.ts, *c)).collect();
+    for r in rows {
+        let c = Candle::new(r);
+        if c.ts <= end {
+            by_ts.insert(c.ts, c);
+        }
+    }
+    let mut out: Vec<Candle> = by_ts.into_values().collect();
+    if out.len() > keep {
+        out.drain(..out.len() - keep);
+    }
+    *buf = out;
+}
+
+/// Put the fetched rows in `[first, until)` ahead of `buf`, whose first row
+/// is at `until`.
+fn prepend(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, first: u64, until: u64) {
+    let mut out: Vec<Candle> = rows
+        .into_iter()
+        .map(Candle::new)
+        .filter(|c| c.ts >= first && c.ts < until)
+        .map(|c| (c.ts, c))
+        .collect::<BTreeMap<u64, Candle>>()
+        .into_values()
+        .collect();
+    out.append(buf);
+    *buf = out;
+}
+
+/// `compute_ideal_orders_json`: the input's JSON text, validated, through the
+/// engine (D8 text round trip).
+pub fn run_engine(input: &Value) -> Result<OrchestratorOutput> {
+    let text = crate::pyjson::dumps(input)?;
+    let parsed: OrchestratorInput =
+        serde_json::from_str(&text).context("failed to parse OrchestratorInput JSON")?;
+    passivbot_rust::orchestrator_input::validate(&parsed)
+        .map_err(|e| anyhow!("orchestrator input refused: {e}"))?;
+    passivbot_rust::orchestrator::compute_ideal_orders(&parsed)
+        .map_err(|e| anyhow!("orchestrator compute_ideal_orders failed: {e:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfill_takes_only_rows_before_the_buffer() {
+        let row = |m: u64, c: f64| [(m * ONE_MIN_MS) as f64, c, c, c, c, 1.0];
+        let mut buf: Vec<Candle> = (5..=7).map(|m| Candle::new(row(m, 1.0))).collect();
+        // The page runs past the buffer into the still-open minute 8.
+        let page: Vec<[f64; 6]> = (2..=8).map(|m| row(m, 2.0)).collect();
+        prepend(&mut buf, page, 3 * ONE_MIN_MS, 5 * ONE_MIN_MS);
+        let ts: Vec<u64> = buf.iter().map(|c| c.ts / ONE_MIN_MS).collect();
+        assert_eq!(ts, vec![3, 4, 5, 6, 7]);
+        assert!(buf[2..].iter().all(|c| c.c == 1.0));
+    }
+
+    fn ideal(price: f64, qty: f64) -> IdealOrder {
+        IdealOrder {
+            symbol: "A/USDT:USDT".into(),
+            pside: PositionSide::Long,
+            side: Side::Buy,
+            qty,
+            price,
+            pb_order_type: "entry_initial_normal_long".into(),
+            reduce_only: false,
+            market: false,
+        }
+    }
+
+    fn open(id: &str, price: f64, qty: f64) -> OpenOrder {
+        OpenOrder {
+            id: id.into(),
+            client_id: Some("0x0000abcd".into()),
+            symbol: "A/USDT:USDT".into(),
+            side: Side::Buy,
+            pside: PositionSide::Long,
+            qty,
+            price,
+            reduce_only: false,
+            created_ms: None,
+        }
+    }
+
+    #[test]
+    fn delta_matches_within_tolerance_and_cancels_the_rest() {
+        let d = order_delta(
+            &[ideal(100.0, 1.0), ideal(90.0, 1.0)],
+            &[open("1", 100.01, 1.0), open("2", 80.0, 1.0)],
+            0.0002,
+        );
+        assert_eq!(d.matched, 1);
+        assert_eq!(d.creates, vec![ideal(90.0, 1.0)]);
+        assert_eq!(d.cancels.len(), 1);
+        assert_eq!(d.cancels[0].id, "2");
+    }
+
+    #[test]
+    fn custom_ids_decode_to_order_types() {
+        let entry = OrderType::iter()
+            .find(|t| serde_json::to_value(t).unwrap() == "entry_initial_normal_long")
+            .unwrap();
+        let cid = format!("0x{:04x}deadbeef", entry.id());
+        assert_eq!(
+            pb_order_type_from_custom_id(Some(&cid)),
+            "entry_initial_normal_long"
+        );
+        assert_eq!(pb_order_type_from_custom_id(Some("nohex")), "unknown");
+        assert_eq!(pb_order_type_from_custom_id(None), "unknown");
+    }
+}
