@@ -263,9 +263,11 @@ fn sorted(mut v: Vec<f64>) -> Vec<f64> {
 /// The spans one symbol's bundle requests (`_orchestrator_ema_span_requirements`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SymbolSpans {
-    /// Strategy close spans plus, for a held side that gates unstuck on EMAs,
-    /// the unstuck spans.
+    /// Strategy close spans.
     pub close: Vec<f64>,
+    /// Unstuck close spans of a held side that gates unstuck on EMAs; each is
+    /// kept on its own when available (`load_unstuck_close_map`).
+    pub unstuck_close: Vec<f64>,
     /// Strategy 1m log-range spans (bias-corrected).
     pub m1_log_range: Vec<f64>,
     /// Strategy 1h log-range spans (bias-corrected).
@@ -420,7 +422,7 @@ pub fn symbol_spans(cfg: &ConfigV9, sym: &SymbolState) -> Result<SymbolSpans> {
                 bail!("invalid unstuck EMA spans for {symbol} {pside}: [{u0}, {u1}]");
             }
             for s in [u0, u1, (u0 * u1).sqrt()] {
-                insert_span(&mut out.close, s);
+                insert_span(&mut out.unstuck_close, s);
             }
         }
         let m1 = max_m1_log_range_span(&params, &what)?;
@@ -435,6 +437,7 @@ pub fn symbol_spans(cfg: &ConfigV9, sym: &SymbolState) -> Result<SymbolSpans> {
         );
     }
     out.close = sorted(out.close);
+    out.unstuck_close = sorted(out.unstuck_close);
     out.m1_log_range = sorted(out.m1_log_range);
     out.h1_log_range = sorted(out.h1_log_range);
     Ok(out)
@@ -602,9 +605,10 @@ fn pairs(map: &BTreeMap<u64, f64>) -> Value {
     )
 }
 
-/// Required spans a symbol's bundle could not fill (no finite value). The
-/// caller applies passivbot's rule (`load_symbol_bundle`): mark the symbol
-/// EMA-unavailable or allow missing strategy inputs, then build again.
+/// Required spans a symbol's bundle could not fill (no finite value); the
+/// family they belong to is then sent empty. The caller applies passivbot's
+/// rule (`load_symbol_bundle`): mark the symbol EMA-unavailable or allow
+/// missing strategy inputs, then build again.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MissingInputs {
     pub close: Vec<f64>,
@@ -622,6 +626,17 @@ impl MissingInputs {
             && self.forager_volume.is_empty()
             && self.forager_log_range.is_empty()
     }
+}
+
+/// A required family is all or nothing (`fetch_close_map` /
+/// `fetch_required_map` raise on the first missing span): empty `map` when a
+/// span of `required` is absent and return the absent spans.
+fn require_all(map: &mut BTreeMap<u64, f64>, required: &[f64]) -> Vec<f64> {
+    let missing = absent(required, map);
+    if !missing.is_empty() {
+        map.clear();
+    }
+    missing
 }
 
 fn absent(spans: &[f64], map: &BTreeMap<u64, f64>) -> Vec<f64> {
@@ -688,9 +703,20 @@ impl InputBuilder {
         let mut lr1m = BTreeMap::new();
         let mut h1 = BTreeMap::new();
         let mut forager_lr1m = BTreeMap::new();
+        let mut missing = MissingInputs::default();
         if !sym.ema_unavailable {
             let m1_key = |metric, fold, span| EmaKey::new(metric, fold, span, ONE_MIN_MS);
             for &s in &spans.close {
+                let v = self.ema(
+                    symbol,
+                    m1_key(Metric::Close, Fold::Last, s),
+                    m1_rows,
+                    end_m1,
+                );
+                insert_finite(&mut close, s, v);
+            }
+            missing.close = require_all(&mut close, &spans.close);
+            for s in absent(&spans.unstuck_close, &close) {
                 let v = self.ema(
                     symbol,
                     m1_key(Metric::Close, Fold::Last, s),
@@ -732,11 +758,13 @@ impl InputBuilder {
                 );
                 insert_finite(&mut lr1m, s, v);
             }
+            missing.m1_log_range = require_all(&mut lr1m, &spans.m1_log_range);
             for &s in &spans.h1_log_range {
                 let key = EmaKey::new(Metric::LogRange, Fold::BiasCorrected, s, ONE_HOUR_MS);
                 let v = self.ema(symbol, key, h1_rows, end_h1);
                 insert_finite(&mut h1, s, v);
             }
+            missing.h1_log_range = require_all(&mut h1, &spans.h1_log_range);
             for &s in &forager.log_range {
                 let v = if forager.forager_mode {
                     self.ema(
@@ -752,13 +780,8 @@ impl InputBuilder {
             }
         }
         if !sym.ema_unavailable {
-            let missing = MissingInputs {
-                close: absent(&spans.close, &close),
-                m1_log_range: absent(&spans.m1_log_range, &lr1m),
-                h1_log_range: absent(&spans.h1_log_range, &h1),
-                forager_volume: absent(&forager.required_volume, &volume),
-                forager_log_range: absent(&forager.required_log_range, &forager_lr1m),
-            };
+            missing.forager_volume = absent(&forager.required_volume, &volume);
+            missing.forager_log_range = absent(&forager.required_log_range, &forager_lr1m);
             if !missing.is_empty() {
                 self.missing.insert(symbol.to_string(), missing);
             }
@@ -767,7 +790,13 @@ impl InputBuilder {
         // The current scope takes only a value ending at the last completed
         // minute; the ranking scope one at most `ranking_max_age_ms` older.
         let ranking_rows = match sym.m1.last() {
-            Some(c) if end_m1.saturating_sub(c.ts) <= sym.ranking_max_age_ms => sym.m1,
+            Some(c)
+                if end_m1
+                    .checked_sub(c.ts)
+                    .is_some_and(|age| age <= sym.ranking_max_age_ms) =>
+            {
+                sym.m1
+            }
             _ => &[],
         };
         let mut current = BTreeMap::new();
@@ -1043,21 +1072,16 @@ mod tests {
         assert_eq!(flat.close, [844.90759, 986.4847398821875, 1151.7853]);
         assert_eq!(flat.m1_log_range, [543.84367]);
         assert_eq!(flat.h1_log_range, [954.84237]);
+        assert!(flat.unstuck_close.is_empty());
         let held = symbol_spans(&cfg, &symbol(10.0)).unwrap();
+        assert_eq!(held.close, flat.close);
         assert_eq!(
-            held.close,
-            [
-                431.30526,
-                844.90759,
-                986.4847398821875,
-                1030.0788291764459,
-                1151.7853,
-                2460.1193
-            ]
+            held.unstuck_close,
+            [431.30526, 1030.0788291764459, 2460.1193]
         );
         let mut panic = symbol(10.0);
         panic.long.prepared_mode = Some("panic".into());
-        assert_eq!(symbol_spans(&cfg, &panic).unwrap().close, flat.close);
+        assert!(symbol_spans(&cfg, &panic).unwrap().unstuck_close.is_empty());
 
         let coins: BTreeSet<String> = (0..12).map(|i| format!("C{i}/USDT:USDT")).collect();
         let forager = forager_spans(&cfg, &[coins.clone(), coins]).unwrap();
@@ -1198,5 +1222,46 @@ mod tests {
         old.inception_timestamp_ms = Some(now as i64 - 40 * 86_400_000);
         assert!(rms_adverse_enabled(&cfg, "long", &old, &approved, now).unwrap());
         assert!(!rms_adverse_enabled(&cfg, "long", &old, &BTreeSet::new(), now).unwrap());
+    }
+
+    #[test]
+    fn a_required_family_is_all_or_nothing() {
+        let mut map: BTreeMap<u64, f64> = [(1.0f64.to_bits(), 0.5), (3.0f64.to_bits(), 0.7)].into();
+        assert_eq!(require_all(&mut map, &[1.0, 3.0]), Vec::<f64>::new());
+        assert_eq!(map.len(), 2);
+        assert_eq!(require_all(&mut map, &[1.0, 2.0, 3.0]), [2.0]);
+        assert!(map.is_empty());
+    }
+
+    /// Fresh 1m history with no completed 1h candle: the 1h family is empty
+    /// and reported, the 1m families are sent.
+    #[test]
+    fn missing_h1_empties_only_the_h1_family() {
+        let cfg = tm();
+        let now = 1_761_264_000_000u64;
+        let rows: Vec<Candle> = (0..3000u64)
+            .map(|i| {
+                Candle::new([
+                    (now - 60_000 - (2999 - i) * 60_000) as f64,
+                    1.0,
+                    1.1,
+                    0.9,
+                    1.0,
+                    5.0,
+                ])
+            })
+            .collect();
+        let mut sym = symbol(10.0);
+        sym.m1 = &rows;
+        let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
+        let mut builder = InputBuilder::new();
+        let input = builder.build(&cfg, &account(approved), &[sym]).unwrap();
+        let s = &input["symbols"][0];
+        assert_eq!(s["emas"]["h1"]["log_range"], json!([]));
+        assert_eq!(s["emas"]["m1"]["close"].as_array().unwrap().len(), 6);
+        assert_eq!(s["emas"]["m1"]["log_range"].as_array().unwrap().len(), 2);
+        let missing = &builder.missing_required()["ADA/USDT:USDT"];
+        assert_eq!(missing.h1_log_range, [954.84237]);
+        assert!(missing.close.is_empty() && missing.m1_log_range.is_empty());
     }
 }
