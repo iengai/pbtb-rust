@@ -1624,8 +1624,12 @@ Decision:
 
 - The HSL wave is captured at a wall-clock read taken after the cycle's
   tickers (`captured_ms`), as passivbot reads `get_exchange_time()` inside
-  `capture`; the account observations keep the time they were read
-  (`balance_observed_ms`, `positions_observed_ms`, the fill interval).
+  `capture`; the account observations carry a clock read just before the
+  account reads (`balance_observed_ms`, `positions_observed_ms`, the fill
+  interval), not the cycle start, so the hourly maintenance does not age
+  them. A cycle over 10 s from the account reads to the capture (candle
+  refresh after a start) leaves every scope `current_balance_unavailable`
+  for that cycle; the next cycle recovers.
 - With the capture stamped at the start of the cycle, every ticker was newer
   than the wave (`fetched_ms <= now` failed), so a flat coin with no HSL
   candle source had no mark: `current_mark_unavailable`, then
