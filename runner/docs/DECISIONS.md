@@ -1384,6 +1384,11 @@ recordings by `tools/v9_check_fake_emas.py`, an independent rebuild):
   otherwise a copy of `emas.m1.log_range` over the forager spans. The two
   folds differ by about one ulp, so the distinction is visible in an exact
   diff only.
+- The log-range series is numpy's `np.log`, which is CPU-dispatched: on an
+  AVX-512F host its kernel differs from libm in the last bit for ~5% of
+  inputs, so log-range EMAs agree between two Python hosts only to about
+  1e-15 relative. The runner uses `f64::ln` and compares log-range values
+  within 1e-13 relative; every other EMA is compared bit for bit.
 - Signed RMS directionality is `rms_directionality::signed_rms` over the last
   `warmup_returns(span) + 1` completed closes (recomputed, not continued).
 - A live candle manager does not refold the window every cycle: once an EMA
