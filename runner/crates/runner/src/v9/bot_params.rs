@@ -477,6 +477,18 @@ impl ConfigV9 {
         Ok(unavailable)
     }
 
+    /// The resolved `coin_overrides` entry of `symbol`, if any.
+    pub fn symbol_override(&self, symbol: &str) -> Option<&Value> {
+        self.symbol_overrides.as_ref()?.get(symbol)
+    }
+
+    /// Symbols that have a resolved `coin_overrides` entry.
+    pub fn override_symbols(&self) -> impl Iterator<Item = &str> {
+        self.symbol_overrides
+            .iter()
+            .flat_map(|m| m.keys().map(String::as_str))
+    }
+
     fn override_side(&self, symbol: &str, pside: &str) -> Option<&Value> {
         self.symbol_overrides
             .as_ref()?

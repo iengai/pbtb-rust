@@ -5,13 +5,15 @@
 //! `bot_params`, `strategy_params`, `minimum_coin_age_days`, `exchange` key
 //! set), the EMA and RMS bundles (`emas`, `forager_m1`,
 //! `rms_directionality_unavailable`), `effective_min_cost`, `tradable`,
-//! `peek_hints`, and the loss-gate cap.
+//! `peek_hints`, the loss-gate cap, the symbol universe and the mode
+//! overrides (`v9::universe`; fill-history readiness for the entry-cooldown
+//! restriction is inferred from the recording).
 //!
 //! Taken from the recording (exchange, account and fill-manager state):
-//! balances, positions, trailing extrema and availability, mode overrides,
+//! balances, positions, trailing extrema and availability,
 //! last increase fills, order book, market specs, inception, ranking
 //! readiness, the realized memory (its drawdown, and `auto_unstuck_allowed`
-//! as whether it is exposed), resting entries (forager
+//! as whether it is exposed), resting entries and open-order symbols (forager
 //! incumbents), `allow_missing_strategy_inputs`, and which symbols had no EMA
 //! bundle this cycle (a non-tradable symbol with empty strategy EMAs).
 //!
@@ -35,6 +37,7 @@ use pb_runner::v9::emas::{Candle, LOG_RANGE_REL_TOLERANCE};
 use pb_runner::v9::snapshot::{
     AccountState, ExchangeSpec, InputBuilder, SideState, SymbolState, ONE_HOUR_MS, ONE_MIN_MS,
 };
+use pb_runner::v9::universe::{AccountView, MarketInfo, Modes, Universe};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -167,28 +170,6 @@ fn b(v: &Value, path: &str) -> Result<bool> {
         .ok_or_else(|| anyhow!("recording: {path} missing"))
 }
 
-fn approved_symbols(cfg: &ConfigV9, pside: &str) -> Result<BTreeSet<String>> {
-    let universe = cfg
-        .side(pside)?
-        .get("universe")
-        .ok_or_else(|| anyhow!("bot.{pside}.universe missing"))?;
-    let coins = |key: &str| -> Vec<String> {
-        universe
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|c| format!("{c}/USDT:USDT"))
-            .collect()
-    };
-    let ignored: BTreeSet<String> = coins("ignored_coins").into_iter().collect();
-    Ok(coins("approved_coins")
-        .into_iter()
-        .filter(|s| !ignored.contains(s))
-        .collect())
-}
-
 fn side_state(rec: &Value, sym: &Value, pside: &str, idx: u64) -> Result<SideState> {
     let s = sym
         .get(pside)
@@ -198,8 +179,8 @@ fn side_state(rec: &Value, sym: &Value, pside: &str, idx: u64) -> Result<SideSta
         .and_then(Value::as_array)
         .ok_or_else(|| anyhow!("recording: no incumbent_{pside}"))?;
     Ok(SideState {
-        mode: s.get("mode").and_then(Value::as_str).map(str::to_string),
-        prepared_mode: s.get("mode").and_then(Value::as_str).map(str::to_string),
+        mode: None,
+        prepared_mode: None,
         size: f(s, "/position/size")?,
         price: f(s, "/position/price")?,
         trailing: s.get("trailing").cloned().unwrap_or(Value::Null),
@@ -295,10 +276,10 @@ fn main() -> Result<()> {
     } else {
         Value::Object(Default::default())
     };
-    let approved = [
-        approved_symbols(&cfg, "long")?,
-        approved_symbols(&cfg, "short")?,
-    ];
+    let universe = Universe::resolve(&cfg, |coin| {
+        let s = format!("{coin}/USDT:USDT");
+        known.contains(&s).then_some(s)
+    })?;
 
     let mut files: Vec<PathBuf> = std::fs::read_dir(&args.recordings)?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -341,9 +322,72 @@ fn main() -> Result<()> {
             let hi = rows.partition_point(|r| r.ts < end_h1 + ONE_HOUR_MS);
             windows.push((m1, aggregate_1h(&rows[lo..hi.max(lo)])));
         }
+        let mut mismatches = Vec::new();
+        let mut view = AccountView {
+            now_ms: now,
+            ..Default::default()
+        };
+        for (i, sym) in rec_symbols.iter().enumerate() {
+            let symbol = sym["symbol"].as_str().unwrap_or_default().to_string();
+            for (k, pside) in ["long", "short"].into_iter().enumerate() {
+                if f(sym, &format!("/{pside}/position/size"))? != 0.0 {
+                    view.held[k].insert(symbol.clone());
+                }
+                let incumbent = rec
+                    .pointer(&format!("/forager_hysteresis/incumbent_{pside}"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| a.iter().any(|x| x.as_u64() == Some(i as u64)));
+                if incumbent {
+                    view.open_orders.insert(symbol.clone());
+                }
+            }
+            view.markets.insert(
+                symbol,
+                MarketInfo {
+                    active: true,
+                    ineligible: None,
+                    inception_ms: sym.get("inception_timestamp_ms").and_then(Value::as_i64),
+                },
+            );
+        }
+        let planner = Modes {
+            cfg: &cfg,
+            universe: &universe,
+            account: &view,
+        };
+        let live = planner.live_symbols()?;
+        let recorded: Vec<String> = rec_symbols
+            .iter()
+            .map(|s| s["symbol"].as_str().unwrap_or_default().to_string())
+            .collect();
+        if live != recorded {
+            mismatches.push((
+                "/symbols".into(),
+                format!("recorded={recorded:?} rebuilt={live:?}"),
+            ));
+        }
+        let prepared = planner.mode_overrides(&recorded)?;
+        let mut modes = prepared.clone();
+        // Fill-history readiness is fill-manager state: a cycle counts as
+        // uncovered when the recording stops a side this planner leaves open.
+        let uncovered = rec_symbols.iter().any(|sym| {
+            ["long", "short"].into_iter().enumerate().any(|(k, pside)| {
+                sym[pside]["mode"] == "tp_only"
+                    && prepared[k]
+                        .get(sym["symbol"].as_str().unwrap_or_default())
+                        .is_some_and(|m| m.is_none())
+            })
+        });
+        planner.restrict_uncovered_entry_cooldowns(&recorded, &mut modes, |_| !uncovered)?;
         let mut symbols = Vec::new();
         for (i, (sym, (m1, h1))) in rec_symbols.iter().zip(&windows).enumerate() {
-            let idx = i as u64;
+            let name = recorded[i].as_str();
+            let mut long = side_state(&rec, sym, "long", i as u64)?;
+            let mut short = side_state(&rec, sym, "short", i as u64)?;
+            for (k, side) in [&mut long, &mut short].into_iter().enumerate() {
+                side.mode = modes[k][name].clone();
+                side.prepared_mode = prepared[k][name].clone();
+            }
             let strategy_emas_empty = sym
                 .pointer("/emas/m1/close")
                 .and_then(Value::as_array)
@@ -364,8 +408,8 @@ fn main() -> Result<()> {
                 m1,
                 h1,
                 ranking_max_age_ms: 0,
-                long: side_state(&rec, sym, "long", idx)?,
-                short: side_state(&rec, sym, "short", idx)?,
+                long,
+                short,
             });
         }
         let memory_exposed = b(&rec, "/global/auto_unstuck_allowed")?;
@@ -382,12 +426,11 @@ fn main() -> Result<()> {
                 .transpose()?,
             auto_unstuck_configured: memory_exposed,
             exchange_hedge_mode: true,
-            approved: approved.clone(),
+            approved: universe.approved_minus_ignored.clone(),
             prepared_symbols: symbols.len(),
         };
         builder.clear_caches();
         let got = builder.build(&cfg, &account, &symbols)?;
-        let mut mismatches = Vec::new();
         diff("", &rec, &got, &mut mismatches, &mut leaves);
         for sym in rec_symbols {
             let symbol = sym["symbol"].as_str().unwrap_or_default();
