@@ -2,6 +2,26 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- coin-HSL loop parity (L9.2/L9.3)
+
+**Changed.** The HSL protective wave (D36): panic closes and the panic
+scopes' cancels go out as one batch ahead of the one-write rule. The
+realized-loss memory output is parsed exactly (D36). `pb-mockrun9` compares
+market orders without a price (the fake exchange logs the fill price).
+`tools/fake_live_v9.py` takes `PB_FAKE_STOP_AT_UNSETTLED=1` to end a fake
+run at the first bar the harness refuses to advance, keeping the artifacts
+(the harness stalls there more often on a loaded CPU).
+
+**Verified.** Fake run `fakev9/hsl3` (`tm_hslcoin`, 111 minutes, coin RED
+with panic closes on ADA, AVAX, BNB): engine inputs 166/173 identical (118
+before the exact parse), order plans 205/209, `--execute` 35/42
+write-minutes identical. The rest are the documented transients: cold start
+(minutes 0-1), Python's fill-confirmation window after the panic fills
+(minutes 5-8: `tp_only` everywhere, no realized memory), one position lag.
+
+**Next.** rs paper bot on `9rs` beside the Python v9 paper bot; then the
+EMA fallbacks and the fill-confirmation gate.
+
 ## 2026-12-09 -- paper accounts for line 9 (L9.4c)
 
 **Changed.** `paper::PaperExchange` (D35): a bot with API key `paper`

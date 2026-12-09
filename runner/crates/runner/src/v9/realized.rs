@@ -458,8 +458,8 @@ impl RealizedMemory {
         });
         let text = passivbot_rust::hsl_v9_live::realized_memory_json(&payload.to_string())
             .map_err(|e| anyhow!("v9 realized-loss memory refused its input: {e}"))?;
-        let raw: Value =
-            serde_json::from_str(&text).context("invalid v9 realized-loss memory output")?;
+        let raw: Value = crate::jsonexact::parse_exact(&text)
+            .context("invalid v9 realized-loss memory output")?;
         let mut out = check_envelope(&raw, origin, now_ms, span, n, known_origin, initialization)
             .context("invalid v9 realized-loss memory producer output")?;
         if let Some(obj) = out.raw.as_object_mut() {
@@ -659,8 +659,8 @@ mod tests {
         let mut memory = RealizedMemory::new();
         let mut checked = 0;
         for path in inputs {
-            let rec: Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let rec =
+                crate::jsonexact::parse_exact(&std::fs::read_to_string(&path).unwrap()).unwrap();
             if rec["global"]["auto_unstuck_allowed"] != json!(true) {
                 continue;
             }

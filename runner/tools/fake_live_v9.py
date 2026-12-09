@@ -12,6 +12,10 @@ caches, then hands over to `src/tools/run_fake_live.py`.
 Usage (cwd = passivbot v9 checkout):
 
     PB_RUNNER_RECORD_DIR=<dir> python <runner>/tools/fake_live_v9.py <config> <scenario> [run_fake_live args]
+
+PB_FAKE_STOP_AT_UNSETTLED=1 ends the run at the first bar the harness refuses
+to advance (pending confirmation or execution; more frequent on a loaded CPU)
+and still writes the artifacts of the steps before it.
 """
 
 from __future__ import annotations
@@ -217,6 +221,23 @@ def install_hsl_recorder(record_dir: str) -> None:
     pbr.hsl_v9_evaluate_grids = recording_grids
 
 
+def install_stop_at_unsettled() -> None:
+    """With PB_FAKE_STOP_AT_UNSETTLED set, a bar that ends with pending
+    confirmation or execution stops the run there instead of raising, so the
+    steps before it still yield `remote_calls.json` and the recordings."""
+    refuse = run_fake_live._refuse_unsettled_fake_bar
+
+    def stop(result, summaries, snapshot_dir):
+        try:
+            refuse(result, summaries, snapshot_dir)
+        except RuntimeError as exc:
+            print(f"[fake_live_v9] stopping at step {len(summaries)}: {exc}", flush=True)
+            for client in _clients:
+                client.has_next_step = lambda: False
+
+    run_fake_live._refuse_unsettled_fake_bar = stop
+
+
 def clear_fake_caches() -> None:
     for rel in FAKE_CACHE_DIRS:
         shutil.rmtree(os.path.join(os.getcwd(), rel), ignore_errors=True)
@@ -227,6 +248,8 @@ if __name__ == "__main__":
     print(f"[fake_live_v9] patched {install()} clock bindings", flush=True)
     if os.environ.get("PB_RUNNER_RECORD_DIR"):
         install_hsl_recorder(os.environ["PB_RUNNER_RECORD_DIR"])
+    if os.environ.get("PB_FAKE_STOP_AT_UNSETTLED"):
+        install_stop_at_unsettled()
     sys.argv = [run_fake_live.__file__, *sys.argv[1:]]
     result = run_fake_live.main()
     record_dir = os.environ.get("PB_RUNNER_RECORD_DIR")

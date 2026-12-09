@@ -1576,3 +1576,22 @@ Decision:
   an unreadable account is never overwritten. Floats are parsed exactly
   (`jsonexact`), so a restart does not move the balance.
 
+
+## D36 (2026-12-09) Line-9 HSL protective wave; exact realized-memory output
+
+- With a panic close in the plan, the cycle is passivbot's HSL RED
+  supervisor wave (`HslRuntime.protect`): every `close_panic_*` create and
+  the cancels of the panic scopes go out together, outside the one-write
+  rule of D33; every other order is deferred (`hsl_protective`) to the next
+  cycle. Without it, coins that turn RED together were closed one per
+  minute. In the `tm_hslcoin` fake run Python sent the ADA and AVAX market
+  panics in the same minute, and the BNB panic a minute later without
+  first sending the unrelated cancel the runner put ahead of it.
+- The protective wave uses the cycle's planning quotes, not quotes fetched
+  for the wave (`acquire_quotes`); the panic closes of the tuned configs are
+  market orders (`hsl_panic_close_order_type = market`), whose price Bybit
+  ignores.
+- `realized_memory_json`'s output is parsed with `jsonexact::parse_exact`,
+  as Python's `json.loads` reads it. The serde parse (no `float_roundtrip`,
+  D8) moved `realized_pnl_drawdown` by an ulp, which changed engine inputs
+  on 39 of 173 calls of that run.
