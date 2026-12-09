@@ -193,7 +193,8 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       EMA fallbacks it does not have yet (previous close EMA within
       `_close_ema_fallback_max_age_ms`, cached forager/h1 metrics, the
       open-tail projection, the unverified-gap budget); until then those
-      spans come out missing in `missing_required()`.
+      spans come out missing in `missing_required()`. Close EMA
+      carry-forward done 2026-12-09 (D38).
 - [ ] **L9.2 HSL and realized-loss memory.** Feed the engine
       through its pure-Rust entry points: `HslV9Replay::evaluate_grids_json`
       / `hsl_v9_live::evaluate_grids_json` and `hsl_v9_live::realized_memory_json`
@@ -228,12 +229,12 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       execution (`_AllCreatesDeferredOrRejected`); the `pbtb` block is
       ignored, so nothing strips it; `runner-image` builds line 9 as `v900`
       (D34).
-- [ ] **L9.4b image and control plane.** Build `v900` (`runner-image`, line
+- [x] **L9.4b image and control plane.** Build `v900` (`runner-image`, line
       9, promote with `accept_binary_change` the first time: the tag does
       not exist yet); a `9rs` entry in `passivbot_engines` without `--live`;
       scoped apply on the owner's machine; measure memory. Rolled out
       2026-12-09 (`v900` digest `sha256:e6d5d75c…`, task definition
-      `passivbot-v9-rs:1`); memory still to measure on the first paper bot.
+      `passivbot-v9-rs:1`); first paper bot 28-33 MB over its first hour.
 - [x] **L9.4c paper account for rs.** `paper::PaperExchange`: API key
       `paper` trades a simulated account on Bybit public data, saved to S3
       as `paper_state_rs.json`, with the Python paper mode's fill rule; a
