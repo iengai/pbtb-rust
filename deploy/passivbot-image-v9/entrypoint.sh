@@ -6,7 +6,8 @@ set -e
 # restart lambda launch it unchanged:
 #   ECS injects BUCKET / USER_ID / BOT_ID; the config and api-keys come from
 #   s3://$BUCKET/$USER_ID/$BOT_ID/. Exit codes 10/20/21/22 mean what they mean
-#   there; 23 is a config or api-keys file pbtb_prepare.py could not read.
+#   there; 23 is a config or api-keys file pbtb_prepare.py could not read; 24
+#   a paper bot's saved account that exists but could not be downloaded.
 
 if [ -z "$BUCKET" ] || [ -z "$USER_ID" ] || [ -z "$BOT_ID" ]; then
   echo "[entrypoint][ERROR] Missing required environment variables." >&2
@@ -59,10 +60,19 @@ fi
 export PBTB_PAPER_BALANCE="$(cat /app/paper_mode)"
 export PBTB_PAPER_STATE="${APP_DIR}/paper_state.json"
 STATE_KEY="s3://${BUCKET}/${USER_ID}/${BOT_ID}/paper_state.json"
-if aws s3 cp --only-show-errors "$STATE_KEY" "$PBTB_PAPER_STATE" 2>/dev/null; then
+# Only a missing object starts a new account: any other failure would let the
+# uploader overwrite the saved one with a fresh account.
+if HEAD_ERR="$(aws s3api head-object --bucket "$BUCKET" --key "${USER_ID}/${BOT_ID}/paper_state.json" 2>&1 >/dev/null)"; then
+  if ! aws s3 cp --only-show-errors "$STATE_KEY" "$PBTB_PAPER_STATE"; then
+    echo "[entrypoint][ERROR] paper: failed to download ${STATE_KEY}" >&2
+    exit 24
+  fi
   echo "[entrypoint] paper: resuming the account in ${STATE_KEY}"
-else
+elif echo "$HEAD_ERR" | grep -q "Not Found\|404"; then
   echo "[entrypoint] paper: no saved account; starting a new one"
+else
+  echo "[entrypoint][ERROR] paper: cannot read ${STATE_KEY}: ${HEAD_ERR}" >&2
+  exit 24
 fi
 
 upload_state() {
