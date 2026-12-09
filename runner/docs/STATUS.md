@@ -2,6 +2,23 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 realized-loss memory (L9.2)
+
+**Changed.** `v9::realized`: canonical realized facts (order by timestamp,
+symbol, side, id; exact duplicates collapse, conflicting copies refused;
+same-time cohorts reported as ambiguous), the risk-memory spans and
+bootstrap horizon, the origin fixed for the process lifetime, and the
+engine's `realized_memory_json` with Python's envelope check (a mismatch is
+an error). Fill readiness and coverage stay with the caller.
+
+**Verified.** All 25 `fake_v9/tm` cycles that exposed a memory reproduce the
+recorded `realized_pnl_drawdown` bit for bit from the logged origin
+(`tests/fixtures/recordings/fake_v9/tm_fills.json`). Unit tests cover
+ordering, duplicates, conflicts, income rows and span limits.
+
+**Next.** Portfolio-scope HSL (the TM configs' scope), checked against a new
+fake recording with HSL enabled.
+
 ## 2026-12-09 -- line 9 symbol universe and mode overrides (L9.1)
 
 **Changed.** `v9::universe`: approved/ignored coins from explicit lists
