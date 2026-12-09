@@ -41,11 +41,59 @@ if [ ! -s "$CONFIG_DEST" ] || [ ! -s "$API_KEY_DEST" ]; then
 fi
 
 # v9 rejects unknown top-level keys, so the bot manager's own blocks are
-# removed here; a Bybit Demo Trading key is pointed at the demo hosts.
+# removed here; a paper bot (API key `paper`) is switched to the simulated
+# account, and a Bybit Demo Trading key is pointed at the demo hosts.
 if ! python /app/pbtb_prepare.py "$CONFIG_DEST" "$API_KEY_DEST" "$BOT_ID"; then
   echo "[entrypoint][ERROR] pbtb_prepare.py failed" >&2
   exit 23
 fi
 
-echo "[entrypoint] starting passivbot live..."
-exec passivbot live "$CONFIG_DEST" -u "$BOT_ID"
+if [ ! -f /app/paper_mode ]; then
+  echo "[entrypoint] starting passivbot live..."
+  exec passivbot live "$CONFIG_DEST" -u "$BOT_ID"
+fi
+
+# Paper bot: the simulated account lives in PBTB_PAPER_STATE and is kept in
+# S3 beside the config, so a restarted task resumes it. It is uploaded once a
+# minute when it changed, and once more after passivbot exits.
+export PBTB_PAPER_BALANCE="$(cat /app/paper_mode)"
+export PBTB_PAPER_STATE="${APP_DIR}/paper_state.json"
+STATE_KEY="s3://${BUCKET}/${USER_ID}/${BOT_ID}/paper_state.json"
+if aws s3 cp --only-show-errors "$STATE_KEY" "$PBTB_PAPER_STATE" 2>/dev/null; then
+  echo "[entrypoint] paper: resuming the account in ${STATE_KEY}"
+else
+  echo "[entrypoint] paper: no saved account; starting a new one"
+fi
+
+upload_state() {
+  [ -f "$PBTB_PAPER_STATE" ] || return 0
+  aws s3 cp --only-show-errors "$PBTB_PAPER_STATE" "$STATE_KEY" \
+    || echo "[entrypoint][WARN] paper: state upload failed" >&2
+}
+
+python /app/pbtb_paper.py live "$CONFIG_DEST" -u "$BOT_ID" &
+BOT_PID=$!
+trap 'kill -TERM "$BOT_PID" 2>/dev/null' TERM INT
+
+(
+  last=""
+  while kill -0 "$BOT_PID" 2>/dev/null; do
+    sleep 60
+    stamp="$(stat -c %Y "$PBTB_PAPER_STATE" 2>/dev/null || true)"
+    if [ -n "$stamp" ] && [ "$stamp" != "$last" ]; then
+      upload_state
+      last="$stamp"
+    fi
+  done
+) &
+
+# `wait` returns early when the trap fires; wait again for the real exit.
+set +e
+wait "$BOT_PID"
+STATUS=$?
+if kill -0 "$BOT_PID" 2>/dev/null; then
+  wait "$BOT_PID"
+  STATUS=$?
+fi
+upload_state
+exit "$STATUS"

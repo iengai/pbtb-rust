@@ -6,7 +6,13 @@ Usage: pbtb_prepare.py <config.json> <api-keys.json> <bot_id>
    manager's own top-level blocks (`pbtb`, `lab`) are removed from the local
    copy. The stored config in S3 keeps them; the telebot reads them from there.
 
-2. API keys: a Bybit Demo Trading key is valid only on the demo hosts
+2. Paper bots: a Bybit bot whose API key is the word `paper` has no exchange
+   account. Its api-keys entry is replaced by passivbot's `fake` exchange and
+   PAPER_MARKER is written with the starting balance (the secret, when it is a
+   positive number, else 1000); the entrypoint then runs pbtb_paper.py, which
+   trades on live Bybit market data with a simulated account.
+
+3. API keys: a Bybit Demo Trading key is valid only on the demo hosts
    (api-demo.bybit.com, stream-demo.bybit.com), a live key only on the live
    ones. The key is probed against both; when the demo host accepts it and the
    live host does not, the ccxt client settings passivbot passes through from
@@ -59,6 +65,10 @@ DEMO_URLS = {
 }
 
 STRIPPED_CONFIG_KEYS = ("pbtb", "lab")
+
+PAPER_KEY = "paper"
+PAPER_MARKER = "/app/paper_mode"
+DEFAULT_PAPER_BALANCE = 1000.0
 
 
 def log(msg: str) -> None:
@@ -116,6 +126,9 @@ def prepare_keys(path: str, bot_id: str) -> None:
     secret = entry.get("secret")
     if not key or not secret:
         return
+    if str(key).strip().lower() == PAPER_KEY:
+        prepare_paper(path, keys, bot_id, str(secret))
+        return
 
     live = probe(LIVE_REST, key, secret)
     if live == "ok":
@@ -134,6 +147,23 @@ def prepare_keys(path: str, bot_id: str) -> None:
         json.dump(keys, f)
     log("=" * 60)
     log("bybit DEMO TRADING key: orders go to api-demo.bybit.com (no real funds)")
+    log("=" * 60)
+
+
+def prepare_paper(path: str, keys: dict, bot_id: str, secret: str) -> None:
+    try:
+        balance = float(secret.strip())
+    except ValueError:
+        balance = DEFAULT_PAPER_BALANCE
+    if not balance > 0:
+        balance = DEFAULT_PAPER_BALANCE
+    keys[bot_id] = {"exchange": "fake", "quote": "USDT"}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(keys, f)
+    with open(PAPER_MARKER, "w", encoding="utf-8") as f:
+        f.write(f"{balance}\n")
+    log("=" * 60)
+    log(f"PAPER bot: live Bybit market data, simulated account, start balance {balance:g} USDT")
     log("=" * 60)
 
 
