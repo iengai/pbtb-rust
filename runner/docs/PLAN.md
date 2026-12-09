@@ -200,12 +200,20 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       (what the wrappers `HslV9Replay.evaluate_grids`, `hsl_v9_evaluate_grids`
       and `realized_memory_v9` call); only the HSL
       scope the tuned TM configs use, the others refused at start.
-      Realized-loss memory done (`v9::realized`). The three tuned TM configs (436713564, 516889601,
-      516903813; v9 baseline backtests) use `scope: portfolio` with the loss
-      gate off and unstuck on (the `fake_v9/tm` fixture uses `coin` scope with
-      HSL off); HSL is next,
-      checked against a fake recording with portfolio HSL enabled.
-- [ ] **L9.3 execution delta.** Read the v8.1.0..v9.0.0 diff of
+      Realized-loss memory done (`v9::realized`). Coin-scope HSL done
+      2026-12-09 (`v9::hsl`, D31; `pb-hslcheck9` on `fake_v9/tm_hslcoin`:
+      2226/2226 engine calls identical). The retune (strategy_lab
+      `v9_retune`) settled on coin-scope HSL with unstuck off, so coin scope
+      came first; portfolio and position-side scope are refused at start until
+      checked against their own recording (the three tuned TM configs of the
+      v9 baseline still use `scope: portfolio`).
+      Order towards a paper dry-run: coin HSL, then the v9 live loop in
+      dry-run (L9.3a), then the execution delta (L9.3b) and the image
+      (L9.4); the EMA fallbacks and portfolio scope follow.
+- [ ] **L9.3a live loop, dry-run.** Wire the v9 snapshot, universe, realized
+      memory, coin HSL and the engine call into the cycle; plan and log orders
+      without sending them.
+- [ ] **L9.3b execution delta.** Read the v8.1.0..v9.0.0 diff of
       `live/reconciler.py` and `live/executor.py`; port behaviour changes;
       `pb-mockrun` end to end.
 - [ ] **L9.4 image and control plane.** `v900` image in the build matrix;

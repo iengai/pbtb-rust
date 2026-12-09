@@ -3,6 +3,8 @@
 
 pub mod bot_params;
 pub mod emas;
+pub mod hsl;
 pub mod realized;
+pub mod replay;
 pub mod snapshot;
 pub mod universe;

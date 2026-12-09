@@ -31,9 +31,9 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 use pb_runner::jsonexact::parse_exact;
-use pb_runner::mock_exchange::read_npy_rows;
 use pb_runner::v9::bot_params::ConfigV9;
 use pb_runner::v9::emas::{Candle, LOG_RANGE_REL_TOLERANCE};
+use pb_runner::v9::replay::replay_candles;
 use pb_runner::v9::snapshot::{
     AccountState, ExchangeSpec, InputBuilder, SideState, SymbolState, ONE_HOUR_MS, ONE_MIN_MS,
 };
@@ -76,54 +76,6 @@ fn set_dotted(root: &mut Value, key: &str, value: Value) -> Result<()> {
         .ok_or_else(|| anyhow!("{key}: parent is not an object"))?
         .insert(parts[parts.len() - 1].to_string(), value);
     Ok(())
-}
-
-/// The fake exchange's replay timeline: the union of every symbol's
-/// timestamps, a missing minute being a flat zero-volume candle at the
-/// previous close.
-fn replay_candles(scenario: &Value) -> Result<BTreeMap<String, Vec<Candle>>> {
-    let symbols = scenario
-        .pointer("/replay/symbols")
-        .and_then(Value::as_object)
-        .ok_or_else(|| anyhow!("scenario has no replay.symbols"))?;
-    let mut raw = BTreeMap::new();
-    let mut union = BTreeSet::new();
-    for (symbol, spec) in symbols {
-        let mut rows = Vec::new();
-        for f in spec
-            .get("files")
-            .and_then(Value::as_array)
-            .ok_or_else(|| anyhow!("{symbol}: no files"))?
-        {
-            let f = f.as_str().ok_or_else(|| anyhow!("{symbol}: bad file"))?;
-            rows.extend(read_npy_rows(Path::new(f))?);
-        }
-        rows.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        rows.dedup_by(|a, b| a[0] == b[0]);
-        union.extend(rows.iter().map(|r| r[0] as u64));
-        raw.insert(symbol.clone(), rows);
-    }
-    let mut out = BTreeMap::new();
-    for (symbol, rows) in raw {
-        let mut filled = Vec::with_capacity(union.len());
-        let mut it = rows.iter().peekable();
-        let mut last: Option<[f64; 6]> = None;
-        for &t in &union {
-            let row = match it.peek() {
-                Some(r) if r[0] as u64 == t => *it.next().expect("peeked"),
-                _ => {
-                    let Some(prev) = last else {
-                        bail!("{symbol}: replay has no candle at or before {t}");
-                    };
-                    [t as f64, prev[4], prev[4], prev[4], prev[4], 0.0]
-                }
-            };
-            last = Some(row);
-            filled.push(Candle::new(row));
-        }
-        out.insert(symbol, filled);
-    }
-    Ok(out)
 }
 
 fn aggregate_1h(rows: &[Candle]) -> Vec<Candle> {

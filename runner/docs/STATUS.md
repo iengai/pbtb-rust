@@ -2,6 +2,30 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 coin-scope HSL (L9.2)
+
+**Changed.** `v9::hsl` ports passivbot v9's live HSL for coin scope: the
+policy per scope (`_policies`, cooldown cap, history start), the fill tape
+(`capture_fills`), candle sources, budget observations, the capture that
+assembles each scope's engine input, the replay owners with their
+transactional initializer (`ScopeReplay`, `FactualReplays`), the continuity
+and decision envelope checks, and the mapping of panic/halted to `panic` and
+of an unavailable scope to `tp_only_with_active_entry_cancellation`.
+Portfolio and position-side scope are refused at start. Engine input is
+written in Python's `json.dumps` spelling and engine output parsed correctly
+rounded (D31, `pyjson`). `tools/fake_live_v9.py` records every HSL engine
+call to `hsl_calls.jsonl`; new bin `pb-hslcheck9` replays one.
+
+**Verified.** `pb-hslcheck9` on a 300-step coin-HSL fake run (3 seeded
+losing positions, threshold 0.02, cooldown 30 min): 2226 calls, metadata and
+engine output identical, replay owners identical, every price grid
+reproduced from the fake candles (the live source lagged one minute on 119
+calls); normal, panic and halted all occur. The committed subset
+(`fake_v9/tm_hslcoin`, ADA and BTC, 368 calls) passes the same way. The
+recorded orchestrator inputs put every halted symbol in `panic`.
+
+**Next.** L9.3a: the v9 live loop in dry-run.
+
 ## 2026-12-09 -- line 9 realized-loss memory (L9.2)
 
 **Changed.** `v9::realized`: canonical realized facts (order by timestamp,
