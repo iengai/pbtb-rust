@@ -1,527 +1,526 @@
 {
-    "backtest": {
-        "acquisition_mode": "auto",
-        "balance_sample_divider": 60,
-        "base_dir": "backtests",
-        "btc_collateral_target_ratio": 0,
-        "candle_interval_minutes": 1,
-        "coin_sources": {},
-        "compress_cache": true,
-        "dynamic_wel_by_tradability": true,
-        "end_date": "now",
-        "equity_floor_fraction": 0.05,
-        "ew_half_life_days": 180.0,
-        "exchanges": [
-            "bybit"
+  "backtest": {
+    "acquisition_mode": "auto",
+    "balance_sample_divider": 60,
+    "base_dir": "backtests",
+    "btc_collateral_target_ratio": 0,
+    "candle_interval_minutes": 1,
+    "coin_sources": {},
+    "compress_cache": true,
+    "dynamic_wel_by_tradability": true,
+    "end_date": "now",
+    "equity_floor_fraction": 0.05,
+    "ew_half_life_days": 180.0,
+    "exchanges": [
+      "bybit"
+    ],
+    "filter_by_min_effective_cost": true,
+    "gap_tolerance_ohlcvs_minutes": 120,
+    "hlcvs_data_dir": null,
+    "hlcvs_data_override_mode": "intersection",
+    "hsl_detailed_report": false,
+    "limit_order_fill_buffer_fraction": 0.0005,
+    "maker_fee_override_fraction": 0.0004,
+    "market_order_slippage_fraction": 0.0005,
+    "market_settings": {
+      "overrides": {},
+      "overrides_by_exchange": {}
+    },
+    "market_settings_sources": {},
+    "max_usd_debt_to_wallet_value_ratio": null,
+    "offline": true,
+    "ohlcv_source_dir": null,
+    "organillo_csv": null,
+    "organillo_sha256": null,
+    "reducer": {
+      "backtest_completion_fraction": "min",
+      "default": "mean",
+      "drawdown_max_fraction_strategy_equity": "max",
+      "gross_exposure_max_ratio_strategy_equity": "max",
+      "gross_turnover_ratio_per_day": "max",
+      "hsl_panic_episode_loss_max_fraction": "max",
+      "peak_recovery_max_days_strategy_equity": "max",
+      "ulcer_index_fraction_strategy_equity": "max"
+    },
+    "scenarios": [],
+    "start_date": "2024-03-15",
+    "starting_balance": 1000.0,
+    "suite_enabled": false,
+    "taker_fee_override_fraction": 0.00055,
+    "volume_normalization": true
+  },
+  "bot": {
+    "global": {
+      "entry_cooldown": {
+        "base_duration_minutes": 4.2367604,
+        "max_duration_minutes": 360.0,
+        "min_duration_minutes": 1.0,
+        "weights_minutes": {
+          "adverse_directionality": 10.345851,
+          "exposure_ratio": 14.078595
+        }
+      },
+      "forager": {
+        "always_include": [],
+        "log_range_ema_span_minutes": 1856.2118,
+        "rms_directionality_ema_span_minutes": 2179.8856,
+        "score_hysteresis_margin": 0.02,
+        "score_weights": {
+          "ema_readiness": 0.22812909201597234,
+          "log_range": 0.3887780283123959,
+          "rms_directionality": 0.34923144063945005,
+          "volume": 0.033861439032181764
+        },
+        "volume_ema_span_minutes": 479.49336
+      },
+      "risk": {
+        "hsl": {
+          "cooldown_after_red_minutes": 2160.0,
+          "drawdown_fraction_ema_span_minutes": 720.0,
+          "drawdown_threshold_fraction": 0.15,
+          "enabled": false,
+          "memory_ema_span_minutes": 43200.0,
+          "panic_close_order_type": "limit",
+          "scale_budget_with_excess_allowance": false
+        },
+        "max_positions": 10,
+        "position_exposure_enforcer": {
+          "enabled": false,
+          "threshold_ratio": 1.0
+        },
+        "total_exposure_enforcer": {
+          "enabled": false,
+          "policy": "reduce_overweight",
+          "threshold_ratio": 1.0
+        },
+        "total_wallet_exposure_limit_ratio": 1.5,
+        "unstuck": {
+          "ema_distance_fraction": -0.047491595,
+          "ema_gating_enabled": true,
+          "ema_span_0_minutes": 431.30526,
+          "ema_span_1_minutes": 2460.1193,
+          "enabled": true,
+          "exposure_trigger_ratio": 0.55261617,
+          "loss_allowance_fraction": 0.0037045229
+        },
+        "we_excess_allowance_fraction": 0.32776852
+      },
+      "strategy": {
+        "trailing_martingale": {
+          "close": {
+            "qty_fraction": 0.96744324,
+            "retracement_base": 0.0057398883,
+            "retracement_log_range_1h_slope": 0.1218344270844009,
+            "retracement_log_range_1m_slope": 0.3229823379638985,
+            "threshold_base": -0.0023059504,
+            "threshold_exposure_ratio_slope": -0.00059250011,
+            "threshold_log_range_1h_slope": 0.48374635,
+            "threshold_log_range_1m_slope": 4.8845369
+          },
+          "entry": {
+            "ema_gate_mode": "all",
+            "ema_span_0_minutes": 844.90759,
+            "ema_span_1_minutes": 1151.7853,
+            "initial_ema_distance_fraction": 0.0026543044,
+            "initial_qty_fraction": 0.0081143155,
+            "reentry_qty_multiplier": 1.0673422,
+            "retracement_base": 0.00087551751,
+            "retracement_exposure_ratio_slope": 0.0002836474400303439,
+            "retracement_log_range_1h_slope": 0.02035813112097933,
+            "retracement_log_range_1m_slope": 0.02946443426939985,
+            "threshold_base": 0.037889696,
+            "threshold_exposure_ratio_slope": 0.0805112239511424,
+            "threshold_log_range_1h_slope": 0.1975915932724448,
+            "threshold_log_range_1m_slope": 0.688059336430752
+          },
+          "log_range_ema_span_1h_candles": 954.84237,
+          "log_range_ema_span_minutes": 543.84367
+        }
+      },
+      "universe": {
+        "approved_coins": [],
+        "filter_by_min_effective_cost": true,
+        "ignored_coins": [],
+        "minimum_coin_age_days": 60.0
+      }
+    },
+    "long": {
+      "enabled": true,
+      "entry_cooldown": {
+        "base_duration_minutes": 1.0,
+        "max_duration_minutes": 1440.0,
+        "min_duration_minutes": 1.0,
+        "weights_minutes": {
+          "adverse_directionality": 5.0,
+          "exposure_ratio": 5.0
+        }
+      },
+      "forager": {
+        "log_range_ema_span_minutes": 1230.0,
+        "rms_directionality_ema_span_minutes": 60.0,
+        "score_weights": {
+          "ema_readiness": 0.236,
+          "log_range": 0.427,
+          "rms_directionality": 0.1,
+          "volume": 0.243
+        },
+        "volume_ema_span_minutes": 1940.0
+      },
+      "risk": {
+        "hsl": {
+          "cooldown_after_red_minutes": 1440.0,
+          "drawdown_fraction_ema_span_minutes": 720.0,
+          "drawdown_threshold_fraction": 0.15,
+          "enabled": true,
+          "memory_ema_span_minutes": 129600.0,
+          "panic_close_order_type": "market"
+        },
+        "max_positions": 3,
+        "position_exposure_enforcer": {
+          "enabled": false,
+          "threshold_ratio": 1.0
+        },
+        "total_exposure_enforcer": {
+          "enabled": true,
+          "policy": "reduce_overweight",
+          "threshold_ratio": 1.0
+        },
+        "total_wallet_exposure_limit_ratio": 1.0,
+        "unstuck": {
+          "ema_distance_fraction": -0.0675,
+          "ema_gating_enabled": true,
+          "ema_span_0_minutes": 2180.0,
+          "ema_span_1_minutes": 1310.0,
+          "enabled": false,
+          "exposure_trigger_ratio": 0.9,
+          "loss_allowance_fraction": 0.02304
+        },
+        "we_excess_allowance_fraction": 0.0193
+      },
+      "strategy": {
+        "ema_anchor": {
+          "base_qty_fraction": 0.01,
+          "ema_span_0_minutes": 200,
+          "ema_span_1_minutes": 800,
+          "entry_qty_exposure_coefficient": 0,
+          "inventory_offset_exposure_coefficient": 0.1,
+          "offset_base": 0.002,
+          "offset_log_range_1h_slope": 0,
+          "offset_log_range_1m_slope": 0,
+          "offset_log_range_ema_span_1h_candles": 24,
+          "offset_log_range_ema_span_minutes": 60
+        },
+        "trailing_martingale": {
+          "close": {
+            "qty_fraction": 0.259,
+            "retracement_base": 0.000284,
+            "retracement_log_range_1h_slope": 0.0057,
+            "retracement_log_range_1m_slope": 0.943,
+            "threshold_base": -0.025,
+            "threshold_exposure_ratio_slope": -0.000602,
+            "threshold_log_range_1h_slope": 1.49,
+            "threshold_log_range_1m_slope": 24.3
+          },
+          "entry": {
+            "ema_gate_mode": "all",
+            "ema_span_0_minutes": 2130.0,
+            "ema_span_1_minutes": 1300.0,
+            "initial_ema_distance_fraction": 0.005,
+            "initial_qty_fraction": 0.005,
+            "reentry_qty_multiplier": 0.968,
+            "retracement_base": 0.00107,
+            "retracement_exposure_ratio_slope": 0.00403,
+            "retracement_log_range_1h_slope": 0.156,
+            "retracement_log_range_1m_slope": 0.0482,
+            "threshold_base": 0.0498,
+            "threshold_exposure_ratio_slope": 0.00183,
+            "threshold_log_range_1h_slope": 0.222,
+            "threshold_log_range_1m_slope": 0.238
+          },
+          "log_range_ema_span_1h_candles": 1090.0,
+          "log_range_ema_span_minutes": 242.0
+        }
+      },
+      "universe": {
+        "approved_coins": [
+          "BTC",
+          "ETH",
+          "BNB",
+          "XRP",
+          "SOL",
+          "TRX",
+          "DOGE",
+          "XLM",
+          "ADA",
+          "LINK",
+          "BCH",
+          "LTC",
+          "HBAR",
+          "AVAX",
+          "UNI",
+          "AAVE",
+          "DOT"
         ],
         "filter_by_min_effective_cost": true,
-        "gap_tolerance_ohlcvs_minutes": 120,
-        "hlcvs_data_dir": null,
-        "hlcvs_data_override_mode": "intersection",
-        "hsl_detailed_report": false,
-        "limit_order_fill_buffer_fraction": 0.0005,
-        "maker_fee_override_fraction": 0.0004,
-        "market_order_slippage_fraction": 0.0005,
-        "market_settings": {
-            "overrides": {},
-            "overrides_by_exchange": {}
-        },
-        "market_settings_sources": {},
-        "max_usd_debt_to_wallet_value_ratio": null,
-        "offline": true,
-        "ohlcv_source_dir": null,
-        "organillo_csv": null,
-        "organillo_sha256": null,
-        "reducer": {
-            "backtest_completion_fraction": "min",
-            "default": "mean",
-            "drawdown_max_fraction_strategy_equity": "max",
-            "gross_exposure_max_ratio_strategy_equity": "max",
-            "gross_turnover_ratio_per_day": "max",
-            "hsl_panic_episode_loss_max_fraction": "max",
-            "peak_recovery_max_days_strategy_equity": "max",
-            "ulcer_index_fraction_strategy_equity": "max"
-        },
-        "scenarios": [],
-        "start_date": "2024-03-15",
-        "starting_balance": 1000.0,
-        "suite_enabled": false,
-        "taker_fee_override_fraction": 0.00055,
-        "volume_normalization": true
+        "ignored_coins": [],
+        "minimum_coin_age_days": 365
+      }
     },
-    "bot": {
-        "global": {
-            "entry_cooldown": {
-                "base_duration_minutes": 4.2367604,
-                "max_duration_minutes": 360.0,
-                "min_duration_minutes": 1.0,
-                "weights_minutes": {
-                    "adverse_directionality": 10.345851,
-                    "exposure_ratio": 14.078595
-                }
-            },
-            "forager": {
-                "always_include": [],
-                "log_range_ema_span_minutes": 1856.2118,
-                "rms_directionality_ema_span_minutes": 2179.8856,
-                "score_hysteresis_margin": 0.02,
-                "score_weights": {
-                    "ema_readiness": 0.22812909201597234,
-                    "log_range": 0.3887780283123959,
-                    "rms_directionality": 0.34923144063945005,
-                    "volume": 0.033861439032181764
-                },
-                "volume_ema_span_minutes": 479.49336
-            },
-            "risk": {
-                "hsl": {
-                    "cooldown_after_red_minutes": 2160.0,
-                    "drawdown_fraction_ema_span_minutes": 720.0,
-                    "drawdown_threshold_fraction": 0.15,
-                    "enabled": false,
-                    "memory_ema_span_minutes": 43200.0,
-                    "panic_close_order_type": "limit",
-                    "scale_budget_with_excess_allowance": false
-                },
-                "max_positions": 10,
-                "position_exposure_enforcer": {
-                    "enabled": false,
-                    "threshold_ratio": 1.0
-                },
-                "total_exposure_enforcer": {
-                    "enabled": false,
-                    "policy": "reduce_overweight",
-                    "threshold_ratio": 1.0
-                },
-                "total_wallet_exposure_limit_ratio": 1.5,
-                "unstuck": {
-                    "ema_distance_fraction": -0.047491595,
-                    "ema_gating_enabled": true,
-                    "ema_span_0_minutes": 431.30526,
-                    "ema_span_1_minutes": 2460.1193,
-                    "enabled": true,
-                    "exposure_trigger_ratio": 0.55261617,
-                    "loss_allowance_fraction": 0.0037045229
-                },
-                "we_excess_allowance_fraction": 0.32776852
-            },
-            "strategy": {
-                "trailing_martingale": {
-                    "close": {
-                        "qty_fraction": 0.96744324,
-                        "retracement_base": 0.0057398883,
-                        "retracement_log_range_1h_slope": 0.1218344270844009,
-                        "retracement_log_range_1m_slope": 0.3229823379638985,
-                        "threshold_base": -0.0023059504,
-                        "threshold_exposure_ratio_slope": -0.00059250011,
-                        "threshold_log_range_1h_slope": 0.48374635,
-                        "threshold_log_range_1m_slope": 4.8845369
-                    },
-                    "entry": {
-                        "ema_gate_mode": "all",
-                        "ema_span_0_minutes": 844.90759,
-                        "ema_span_1_minutes": 1151.7853,
-                        "initial_ema_distance_fraction": 0.0026543044,
-                        "initial_qty_fraction": 0.0081143155,
-                        "reentry_qty_multiplier": 1.0673422,
-                        "retracement_base": 0.00087551751,
-                        "retracement_exposure_ratio_slope": 0.0002836474400303439,
-                        "retracement_log_range_1h_slope": 0.02035813112097933,
-                        "retracement_log_range_1m_slope": 0.02946443426939985,
-                        "threshold_base": 0.037889696,
-                        "threshold_exposure_ratio_slope": 0.0805112239511424,
-                        "threshold_log_range_1h_slope": 0.1975915932724448,
-                        "threshold_log_range_1m_slope": 0.688059336430752
-                    },
-                    "log_range_ema_span_1h_candles": 954.84237,
-                    "log_range_ema_span_minutes": 543.84367
-                }
-            },
-            "universe": {
-                "approved_coins": [],
-                "filter_by_min_effective_cost": true,
-                "ignored_coins": [],
-                "minimum_coin_age_days": 60.0
-            }
+    "portfolio": {
+      "execution": {
+        "market_order_near_touch_fraction": 0.001,
+        "market_orders_allowed": false
+      },
+      "hedge_mode": false,
+      "risk": {
+        "hsl": {
+          "scope": "coin"
         },
-        "long": {
-            "enabled": true,
-            "entry_cooldown": {
-                "base_duration_minutes": 1.0,
-                "max_duration_minutes": 1440.0,
-                "min_duration_minutes": 1.0,
-                "weights_minutes": {
-                    "adverse_directionality": 5.0,
-                    "exposure_ratio": 5.0
-                }
-            },
-            "forager": {
-                "log_range_ema_span_minutes": 1230.0,
-                "rms_directionality_ema_span_minutes": 60.0,
-                "score_weights": {
-                    "ema_readiness": 0.236,
-                    "log_range": 0.427,
-                    "rms_directionality": 0.1,
-                    "volume": 0.243
-                },
-                "volume_ema_span_minutes": 1940.0
-            },
-            "risk": {
-                "hsl": {
-                    "cooldown_after_red_minutes": 1440.0,
-                    "drawdown_fraction_ema_span_minutes": 720.0,
-                    "drawdown_threshold_fraction": 0.15,
-                    "enabled": true,
-                    "memory_ema_span_minutes": 129600.0,
-                    "panic_close_order_type": "market"
-                },
-                "max_positions": 3,
-                "position_exposure_enforcer": {
-                    "enabled": false,
-                    "threshold_ratio": 1.0
-                },
-                "total_exposure_enforcer": {
-                    "enabled": true,
-                    "policy": "reduce_overweight",
-                    "threshold_ratio": 1.0
-                },
-                "total_wallet_exposure_limit_ratio": 1.0,
-                "unstuck": {
-                    "ema_distance_fraction": -0.0675,
-                    "ema_gating_enabled": true,
-                    "ema_span_0_minutes": 2180.0,
-                    "ema_span_1_minutes": 1310.0,
-                    "enabled": false,
-                    "exposure_trigger_ratio": 0.9,
-                    "loss_allowance_fraction": 0.02304
-                },
-                "we_excess_allowance_fraction": 0.1
-            },
-            "strategy": {
-                "ema_anchor": {
-                    "base_qty_fraction": 0.01,
-                    "ema_span_0_minutes": 200,
-                    "ema_span_1_minutes": 800,
-                    "entry_qty_exposure_coefficient": 0,
-                    "inventory_offset_exposure_coefficient": 0.1,
-                    "offset_base": 0.002,
-                    "offset_log_range_1h_slope": 0,
-                    "offset_log_range_1m_slope": 0,
-                    "offset_log_range_ema_span_1h_candles": 24,
-                    "offset_log_range_ema_span_minutes": 60
-                },
-                "trailing_martingale": {
-                    "close": {
-                        "qty_fraction": 0.259,
-                        "retracement_base": 0.000284,
-                        "retracement_log_range_1h_slope": 0.0057,
-                        "retracement_log_range_1m_slope": 0.943,
-                        "threshold_base": -0.025,
-                        "threshold_exposure_ratio_slope": -0.000602,
-                        "threshold_log_range_1h_slope": 1.49,
-                        "threshold_log_range_1m_slope": 24.3
-                    },
-                    "entry": {
-                        "ema_gate_mode": "all",
-                        "ema_span_0_minutes": 2130.0,
-                        "ema_span_1_minutes": 1300.0,
-                        "initial_ema_distance_fraction": 0.005,
-                        "initial_qty_fraction": 0.005,
-                        "reentry_qty_multiplier": 0.968,
-                        "retracement_base": 0.00107,
-                        "retracement_exposure_ratio_slope": 0.00403,
-                        "retracement_log_range_1h_slope": 0.156,
-                        "retracement_log_range_1m_slope": 0.0482,
-                        "threshold_base": 0.0498,
-                        "threshold_exposure_ratio_slope": 0.00183,
-                        "threshold_log_range_1h_slope": 0.222,
-                        "threshold_log_range_1m_slope": 0.238
-                    },
-                    "log_range_ema_span_1h_candles": 1090.0,
-                    "log_range_ema_span_minutes": 242.0
-                }
-            },
-            "universe": {
-                "approved_coins": [
-                    "BTC",
-                    "ETH",
-                    "BNB",
-                    "XRP",
-                    "SOL",
-                    "TRX",
-                    "DOGE",
-                    "XLM",
-                    "ADA",
-                    "LINK",
-                    "BCH",
-                    "LTC",
-                    "HBAR",
-                    "AVAX",
-                    "UNI",
-                    "AAVE",
-                    "DOT"
-                ],
-                "filter_by_min_effective_cost": true,
-                "ignored_coins": [],
-                "minimum_coin_age_days": 365
-            },
-            "we_excess_allowance_fraction": 0.0193
-        },
-        "portfolio": {
-            "execution": {
-                "market_order_near_touch_fraction": 0.001,
-                "market_orders_allowed": false
-            },
-            "hedge_mode": false,
-            "risk": {
-                "hsl": {
-                    "scope": "coin"
-                },
-                "loss_realization": {
-                    "loss_gate": {
-                        "enabled": false
-                    },
-                    "memory_ema_span_minutes": 43200.0
-                }
-            },
-            "strategy_kind": "trailing_martingale",
-            "warmup": {
-                "activation_span_fraction": 0.3,
-                "max_minutes": null
-            }
-        },
-        "short": {
-            "enabled": false,
-            "entry_cooldown": {
-                "base_duration_minutes": 0.0,
-                "max_duration_minutes": null,
-                "min_duration_minutes": 0.0,
-                "weights_minutes": {
-                    "adverse_directionality": 0.0,
-                    "exposure_ratio": 0.0
-                }
-            },
-            "forager": {
-                "log_range_ema_span_minutes": 10.0,
-                "rms_directionality_ema_span_minutes": 60.0,
-                "score_weights": {
-                    "ema_readiness": 0.0,
-                    "log_range": 0.0,
-                    "rms_directionality": 0.0,
-                    "volume": 0.0
-                },
-                "volume_ema_span_minutes": 180.0
-            },
-            "risk": {
-                "hsl": {
-                    "cooldown_after_red_minutes": 1.0,
-                    "drawdown_fraction_ema_span_minutes": 1.0,
-                    "drawdown_threshold_fraction": 0.01,
-                    "enabled": false,
-                    "panic_close_order_type": "limit"
-                },
-                "max_positions": 5,
-                "position_exposure_enforcer": {
-                    "enabled": true,
-                    "threshold_ratio": 0.8
-                },
-                "total_exposure_enforcer": {
-                    "enabled": true,
-                    "policy": "reduce_overweight",
-                    "threshold_ratio": 0.8
-                },
-                "total_wallet_exposure_limit_ratio": 0.0,
-                "unstuck": {
-                    "ema_distance_fraction": -0.2,
-                    "ema_gating_enabled": true,
-                    "ema_span_0_minutes": 60.0,
-                    "ema_span_1_minutes": 60.0,
-                    "enabled": true,
-                    "exposure_trigger_ratio": 0.4,
-                    "loss_allowance_fraction": 0.005
-                },
-                "we_excess_allowance_fraction": 0.0
-            },
-            "strategy": {
-                "ema_anchor": {
-                    "base_qty_fraction": 0.01,
-                    "ema_span_0_minutes": 200,
-                    "ema_span_1_minutes": 800,
-                    "entry_qty_exposure_coefficient": 0,
-                    "inventory_offset_exposure_coefficient": 0.1,
-                    "offset_base": 0.002,
-                    "offset_log_range_1h_slope": 0,
-                    "offset_log_range_1m_slope": 0,
-                    "offset_log_range_ema_span_1h_candles": 24,
-                    "offset_log_range_ema_span_minutes": 60
-                },
-                "trailing_martingale": {
-                    "close": {
-                        "qty_fraction": 0.05,
-                        "retracement_base": 0.0001,
-                        "retracement_log_range_1h_slope": 1e-06,
-                        "retracement_log_range_1m_slope": 1e-06,
-                        "threshold_base": -0.05,
-                        "threshold_exposure_ratio_slope": -0.1,
-                        "threshold_log_range_1h_slope": 0.01,
-                        "threshold_log_range_1m_slope": 0.01
-                    },
-                    "entry": {
-                        "ema_gate_mode": "all",
-                        "ema_span_0_minutes": 100.0,
-                        "ema_span_1_minutes": 100.0,
-                        "initial_ema_distance_fraction": -0.1,
-                        "initial_qty_fraction": 0.005,
-                        "reentry_qty_multiplier": 0.2,
-                        "retracement_base": 0.0001,
-                        "retracement_exposure_ratio_slope": 0.0,
-                        "retracement_log_range_1h_slope": 1e-06,
-                        "retracement_log_range_1m_slope": 1e-06,
-                        "threshold_base": 0.0,
-                        "threshold_exposure_ratio_slope": 0.0,
-                        "threshold_log_range_1h_slope": 0.0,
-                        "threshold_log_range_1m_slope": 0.0
-                    },
-                    "log_range_ema_span_1h_candles": 672.0,
-                    "log_range_ema_span_minutes": 5.0
-                }
-            },
-            "universe": {
-                "approved_coins": [
-                    "BTC",
-                    "ETH",
-                    "BNB",
-                    "XRP",
-                    "SOL",
-                    "TRX",
-                    "DOGE",
-                    "XLM",
-                    "ADA",
-                    "LINK",
-                    "BCH",
-                    "LTC",
-                    "HBAR",
-                    "AVAX",
-                    "UNI",
-                    "AAVE",
-                    "DOT"
-                ],
-                "filter_by_min_effective_cost": true,
-                "ignored_coins": [],
-                "minimum_coin_age_days": 365
-            }
+        "loss_realization": {
+          "loss_gate": {
+            "enabled": false
+          },
+          "memory_ema_span_minutes": 43200.0
         }
+      },
+      "strategy_kind": "trailing_martingale",
+      "warmup": {
+        "activation_span_fraction": 0.3,
+        "max_minutes": null
+      }
     },
-    "coin_overrides": {},
-    "config_version": "v9.0.0",
-    "live": {
-        "account": {
-            "balance_hysteresis_snap_fraction": 0.01,
-            "balance_override": null,
-            "leverage": 10,
-            "margin_mode_preference": "cross",
-            "user": "v9r1_tw10_4101"
-        },
-        "api": {
-            "custom_endpoints_path": null,
-            "market_snapshot_ticker_strategy": "auto",
-            "max_concurrent_api_requests": null,
-            "recv_window_milliseconds": 10000
-        },
-        "candles": {
-            "candle_lock_timeout_seconds": 10,
-            "enable_archive_candle_fetch": false,
-            "enable_forager_ws_candles": true,
-            "forager_ws_candle_rest_audit_minutes": 30,
-            "inactive_coin_candle_ttl_minutes": 10,
-            "max_active_candle_tail_gap_minutes": 10,
-            "max_disk_candles_per_symbol_per_tf": 2000000,
-            "max_forager_candle_refresh_seconds": 45,
-            "max_forager_candle_staleness_minutes": null,
-            "max_memory_candles_per_symbol": 200000,
-            "max_ohlcv_fetches_per_minute": 24
-        },
-        "execution": {
-            "execution_delay_seconds": 2,
-            "limit_order_create_max_market_distance_fraction": 0.8,
-            "max_n_cancellations_per_batch": 5,
-            "max_n_creations_per_batch": 3,
-            "order_match_tolerance_fraction": 0.0002,
-            "order_replacement_churn_gate_activation_count": 10,
-            "order_replacement_churn_gate_market_distance_fraction": 0.005,
-            "order_replacement_churn_gate_stability_minutes": 2,
-            "order_replacement_churn_gate_window_minutes": 10,
-            "time_in_force": "good_till_cancelled"
-        },
-        "fills": {
-            "fallback_fee_fraction": 0.0002,
-            "fee_conversion_max_age_milliseconds": 86400000,
-            "fills_confirmation_overlap_minutes": 60,
-            "fills_recent_overlap_minutes": 10,
-            "max_abs_fee_fraction": 0.001
-        },
-        "modes": {
-            "disapproved_position": "graceful_stop",
-            "long": null,
-            "short": null
-        },
-        "recovery": {
-            "exchange_symbol_unavailable_cooldown_hours": 6,
-            "max_n_restarts_per_day": 10
-        },
-        "startup": {
-            "defer_broad_candle_warmup": true,
-            "force_cold_startup": false,
-            "risk_bootstrap_max_lookback_minutes": 129600.0,
-            "startup_phase_budgets": {},
-            "warmup_concurrency": "auto",
-            "warmup_jitter_seconds": 30
+    "short": {
+      "enabled": false,
+      "entry_cooldown": {
+        "base_duration_minutes": 0.0,
+        "max_duration_minutes": null,
+        "min_duration_minutes": 0.0,
+        "weights_minutes": {
+          "adverse_directionality": 0.0,
+          "exposure_ratio": 0.0
         }
-    },
-    "logging": {
-        "backup_count": 5,
-        "dir": "logs",
-        "forager_no_entries_warning_minutes": 15,
-        "level": 1,
-        "live_event_debug_profiles": [],
-        "max_bytes_mib": 10.0,
-        "memory_snapshot_interval_minutes": 30,
-        "persist_to_file": true,
-        "rotation": false,
-        "volume_refresh_info_threshold_seconds": 30
-    },
-    "monitor": {
-        "checkpoint_interval_minutes": 10.0,
-        "compress_rotated_segments": true,
-        "emit_completed_candles": true,
-        "enabled": true,
-        "event_rotation_mib": 128.0,
-        "event_rotation_minutes": 60.0,
-        "include_raw_fill_payloads": false,
-        "max_total_bytes": 1073741824,
-        "price_tick_min_interval_milliseconds": 500,
-        "retain_candles": true,
-        "retain_days": 7.0,
-        "retain_fills": true,
-        "retain_price_ticks": true,
-        "root_dir": "monitor",
-        "snapshot_interval_seconds": 1.0
-    },
-    "pbtb": {
-        "name": "tpl-vaw7kspm",
-        "title": "v9 R1 tw1.0 alt-basin (4101466790) · paper",
-        "title_zh": "v9 R1 tw1.0 另一盆地（4101466790）·纸面",
-        "capital_usdt": 1000,
-        "style": "martingale",
-        "engine": "v9",
-        "audience": "operator",
-        "exchange": "bybit",
-        "strategies": [
-            {
-                "name": "tpl-vaw7kspm",
-                "side": "long"
-            }
+      },
+      "forager": {
+        "log_range_ema_span_minutes": 10.0,
+        "rms_directionality_ema_span_minutes": 60.0,
+        "score_weights": {
+          "ema_readiness": 0.0,
+          "log_range": 0.0,
+          "rms_directionality": 0.0,
+          "volume": 0.0
+        },
+        "volume_ema_span_minutes": 180.0
+      },
+      "risk": {
+        "hsl": {
+          "cooldown_after_red_minutes": 1.0,
+          "drawdown_fraction_ema_span_minutes": 1.0,
+          "drawdown_threshold_fraction": 0.01,
+          "enabled": false,
+          "panic_close_order_type": "limit"
+        },
+        "max_positions": 5,
+        "position_exposure_enforcer": {
+          "enabled": true,
+          "threshold_ratio": 0.8
+        },
+        "total_exposure_enforcer": {
+          "enabled": true,
+          "policy": "reduce_overweight",
+          "threshold_ratio": 0.8
+        },
+        "total_wallet_exposure_limit_ratio": 0.0,
+        "unstuck": {
+          "ema_distance_fraction": -0.2,
+          "ema_gating_enabled": true,
+          "ema_span_0_minutes": 60.0,
+          "ema_span_1_minutes": 60.0,
+          "enabled": true,
+          "exposure_trigger_ratio": 0.4,
+          "loss_allowance_fraction": 0.005
+        },
+        "we_excess_allowance_fraction": 0.0
+      },
+      "strategy": {
+        "ema_anchor": {
+          "base_qty_fraction": 0.01,
+          "ema_span_0_minutes": 200,
+          "ema_span_1_minutes": 800,
+          "entry_qty_exposure_coefficient": 0,
+          "inventory_offset_exposure_coefficient": 0.1,
+          "offset_base": 0.002,
+          "offset_log_range_1h_slope": 0,
+          "offset_log_range_1m_slope": 0,
+          "offset_log_range_ema_span_1h_candles": 24,
+          "offset_log_range_ema_span_minutes": 60
+        },
+        "trailing_martingale": {
+          "close": {
+            "qty_fraction": 0.05,
+            "retracement_base": 0.0001,
+            "retracement_log_range_1h_slope": 1e-06,
+            "retracement_log_range_1m_slope": 1e-06,
+            "threshold_base": -0.05,
+            "threshold_exposure_ratio_slope": -0.1,
+            "threshold_log_range_1h_slope": 0.01,
+            "threshold_log_range_1m_slope": 0.01
+          },
+          "entry": {
+            "ema_gate_mode": "all",
+            "ema_span_0_minutes": 100.0,
+            "ema_span_1_minutes": 100.0,
+            "initial_ema_distance_fraction": -0.1,
+            "initial_qty_fraction": 0.005,
+            "reentry_qty_multiplier": 0.2,
+            "retracement_base": 0.0001,
+            "retracement_exposure_ratio_slope": 0.0,
+            "retracement_log_range_1h_slope": 1e-06,
+            "retracement_log_range_1m_slope": 1e-06,
+            "threshold_base": 0.0,
+            "threshold_exposure_ratio_slope": 0.0,
+            "threshold_log_range_1h_slope": 0.0,
+            "threshold_log_range_1m_slope": 0.0
+          },
+          "log_range_ema_span_1h_candles": 672.0,
+          "log_range_ema_span_minutes": 5.0
+        }
+      },
+      "universe": {
+        "approved_coins": [
+          "BTC",
+          "ETH",
+          "BNB",
+          "XRP",
+          "SOL",
+          "TRX",
+          "DOGE",
+          "XLM",
+          "ADA",
+          "LINK",
+          "BCH",
+          "LTC",
+          "HBAR",
+          "AVAX",
+          "UNI",
+          "AAVE",
+          "DOT"
         ],
-        "description": "Round-1 v9 retune candidate v9r1_tw10_4101, passed the holdout gate; for paper bots."
+        "filter_by_min_effective_cost": true,
+        "ignored_coins": [],
+        "minimum_coin_age_days": 365
+      }
     }
+  },
+  "coin_overrides": {},
+  "config_version": "v9.0.0",
+  "live": {
+    "account": {
+      "balance_hysteresis_snap_fraction": 0.01,
+      "balance_override": null,
+      "leverage": 10,
+      "margin_mode_preference": "cross",
+      "user": "v9r1_tw10_4101"
+    },
+    "api": {
+      "custom_endpoints_path": null,
+      "market_snapshot_ticker_strategy": "auto",
+      "max_concurrent_api_requests": null,
+      "recv_window_milliseconds": 10000
+    },
+    "candles": {
+      "candle_lock_timeout_seconds": 10,
+      "enable_archive_candle_fetch": false,
+      "enable_forager_ws_candles": true,
+      "forager_ws_candle_rest_audit_minutes": 30,
+      "inactive_coin_candle_ttl_minutes": 10,
+      "max_active_candle_tail_gap_minutes": 10,
+      "max_disk_candles_per_symbol_per_tf": 2000000,
+      "max_forager_candle_refresh_seconds": 45,
+      "max_forager_candle_staleness_minutes": null,
+      "max_memory_candles_per_symbol": 200000,
+      "max_ohlcv_fetches_per_minute": 24
+    },
+    "execution": {
+      "execution_delay_seconds": 2,
+      "limit_order_create_max_market_distance_fraction": 0.8,
+      "max_n_cancellations_per_batch": 5,
+      "max_n_creations_per_batch": 3,
+      "order_match_tolerance_fraction": 0.0002,
+      "order_replacement_churn_gate_activation_count": 10,
+      "order_replacement_churn_gate_market_distance_fraction": 0.005,
+      "order_replacement_churn_gate_stability_minutes": 2,
+      "order_replacement_churn_gate_window_minutes": 10,
+      "time_in_force": "good_till_cancelled"
+    },
+    "fills": {
+      "fallback_fee_fraction": 0.0002,
+      "fee_conversion_max_age_milliseconds": 86400000,
+      "fills_confirmation_overlap_minutes": 60,
+      "fills_recent_overlap_minutes": 10,
+      "max_abs_fee_fraction": 0.001
+    },
+    "modes": {
+      "disapproved_position": "graceful_stop",
+      "long": null,
+      "short": null
+    },
+    "recovery": {
+      "exchange_symbol_unavailable_cooldown_hours": 6,
+      "max_n_restarts_per_day": 10
+    },
+    "startup": {
+      "defer_broad_candle_warmup": true,
+      "force_cold_startup": false,
+      "risk_bootstrap_max_lookback_minutes": 129600.0,
+      "startup_phase_budgets": {},
+      "warmup_concurrency": "auto",
+      "warmup_jitter_seconds": 30
+    }
+  },
+  "logging": {
+    "backup_count": 5,
+    "dir": "logs",
+    "forager_no_entries_warning_minutes": 15,
+    "level": 1,
+    "live_event_debug_profiles": [],
+    "max_bytes_mib": 10.0,
+    "memory_snapshot_interval_minutes": 30,
+    "persist_to_file": true,
+    "rotation": false,
+    "volume_refresh_info_threshold_seconds": 30
+  },
+  "monitor": {
+    "checkpoint_interval_minutes": 10.0,
+    "compress_rotated_segments": true,
+    "emit_completed_candles": true,
+    "enabled": true,
+    "event_rotation_mib": 128.0,
+    "event_rotation_minutes": 60.0,
+    "include_raw_fill_payloads": false,
+    "max_total_bytes": 1073741824,
+    "price_tick_min_interval_milliseconds": 500,
+    "retain_candles": true,
+    "retain_days": 7.0,
+    "retain_fills": true,
+    "retain_price_ticks": true,
+    "root_dir": "monitor",
+    "snapshot_interval_seconds": 1.0
+  },
+  "pbtb": {
+    "name": "tpl-vaw7kspm",
+    "title": "v9 R1 tw1.0 alt-basin (4101466790) · paper",
+    "title_zh": "v9 R1 tw1.0 另一盆地（4101466790）·纸面",
+    "capital_usdt": 1000,
+    "style": "martingale",
+    "engine": "v9",
+    "audience": "operator",
+    "exchange": "bybit",
+    "strategies": [
+      {
+        "name": "tpl-vaw7kspm",
+        "side": "long"
+      }
+    ],
+    "description": "Round-1 v9 retune candidate v9r1_tw10_4101, passed the holdout gate; for paper bots."
+  }
 }
