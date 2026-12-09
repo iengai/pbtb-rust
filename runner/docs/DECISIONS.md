@@ -1660,4 +1660,7 @@ Decision:
   cached forager metrics and the gap budget are not carried yet.
 - Seen on `v9rs-paper-3c96` (2026-12-09 14:01Z and 14:46Z): a Bybit rate
   limit on one candle fetch marked the coin EMA-unavailable for that cycle.
+  The carry covers its close spans only: a flat coin of a forager bot still
+  loses its 1m log range in that case and stays EMA-unavailable for the
+  cycle until the log-range family is carried too.
 
