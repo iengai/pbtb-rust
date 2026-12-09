@@ -200,6 +200,9 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       (what the wrappers `HslV9Replay.evaluate_grids`, `hsl_v9_evaluate_grids`
       and `realized_memory_v9` call); only the HSL
       scope the tuned TM configs use, the others refused at start.
+      Realized-loss memory done (`v9::realized`). The three TM configs use
+      `scope: portfolio` with the loss gate off and unstuck on; HSL is next,
+      checked against a fake recording with portfolio HSL enabled.
 - [ ] **L9.3 execution delta.** Read the v8.1.0..v9.0.0 diff of
       `live/reconciler.py` and `live/executor.py`; port behaviour changes;
       `pb-mockrun` end to end.

@@ -391,6 +391,12 @@ pub struct MemoryOutput {
     pub fills: usize,
     pub unknown_prefix: bool,
     pub prefix_attenuation: f64,
+    /// `CanonicalFacts::reasons`, Python's `ordering_reasons`.
+    pub ordering_reasons: Vec<&'static str>,
+    pub ambiguous_cohort_count: usize,
+    pub duplicate_count: usize,
+    /// The engine output with `ordering_reasons` and
+    /// `ambiguous_cohort_count` merged in, as Python exposes it.
     pub raw: Value,
 }
 
@@ -448,14 +454,25 @@ impl RealizedMemory {
             "now": now_ms,
             "known_origin": known_origin,
             "memory_ema_span_minutes": span,
-            "fills": facts.fills,
+            "fills": &facts.fills,
         });
         let text = passivbot_rust::hsl_v9_live::realized_memory_json(&payload.to_string())
             .map_err(|e| anyhow!("v9 realized-loss memory refused its input: {e}"))?;
         let raw: Value =
             serde_json::from_str(&text).context("invalid v9 realized-loss memory output")?;
-        check_envelope(&raw, origin, now_ms, span, n, known_origin, initialization)
-            .context("invalid v9 realized-loss memory producer output")
+        let mut out = check_envelope(&raw, origin, now_ms, span, n, known_origin, initialization)
+            .context("invalid v9 realized-loss memory producer output")?;
+        if let Some(obj) = out.raw.as_object_mut() {
+            obj.insert("ordering_reasons".into(), json!(facts.reasons));
+            obj.insert(
+                "ambiguous_cohort_count".into(),
+                json!(facts.ambiguous_cohort_count),
+            );
+        }
+        out.ordering_reasons = facts.reasons;
+        out.ambiguous_cohort_count = facts.ambiguous_cohort_count;
+        out.duplicate_count = facts.duplicate_count;
+        Ok(out)
     }
 }
 
@@ -498,6 +515,9 @@ fn check_envelope(
         fills: n,
         unknown_prefix: !known_origin,
         prefix_attenuation: attenuation.unwrap_or_default(),
+        ordering_reasons: Vec::new(),
+        ambiguous_cohort_count: 0,
+        duplicate_count: 0,
         raw: raw.clone(),
     })
 }
@@ -661,6 +681,8 @@ mod tests {
                 "{}",
                 path.display()
             );
+            assert!(out.ordering_reasons.is_empty());
+            assert_eq!(out.raw["ambiguous_cohort_count"], json!(0));
             checked += 1;
         }
         assert_eq!(checked, 25);
