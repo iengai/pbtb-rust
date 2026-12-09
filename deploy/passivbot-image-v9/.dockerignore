@@ -1,0 +1,6 @@
+# Replaces upstream's v9 .dockerignore, which ignores everything but its own
+# container/ scripts and would drop entrypoint.sh and pbtb_prepare.py.
+**/__pycache__
+**/*.pyc
+**/*.pyd
+api-keys.json

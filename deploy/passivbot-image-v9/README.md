@@ -1,0 +1,16 @@
+# passivbot v9 live image
+
+The `linux/arm64` image of engine line 9 (`passivbot_engines["9"]`, ECR repo
+`passivbot-live`, tag `v9.0.0-arm64`). Built like the v7/v8 image (see
+`deploy/passivbot-image/README.md`); the build script selects this directory
+for a `v9.*` tag.
+
+| File | Purpose |
+|------|---------|
+| `Dockerfile.ecs` | upstream `Dockerfile_live`'s build (pinned Rust toolchain, schema in the wheel) plus awscli v2 and our entrypoint |
+| `entrypoint.sh` | pulls config + api-keys from S3 (same paths and exit codes as v7/v8; 23 = prepare step failed), then `passivbot live configs/$BOT_ID.json -u $BOT_ID` |
+| `pbtb_prepare.py` | drops the `pbtb`/`lab` blocks v9 would reject; routes a Bybit Demo Trading key to the demo hosts |
+| `.dockerignore` | replaces upstream's, which would drop our two scripts |
+
+Demo trading and the other launch differences: `terraform/envs/dev/RUNBOOK.md`
+-> "Line 9 (passivbot v9, Python)".
