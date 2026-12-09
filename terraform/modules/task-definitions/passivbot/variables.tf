@@ -100,6 +100,12 @@ variable "bot_id" {
   default     = "required"
 }
 
+variable "cpu" {
+  description = "Task-level CPU units for this engine line (1024 = one vCPU). On EC2 it is a hard cap, so a line whose process is CPU-bound at startup needs more than the default."
+  type        = number
+  default     = 128
+}
+
 variable "memory" {
   description = "Task-level hard memory limit (MiB) for this engine line. Sized per engine: a newer passivbot can have a different RSS profile, so it must not inherit another line's number blindly."
   type        = number
