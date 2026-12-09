@@ -1,10 +1,11 @@
 //! `json.dumps(value, allow_nan=False)` text: Python's default separators,
-//! ASCII escaping and float `repr`.
+//! ASCII escaping and float `repr`; object keys in the map's (sorted) order.
 //!
-//! The engine parses its JSON input with `serde_json`'s default float parser,
-//! which is not correctly rounded (D8): two spellings of one f64 (`1e-05` and
-//! `1e-5`) can parse to different values. An input that must reach the engine
-//! exactly as passivbot's does is therefore written in passivbot's spelling.
+//! Engine input written this way has the same number digits and the same
+//! int/float spelling as the JSON passivbot sends, so the engine's own parser
+//! (`serde_json`'s default, not correctly rounded, D8) reads the values
+//! Python's engine reads. Key order differs from Python's insertion order; the
+//! engine's deserialization does not depend on it.
 
 use std::fmt::Write;
 
@@ -68,7 +69,7 @@ fn write_str(out: &mut String, s: &str) {
             '\t' => out.push_str("\\t"),
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 || (c as u32) > 0x7f => {
+            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
                 let mut buf = [0u16; 2];
                 for unit in c.encode_utf16(&mut buf) {
                     let _ = write!(out, "\\u{unit:04x}");
@@ -118,7 +119,7 @@ fn write_value(out: &mut String, v: &Value) -> Result<()> {
     Ok(())
 }
 
-/// `json.dumps(value, allow_nan=False)`; object keys in the map's order.
+/// `json.dumps(value, allow_nan=False)` with keys in the map's order.
 pub fn dumps(v: &Value) -> Result<String> {
     let mut out = String::new();
     write_value(&mut out, v)?;

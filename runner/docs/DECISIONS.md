@@ -1435,13 +1435,13 @@ Decision:
   portfolio and position-side scope at start (`v9::hsl::check_supported`)
   until each is checked against its own fake recording.
 - The engine reads its JSON with `serde_json`'s default float parser (D8),
-  which is not correctly rounded, so `1e-05` and `1e-5` can parse apart. The
-  HSL engine input is written with `pyjson::dumps` (Python's `json.dumps`:
-  float `repr`, `", "` / `": "` separators, ASCII escapes), the text passivbot
-  sends. Its output is read with `jsonexact::parse_exact`, as Python's
-  `json.loads` reads it: with `serde_json::from_str` 425 of 2226 recorded
-  outputs differed in the last bit although the engine's output text was
-  identical.
+  which is not correctly rounded. The HSL engine input is written with
+  `pyjson::dumps` (Python's `json.dumps`: float `repr`, `", "` / `": "`
+  separators, ASCII escapes; keys sorted, which the engine ignores), so it
+  carries the digits and int/float spelling passivbot sends. The output is
+  read with `jsonexact::parse_exact`, as Python's `json.loads` reads it: with
+  `serde_json::from_str` 425 of 2226 recorded outputs differed in the last
+  bit although the engine's output text was identical.
 - The runner reads every HSL fact on the exchange clock, so the capture has
   no synthetic clock offset or fact projector (those exist for passivbot's
   offline harnesses).

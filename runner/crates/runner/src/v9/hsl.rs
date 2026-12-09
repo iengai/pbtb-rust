@@ -13,7 +13,9 @@
 //! `Passivbot._calculate_prepared_ideal_orders`.
 //!
 //! The runner reads every observation on the exchange clock, so the capture
-//! runs without Python's synthetic clock offset and fact projectors.
+//! runs without Python's synthetic clock offset and fact projectors. Markets
+//! are linear (Bybit USDT perpetuals): every position is sent with
+//! `inverse: false`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1108,9 +1110,7 @@ impl HslState {
         {
             global.insert("future_fill_outside_evaluation".into());
         }
-        let raw_scope =
-            get_path(cfg.portfolio(), &["risk", "hsl", "scope"]).and_then(Value::as_str);
-        if raw_scope == Some("coin") {
+        if scope_mode(cfg)? == Mode::Coin {
             for (i, pside) in PSIDES.iter().enumerate() {
                 relevant.extend(input.eligible[i].iter().map(|s| (s.clone(), *pside)));
             }
@@ -1416,8 +1416,8 @@ impl HslState {
                 "budget_observations": budget_rows,
                 "invalidated_price_symbols": invalidated,
             });
-            // Written in passivbot's `json.dumps` spelling so the engine's
-            // float parser sees the digits Python sends (D8).
+            // Written as passivbot's `json.dumps` writes it (digits and
+            // int/float spelling), the text the engine parses in Python (D31).
             let metadata = crate::pyjson::dumps(&payload)?;
             let grids: Grids = keys
                 .iter()
