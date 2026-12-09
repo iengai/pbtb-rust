@@ -651,21 +651,14 @@ pub fn reconcile_with(
             .partial_cmp(&dist(b))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    // 2.6 cancel capacity: reduce-only first when over capacity.
-    if to_cancel.len() > params.max_cancels_per_batch {
-        let (mut ro, rest): (Vec<OrderRec>, Vec<OrderRec>) =
-            to_cancel.into_iter().partition(|o| o.reduce_only);
-        ro.extend(rest);
-        plan.deferred_capacity += ro.len() - params.max_cancels_per_batch;
-        let held = ro.split_off(params.max_cancels_per_batch);
-        plan.deferred_orders
-            .extend(held.into_iter().map(|o| (o, "cancel_capacity")));
-        to_cancel = ro;
-    }
     plan.cancels = to_cancel;
     plan.creates = to_create;
-    // 2.7 cancel-first barrier.
+    // passivbot v9 caps the cancels only when it sends them, after close-first
+    // and the barrier have read every planned cancel's scope: with
+    // `inline_barrier` off the caller applies both steps itself.
     if params.inline_barrier {
+        cap_cancels(&mut plan, params.max_cancels_per_batch);
+        // 2.7 cancel-first barrier.
         cancel_first_barrier(&mut plan, params.hedge_mode);
     }
     let mut to_create = std::mem::take(&mut plan.creates);
@@ -766,10 +759,28 @@ pub fn admit_and_cap(
     plan.creates = to_create;
 }
 
+/// 2.6 cancel capacity: over capacity, reduce-only cancels go first.
+pub fn cap_cancels(plan: &mut Plan, max_cancels: usize) {
+    if plan.cancels.len() <= max_cancels {
+        return;
+    }
+    let (mut ro, rest): (Vec<OrderRec>, Vec<OrderRec>) = std::mem::take(&mut plan.cancels)
+        .into_iter()
+        .partition(|o| o.reduce_only);
+    ro.extend(rest);
+    let held = ro.split_off(max_cancels);
+    plan.deferred_capacity += held.len();
+    plan.deferred_orders
+        .extend(held.into_iter().map(|o| (o, "cancel_capacity")));
+    plan.cancels = ro;
+}
+
 /// passivbot v9's [`admit_and_cap`]: an uncovered close is exempt from an
 /// exhausted churn allowance, and the creates are always put in stable
 /// priority order (risk-critical, then uncovered closes, then the rest)
-/// before the batch capacity (`_apply_creation_batch_capacity`).
+/// before the batch capacity (`_apply_creation_batch_capacity`). Attempts are
+/// not recorded here: v9 records one per create the connector actually
+/// sends, which only the caller knows ([`ChurnGate::record_attempts`]).
 pub fn admit_and_cap_v9(
     plan: &mut Plan,
     params: &ReconcileParams,
@@ -799,7 +810,6 @@ pub fn admit_and_cap_v9(
         plan.deferred_orders
             .extend(held.into_iter().map(|o| (o, "create_capacity")));
     }
-    gate.record_attempts(to_create.len(), now_s);
     plan.creates = to_create;
 }
 
@@ -842,6 +852,79 @@ mod tests {
             exact_unstuck_closes: false,
             inline_barrier: true,
         }
+    }
+
+    #[test]
+    fn deferred_cancel_cap_leaves_every_scope_to_the_barrier() {
+        // Three stale entries on A and B, capacity one: the cap keeps A's
+        // cancel. Without `inline_barrier` the plan holds all three, so B's
+        // scope is still seen by the barrier when the caller caps later.
+        let open = vec![
+            rec(
+                "A",
+                Side::Buy,
+                PositionSide::Long,
+                1.0,
+                99.0,
+                "entry_grid_normal_long",
+                Some("a"),
+            ),
+            rec(
+                "B",
+                Side::Buy,
+                PositionSide::Long,
+                1.0,
+                98.0,
+                "entry_grid_normal_long",
+                Some("b1"),
+            ),
+            rec(
+                "B",
+                Side::Buy,
+                PositionSide::Long,
+                1.0,
+                97.0,
+                "entry_grid_normal_long",
+                Some("b2"),
+            ),
+        ];
+        let ideal = vec![rec(
+            "B",
+            Side::Buy,
+            PositionSide::Long,
+            1.0,
+            90.0,
+            "entry_grid_normal_long",
+            None,
+        )];
+        let run = |inline: bool| {
+            let p = ReconcileParams {
+                max_cancels_per_batch: 1,
+                inline_barrier: inline,
+                ..params()
+            };
+            reconcile(
+                &ideal,
+                &open,
+                &|_, _| PbMode::Normal,
+                &|_| 100.0,
+                &[],
+                0,
+                &p,
+            )
+        };
+        let inline = run(true);
+        assert_eq!(inline.cancels.len(), 1);
+        assert_eq!(inline.deferred_capacity, 2);
+        let mut deferred = run(false);
+        assert_eq!(deferred.cancels.len(), 3);
+        assert_eq!(deferred.creates.len(), 1);
+        cancel_first_barrier(&mut deferred, false);
+        cap_cancels(&mut deferred, 1);
+        assert!(deferred.creates.is_empty());
+        assert_eq!(deferred.deferred_by_barrier, 1);
+        assert_eq!(deferred.cancels.len(), 1);
+        assert_eq!(deferred.deferred_capacity, 2);
     }
 
     #[test]

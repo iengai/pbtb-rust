@@ -49,8 +49,8 @@ use crate::exchange_config::ExchangeConfigurator;
 use crate::execute::Executor;
 use crate::market_filter::{MarketFilter, MarketSnapshot, SnapshotProvider};
 use crate::reconcile::{
-    self, cancel_first_barrier, pb_order_type_from_custom_id, CloseUnavailable, OrderRec, PbMode,
-    Plan, PlannedOrder, RecentExecution, ReconcileParams,
+    self, cancel_first_barrier, cap_cancels, pb_order_type_from_custom_id, CloseUnavailable,
+    OrderRec, PbMode, Plan, PlannedOrder, RecentExecution, ReconcileParams,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use passivbot_rust::orchestrator::{OrchestratorInput, OrchestratorOutput};
@@ -156,6 +156,11 @@ impl LiveRunner9 {
     ) -> Result<Self> {
         // Coin scope is the only HSL scope with a recorded parity check.
         hsl::check_supported(&cfg, &[hsl::Mode::Coin])?;
+        // The loss gate changes close-first, capacity priority, close
+        // matching and the cancel barrier; none of that is ported.
+        if crate::v9::realized::loss_realization_policy(&cfg)?.1 {
+            bail!("bot.portfolio.risk.loss_realization.loss_gate.enabled is not supported by this runner");
+        }
         let f = |key: &str, default: f64| {
             cfg.live_value(key)
                 .ok()
@@ -1036,7 +1041,7 @@ impl LiveRunner9 {
         );
         let uncovered = uncovered_closes(&plan.creates, &open, &cycle.positions, hedge_mode);
         let is_uncovered = |o: &OrderRec| uncovered.iter().any(|u| same_order(u, o));
-        close_first(&mut plan, &is_uncovered, hedge_mode);
+        let postponed = close_first(&mut plan, &is_uncovered, hedge_mode);
         cancel_first_barrier(&mut plan, hedge_mode);
         let client = self.client.clone();
         let fetch = || client.fetch_tickers();
@@ -1055,8 +1060,17 @@ impl LiveRunner9 {
         plan.skipped_market_snapshot = outcome.skipped_snapshot;
         plan.skipped_market_distance = outcome.skipped_distance;
         reconcile::admit_and_cap_v9(&mut plan, &params, (&mut self.churn, mono), &is_uncovered);
+        release_postponed(&mut plan, postponed);
+        cap_cancels(&mut plan, params.max_cancels_per_batch);
         one_write(&mut plan);
         Ok(plan)
+    }
+
+    /// Records `n` creates the connector sent as churn attempts
+    /// (`_record_order_churn_allowance_attempts`). A dry run sends none.
+    pub fn record_sent_creates(&mut self, n: usize) {
+        let now = (self.mono)();
+        self.churn.record_attempts(n, now);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1328,14 +1342,19 @@ pub fn uncovered_closes(
 
 /// `_close_first_creations`: with both cancels and creates planned and none
 /// of them risk-critical or a panic, uncovered closes outside every cancel
-/// scope go out alone this cycle and every cancel waits for the next.
-fn close_first(plan: &mut Plan, uncovered: &dyn Fn(&OrderRec) -> bool, hedge_mode: bool) {
+/// scope go out alone this cycle; the cancels are returned, postponed until
+/// it is known whether any of those closes is sent ([`release_postponed`]).
+fn close_first(
+    plan: &mut Plan,
+    uncovered: &dyn Fn(&OrderRec) -> bool,
+    hedge_mode: bool,
+) -> Vec<OrderRec> {
     if plan.cancels.is_empty() || plan.creates.is_empty() {
-        return;
+        return Vec::new();
     }
     let critical = |o: &OrderRec| o.risk_critical || o.pb_order_type.contains("panic");
     if plan.cancels.iter().chain(&plan.creates).any(critical) {
-        return;
+        return Vec::new();
     }
     let scopes: HashSet<(String, Option<PositionSide>)> =
         plan.cancels.iter().map(|o| scope(o, hedge_mode)).collect();
@@ -1345,7 +1364,7 @@ fn close_first(plan: &mut Plan, uncovered: &dyn Fn(&OrderRec) -> bool, hedge_mod
         .map(|o| uncovered(o) && !scopes.contains(&scope(o, hedge_mode)))
         .collect();
     if !first.contains(&true) {
-        return;
+        return Vec::new();
     }
     let creates = std::mem::take(&mut plan.creates);
     for (o, go) in creates.into_iter().zip(first) {
@@ -1355,8 +1374,21 @@ fn close_first(plan: &mut Plan, uncovered: &dyn Fn(&OrderRec) -> bool, hedge_mod
             plan.deferred_orders.push((o, "close_first"));
         }
     }
-    for o in std::mem::take(&mut plan.cancels) {
-        plan.deferred_orders.push((o, "close_first"));
+    std::mem::take(&mut plan.cancels)
+}
+
+/// With no close-first create left after the market filter, churn admission
+/// and the capacity, the postponed cancels go out this cycle instead
+/// (`release_cancels`); otherwise they wait for the next.
+fn release_postponed(plan: &mut Plan, postponed: Vec<OrderRec>) {
+    if postponed.is_empty() {
+        return;
+    }
+    if plan.creates.is_empty() {
+        plan.cancels = postponed;
+    } else {
+        plan.deferred_orders
+            .extend(postponed.into_iter().map(|o| (o, "close_first")));
     }
 }
 
@@ -1554,10 +1586,29 @@ mod tests {
             ..Default::default()
         };
         let is_close = |o: &OrderRec| o.reduce_only;
-        close_first(&mut plan, &is_close, true);
+        let postponed = close_first(&mut plan, &is_close, true);
         assert_eq!(plan.creates, vec![close.clone()]);
         assert!(plan.cancels.is_empty());
-        assert_eq!(plan.deferred_orders.len(), 2);
+        assert_eq!(postponed, vec![stale.clone()]);
+        assert_eq!(plan.deferred_orders.len(), 1);
+
+        // The close survives the later filters: the cancel waits.
+        let mut sent = plan.clone();
+        release_postponed(&mut sent, postponed.clone());
+        assert!(sent.cancels.is_empty());
+        assert_eq!(sent.deferred_orders.len(), 2);
+
+        // Nothing was postponed: the planned cancels stay.
+        let mut kept = plan.clone();
+        kept.creates.clear();
+        kept.cancels = vec![stale.clone()];
+        release_postponed(&mut kept, Vec::new());
+        assert_eq!(kept.cancels, vec![stale.clone()]);
+
+        // The close is filtered out later: the cancel goes this cycle.
+        plan.creates.clear();
+        release_postponed(&mut plan, postponed);
+        assert_eq!(plan.cancels, vec![stale.clone()]);
 
         // Same scope as a cancel (one-way mode): nothing changes.
         let mut plan = Plan {
@@ -1565,7 +1616,7 @@ mod tests {
             creates: vec![entry, close],
             ..Default::default()
         };
-        close_first(&mut plan, &is_close, false);
+        assert!(close_first(&mut plan, &is_close, false).is_empty());
         assert_eq!(plan.creates.len(), 2);
         assert_eq!(plan.cancels.len(), 1);
     }
