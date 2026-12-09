@@ -1123,6 +1123,7 @@ impl LiveRunner9 {
         let postponed = if let Some(targets) = &protective {
             protective_wave(&mut plan, targets);
             protective_barrier(&mut plan, hedge_mode);
+            cap_protective_cancels(&mut plan, params.max_cancels_per_batch, hedge_mode);
             Vec::new()
         } else {
             let postponed = close_first(&mut plan, &is_uncovered, hedge_mode);
@@ -1147,9 +1148,7 @@ impl LiveRunner9 {
         plan.skipped_market_distance = outcome.skipped_distance;
         reconcile::admit_and_cap_v9(&mut plan, &params, (&mut self.churn, mono), &is_uncovered);
         release_postponed(&mut plan, postponed);
-        if protective.is_some() {
-            cap_protective_cancels(&mut plan, params.max_cancels_per_batch, hedge_mode);
-        } else {
+        if protective.is_none() {
             cap_cancels(&mut plan, params.max_cancels_per_batch);
             one_write(&mut plan);
         }
@@ -1632,9 +1631,11 @@ fn protective_wave(plan: &mut Plan, targets: &HashSet<(String, PositionSide)>) {
 
 /// The cancels of a protective wave: entries go before reduce-only orders
 /// (`execute_cancellations_parent` with a protective batch), so over the
-/// capacity no entry is left resting on a RED pair. A create whose scope
-/// still has a held cancel waits with it (`waits_for_protective_cancel`;
-/// a held entry holds its whole symbol), market panic closes included.
+/// capacity no entry is left resting on a RED pair. A create in the
+/// cancel-first scope of a held cancel waits with it, market panic closes
+/// included (`waits_for_protective_cancel`; in coin mode an entry's HSL
+/// decision scope is the same pair). It runs before the market filter and
+/// the create capacity, so a held create takes no capacity slot.
 fn cap_protective_cancels(plan: &mut Plan, max_cancels: usize, hedge_mode: bool) {
     let (mut entries, closes): (Vec<OrderRec>, Vec<OrderRec>) = std::mem::take(&mut plan.cancels)
         .into_iter()
@@ -1645,22 +1646,11 @@ fn cap_protective_cancels(plan: &mut Plan, max_cancels: usize, hedge_mode: bool)
     if held.is_empty() {
         return;
     }
-    let held_scopes: HashSet<(String, Option<PositionSide>)> = held
-        .iter()
-        .map(|o| {
-            if o.reduce_only {
-                scope(o, hedge_mode)
-            } else {
-                (o.symbol.clone(), None)
-            }
-        })
-        .collect();
-    let waits = |o: &OrderRec| {
-        held_scopes.contains(&scope(o, hedge_mode))
-            || held_scopes.contains(&(o.symbol.clone(), None))
-    };
+    let held_scopes: HashSet<(String, Option<PositionSide>)> =
+        held.iter().map(|o| scope(o, hedge_mode)).collect();
     for o in std::mem::take(&mut plan.creates) {
-        if waits(&o) {
+        if held_scopes.contains(&scope(&o, hedge_mode)) {
+            plan.deferred_by_barrier += 1;
             plan.deferred_orders.push((o, "barrier"));
         } else {
             plan.creates.push(o);
@@ -1918,6 +1908,33 @@ mod tests {
         assert!(run(&mut plan).is_some());
         assert_eq!(plan.cancels, vec![entry("A/USDT:USDT"), tp("A/USDT:USDT")]);
         assert_eq!(plan.creates, vec![panic("B/USDT:USDT", false)]);
+
+        // Hedge mode: a held entry on (A, long) does not hold the market
+        // panic close of (A, short).
+        let mut hsl_both = hsl_panic.clone();
+        hsl_both.insert(("A/USDT:USDT".to_string(), PositionSide::Short));
+        let short_panic = on(
+            "A/USDT:USDT",
+            OrderRec {
+                limit: false,
+                risk_critical: true,
+                ..rec(PositionSide::Short, Side::Buy, "close_panic_short", 1.0)
+            },
+        );
+        let mut plan = Plan {
+            cancels: vec![
+                entry("A/USDT:USDT"),
+                entry("A/USDT:USDT"),
+                entry("A/USDT:USDT"),
+            ],
+            creates: vec![short_panic.clone()],
+            ..Default::default()
+        };
+        let targets = protective_targets(&plan, &hsl_both).unwrap();
+        protective_wave(&mut plan, &targets);
+        protective_barrier(&mut plan, true);
+        cap_protective_cancels(&mut plan, 2, true);
+        assert_eq!(plan.creates, vec![short_panic]);
 
         // Two RED coins: both panic closes in one wave.
         let mut plan = Plan {

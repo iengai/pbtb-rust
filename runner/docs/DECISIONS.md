@@ -1589,13 +1589,16 @@ Decision:
   panic closes remain, every other order deferred (`hsl_protective`); then
   the cancel-first barrier, which a market panic close skips
   (`_is_dedicated_protective_market_panic`) and a limit one waits on, sees
-  only those cancels; the market filter and the create capacity follow;
-  the cancels go entries first (`execute_cancellations_parent` with a
-  protective batch), so over the cancel capacity no entry is left resting
-  on a RED pair; and there is no one-write rule (D33).
-- Over the cancel capacity, a create whose scope still has a held cancel
-  waits with it, market panic closes included (`waits_for_protective_cancel`;
-  a held entry cancel holds its whole symbol, the HSL decision scope).
+  only those cancels; the cancels go entries first
+  (`execute_cancellations_parent` with a protective batch), so over the
+  cancel capacity no entry is left resting on a RED pair; the market filter
+  and the create capacity follow; and there is no one-write rule (D33).
+- Over the cancel capacity, a create in the cancel-first scope of a held
+  cancel waits with it, market panic closes included
+  (`waits_for_protective_cancel`; in coin mode an entry's HSL decision scope
+  is the same pair). The cancel cap and this hold run right after the
+  barrier, before the market filter and the create capacity, so a held
+  panic close takes no create slot.
 - Not ported: Python's bypass of the state-change skip for a market panic
   close (`_is_dedicated_protective_market_panic` in the
   `state_change_detected_by_symbol` skip). In the same pair both wait: a
