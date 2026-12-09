@@ -731,9 +731,9 @@ pub fn close_ema_fallback_max_age_ms(cfg: &ConfigV9) -> u64 {
 pub struct InputBuilder {
     caches: BTreeMap<String, EmaCache>,
     missing: BTreeMap<String, MissingInputs>,
-    /// Last finite close EMA (strategy and unstuck spans) per symbol and span
-    /// (bits), with the
-    /// cycle time it was computed at (`_orchestrator_prev_close_ema`).
+    /// Last finite close EMA (strategy and unstuck spans) per symbol and
+    /// span (bits), with the cycle time it was computed at
+    /// (`_orchestrator_prev_close_ema`).
     prev_close: BTreeMap<String, BTreeMap<u64, (f64, u64)>>,
 }
 
@@ -764,10 +764,10 @@ impl InputBuilder {
     /// `fetch_close_map`'s carry-forward (strategy and unstuck close spans
     /// both go through it): a span with a fresh value is remembered at `now`;
     /// one without takes the remembered value while it is at most
-    /// `max_age_ms` old. The remembered time is never
-    /// renewed by a carried value, so a gap longer than the limit blocks.
-    /// passivbot first prefers an open-tail projection of the candles, which
-    /// the runner does not build; the carried value stands in for it.
+    /// `max_age_ms` old. The remembered time is never renewed by a carried
+    /// value, so a gap longer than the limit blocks. passivbot first prefers
+    /// an open-tail projection of the candles, which the runner does not
+    /// build; the carried value stands in for it.
     fn carry_close_forward(
         &mut self,
         symbol: &str,
