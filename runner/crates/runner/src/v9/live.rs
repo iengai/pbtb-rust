@@ -583,6 +583,7 @@ impl LiveRunner9 {
                 self.markets_loaded_ms = now;
             }
         }
+        let account_ms = (self.wall)();
         let balance = self.client.fetch_balance().await?;
         let positions: Vec<Position> = self
             .client
@@ -741,9 +742,9 @@ impl LiveRunner9 {
             self.refresh_hsl_sources(now, &positions).await?;
         }
         let ledger = self.ledger();
-        let captured_ms = (self.wall)().max(quoted_ms);
+        let captured_ms = (self.wall)().max(quoted_ms).max(account_ms);
         let wave = self.hsl_wave(
-            (now, captured_ms),
+            (account_ms, captured_ms),
             raw,
             &positions,
             &open_orders,
@@ -1163,11 +1164,11 @@ impl LiveRunner9 {
         self.churn.record_attempts(n, now);
     }
 
+    /// `times`: (the clock read just before the account reads, the wave's
+    /// capture clock). The capture clock is read after the quotes (passivbot
+    /// takes `get_exchange_time()` in `capture`), so a quote is never newer
+    /// than the wave that judges it.
     #[allow(clippy::too_many_arguments)]
-    /// `times`: (when the account was read, when the wave is captured). The
-    /// capture clock is read after the quotes (passivbot takes
-    /// `get_exchange_time()` in `capture`), so a quote is never newer than
-    /// the wave that judges it.
     fn hsl_wave(
         &mut self,
         times: (u64, u64),
