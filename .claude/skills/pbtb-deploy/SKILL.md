@@ -164,7 +164,12 @@ egress outage".
 2. Add `"9" = { image_tag = "v9.0.0-arm64", memory = <measured MiB> }` to
    `passivbot_engines` in `terraform.tfvars`. Never set `family_suffix = ""` —
    that is reserved for the line that inherited the original family.
-3. `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=aws_ssm_parameter.telebot_base_env`
+3. `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
+   The targets are every consumer of `local.td_passivbot_by_engine` /
+   `local.passivbot_families`: grep them rather than copying this list. An
+   `rs` line's moving image tag also goes into `pb_runner.protected_tags`
+   (`main.tf`), applied with
+   `-target='module.ecr.aws_ecr_lifecycle_policy.this["pb_runner"]'`.
 4. `telebot-deploy` (`passivbot_revisions=latest`). No code change and no
    `lambda-deploy` are needed: both binaries read the table from env.
 5. Nothing launches on the new line until a config stamped `config_version: v9.x`
