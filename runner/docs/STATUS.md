@@ -2,6 +2,27 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 orchestrator input builder and snapcheck (L9.1)
+
+**Changed.** `v9::snapshot::InputBuilder` assembles passivbot v9's
+`input_dict`: the EMA span requirements (strategy close spans, unstuck spans
+on a held EMA-gated side, strategy 1m/1h log-range spans with their slope
+rule, forager volume and log-range spans), the EMA and RMS bundles, the
+`global` block (config policy, unstuck/loss-gate fields from the realized
+memory, effective hedge mode), `effective_min_cost`, `tradable` and the
+peek hints. Exchange, account and fill-manager state is the caller's input.
+New bin `pb-snapcheck9` rebuilds each recording from the replay candles and
+diffs every field.
+
+**Verified.** `pb-snapcheck9` on `fake_v9/tm`: 30 files, 62858 values,
+0 mismatches (log range within 1e-13, the rest exact). A wrong 1h store
+start shows up as 13 h1 mismatches, so the diff is live. Unit tests pin the
+TM spans, forager mode and `effective_min_cost` against recorded values.
+
+**Next.** Market filter (per-side universe, coin age via the engine,
+`always_include`), deriving the remaining state inputs (modes, trailing,
+incumbents) in the live loop.
+
 ## 2026-12-09 -- line 9 EMA folds and live continuation (L9.1)
 
 **Changed.** `v9::emas`: float32 candles, the `ceil(2 * span)` window,

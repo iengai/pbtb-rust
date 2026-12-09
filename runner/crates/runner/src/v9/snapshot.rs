@@ -1,0 +1,942 @@
+//! Line-9 orchestrator input: the `input_dict` passivbot v9 hands to
+//! `compute_ideal_orders_json` (`Passivbot._calculate_prepared_ideal_orders`
+//! with `_prepare_orchestrator_inputs` / `_collect_orchestrator_ema_bundle`).
+//!
+//! Config-derived fields come from [`ConfigV9`]; EMA, RMS and min-cost fields
+//! are computed here from the candle windows (D30); exchange, account and
+//! fill-manager state (positions, trailing extrema, modes, balances, realized
+//! memory, ranking readiness) is supplied by the caller.
+
+use super::bot_params::{ConfigV9, PSIDES};
+use super::emas::{signed_rms_directionality, Candle, EmaCache, EmaKey, Fold, Metric};
+use anyhow::{anyhow, bail, Result};
+use passivbot_rust::entries::calc_min_entry_qty;
+use passivbot_rust::types::ExchangeParams;
+use passivbot_rust::utils::qty_to_cost;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const ONE_MIN_MS: u64 = 60_000;
+pub const ONE_HOUR_MS: u64 = 3_600_000;
+
+/// Market specs of one symbol (`_orchestrator_exchange_params`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExchangeSpec {
+    pub qty_step: f64,
+    pub price_step: f64,
+    pub min_qty: f64,
+    pub min_cost: f64,
+    pub c_mult: f64,
+    pub maker_fee_fraction: f64,
+    pub taker_fee_fraction: f64,
+}
+
+impl ExchangeSpec {
+    fn to_value(self) -> Value {
+        json!({
+            "qty_step": self.qty_step,
+            "price_step": self.price_step,
+            "min_qty": self.min_qty,
+            "min_cost": self.min_cost,
+            "c_mult": self.c_mult,
+            "maker_fee_fraction": self.maker_fee_fraction,
+            "taker_fee_fraction": self.taker_fee_fraction,
+        })
+    }
+
+    /// `_calc_effective_min_cost_at_price`: the cost of the smallest
+    /// executable entry at `price`.
+    pub fn effective_min_cost(&self, price: f64) -> f64 {
+        let min_qty = if self.min_qty <= 0.0 && self.qty_step > 0.0 {
+            self.qty_step
+        } else {
+            self.min_qty
+        };
+        let params = ExchangeParams {
+            qty_step: self.qty_step,
+            price_step: 0.0,
+            min_qty,
+            min_cost: self.min_cost,
+            c_mult: self.c_mult,
+            ..Default::default()
+        };
+        qty_to_cost(calc_min_entry_qty(price, &params), price, self.c_mult)
+    }
+}
+
+/// One position side of one symbol as the account and fill manager see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideState {
+    /// The orchestrator mode override (`normal`, `tp_only`, ...) or `None`.
+    pub mode: Option<String>,
+    pub size: f64,
+    pub price: f64,
+    /// `_orchestrator_trailing_input`'s bundle.
+    pub trailing: Value,
+    pub trailing_available: bool,
+    pub last_increase_fill_timestamp_ms: Option<i64>,
+    /// A resting entry order on a flat side (a forager incumbent).
+    pub resting_entry: bool,
+}
+
+/// One symbol of the live universe.
+#[derive(Debug, Clone)]
+pub struct SymbolState<'a> {
+    pub symbol: String,
+    pub inception_timestamp_ms: Option<i64>,
+    pub bid: f64,
+    pub ask: f64,
+    /// The planning snapshot's last price (`last_prices[symbol]`).
+    pub last_price: f64,
+    pub exchange: ExchangeSpec,
+    /// `markets_dict[symbol]["active"]`.
+    pub active: bool,
+    /// `_exchange_symbol_cooldown_blocks_tradability`.
+    pub exchange_cooldown_blocked: bool,
+    /// The EMA bundle was not loaded this cycle (`_orchestrator_ema_unavailable_symbols`).
+    pub ema_unavailable: bool,
+    pub allow_missing_strategy_inputs: bool,
+    /// Completed 1m candles, ascending, ending at the last completed minute.
+    pub m1: &'a [Candle],
+    /// Completed 1h candles, ascending, ending at the last completed hour.
+    pub h1: &'a [Candle],
+    pub long: SideState,
+    pub short: SideState,
+}
+
+impl SymbolState<'_> {
+    fn side(&self, pside: &str) -> &SideState {
+        if pside == "long" {
+            &self.long
+        } else {
+            &self.short
+        }
+    }
+}
+
+/// Account-level state of one cycle.
+#[derive(Debug, Clone)]
+pub struct AccountState {
+    pub timestamp_ms: i64,
+    pub balance: f64,
+    pub balance_raw: f64,
+    /// `forager_ranking_ready` per side (long, short).
+    pub forager_ranking_ready: [bool; 2],
+    /// The realized-loss memory's drawdown, `None` while no memory is exposed.
+    pub realized_pnl_drawdown: Option<f64>,
+    /// `_auto_unstuck_configured_live()`.
+    pub auto_unstuck_configured: bool,
+    /// The exchange's own hedge-mode capability.
+    pub exchange_hedge_mode: bool,
+    /// `approved_coins_minus_ignored_coins` per side (long, short), as symbols.
+    pub approved: [BTreeSet<String>; 2],
+}
+
+fn side_idx(pside: &str) -> usize {
+    usize::from(pside != "long")
+}
+
+fn num(v: &Value, what: &str) -> Result<f64> {
+    match v {
+        Value::Number(n) => n.as_f64().ok_or_else(|| anyhow!("{what} is not a number")),
+        Value::Bool(b) => Ok(f64::from(u8::from(*b))),
+        _ => bail!("{what} must be a number, got {v}"),
+    }
+}
+
+/// `positive_finite_warmup_value`: a finite number, clamped to 0 when not positive.
+fn warmup_value(v: &Value, what: &str) -> Result<f64> {
+    let x = num(v, what)?;
+    if !x.is_finite() {
+        bail!("invalid live warmup value for {what}: {v}");
+    }
+    Ok(if x > 0.0 { x } else { 0.0 })
+}
+
+fn path_get<'a>(root: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(root, |node, k| node.get(*k))
+}
+
+/// The largest positive value among `paths` (absent paths are skipped).
+fn max_warmup(params: &Value, paths: &[&[&str]], what: &str) -> Result<f64> {
+    let mut best = 0.0f64;
+    for path in paths {
+        if let Some(v) = path_get(params, path) {
+            best = best.max(warmup_value(v, &format!("{what}.{}", path.join(".")))?);
+        }
+    }
+    Ok(best)
+}
+
+/// `strategy_warmup_requirements(...).max_m1_log_range_span_minutes`.
+fn max_m1_log_range_span(params: &Value, what: &str) -> Result<f64> {
+    max_warmup(
+        params,
+        &[
+            &["log_range_ema_span_minutes"],
+            &["entry_log_range_ema_span_minutes"],
+            &["offset_log_range_ema_span_minutes"],
+        ],
+        what,
+    )
+}
+
+/// `strategy_warmup_requirements(...).max_h1_span_hours`.
+fn max_h1_span(params: &Value, what: &str) -> Result<f64> {
+    max_warmup(
+        params,
+        &[
+            &["log_range_ema_span_1h_candles"],
+            &["offset_log_range_ema_span_1h_candles"],
+            &["entry_log_range_ema_span_1h_candles"],
+            &["entry", "volatility_ema_span_hours"],
+        ],
+        what,
+    )
+}
+
+/// `Passivbot._required_log_range_span`: `span` when some entry or close
+/// log-range slope of `horizon` is nonzero, else 0. Each leg must author at
+/// least one of its slope paths.
+fn required_log_range_span(params: &Value, span: f64, horizon: &str, what: &str) -> Result<f64> {
+    if span <= 0.0 {
+        return Ok(0.0);
+    }
+    let mut weight = 0.0f64;
+    for leg in ["entry", "close"] {
+        let threshold = format!("threshold_log_range_{horizon}_slope");
+        let retracement = format!("retracement_log_range_{horizon}_slope");
+        let flat = format!("{leg}_log_range_{horizon}_slope");
+        let offset = format!("offset_log_range_{horizon}_slope");
+        let paths: [Vec<&str>; 4] = [
+            vec![leg, threshold.as_str()],
+            vec![leg, retracement.as_str()],
+            vec![flat.as_str()],
+            vec![offset.as_str()],
+        ];
+        let mut found = false;
+        for path in &paths {
+            if let Some(v) = path_get(params, path) {
+                found = true;
+                let x = num(v, what)?;
+                if !x.is_finite() {
+                    bail!(
+                        "invalid live warmup value for {what}.{}: {v}",
+                        path.join(".")
+                    );
+                }
+                weight = weight.max(x.abs());
+            }
+        }
+        if !found {
+            bail!("{what}: missing required {leg} {horizon} log-range slope");
+        }
+    }
+    Ok(if weight > 0.0 { span } else { 0.0 })
+}
+
+fn insert_span(set: &mut Vec<f64>, span: f64) {
+    if span > 0.0 && span.is_finite() && !set.contains(&span) {
+        set.push(span);
+    }
+}
+
+fn sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(f64::total_cmp);
+    v
+}
+
+/// The spans one symbol's bundle requests (`_orchestrator_ema_span_requirements`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SymbolSpans {
+    /// Strategy close spans plus, for a held side that gates unstuck on EMAs,
+    /// the unstuck spans.
+    pub close: Vec<f64>,
+    /// Strategy 1m log-range spans (bias-corrected).
+    pub m1_log_range: Vec<f64>,
+    /// Strategy 1h log-range spans (bias-corrected).
+    pub h1_log_range: Vec<f64>,
+}
+
+/// The forager spans every symbol carries (`m1_volume_spans`, `m1_lr_spans`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ForagerSpans {
+    pub volume: Vec<f64>,
+    pub log_range: Vec<f64>,
+    /// `is_forager_mode()` for either side.
+    pub forager_mode: bool,
+}
+
+fn orchestrator_mode(mode: Option<&str>) -> Option<&'static str> {
+    let m = mode?.trim().to_ascii_lowercase();
+    Some(match m.as_str() {
+        "tp_only_with_active_entry_cancellation" | "tp_only" => "tp_only",
+        "normal" => "normal",
+        "panic" => "panic",
+        "graceful_stop" => "graceful_stop",
+        _ => "manual",
+    })
+}
+
+fn bp_f64(cfg: &ConfigV9, pside: &str, key: &str, symbol: Option<&str>) -> Result<f64> {
+    num(&cfg.bp(pside, key, symbol)?, &format!("bot.{pside}.{key}"))
+}
+
+fn bp_bool(cfg: &ConfigV9, pside: &str, key: &str, symbol: Option<&str>) -> Result<bool> {
+    match cfg.bp(pside, key, symbol)? {
+        Value::Bool(b) => Ok(b),
+        v => bail!("bot.{pside}.{key} must be a boolean, got {v}"),
+    }
+}
+
+/// `side_enabled(config, pside)`.
+fn side_enabled(cfg: &ConfigV9, pside: &str) -> Result<bool> {
+    match cfg.side(pside)?.get("enabled") {
+        Some(Value::Bool(b)) => Ok(*b),
+        _ => bail!("bot.{pside}.enabled must be a boolean"),
+    }
+}
+
+fn forced_mode(cfg: &ConfigV9, pside: &str) -> Result<bool> {
+    Ok(match cfg.live_value(&format!("forced_mode_{pside}"))? {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Bool(b) => *b,
+        _ => true,
+    })
+}
+
+/// `Passivbot.is_forager_mode(pside)`.
+pub fn is_forager_mode(cfg: &ConfigV9, pside: &str, approved: &BTreeSet<String>) -> Result<bool> {
+    if num(
+        &cfg.bot_value(pside, "total_wallet_exposure_limit_ratio")?,
+        "total_wallet_exposure_limit_ratio",
+    )? <= 0.0
+    {
+        return Ok(false);
+    }
+    if forced_mode(cfg, pside)? {
+        return Ok(false);
+    }
+    let n = num(&cfg.bot_value(pside, "n_positions")?, "n_positions")?;
+    let max_n = n.min(approved.len() as f64).round_ties_even().max(0.0) as usize;
+    Ok(max_n != 0 && max_n < approved.len())
+}
+
+/// `Passivbot.is_pside_enabled(pside)`.
+fn is_pside_enabled(cfg: &ConfigV9, pside: &str) -> Result<bool> {
+    Ok(side_enabled(cfg, pside)?
+        && num(
+            &cfg.bot_value(pside, "total_wallet_exposure_limit_ratio")?,
+            "total_wallet_exposure_limit_ratio",
+        )? > 0.0
+        && num(&cfg.bot_value(pside, "n_positions")?, "n_positions")? > 0.0)
+}
+
+/// `Passivbot._unstuck_ema_required`.
+fn unstuck_ema_required(
+    cfg: &ConfigV9,
+    pside: &str,
+    symbol: &str,
+    side: &SideState,
+) -> Result<bool> {
+    let s = Some(symbol);
+    if !(bp_bool(cfg, pside, "unstuck_enabled", s)?
+        && bp_bool(cfg, pside, "unstuck_ema_gating_enabled", s)?)
+    {
+        return Ok(false);
+    }
+    if matches!(
+        orchestrator_mode(side.mode.as_deref()),
+        Some("manual" | "panic")
+    ) {
+        return Ok(false);
+    }
+    for key in [
+        "unstuck_loss_allowance_fraction",
+        "unstuck_exposure_trigger_ratio",
+        "total_wallet_exposure_limit_ratio",
+    ] {
+        if bp_f64(cfg, pside, key, s)? <= 0.0 {
+            return Ok(false);
+        }
+    }
+    Ok(side.size != 0.0)
+}
+
+/// `_orchestrator_ema_span_requirements` for one symbol.
+pub fn symbol_spans(cfg: &ConfigV9, sym: &SymbolState) -> Result<SymbolSpans> {
+    let mut out = SymbolSpans::default();
+    let symbol = sym.symbol.as_str();
+    for pside in PSIDES {
+        let what = format!("strategy {pside} {symbol}");
+        let params = cfg.strategy_params(pside, Some(symbol))?;
+        let price = if cfg.strategy_kind_name == "trailing_martingale" {
+            params
+                .get("entry")
+                .ok_or_else(|| anyhow!("{what}: no entry section"))?
+        } else {
+            &params
+        };
+        let span = |key: &str| -> Result<f64> {
+            warmup_value(
+                price
+                    .get(key)
+                    .ok_or_else(|| anyhow!("{what}: missing {key}"))?,
+                &format!("{what}.{key}"),
+            )
+        };
+        let (span0, span1) = (span("ema_span_0_minutes")?, span("ema_span_1_minutes")?);
+        let span2 = if span0 > 0.0 && span1 > 0.0 {
+            (span0 * span1).sqrt()
+        } else {
+            0.0
+        };
+        for s in [span0, span1, span2] {
+            insert_span(&mut out.close, s);
+        }
+        if unstuck_ema_required(cfg, pside, symbol, sym.side(pside))? {
+            let u0 = bp_f64(cfg, pside, "unstuck_ema_span_0_minutes", Some(symbol))?;
+            let u1 = bp_f64(cfg, pside, "unstuck_ema_span_1_minutes", Some(symbol))?;
+            if [u0, u1].iter().any(|s| !s.is_finite() || *s <= 0.0) {
+                bail!("invalid unstuck EMA spans for {symbol} {pside}: [{u0}, {u1}]");
+            }
+            for s in [u0, u1, (u0 * u1).sqrt()] {
+                insert_span(&mut out.close, s);
+            }
+        }
+        let m1 = max_m1_log_range_span(&params, &what)?;
+        insert_span(
+            &mut out.m1_log_range,
+            required_log_range_span(&params, m1, "1m", &what)?,
+        );
+        let h1 = max_h1_span(&params, &what)?;
+        insert_span(
+            &mut out.h1_log_range,
+            required_log_range_span(&params, h1, "1h", &what)?,
+        );
+    }
+    out.close = sorted(out.close);
+    out.m1_log_range = sorted(out.m1_log_range);
+    out.h1_log_range = sorted(out.h1_log_range);
+    Ok(out)
+}
+
+/// The forager spans of both sides and whether either side forages.
+pub fn forager_spans(cfg: &ConfigV9, approved: &[BTreeSet<String>; 2]) -> Result<ForagerSpans> {
+    let mut out = ForagerSpans::default();
+    for pside in PSIDES {
+        let v = |key: &str| -> Result<f64> {
+            warmup_value(
+                &cfg.bot_value(pside, key)?,
+                &format!("forager {pside}.{key}"),
+            )
+        };
+        insert_span(&mut out.volume, v("forager_volume_ema_span_minutes")?);
+        insert_span(&mut out.log_range, v("forager_log_range_ema_span_minutes")?);
+        out.forager_mode |= is_forager_mode(cfg, pside, &approved[side_idx(pside)])?;
+    }
+    out.volume = sorted(out.volume);
+    out.log_range = sorted(out.log_range);
+    Ok(out)
+}
+
+/// `constant_duration(params)` is `None`.
+fn cooldown_is_input_dependent(cfg: &ConfigV9, pside: &str, symbol: &str) -> Result<bool> {
+    let s = Some(symbol);
+    let maximum = cfg.bp(pside, "entry_cooldown_max_duration_minutes", s)?;
+    if maximum.is_null() {
+        return Ok(true);
+    }
+    let maximum = num(&maximum, "entry_cooldown_max_duration_minutes")?;
+    let floor = bp_f64(cfg, pside, "risk_entry_cooldown_minutes", s)?.max(bp_f64(
+        cfg,
+        pside,
+        "entry_cooldown_min_duration_minutes",
+        s,
+    )?);
+    Ok(floor < maximum)
+}
+
+/// `rms_directionality.adverse_enabled`.
+fn rms_adverse_enabled(
+    cfg: &ConfigV9,
+    pside: &str,
+    sym: &SymbolState,
+    approved: &BTreeSet<String>,
+) -> Result<bool> {
+    let symbol = sym.symbol.as_str();
+    let weights = cfg.bp(pside, "entry_cooldown_weights_minutes", Some(symbol))?;
+    let adverse = num(
+        weights.get("adverse_directionality").ok_or_else(|| {
+            anyhow!("entry_cooldown_weights_minutes has no adverse_directionality")
+        })?,
+        "adverse_directionality",
+    )?;
+    if adverse <= 0.0 {
+        return Ok(false);
+    }
+    let held = sym.side(pside).size != 0.0;
+    if !held && !approved.contains(symbol) {
+        return Ok(false);
+    }
+    cooldown_is_input_dependent(cfg, pside, symbol)
+}
+
+/// `rms_directionality.scoring_enabled`.
+fn rms_scoring_enabled(
+    cfg: &ConfigV9,
+    pside: &str,
+    symbols: &[SymbolState],
+    approved: &BTreeSet<String>,
+) -> Result<bool> {
+    let weights = cfg.bot_value(pside, "forager_score_weights")?;
+    let w = num(
+        weights
+            .get("rms_directionality")
+            .ok_or_else(|| anyhow!("forager_score_weights has no rms_directionality"))?,
+        "rms_directionality",
+    )?;
+    if w <= 0.0 {
+        return Ok(false);
+    }
+    if is_forager_mode(cfg, pside, approved)? {
+        return Ok(true);
+    }
+    let held: Vec<&SymbolState> = symbols
+        .iter()
+        .filter(|s| s.side(pside).size != 0.0)
+        .collect();
+    if held.is_empty() || symbols.len() - held.len() <= 1 {
+        return Ok(false);
+    }
+    for s in held {
+        if !approved.contains(&s.symbol)
+            || num(
+                &cfg.wallet_exposure_limit_ratio(pside, Some(&s.symbol))?,
+                "wallet_exposure_limit_ratio",
+            )? == 0.0
+            || !s.active
+            || s.ema_unavailable
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn pairs(map: &BTreeMap<u64, f64>) -> Value {
+    Value::Array(
+        map.iter()
+            .map(|(span, v)| json!([f64::from_bits(*span), v]))
+            .collect(),
+    )
+}
+
+/// Builds `input_dict` cycle by cycle, keeping one EMA cache per symbol.
+#[derive(Debug, Default)]
+pub struct InputBuilder {
+    caches: BTreeMap<String, EmaCache>,
+}
+
+impl InputBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forget every cached EMA (each value is then folded afresh).
+    pub fn clear_caches(&mut self) {
+        self.caches.clear();
+    }
+
+    fn ema(&mut self, symbol: &str, key: EmaKey, rows: &[Candle], end_ts: u64) -> f64 {
+        self.caches
+            .entry(symbol.to_string())
+            .or_default()
+            .value(&key, rows, end_ts)
+    }
+
+    /// One symbol's `emas` and `forager_m1` sections plus its
+    /// `rms_directionality_unavailable` map.
+    fn symbol_emas(
+        &mut self,
+        spans: &SymbolSpans,
+        forager: &ForagerSpans,
+        rms: (&[f64], &[f64]),
+        sym: &SymbolState,
+        end_m1: u64,
+        end_h1: u64,
+    ) -> (Value, Value, Value) {
+        let symbol = sym.symbol.as_str();
+        let mut close = BTreeMap::new();
+        let mut volume = BTreeMap::new();
+        let mut lr1m = BTreeMap::new();
+        let mut h1 = BTreeMap::new();
+        let mut forager_lr1m = BTreeMap::new();
+        if !sym.ema_unavailable {
+            let m1_key = |metric, fold, span| EmaKey::new(metric, fold, span, ONE_MIN_MS);
+            for &s in &spans.close {
+                let v = self.ema(symbol, m1_key(Metric::Close, Fold::Last, s), sym.m1, end_m1);
+                close.insert(s.to_bits(), v);
+            }
+            for &s in &forager.volume {
+                let v = self.ema(
+                    symbol,
+                    m1_key(Metric::QuoteVolume, Fold::Last, s),
+                    sym.m1,
+                    end_m1,
+                );
+                volume.insert(s.to_bits(), v);
+            }
+            // Forager-only spans use the forager fold; a strategy span wins
+            // over a forager span of the same length.
+            for &s in forager
+                .log_range
+                .iter()
+                .filter(|s| !spans.m1_log_range.contains(s))
+            {
+                let v = self.ema(
+                    symbol,
+                    m1_key(Metric::LogRange, Fold::Last, s),
+                    sym.m1,
+                    end_m1,
+                );
+                lr1m.insert(s.to_bits(), v);
+            }
+            for &s in &spans.m1_log_range {
+                let v = self.ema(
+                    symbol,
+                    m1_key(Metric::LogRange, Fold::BiasCorrected, s),
+                    sym.m1,
+                    end_m1,
+                );
+                lr1m.insert(s.to_bits(), v);
+            }
+            for &s in &spans.h1_log_range {
+                let key = EmaKey::new(Metric::LogRange, Fold::BiasCorrected, s, ONE_HOUR_MS);
+                let v = self.ema(symbol, key, sym.h1, end_h1);
+                h1.insert(s.to_bits(), v);
+            }
+            for &s in &forager.log_range {
+                let v = if forager.forager_mode {
+                    self.ema(
+                        symbol,
+                        m1_key(Metric::LogRange, Fold::Last, s),
+                        sym.m1,
+                        end_m1,
+                    )
+                } else {
+                    lr1m[&s.to_bits()]
+                };
+                forager_lr1m.insert(s.to_bits(), v);
+            }
+        }
+        let (current_spans, ranking_spans) = rms;
+        let mut current = BTreeMap::new();
+        let mut ranking = BTreeMap::new();
+        let mut missing = (Vec::new(), Vec::new());
+        for (spans, out, miss) in [
+            (current_spans, &mut current, &mut missing.0),
+            (ranking_spans, &mut ranking, &mut missing.1),
+        ] {
+            for &s in spans {
+                match signed_rms_directionality(sym.m1, s) {
+                    Some(v) => {
+                        out.insert(s.to_bits(), v);
+                    }
+                    None => miss.push(s),
+                }
+            }
+        }
+        let unavailable = if missing.0.is_empty() && missing.1.is_empty() {
+            json!({})
+        } else {
+            json!({ "current": missing.0, "forager": missing.1 })
+        };
+        let emas = json!({
+            "m1": {
+                "signed_rms_directionality": pairs(&current),
+                "close": pairs(&close),
+                "log_range": pairs(&lr1m),
+                "volume": pairs(&volume),
+            },
+            "h1": { "close": [], "log_range": pairs(&h1), "volume": [] },
+        });
+        let forager_m1 = json!({
+            "signed_rms_directionality": pairs(&ranking),
+            "close": [],
+            "log_range": pairs(&forager_lr1m),
+            "volume": pairs(&volume),
+        });
+        (emas, forager_m1, unavailable)
+    }
+
+    /// The orchestrator input of one cycle; `symbols` in the planner's order
+    /// (`symbol_idx` is the position in it).
+    pub fn build(
+        &mut self,
+        cfg: &ConfigV9,
+        account: &AccountState,
+        symbols: &[SymbolState],
+    ) -> Result<Value> {
+        let now = u64::try_from(account.timestamp_ms)
+            .map_err(|_| anyhow!("negative timestamp_ms {}", account.timestamp_ms))?;
+        let end_m1 = (now / ONE_MIN_MS) * ONE_MIN_MS - ONE_MIN_MS;
+        let end_h1 = (now / ONE_HOUR_MS) * ONE_HOUR_MS - ONE_HOUR_MS;
+        let forager = forager_spans(cfg, &account.approved)?;
+
+        let mut rms_span = BTreeMap::new();
+        let mut ranking_spans = Vec::new();
+        for pside in PSIDES {
+            if !is_pside_enabled(cfg, pside)? {
+                continue;
+            }
+            let span = num(
+                &cfg.bot_value(pside, "rms_directionality_ema_span_minutes")?,
+                "rms_directionality_ema_span_minutes",
+            )?;
+            rms_span.insert(pside, span);
+            if rms_scoring_enabled(cfg, pside, symbols, &account.approved[side_idx(pside)])? {
+                insert_span(&mut ranking_spans, span);
+            }
+        }
+        let ranking_spans = sorted(ranking_spans);
+
+        let mut global = cfg.global_policy()?;
+        let memory = account.realized_pnl_drawdown;
+        if global.get("loss_gate_enabled") == Some(&Value::Bool(true)) && memory.is_none() {
+            global.insert("loss_gate_max_drawdown_fraction".into(), json!(0.0));
+        }
+        global.insert("panic_close_market".into(), Value::Bool(false));
+        global.insert(
+            "auto_unstuck_allowed".into(),
+            Value::Bool(memory.is_some() && account.auto_unstuck_configured),
+        );
+        global.insert("realized_pnl_drawdown".into(), json!(memory.unwrap_or(0.0)));
+        global.insert("sort_global".into(), Value::Bool(true));
+        global.insert(
+            "global_bot_params".into(),
+            json!({
+                "long": cfg.bot_params("long", None)?,
+                "short": cfg.bot_params("short", None)?,
+            }),
+        );
+        global.insert(
+            "hedge_mode".into(),
+            Value::Bool(cfg.config_hedge_mode()? && account.exchange_hedge_mode),
+        );
+
+        let mut hints: [[Vec<usize>; 2]; 2] = Default::default();
+        let mut out_symbols = Vec::with_capacity(symbols.len());
+        for (idx, sym) in symbols.iter().enumerate() {
+            let symbol = sym.symbol.as_str();
+            if !(sym.last_price.is_finite() && sym.last_price > 0.0) {
+                bail!("invalid market price for {symbol}: {}", sym.last_price);
+            }
+            let spans = symbol_spans(cfg, sym)?;
+            let mut current = Vec::new();
+            for (pside, span) in &rms_span {
+                if rms_adverse_enabled(cfg, pside, sym, &account.approved[side_idx(pside)])? {
+                    insert_span(&mut current, *span);
+                }
+            }
+            let current = sorted(current);
+            let (emas, forager_m1, rms_unavailable) = self.symbol_emas(
+                &spans,
+                &forager,
+                (&current, &ranking_spans),
+                sym,
+                end_m1,
+                end_h1,
+            );
+            let mut side_values = Map::new();
+            for pside in PSIDES {
+                let side = sym.side(pside);
+                let i = side_idx(pside);
+                if side.size != 0.0 {
+                    hints[0][i].push(idx);
+                } else if side.resting_entry {
+                    hints[1][i].push(idx);
+                }
+                side_values.insert(
+                    pside.to_string(),
+                    json!({
+                        "minimum_coin_age_days": cfg.minimum_coin_age_days(pside)?,
+                        "mode": orchestrator_mode(side.mode.as_deref()),
+                        "position": { "size": side.size, "price": side.price },
+                        "trailing": side.trailing,
+                        "trailing_available": side.trailing_available,
+                        "last_increase_fill_timestamp_ms": side.last_increase_fill_timestamp_ms,
+                        "bot_params": cfg.bot_params(pside, Some(symbol))?,
+                        "strategy_params": cfg.strategy_params(pside, Some(symbol))?,
+                    }),
+                );
+            }
+            let mut entry = json!({
+                "symbol_idx": idx,
+                "symbol": symbol,
+                "inception_timestamp_ms": sym.inception_timestamp_ms,
+                "order_book": { "bid": sym.bid, "ask": sym.ask },
+                "exchange": sym.exchange.to_value(),
+                "tradable": sym.active && !sym.ema_unavailable && !sym.exchange_cooldown_blocked,
+                "allow_missing_strategy_inputs": sym.allow_missing_strategy_inputs,
+                "rms_directionality_unavailable": rms_unavailable,
+                "next_candle": null,
+                "effective_min_cost": sym.exchange.effective_min_cost(sym.last_price),
+                "emas": emas,
+                "forager_m1": forager_m1,
+            });
+            let obj = entry.as_object_mut().expect("symbol entry is an object");
+            obj.extend(side_values);
+            out_symbols.push(entry);
+        }
+
+        let [[grid_long, grid_short], [incumbent_long, incumbent_short]] = hints;
+        Ok(json!({
+            "timestamp_ms": account.timestamp_ms,
+            "forager_ranking_ready": {
+                "long": account.forager_ranking_ready[0],
+                "short": account.forager_ranking_ready[1],
+            },
+            "balance": account.balance,
+            "balance_raw": account.balance_raw,
+            "global": Value::Object(global),
+            "symbols": out_symbols,
+            "peek_hints": {
+                "expand_grid_long": grid_long.clone(),
+                "expand_grid_short": grid_short.clone(),
+                "expand_close_long": grid_long.clone(),
+                "expand_close_short": grid_short.clone(),
+            },
+            "forager_hysteresis": {
+                "incumbent_long": incumbent_long,
+                "incumbent_short": incumbent_short,
+            },
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn tm() -> ConfigV9 {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/configs/fake_v9/tm.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut cfg = ConfigV9::new(serde_json::from_str(&text).unwrap()).unwrap();
+        cfg.resolve_coin_overrides(|c| Some(format!("{c}/USDT:USDT")))
+            .unwrap();
+        cfg
+    }
+
+    fn flat_side(size: f64) -> SideState {
+        SideState {
+            mode: None,
+            size,
+            price: 0.0,
+            trailing: Value::Null,
+            trailing_available: true,
+            last_increase_fill_timestamp_ms: None,
+            resting_entry: false,
+        }
+    }
+
+    fn spec(qty_step: f64) -> ExchangeSpec {
+        ExchangeSpec {
+            qty_step,
+            price_step: 0.0001,
+            min_qty: qty_step,
+            min_cost: 5.0,
+            c_mult: 1.0,
+            maker_fee_fraction: 0.0001,
+            taker_fee_fraction: 0.0006,
+        }
+    }
+
+    fn symbol(long_size: f64) -> SymbolState<'static> {
+        SymbolState {
+            symbol: "ADA/USDT:USDT".into(),
+            inception_timestamp_ms: None,
+            bid: 0.6428,
+            ask: 0.6428,
+            last_price: 0.6428,
+            exchange: spec(1.0),
+            active: true,
+            exchange_cooldown_blocked: false,
+            ema_unavailable: false,
+            allow_missing_strategy_inputs: false,
+            m1: &[],
+            h1: &[],
+            long: flat_side(long_size),
+            short: flat_side(0.0),
+        }
+    }
+
+    /// Values recorded by passivbot v9 on the fake exchange (`fake_v9/tm`).
+    #[test]
+    fn effective_min_cost_matches_recordings() {
+        assert_eq!(spec(1.0).effective_min_cost(0.6428), 5.1424);
+        assert_eq!(spec(0.1).effective_min_cost(2.3929), 5.0250900000000005);
+    }
+
+    /// A held long that gates unstuck on EMAs adds the unstuck spans.
+    #[test]
+    fn spans_follow_the_tm_config() {
+        let cfg = tm();
+        let flat = symbol_spans(&cfg, &symbol(0.0)).unwrap();
+        assert_eq!(flat.close, [844.90759, 986.4847398821875, 1151.7853]);
+        assert_eq!(flat.m1_log_range, [543.84367]);
+        assert_eq!(flat.h1_log_range, [954.84237]);
+        let held = symbol_spans(&cfg, &symbol(10.0)).unwrap();
+        assert_eq!(
+            held.close,
+            [
+                431.30526,
+                844.90759,
+                986.4847398821875,
+                1030.0788291764459,
+                1151.7853,
+                2460.1193
+            ]
+        );
+        let mut panic = symbol(10.0);
+        panic.long.mode = Some("panic".into());
+        assert_eq!(symbol_spans(&cfg, &panic).unwrap().close, flat.close);
+
+        let coins: BTreeSet<String> = (0..12).map(|i| format!("C{i}/USDT:USDT")).collect();
+        let forager = forager_spans(&cfg, &[coins.clone(), coins]).unwrap();
+        assert_eq!(forager.volume, [479.49336]);
+        assert_eq!(forager.log_range, [1856.2118]);
+        assert!(forager.forager_mode);
+        let few: BTreeSet<String> = (0..10).map(|i| format!("C{i}/USDT:USDT")).collect();
+        assert!(
+            !forager_spans(&cfg, &[few.clone(), few])
+                .unwrap()
+                .forager_mode
+        );
+    }
+
+    #[test]
+    fn log_range_span_needs_a_slope_per_leg() {
+        let both = json!({"entry": {"threshold_log_range_1m_slope": 0.0},
+                          "close": {"retracement_log_range_1m_slope": -0.5}});
+        assert_eq!(
+            required_log_range_span(&both, 60.0, "1m", "t").unwrap(),
+            60.0
+        );
+        let zero = json!({"entry": {"threshold_log_range_1m_slope": 0.0},
+                          "close": {"threshold_log_range_1m_slope": 0.0}});
+        assert_eq!(
+            required_log_range_span(&zero, 60.0, "1m", "t").unwrap(),
+            0.0
+        );
+        let no_close = json!({"entry": {"threshold_log_range_1m_slope": 1.0}});
+        assert!(required_log_range_span(&no_close, 60.0, "1m", "t").is_err());
+        assert_eq!(
+            required_log_range_span(&no_close, 0.0, "1m", "t").unwrap(),
+            0.0
+        );
+    }
+}
