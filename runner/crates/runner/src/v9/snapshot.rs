@@ -701,19 +701,22 @@ fn absent(spans: &[f64], map: &BTreeMap<u64, f64>) -> Vec<f64> {
         .collect()
 }
 
-/// `Passivbot._close_ema_fallback_max_age_ms`: how long a strategy close
-/// EMA may be carried forward, `live.candles.max_forager_candle_staleness_minutes`
-/// (default `inactive_coin_candle_ttl_minutes`, default 10; a value that is
-/// not a positive finite number counts as 10), at least one minute.
+/// `Passivbot._close_ema_fallback_max_age_ms`: how long a close EMA
+/// (strategy or unstuck span) may be carried forward:
+/// `live.candles.max_forager_candle_staleness_minutes`, or
+/// `inactive_coin_candle_ttl_minutes` only when that key is absent; a value
+/// that is not a positive finite number (the schema's `null` default
+/// included) counts as 10; at least one minute.
 pub fn close_ema_fallback_max_age_ms(cfg: &ConfigV9) -> u64 {
-    let minutes = |key: &str| cfg.live_value(key).ok().filter(|v| !v.is_null()).cloned();
-    let raw = minutes("max_forager_candle_staleness_minutes")
-        .or_else(|| minutes("inactive_coin_candle_ttl_minutes"));
+    let raw = cfg
+        .live_value("max_forager_candle_staleness_minutes")
+        .or_else(|_| cfg.live_value("inactive_coin_candle_ttl_minutes"))
+        .ok();
     let parsed = match raw {
         None => Some(10.0),
         Some(Value::Number(n)) => n.as_f64(),
         Some(Value::String(t)) => t.trim().parse::<f64>().ok(),
-        Some(Value::Bool(b)) => Some(if b { 1.0 } else { 0.0 }),
+        Some(Value::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
         Some(_) => None,
     };
     let minutes = match parsed {
@@ -728,7 +731,8 @@ pub fn close_ema_fallback_max_age_ms(cfg: &ConfigV9) -> u64 {
 pub struct InputBuilder {
     caches: BTreeMap<String, EmaCache>,
     missing: BTreeMap<String, MissingInputs>,
-    /// Last finite strategy close EMA per symbol and span (bits), with the
+    /// Last finite close EMA (strategy and unstuck spans) per symbol and span
+    /// (bits), with the
     /// cycle time it was computed at (`_orchestrator_prev_close_ema`).
     prev_close: BTreeMap<String, BTreeMap<u64, (f64, u64)>>,
 }
@@ -833,7 +837,10 @@ impl InputBuilder {
             }
             self.carry_close_forward(symbol, &spans.close, &mut close, now, fallback_max_age_ms);
             missing.close = require_all(&mut close, &spans.close);
-            for s in absent(&spans.unstuck_close, &close) {
+            // Only the spans the strategy family did not fill are read (and
+            // remembered) here: `load_unstuck_close_map` skips the others.
+            let unstuck = absent(&spans.unstuck_close, &close);
+            for &s in &unstuck {
                 let v = self.ema(
                     symbol,
                     m1_key(Metric::Close, Fold::Last, s),
@@ -842,13 +849,7 @@ impl InputBuilder {
                 );
                 insert_finite(&mut close, s, v);
             }
-            self.carry_close_forward(
-                symbol,
-                &spans.unstuck_close,
-                &mut close,
-                now,
-                fallback_max_age_ms,
-            );
+            self.carry_close_forward(symbol, &unstuck, &mut close, now, fallback_max_age_ms);
             missing.unstuck_close = absent(&spans.unstuck_close, &close);
             for &s in &forager.volume {
                 let v = self.ema(
@@ -1386,6 +1387,54 @@ mod tests {
         assert!(builder.missing_required()["ADA/USDT:USDT"].close.is_empty());
     }
 
+    /// Unstuck spans equal to the strategy spans are read by the strategy
+    /// family only, so carrying them does not renew their time.
+    #[test]
+    fn an_overlapping_unstuck_span_does_not_renew_a_carried_close() {
+        let mut v = tm().config().clone();
+        v["bot"]["global"]["risk"]["unstuck"]["ema_span_0_minutes"] = json!(844.90759);
+        v["bot"]["global"]["risk"]["unstuck"]["ema_span_1_minutes"] = json!(1151.7853);
+        let mut cfg = ConfigV9::new(v).unwrap();
+        cfg.resolve_coin_overrides(|c| Some(format!("{c}/USDT:USDT")))
+            .unwrap();
+        let t0 = 1_761_264_000_000u64;
+        let rows: Vec<Candle> = (0..3000u64)
+            .map(|i| {
+                let x = 1.0 + (i % 5) as f64 * 0.01;
+                Candle::new([
+                    (t0 - 60_000 - (2999 - i) * 60_000) as f64,
+                    x,
+                    x * 1.01,
+                    x * 0.99,
+                    x,
+                    5.0,
+                ])
+            })
+            .collect();
+        let approved: BTreeSet<String> = ["ADA/USDT:USDT".to_string()].into();
+        let at = |now: u64| AccountState {
+            timestamp_ms: now as i64,
+            ..account(approved.clone())
+        };
+        let mut sym = symbol(10.0);
+        sym.m1 = &rows;
+        let spans = symbol_spans(&cfg, &sym).unwrap();
+        assert_eq!(spans.unstuck_close, spans.close);
+        let mut builder = InputBuilder::new();
+        builder.build(&cfg, &at(t0), &[sym.clone()]).unwrap();
+        builder
+            .build(&cfg, &at(t0 + 5 * 60_000), &[sym.clone()])
+            .unwrap();
+        let missing = &builder.missing_required()["ADA/USDT:USDT"];
+        assert!(missing.close.is_empty() && missing.unstuck_close.is_empty());
+        builder
+            .build(&cfg, &at(t0 + 10 * 60_000 + 1), &[sym])
+            .unwrap();
+        let missing = &builder.missing_required()["ADA/USDT:USDT"];
+        assert_eq!(missing.close.len(), 3);
+        assert_eq!(missing.unstuck_close.len(), 3);
+    }
+
     #[test]
     fn close_ema_fallback_age_follows_passivbot() {
         let with = |minutes: Value| {
@@ -1399,6 +1448,14 @@ mod tests {
         assert_eq!(with(json!(2.5)), 150_000);
         assert_eq!(with(json!(0.1)), 60_000);
         assert_eq!(with(json!(0.0)), 600_000);
+        // An explicit null is the key's value, not its absence.
+        let mut v = tm().config().clone();
+        v["live"]["candles"]["max_forager_candle_staleness_minutes"] = Value::Null;
+        v["live"]["candles"]["inactive_coin_candle_ttl_minutes"] = json!(60.0);
+        let mut cfg = ConfigV9::new(v).unwrap();
+        cfg.resolve_coin_overrides(|c| Some(format!("{c}/USDT:USDT")))
+            .unwrap();
+        assert_eq!(close_ema_fallback_max_age_ms(&cfg), 600_000);
     }
 
     /// A flat side requests current RMS only for an approved coin that is old

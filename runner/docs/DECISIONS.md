@@ -1647,10 +1647,13 @@ Decision:
   (strategy and unstuck spans: both go through passivbot's
   `fetch_close_map`) with the cycle time it was computed at. A span without
   a value in a later cycle takes the remembered one while it is at most
-  `close_ema_fallback_max_age_ms` old (`live.candles.max_forager_candle_staleness_minutes`,
-  default `inactive_coin_candle_ttl_minutes`, default 10, at least one
-  minute). A carried value never renews the time, so a longer gap blocks as
-  before.
+  `close_ema_fallback_max_age_ms` old (`live.candles.max_forager_candle_staleness_minutes`;
+  `inactive_coin_candle_ttl_minutes` only when that key is absent; null,
+  the schema default, or any other non-positive value counts as 10; at
+  least one minute). A carried value never renews the time, so a longer gap
+  blocks as before. An unstuck span that is also a strategy span is read
+  and remembered only by the strategy family, as `load_unstuck_close_map`
+  skips spans already present.
 - passivbot first tries an open-tail projection of the candles and carries
   only when none applies; the runner has no projection yet, so it carries
   wherever passivbot would project or carry. The log-range families, the

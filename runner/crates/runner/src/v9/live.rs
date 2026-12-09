@@ -14,9 +14,10 @@
 //!
 //! Known differences from passivbot v9.0.0, each a degraded path the
 //! runner does not take:
-//! - EMA fallbacks (previous close EMA, cached forager values, open-tail
-//!   projection, gap budget): a symbol whose candles do not reach the last
-//!   finalized minute has missing inputs instead.
+//! - EMA fallbacks (cached forager values, open-tail projection, gap
+//!   budget): a symbol whose candles do not reach the last finalized minute
+//!   has missing inputs instead, except for close spans, which are carried
+//!   from an earlier cycle within the fallback age (D38).
 //! - The trailing anchor is the newest fill of the side, not the fill whose
 //!   running size matches the position (`_resolve_trailing_anchor`).
 //! - `forager_ranking_ready` turns true from the second cycle (one full
