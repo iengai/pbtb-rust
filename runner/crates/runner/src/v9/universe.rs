@@ -124,6 +124,9 @@ fn coin_list<'a>(cfg: &'a ConfigV9, pside: &str, field: &str) -> Result<Vec<&'a 
 
 impl Universe {
     /// `refresh_approved_ignored_coins_lists` over explicit coin lists.
+    /// `coin_to_symbol` must return `None` for a coin whose market fails
+    /// passivbot's eligibility filter (`filter_markets`: swap, linear, the
+    /// configured quote, active), as `add_to_coins_lists` drops those.
     pub fn resolve(
         cfg: &ConfigV9,
         coin_to_symbol: impl Fn(&str) -> Option<String>,
