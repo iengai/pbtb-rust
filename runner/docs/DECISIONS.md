@@ -1579,16 +1579,21 @@ Decision:
 
 ## D36 (2026-12-09) Line-9 HSL protective wave; exact realized-memory output
 
-- When a planned cancel or create falls in an HSL panic scope (a scope in
-  `panic` mode, which includes HSL `halted`, or the scope of a planned
-  `close_panic_*`), the cycle is passivbot's RED supervisor wave
-  (`HslRuntime.protect`): close-first does not run; a market panic close
-  skips the cancel-first barrier (`_is_dedicated_protective_market_panic`),
-  a limit one waits for its scope's cancels; then the cancels of the panic
-  scopes and every panic close go out together, outside the one-write rule
-  of D33, and every other order is deferred (`hsl_protective`) to the next
-  cycle. The cancel cap applies after that filter, to the panic scopes'
-  cancels only.
+- The HSL RED supervisor's wave (`HslRuntime.protect`) targets the
+  (symbol, side) pairs the HSL wave puts in `panic` or `halted`
+  (`Cycle::hsl_panic`) and the pairs of planned `close_panic_*` closes. A
+  mode forced to `panic` by config is not a target: it plans through the
+  ordinary path.
+- The cycle is that wave when a panic close is planned or a planned cancel
+  falls on a target pair; a planned non-panic create on one does not start
+  it. In the wave: close-first does not run; a market panic close skips the
+  cancel-first barrier (`_is_dedicated_protective_market_panic`), a limit
+  one waits for its pair's cancels; then only the target pairs' cancels and
+  the panic closes remain, every other order deferred (`hsl_protective`),
+  before the market filter and the create capacity; the cancel capacity
+  takes entries before reduce-only orders (`execute_cancellations_parent`
+  with a protective batch), so no entry is left resting on a RED pair; and
+  there is no one-write rule (D33).
 - Without it, a RED coin with resting orders sent one cancel per cycle
   before its panic close, and coins that turned RED together were closed
   one per minute. In the `tm_hslcoin` fake run Python sent the ADA and AVAX
