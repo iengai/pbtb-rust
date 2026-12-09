@@ -389,6 +389,17 @@ fn main() -> Result<()> {
         let got = builder.build(&cfg, &account, &symbols)?;
         let mut mismatches = Vec::new();
         diff("", &rec, &got, &mut mismatches, &mut leaves);
+        for sym in rec_symbols {
+            let symbol = sym["symbol"].as_str().unwrap_or_default();
+            if sym["allow_missing_strategy_inputs"] == true
+                && !builder.missing_required().contains_key(symbol)
+            {
+                mismatches.push((
+                    format!("/missing_required/{symbol}"),
+                    "recording allows missing inputs, rebuilt bundle is complete".into(),
+                ));
+            }
+        }
         for (symbol, missing) in builder.missing_required() {
             let allowed = rec_symbols.iter().any(|s| {
                 s["symbol"] == symbol.as_str() && s["allow_missing_strategy_inputs"] == true
