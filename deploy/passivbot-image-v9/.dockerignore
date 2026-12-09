@@ -1,5 +1,5 @@
 # Replaces upstream's v9 .dockerignore, which ignores everything but its own
-# container/ scripts and would drop entrypoint.sh and pbtb_prepare.py.
+# container/ scripts and would drop ours.
 **/__pycache__
 **/*.pyc
 **/*.pyd

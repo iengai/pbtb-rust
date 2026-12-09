@@ -243,8 +243,10 @@ def build_paper_client_class():
 
         async def fetch_ohlcv(self, symbol: str, timeframe: str = "1m", since: Optional[int] = None,
                               limit: Optional[int] = None, params: Optional[dict] = None) -> List[list]:
-            """The fake client's contract: with `since`, rows from `since` forward
-            (Bybit alone would return the newest rows of the range)."""
+            """With `since`: rows from `since` forward, up to `limit`. The
+            forward-paging callers (candlestick manager, ccxt_bot) need this;
+            Bybit alone, and the fake client given a `limit`, return the newest
+            rows of the range instead."""
             params = dict(params or {})
             until = params.pop("until", None)
             if since is None:
@@ -447,6 +449,16 @@ def install(public_factory=make_public_client) -> None:
     for module in (utils, passivbot, procedures):
         if getattr(module, "load_markets", None) is original_load_markets:
             module.load_markets = load_markets
+
+    # `approved_coins: "all"` on the fake exchange expands to a scenario's
+    # symbols; a paper bot has no scenario, so it expands to the market table
+    # the startup above cached.
+    def load_fake_approved_coins(config, *, quote=None):
+        with open(os.path.join("caches", "fake", "markets.json"), encoding="utf-8") as f:
+            markets = _linear_swaps(json.load(f), quote or "USDT")
+        return sorted({utils.symbol_to_coin(symbol) for symbol in markets})
+
+    utils._load_fake_approved_coins = load_fake_approved_coins
 
     def create_ccxt_sessions(self):
         backtest = self.config.get("backtest") or {}
