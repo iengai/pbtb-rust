@@ -18,7 +18,7 @@
 //! - `wallet_exposure_limit_ratio` = `round(twel / n_positions, 8)` or the
 //!   override's value (`Passivbot.get_wallet_exposure_limit_ratio`).
 
-// No non-test caller yet: the line-9 live loop is not written (PLAN L9.3).
+// The line-9 live loop is the consumer; the binary only runs `--check-only`.
 #![allow(dead_code)]
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -30,6 +30,10 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub const PSIDES: [&str; 2] = ["long", "short"];
+
+/// `config.activation.GLOBAL_ACTIVATION_ERROR`, raised for `bot.global.enabled`.
+const GLOBAL_ACTIVATION_ERROR: &str = "bot.global.enabled is unsupported; enable position sides \
+explicitly with bot.long.enabled and/or bot.short.enabled (each defaults to false)";
 
 #[derive(Debug, Deserialize)]
 struct Catalog {
@@ -44,6 +48,8 @@ struct Catalog {
 #[derive(Debug, Deserialize)]
 struct SideField {
     path: Vec<String>,
+    /// False for `enabled`: a side's own leaf or the default, never `bot.global`.
+    inheritable: bool,
     default: Value,
 }
 
@@ -225,6 +231,11 @@ impl ConfigV9 {
         }
         let empty = Value::Object(Map::new());
         let global = bot.get("global").unwrap_or(&empty);
+        for field in catalog().side.iter().filter(|f| !f.inheritable) {
+            if get_path(global, &field.path).is_some() {
+                bail!("{GLOBAL_ACTIVATION_ERROR}");
+            }
+        }
         let mut sides = BTreeMap::new();
         for pside in PSIDES {
             let side = bot.get(pside).unwrap_or(&empty);
@@ -236,11 +247,14 @@ impl ConfigV9 {
                 let is_ignored =
                     path.len() == 2 && path[0] == "universe" && path[1] == "ignored_coins";
                 let own = get_path(side, path).filter(|v| !(is_approved && v.is_null()));
+                let inherited = if field.inheritable {
+                    get_path(global, path)
+                } else {
+                    None
+                };
                 let value = match own {
                     Some(v) => v.clone(),
-                    None => get_path(global, path)
-                        .cloned()
-                        .unwrap_or_else(|| field.default.clone()),
+                    None => inherited.cloned().unwrap_or_else(|| field.default.clone()),
                 };
                 let value = if is_ignored && value.is_null() {
                     Value::Array(Vec::new())
@@ -318,7 +332,9 @@ impl ConfigV9 {
     /// `forager_score_hysteresis`, `filter_by_min_effective_cost`,
     /// `market_orders_allowed`, `market_order_near_touch_fraction`,
     /// `loss_gate_enabled`, `loss_gate_max_drawdown_fraction` (before the
-    /// missing-memory override), `limit_orders_post_only` and `strategy_kind`.
+    /// missing-memory override), `limit_orders_post_only` (the base
+    /// connector's `time_in_force == "post_only"`, which Bybit uses; KuCoin
+    /// overrides it) and `strategy_kind`.
     pub fn global_policy(&self) -> Result<Map<String, Value>> {
         let mut activation = Map::new();
         let mut hysteresis = Map::new();
@@ -402,11 +418,13 @@ impl ConfigV9 {
         Ok(out)
     }
 
-    /// `bool(get_optional_config_value(config, "bot.portfolio.hedge_mode", True))`.
-    pub fn config_hedge_mode(&self) -> bool {
+    /// `bot.portfolio.hedge_mode` (default true); a non-boolean is refused as
+    /// `validate_shared_bot_policy` does.
+    pub fn config_hedge_mode(&self) -> Result<bool> {
         match get_path(&self.portfolio, &["hedge_mode"]) {
-            None => true,
-            Some(v) => as_bool(v, "hedge_mode").unwrap_or(true),
+            None => Ok(true),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => bail!("config.bot.portfolio.hedge_mode must be a boolean"),
         }
     }
 
@@ -826,6 +844,38 @@ mod tests {
         }
     }
 
+    /// `bot.global.enabled` is refused with passivbot's message, and a side
+    /// without its own `enabled` falls to the schema default (false), never
+    /// to `bot.global`.
+    #[test]
+    fn activation_is_never_inherited() {
+        let mut config = read("example.json");
+        config["bot"]["global"]["enabled"] = Value::Bool(true);
+        let err = ConfigV9::new(config.clone()).unwrap_err().to_string();
+        assert_eq!(err, GLOBAL_ACTIVATION_ERROR);
+        config["bot"]["global"]
+            .as_object_mut()
+            .unwrap()
+            .remove("enabled");
+        config["bot"]["short"]
+            .as_object_mut()
+            .unwrap()
+            .remove("enabled");
+        let cfg = ConfigV9::new(config).unwrap();
+        assert_eq!(
+            cfg.global_policy().unwrap()["side_activation"]["short"],
+            false
+        );
+    }
+
+    #[test]
+    fn hedge_mode_must_be_boolean() {
+        let mut config = read("example.json");
+        config["bot"]["portfolio"]["hedge_mode"] = Value::from(0);
+        let cfg = ConfigV9::new(config).unwrap();
+        assert!(cfg.config_hedge_mode().is_err());
+    }
+
     /// Every case in `tests/fixtures/configs/v9`: the runner's mapping equals
     /// what passivbot v9 derived (`tools/v9_bot_params_fixtures.py`), value and
     /// JSON number type, for each side globally and per symbol.
@@ -851,7 +901,7 @@ mod tests {
                 "{case} global_policy"
             );
             assert_eq!(
-                Value::Bool(cfg.config_hedge_mode()),
+                Value::Bool(cfg.config_hedge_mode().unwrap()),
                 expected["config_hedge_mode"],
                 "{case} hedge_mode"
             );

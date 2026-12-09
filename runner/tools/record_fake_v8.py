@@ -66,7 +66,7 @@ BYBIT_MARKETS = {
     "XLM": {"qty_step": 1.0, "price_step": 0.0001, "min_qty": 1.0},
     "HBAR": {"qty_step": 1.0, "price_step": 0.00001, "min_qty": 1.0},
     "DOT": {"qty_step": 0.1, "price_step": 0.0001, "min_qty": 0.1},
-    # Line-9 fixture universe (2026-12-08); approximate steps, fake-only.
+    # Line-9 fixture universe; steps are approximate (fake exchange only).
     "AVAX": {"qty_step": 0.1, "price_step": 0.001, "min_qty": 0.1},
     "BNB": {"qty_step": 0.01, "price_step": 0.01, "min_qty": 0.01},
     "HYPE": {"qty_step": 0.01, "price_step": 0.001, "min_qty": 0.01},
@@ -251,9 +251,14 @@ def run_one(args, name: str, config_path: Path) -> dict:
     config = json.loads(json.dumps(original))
     user = f"fake_{name}"
     if is_v9(config):
-        overrides = {"bot.global.universe.minimum_coin_age_days": 0, "live.account.user": user}
-        config["bot"]["global"]["universe"]["minimum_coin_age_days"] = 0
-        config["live"]["account"]["user"] = user
+        # A side's own leaf wins over `bot.global`, so zero every scope that has one.
+        overrides = {"live.account.user": user}
+        for scope in ("global", "long", "short"):
+            universe = config["bot"].setdefault(scope, {}).get("universe")
+            if scope == "global" or isinstance(universe, dict) and "minimum_coin_age_days" in universe:
+                config["bot"][scope].setdefault("universe", {})["minimum_coin_age_days"] = 0
+                overrides[f"bot.{scope}.universe.minimum_coin_age_days"] = 0
+        config.setdefault("live", {}).setdefault("account", {})["user"] = user
     else:
         overrides = {"live.minimum_coin_age_days": 0, "live.user": user}
         config["live"]["minimum_coin_age_days"] = 0

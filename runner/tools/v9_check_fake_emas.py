@@ -14,7 +14,8 @@ compares with the recorded `OrchestratorInput` exactly (`==` on f64).
   (`h1_fetches.json`, written by `fake_live_v9.py`).
 - Fold: strategy log range (1m and 1h) is the bias-corrected numerator /
   denominator fold; close, quote volume and the forager log range are
-  `passivbot_rust.ema_last`; RMS directionality is
+  `passivbot_rust.ema_last` (outside forager mode `forager_m1.log_range`
+  copies `emas.m1.log_range`); RMS directionality is
   `calc_signed_rms_directionality` over `rms_directionality_warmup_returns + 1`
   closes.
 
@@ -105,12 +106,34 @@ def strategy_log_range_spans(config: dict) -> set[float]:
     return spans
 
 
+def side_value(config: dict, side: str, *path: str):
+    """`bot_value`: the side's leaf, else `bot.global`'s (ignores coin overrides)."""
+    for scope in (side, "global"):
+        node = config["bot"].get(scope, {})
+        for key in path:
+            node = node.get(key) if isinstance(node, dict) else None
+        if node is not None:
+            return node
+    return None
+
+
+def forager_mode(config: dict) -> bool:
+    """`Passivbot.is_forager_mode()` without forced modes and ignored coins."""
+    for side in ("long", "short"):
+        twel = side_value(config, side, "risk", "total_wallet_exposure_limit_ratio") or 0.0
+        n_positions = side_value(config, side, "risk", "max_positions") or 0
+        approved = side_value(config, side, "universe", "approved_coins") or []
+        if twel > 0.0 and 0 < n_positions < len(approved):
+            return True
+    return False
+
+
 def h1_start(fetches: dict, symbol: str, recorded_wall_ms: int) -> int:
     starts = [since for wall_ms, since in fetches.get(symbol, []) if wall_ms < recorded_wall_ms]
     return min(starts) if starts else 0
 
 
-def check(path: Path, candles, strategy_spans, fetches) -> tuple[int, list[str]]:
+def check(path: Path, candles, strategy_spans, fetches, forager: bool) -> tuple[int, list[str]]:
     record = json.loads(path.read_text(encoding="utf-8"))
     now = int(record["timestamp_ms"])
     end_m1 = (now // ONE_MIN) * ONE_MIN - ONE_MIN
@@ -130,8 +153,11 @@ def check(path: Path, candles, strategy_spans, fetches) -> tuple[int, list[str]]
                         count = pbr.rms_directionality_warmup_returns(span) + 1
                         got = pbr.calc_signed_rms_directionality(m1[-count:, 4].tolist(), span)
                     else:
+                        # Outside forager mode `forager_m1.log_range` copies the
+                        # `emas.m1` values over the forager spans.
                         bias = (
-                            scope == "m1" and metric == "log_range"
+                            metric == "log_range"
+                            and (scope == "m1" or not forager)
                             and (span in strategy_spans or span not in forager_spans)
                         )
                         got = ema(series(metric, m1), span, bias)
@@ -153,14 +179,16 @@ def main() -> int:
     ap.add_argument("--recordings", required=True, type=Path)
     args = ap.parse_args()
     candles = replay_candles(json.loads(args.scenario.read_text(encoding="utf-8")))
-    strategy_spans = strategy_log_range_spans(json.loads(args.config.read_text(encoding="utf-8")))
+    config = json.loads(args.config.read_text(encoding="utf-8"))
+    strategy_spans = strategy_log_range_spans(config)
+    forager = forager_mode(config)
     fetches_path = args.recordings / "h1_fetches.json"
     fetches = json.loads(fetches_path.read_text(encoding="utf-8")) if fetches_path.exists() else {}
     files = sorted(args.recordings.glob("*.in.json"))
     total = 0
     mismatches: list[str] = []
     for path in files:
-        n, bad = check(path, candles, strategy_spans, fetches)
+        n, bad = check(path, candles, strategy_spans, fetches, forager)
         total += n
         mismatches += bad
     for line in mismatches[:40]:
