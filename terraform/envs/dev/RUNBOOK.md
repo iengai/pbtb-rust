@@ -349,7 +349,7 @@ still works once telebot-deploy is done).
    the one line that inherited the original family.
 3. Scoped apply -- the new family, the lambda (bakes the table), and the telebot
    base-env parameter in `telebot.tf` (carries the families):
-   `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=aws_ssm_parameter.telebot_base_env`.
+   `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
    Never a blanket apply (see the NAT section above).
 4. `telebot-deploy` with `passivbot_revisions=latest`.
 5. Only templates stamped `config_version: v9.x` will launch on it; every
@@ -432,7 +432,7 @@ the pb-runner image of line 8. `var.passivbot_engines` keys are the table keys.
    back-to-back; here only the table gains a key the new binary already
    understands.
 4. Scoped apply, as for a new line:
-   `terraform apply -target='module.passivbot_task["8rs"]' -target=module.lambda_task_state_change_handler -target=aws_ssm_parameter.telebot_base_env`.
+   `terraform apply -target='module.passivbot_task["8rs"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
 5. `telebot-deploy` with the post-merge image tag (`latest`, or that merge's
    SHA) and `passivbot_revisions=latest` (pins accept the same keys: `8rs=3`).
    An older telebot image fails the same way the old lambda does once the
