@@ -605,8 +605,9 @@ fn pairs(map: &BTreeMap<u64, f64>) -> Value {
     )
 }
 
-/// Required spans a symbol's bundle could not fill (no finite value); the
-/// family they belong to is then sent empty. The caller applies passivbot's
+/// Required spans a symbol's bundle could not fill (no finite value). A gap
+/// in the strategy close, 1m or 1h log-range family sends that family empty;
+/// unstuck and forager spans keep the values they have. The caller applies passivbot's
 /// rule (`load_symbol_bundle`): mark the symbol EMA-unavailable or allow
 /// missing strategy inputs, then build again.
 #[derive(Debug, Clone, Default, PartialEq)]
