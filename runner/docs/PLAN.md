@@ -221,11 +221,18 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       `v9::live::executor` reuse the line-8 reconcile/execute modules with
       the v9 rules (D33); `pb-mockrun9 --execute` sends the runner's own
       writes. `--live` stays refused for line 9 until L9.4.
-- [ ] **L9.4 image and control plane.** `v900` image in the build matrix;
-      pbtb-rust `9rs` task definition; strip the `pbtb` block before launch.
-      Before `--live`: release close-first's postponed cancels in the same
-      cycle when the executor sends no close-first create or the exchange
-      rejects them all (`_AllCreatesDeferredOrRejected`).
+- [x] **L9.4a live loop.** `pb-runner --live` sends the line-9 plan with the
+      line-8 restart and error budget; postponed cancels are released after
+      execution (`_AllCreatesDeferredOrRejected`); the `pbtb` block is
+      ignored, so nothing strips it; `runner-image` builds line 9 as `v900`
+      (D34).
+- [ ] **L9.4b image and control plane.** Build `v900` (`runner-image`, line
+      9, promote with `accept_binary_change` the first time: the tag does
+      not exist yet); a `9rs` entry in `passivbot_engines` without `--live`;
+      scoped apply on the owner's machine; measure memory.
+- [ ] **L9.4c paper account for rs.** The Python v9 paper bots trade a
+      simulated account (API key `paper`), which a dry-run rs shadow cannot
+      read; rs needs the same paper mode before it can shadow them.
 - [ ] **L9.5 shadow and switch.** Dry-run shadow beside a TM bot with its
       final v9 config, then move the TM bots one by one.
 

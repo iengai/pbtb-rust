@@ -33,9 +33,8 @@
 //!   every resting order stays.
 //! - Orders are sorted by market distance at the planning quotes, not at a
 //!   quote fetched for the sort.
-//! - Close-first's postponed cancels are released only when no close-first
-//!   create survives planning, not when the executor drops or the exchange
-//!   rejects every one of them (`_AllCreatesDeferredOrRejected`).
+//! - Bybit has no exchange-symbol-unavailable classifier, so no write
+//!   failure starts a symbol cooldown (as in passivbot).
 
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::Candle;
@@ -50,6 +49,7 @@ use super::universe::{AccountView, MarketInfo, Modes, Universe};
 use crate::churn::{ChurnGate, ChurnParams};
 use crate::exchange_config::ExchangeConfigurator;
 use crate::execute::Executor;
+use crate::execute::WaveReport;
 use crate::market_filter::{MarketFilter, MarketSnapshot, SnapshotProvider};
 use crate::reconcile::{
     self, cancel_first_barrier, cap_cancels, pb_order_type_from_custom_id, CloseUnavailable,
@@ -59,7 +59,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use passivbot_rust::orchestrator::{OrchestratorInput, OrchestratorOutput};
 use passivbot_rust::types::TrailingPriceBundle;
 use pb_exchange_bybit::{
-    ClosedPnl, ExchangeClient, Fill, MarketSpec, OpenOrder, Position, PositionSide, Side, Ticker,
+    ClosedPnl, ExchangeClient, ExchangeError, Fill, MarketSpec, OpenOrder, Position, PositionSide,
+    Side, Ticker,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -220,6 +221,34 @@ impl LiveRunner9 {
     }
 
     /// Replace the churn gate's monotonic clock (a replay harness).
+    /// Hedge mode on the account before the first write
+    /// (`update_exchange_config`), with Python's three attempts on transport
+    /// errors.
+    pub async fn configure_exchange(&mut self) -> Result<()> {
+        for attempt in 1..=3u64 {
+            match self.client.set_hedge_mode().await {
+                Ok(()) => {
+                    self.exchange_hedge_mode = true;
+                    tracing::info!("[config] hedge mode set");
+                    return Ok(());
+                }
+                Err(e @ (ExchangeError::Network(_) | ExchangeError::RateLimited { .. }))
+                    if attempt < 3 =>
+                {
+                    tracing::warn!(attempt, error = %e, "[init_markets] update_exchange_config error; retrying in {}s", 5 * attempt);
+                    tokio::time::sleep(std::time::Duration::from_secs(5 * attempt)).await;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        unreachable!("loop returns")
+    }
+
+    /// `live.execution.max_n_cancellations_per_batch`.
+    pub fn max_cancels_per_batch(&self) -> usize {
+        self.live_f64("max_n_cancellations_per_batch", 5.0).max(0.0) as usize
+    }
+
     pub fn set_monotonic_clock(&mut self, mono: Arc<dyn Fn() -> f64 + Send + Sync>) {
         self.mono = mono;
     }
@@ -1391,8 +1420,72 @@ fn release_postponed(plan: &mut Plan, postponed: Vec<OrderRec>) {
         plan.cancels = postponed;
     } else {
         plan.deferred_orders
-            .extend(postponed.into_iter().map(|o| (o, "close_first")));
+            .extend(postponed.iter().cloned().map(|o| (o, "close_first")));
+        plan.postponed_cancels = postponed;
     }
+}
+
+/// The ccxt bybit return codes that map to `InsufficientFunds`
+/// (`ccxt/bybit.py` `exceptions.exact`).
+const INSUFFICIENT_FUNDS_CODES: &[&str] = &[
+    "110004", "110006", "110007", "110012", "110014", "110044", "110045", "110051", "110052",
+    "110053", "130021", "131001", "131085", "131212", "140004", "140006", "140007", "140012",
+    "140014",
+];
+
+/// `definitive_create_rejection` for a Bybit create error: the order was
+/// refused and can be known not to exist. Transport failures and
+/// duplicate-id answers are ambiguous.
+pub fn definitive_create_rejection(err: &ExchangeError) -> bool {
+    let ExchangeError::Rejected { code, msg } = err else {
+        return false;
+    };
+    let message = format!("rejected by exchange: {code} {msg}").to_lowercase();
+    let ambiguous_codes = ["51016", "51011", "-4116", "110072", "170141"];
+    if ambiguous_codes.contains(&code.as_str())
+        || ambiguous_codes.iter().any(|c| message.contains(c))
+        || ["duplicate", "already exists", "client order id"]
+            .iter()
+            .any(|p| message.contains(p))
+    {
+        return false;
+    }
+    INSUFFICIENT_FUNDS_CODES.contains(&code.as_str())
+        || ["51025", "126011", "-2025"].contains(&code.as_str())
+        || [
+            "too many open orders",
+            "open order limit",
+            "open order cap",
+            "order count exceeds the limit",
+            "too many orders",
+        ]
+        .iter()
+        .any(|p| message.contains(p))
+}
+
+/// The second half of `release_cancels`: when the cycle's close-first
+/// creates were all held back before the exchange or all rejected outright
+/// (`_AllCreatesDeferredOrRejected`), the postponed cancels go out in the
+/// same cycle, one write as ever. `None` when there is nothing to release.
+pub fn release_after_execute(plan: &Plan, report: &WaveReport, max_cancels: usize) -> Option<Plan> {
+    if plan.postponed_cancels.is_empty() || report.creates_ok > 0 {
+        return None;
+    }
+    let all_definitive = report.write_failures.len() == report.creates_sent
+        && report
+            .write_failures
+            .iter()
+            .all(|(_, e)| definitive_create_rejection(e));
+    if !all_definitive {
+        return None;
+    }
+    let mut release = Plan {
+        cancels: plan.postponed_cancels.clone(),
+        ..Plan::default()
+    };
+    cap_cancels(&mut release, max_cancels);
+    one_write(&mut release);
+    (!release.cancels.is_empty()).then_some(release)
 }
 
 /// The order executor for a line-9 config: `live.account.leverage` with its
@@ -1569,6 +1662,84 @@ mod tests {
     }
 
     #[test]
+    fn definitive_rejections_are_the_ones_passivbot_trusts() {
+        let rej = |code: &str, msg: &str| ExchangeError::Rejected {
+            code: code.into(),
+            msg: msg.into(),
+        };
+        assert!(definitive_create_rejection(&rej(
+            "110007",
+            "ab not enough for new order"
+        )));
+        assert!(definitive_create_rejection(&rej(
+            "10001",
+            "too many open orders"
+        )));
+        assert!(!definitive_create_rejection(&rej(
+            "110072",
+            "OrderLinkedID is duplicate"
+        )));
+        assert!(!definitive_create_rejection(&rej(
+            "110007",
+            "client order id exists"
+        )));
+        assert!(!definitive_create_rejection(&rej("10001", "params error")));
+        assert!(!definitive_create_rejection(&ExchangeError::Network(
+            "timeout".into()
+        )));
+    }
+
+    #[test]
+    fn postponed_cancels_go_out_when_no_close_first_create_landed() {
+        let close = rec(PositionSide::Long, Side::Sell, "close_grid_long", 101.0);
+        let stale = |p: f64| {
+            rec(
+                PositionSide::Short,
+                Side::Sell,
+                "entry_grid_normal_short",
+                p,
+            )
+        };
+        let plan = Plan {
+            creates: vec![close.clone()],
+            postponed_cancels: vec![stale(103.0), stale(104.0)],
+            ..Default::default()
+        };
+        let rejected = |code: &str| WaveReport {
+            creates_sent: 1,
+            failures: 1,
+            write_failures: vec![(
+                close.symbol.clone(),
+                ExchangeError::Rejected {
+                    code: code.into(),
+                    msg: String::new(),
+                },
+            )],
+            ..Default::default()
+        };
+        // Held back before the exchange, or refused outright: one cancel.
+        let held = WaveReport::default();
+        let release = release_after_execute(&plan, &held, 5).expect("released");
+        assert_eq!(release.cancels, vec![stale(103.0)]);
+        assert!(release.creates.is_empty());
+        assert!(release_after_execute(&plan, &rejected("110007"), 5).is_some());
+        // Acknowledged, ambiguous, or capped to nothing: they wait.
+        let acked = WaveReport {
+            creates_sent: 1,
+            creates_ok: 1,
+            ..Default::default()
+        };
+        assert!(release_after_execute(&plan, &acked, 5).is_none());
+        assert!(release_after_execute(&plan, &rejected("110072"), 5).is_none());
+        let mismatch = WaveReport {
+            creates_sent: 1,
+            ..Default::default()
+        };
+        assert!(release_after_execute(&plan, &mismatch, 5).is_none());
+        assert!(release_after_execute(&plan, &held, 0).is_none());
+    }
+
+    #[test]
     fn close_first_sends_uncovered_closes_alone() {
         let close = rec(PositionSide::Long, Side::Sell, "close_grid_long", 101.0);
         let entry = rec(
@@ -1599,6 +1770,7 @@ mod tests {
         let mut sent = plan.clone();
         release_postponed(&mut sent, postponed.clone());
         assert!(sent.cancels.is_empty());
+        assert_eq!(sent.postponed_cancels, vec![stale.clone()]);
         assert_eq!(sent.deferred_orders.len(), 2);
 
         // Nothing was postponed: the planned cancels stay.

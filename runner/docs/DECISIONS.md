@@ -1515,9 +1515,7 @@ Decision:
 - Not ported (no Bybit path, or loss gate only): Hyperliquid close
   priority, Bitunix ordinary waves, realized-close admission. Differences
   kept in `v9/live.rs`'s list: no fill-confirmation gate, no authorized
-  EMA-unavailable entry cancellations, sorting at the planning quotes, and
-  postponed cancels not released when the executor drops or the exchange
-  rejects every close-first create (L9.4 ports that before `--live`).
+  EMA-unavailable entry cancellations, sorting at the planning quotes.
 - Evidence: `pb-mockrun9` on a 400-minute 3-coin TM fake run recorded with
   the churn gate on the fake clock (`tools/fake_live_v9.py`): 737 of 742
   write decisions identical; with `--execute` (the runner's own writes on
@@ -1526,3 +1524,27 @@ Decision:
   change for an unconfirmed fill (the fill-confirmation gate). Python's
   candle disk cache is shared between fake runs, so engine-input parity is
   read from the original TM run (578/596, D32).
+
+## D34 (2026-12-09) Line-9 live loop: `--live` sends the plan; the task definition decides
+
+- `pb-runner` with an engine-v9 config runs the same lifetime loop as line
+  8: restart cooldown 60 s, `live.max_n_restarts_per_day`, exit 30 when it
+  is exceeded, the shared hourly error budget for write and planning
+  failures. With `--live` it sets hedge mode after warmup and sends each
+  cycle's plan through `v9::live::executor`; without it the plan is logged.
+- Churn attempts are recorded from the executor's `creates_sent`. When
+  close-first postponed cancels and none of its creates was acknowledged,
+  with every one held back before the exchange or definitively rejected
+  (`definitive_create_rejection`: ccxt-bybit `InsufficientFunds` codes and
+  the open-order-limit phrases; duplicate-id answers and transport errors
+  are ambiguous), the first postponed cancel goes out in the same cycle
+  (`release_after_execute`, Python's `_AllCreatesDeferredOrRejected`).
+- Bybit has no exchange-symbol-unavailable classifier, so no write failure
+  starts a symbol cooldown on line 9 either.
+- A top-level `pbtb` block in the config is ignored (only `bot`, `live`,
+  `coin_overrides` are read), so the runner needs no stripping step.
+- Whether a bot trades is the task definition's `command`: the `9rs`
+  entry ships without `--live` until the L9.5 shadow has run, because the
+  fill-confirmation gate and the EMA fallbacks are still not ported (D32,
+  D33).
+
