@@ -16,6 +16,7 @@
 //! that: it returns `None` for every Bybit error, and the state machine is
 //! exercised by unit tests and by any future adapter with a real classifier.
 
+#[cfg(feature = "engine-v8")]
 use crate::bot_params::ConfigView;
 use pb_exchange_bybit::ExchangeError;
 use serde_json::Value;
@@ -34,8 +35,13 @@ pub fn classify_symbol_unavailable(_err: &ExchangeError) -> Option<&'static str>
 /// `live.exchange_symbol_unavailable_cooldown_hours` as the activation
 /// reads it: `None` when the value is not a finite number in
 /// `[0, MAX_COOLDOWN_HOURS]` (Python logs an error and does not activate).
+#[cfg(feature = "engine-v8")]
 pub fn cooldown_hours(cfg: &ConfigView) -> Option<f64> {
-    let raw = cfg.live("exchange_symbol_unavailable_cooldown_hours")?;
+    parse_cooldown_hours(cfg.live("exchange_symbol_unavailable_cooldown_hours")?)
+}
+
+/// [`cooldown_hours`] from the raw config value.
+pub fn parse_cooldown_hours(raw: &Value) -> Option<f64> {
     let hours = match raw {
         Value::Number(n) => n.as_f64()?,
         Value::Bool(b) => f64::from(*b as u8),
@@ -98,6 +104,7 @@ impl ExchangeCooldowns {
 
     /// Classify one failed order write and activate the cooldown when the
     /// adapter proves a suspension (`_handle_order_write_failures`).
+    #[cfg(feature = "engine-v8")]
     pub fn note_write_failure(
         &mut self,
         cfg: &ConfigView,
@@ -105,8 +112,19 @@ impl ExchangeCooldowns {
         err: &ExchangeError,
         now_ms: u64,
     ) -> bool {
+        self.note_write_failure_hours(cooldown_hours(cfg), symbol, err, now_ms)
+    }
+
+    /// [`Self::note_write_failure`] with the configured cooldown already read.
+    pub fn note_write_failure_hours(
+        &mut self,
+        hours: Option<f64>,
+        symbol: &str,
+        err: &ExchangeError,
+        now_ms: u64,
+    ) -> bool {
         match classify_symbol_unavailable(err) {
-            Some(reason) => self.activate(symbol, reason, now_ms, cooldown_hours(cfg)),
+            Some(reason) => self.activate(symbol, reason, now_ms, hours),
             None => false,
         }
     }
@@ -147,7 +165,7 @@ impl ExchangeCooldowns {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-v8"))]
 mod tests {
     use super::*;
 

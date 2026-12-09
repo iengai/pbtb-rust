@@ -1,7 +1,9 @@
 //! Line-9 planning loop: exchange state -> orchestrator input -> ideal orders
 //! (passivbot v9 `calc_ideal_orders_orchestrator` and
-//! `_calculate_prepared_ideal_orders`). Execution is not wired yet (PLAN
-//! L9.3b); the binary runs the loop as a dry run and logs the plan.
+//! `_calculate_prepared_ideal_orders`), and the order plan of a cycle
+//! (`plan_orders`: reconciliation and `execute_order_plan` up to the
+//! connector writes, one write per cycle). [`executor`] sends a plan; the
+//! binary runs line 9 as a dry run and logs the plan.
 //!
 //! Cross-cycle state kept here: the markets, 1m/1h candle buffers, fills and
 //! closed pnl since the realized-memory origin, the EMA cache, the symbols
@@ -24,7 +26,13 @@
 //!   passivbot prefixes the older range with coarser candles.
 //! - Fills are fetched within the cycle, so there is no fill-confirmation
 //!   pending state (passivbot plans `tp_only` on every symbol and exposes no
-//!   realized memory while a fill it saw on the order stream is unconfirmed).
+//!   realized memory while a fill it saw on the order stream is unconfirmed),
+//!   and no `position_fill_sync` write gate.
+//! - No authorized EMA-unavailable entry cancellations
+//!   (`_orchestrator_ema_entry_cancellation_order_keys`): on a `manual` side
+//!   every resting order stays.
+//! - Orders are sorted by market distance at the planning quotes, not at a
+//!   quote fetched for the sort.
 
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::Candle;
@@ -36,16 +44,23 @@ use super::snapshot::{
 };
 use super::trailing::{self, bundle_value, fill_increases_position, merge_anchor, DeltaGuard};
 use super::universe::{AccountView, MarketInfo, Modes, Universe};
+use crate::churn::{ChurnGate, ChurnParams};
+use crate::exchange_config::ExchangeConfigurator;
+use crate::execute::Executor;
+use crate::market_filter::{MarketFilter, MarketSnapshot, SnapshotProvider};
+use crate::reconcile::{
+    self, cancel_first_barrier, pb_order_type_from_custom_id, CloseUnavailable, OrderRec, PbMode,
+    Plan, PlannedOrder, RecentExecution, ReconcileParams,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use passivbot_rust::orchestrator::{OrchestratorInput, OrchestratorOutput};
-use passivbot_rust::types::{OrderType, TrailingPriceBundle};
+use passivbot_rust::types::TrailingPriceBundle;
 use pb_exchange_bybit::{
     ClosedPnl, ExchangeClient, Fill, MarketSpec, OpenOrder, Position, PositionSide, Side, Ticker,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use strum::IntoEnumIterator;
 
 /// `init_markets` cadence: once an hour.
 pub const MARKETS_RELOAD_INTERVAL_MS: u64 = 60 * 60 * 1000;
@@ -68,88 +83,21 @@ fn side_name(s: Side) -> &'static str {
     }
 }
 
-/// `custom_id_to_snake`: the order type a custom id encodes (`0x` + the
-/// type's 4-hex-digit id), `unknown` otherwise.
-pub fn pb_order_type_from_custom_id(custom_id: Option<&str>) -> String {
-    let Some(cid) = custom_id else {
-        return "unknown".into();
-    };
-    let Some(pos) = cid.find("0x") else {
-        return "unknown".into();
-    };
-    let hex = &cid[pos + 2..];
-    if hex.len() < 4 {
-        return "unknown".into();
-    }
-    u16::from_str_radix(&hex[..4], 16)
-        .ok()
-        .and_then(|id| OrderType::iter().find(|t| t.id() == id))
-        .and_then(|t| serde_json::to_value(t).ok())
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "unknown".into())
-}
-
-/// How the ideal orders differ from the open orders: an open order matches
-/// an ideal one of the same symbol, sides, reduce-only flag and quantity
-/// whose price is within `tolerance` (relative).
-#[derive(Debug, Default)]
-pub struct OrderDelta {
-    pub matched: usize,
-    pub creates: Vec<IdealOrder>,
-    pub cancels: Vec<OpenOrder>,
-}
-
-pub fn order_delta(ideal: &[IdealOrder], open: &[OpenOrder], tolerance: f64) -> OrderDelta {
-    let mut used = vec![false; open.len()];
-    let mut out = OrderDelta::default();
-    for o in ideal {
-        let hit = open.iter().enumerate().position(|(i, x)| {
-            !used[i]
-                && x.symbol == o.symbol
-                && x.side == o.side
-                && x.pside == o.pside
-                && x.reduce_only == o.reduce_only
-                && (x.qty - o.qty).abs() <= 1e-12 * o.qty.abs().max(1.0)
-                && (x.price - o.price).abs() <= tolerance * o.price.abs()
-        });
-        match hit {
-            Some(i) => {
-                used[i] = true;
-                out.matched += 1;
-            }
-            None => out.creates.push(o.clone()),
-        }
-    }
-    out.cancels = open
-        .iter()
-        .zip(&used)
-        .filter(|(_, u)| !**u)
-        .map(|(x, _)| x.clone())
-        .collect();
-    out
-}
-
-/// One engine order, resolved to its symbol.
-#[derive(Debug, Clone, PartialEq)]
-pub struct IdealOrder {
-    pub symbol: String,
-    pub pside: PositionSide,
-    pub side: Side,
-    pub qty: f64,
-    pub price: f64,
-    pub pb_order_type: String,
-    pub reduce_only: bool,
-    pub market: bool,
-}
-
 /// Result of one planning cycle.
 pub struct Cycle {
     /// The planner's symbols; `symbol_idx` indexes it.
     pub symbols: Vec<String>,
     pub input: Value,
     pub output: OrchestratorOutput,
-    pub orders: Vec<IdealOrder>,
+    pub orders: Vec<PlannedOrder>,
     pub open_orders: Vec<OpenOrder>,
+    pub positions: Vec<Position>,
+    /// The quotes the input was built from, as market snapshots.
+    pub quotes: HashMap<String, MarketSnapshot>,
+    /// `PB_modes` after the cycle (`_apply_orchestrator_symbol_states`).
+    pub pb_modes: BTreeMap<(String, PositionSide), PbMode>,
+    /// Sides whose close branch the engine could not evaluate.
+    pub close_unavailable: CloseUnavailable,
     /// HSL mode-override reasons of this cycle by (pside, symbol).
     pub hsl_overrides: BTreeMap<(&'static str, String), String>,
 }
@@ -191,6 +139,11 @@ pub struct LiveRunner9 {
     hsl_m1: BTreeMap<String, Vec<Candle>>,
     /// Per-symbol start of the 1h window (`pin_h1_start`).
     h1_start: BTreeMap<String, u64>,
+    churn: ChurnGate,
+    market_filter: MarketFilter,
+    snapshots: SnapshotProvider,
+    /// Monotonic seconds for the churn gate.
+    mono: Arc<dyn Fn() -> f64 + Send + Sync>,
     pub cycles: u64,
 }
 
@@ -203,6 +156,30 @@ impl LiveRunner9 {
     ) -> Result<Self> {
         // Coin scope is the only HSL scope with a recorded parity check.
         hsl::check_supported(&cfg, &[hsl::Mode::Coin])?;
+        let f = |key: &str, default: f64| {
+            cfg.live_value(key)
+                .ok()
+                .and_then(Value::as_f64)
+                .unwrap_or(default)
+        };
+        let churn = ChurnGate::new(ChurnParams {
+            activation_count: cfg
+                .live_value("order_replacement_churn_gate_activation_count")
+                .ok()
+                .and_then(Value::as_i64)
+                .unwrap_or(10),
+            window_seconds: f("order_replacement_churn_gate_window_minutes", 10.0) * 60.0,
+            stability_seconds: f("order_replacement_churn_gate_stability_minutes", 2.0) * 60.0,
+            market_dist_pct: f(
+                "order_replacement_churn_gate_market_distance_fraction",
+                0.005,
+            ),
+            tolerance: f("order_match_tolerance_fraction", 0.0002),
+            max_sample_gap_seconds: ChurnParams::max_sample_gap(f("execution_delay_seconds", 2.0)),
+        });
+        let market_filter =
+            MarketFilter::new(f("limit_order_create_max_market_distance_fraction", 0.8))?;
+        let start = std::time::Instant::now();
         Ok(Self {
             cfg,
             client,
@@ -226,8 +203,17 @@ impl LiveRunner9 {
             hsl: HslState::default(),
             hsl_m1: BTreeMap::new(),
             h1_start: BTreeMap::new(),
+            churn,
+            market_filter,
+            snapshots: SnapshotProvider::new(),
+            mono: Arc::new(move || start.elapsed().as_secs_f64()),
             cycles: 0,
         })
+    }
+
+    /// Replace the churn gate's monotonic clock (a replay harness).
+    pub fn set_monotonic_clock(&mut self, mono: Arc<dyn Fn() -> f64 + Send + Sync>) {
+        self.mono = mono;
     }
 
     /// Start a symbol's 1h EMA window at `start_ms` instead of the full fold
@@ -617,6 +603,8 @@ impl LiveRunner9 {
             .map(|t| (t.symbol.clone(), t))
             .collect();
         let quoted_ms = (self.wall)();
+        let fetched: Vec<Ticker> = tickers.values().cloned().collect();
+        self.snapshots.ingest(&fetched, quoted_ms, None);
         let symbols: Vec<String> = symbols
             .into_iter()
             .filter(|s| {
@@ -886,26 +874,93 @@ impl LiveRunner9 {
                     .get(o.symbol_idx)
                     .ok_or_else(|| anyhow!("order for unknown symbol_idx {}", o.symbol_idx))?
                     .clone();
-                let pb_order_type = serde_json::to_value(o.order_type)?
+                let order_type = serde_json::to_value(o.order_type)?
                     .as_str()
                     .unwrap_or("unknown")
                     .to_string();
-                let pside = match serde_json::to_value(o.pside)?.as_str() {
-                    Some("long") => PositionSide::Long,
-                    _ => PositionSide::Short,
-                };
-                Ok(IdealOrder {
+                Ok(PlannedOrder {
                     symbol,
-                    pside,
                     side: if o.qty > 0.0 { Side::Buy } else { Side::Sell },
+                    pside: pside_of(&o.pside)?,
                     qty: o.qty.abs(),
                     price: o.price,
-                    reduce_only: pb_order_type.contains("close"),
+                    reduce_only: order_type.contains("close"),
                     market: serde_json::to_value(o.execution_type)?.as_str() == Some("market"),
-                    pb_order_type,
+                    risk_critical: serde_json::to_value(o.execution_priority)?.as_str()
+                        == Some("risk_critical"),
+                    order_type,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let mut close_unavailable = CloseUnavailable::default();
+        for row in &output.diagnostics.close_availability {
+            if serde_json::to_value(row.status)?.as_str() != Some("close_unavailable") {
+                continue;
+            }
+            let symbol = symbols
+                .get(row.symbol_idx)
+                .ok_or_else(|| anyhow!("close availability for unknown symbol_idx"))?
+                .clone();
+            let pside = pside_of(&row.pside)?;
+            let size = positions
+                .iter()
+                .find(|p| p.symbol == symbol && p.pside == pside)
+                .map(signed_size);
+            close_unavailable.sides.insert((symbol, pside), size);
+        }
+        let stop = PbMode::parse(
+            self.cfg
+                .live_value("disapproved_position_mode")
+                .ok()
+                .and_then(Value::as_str)
+                .unwrap_or("graceful_stop"),
+        );
+        let mut pb_modes: BTreeMap<(String, PositionSide), PbMode> = BTreeMap::new();
+        for st in &output.diagnostics.symbol_states {
+            let Some(symbol) = symbols.get(st.symbol_idx) else {
+                continue;
+            };
+            for (k, (pside, active)) in [
+                (PositionSide::Long, st.long.active),
+                (PositionSide::Short, st.short.active),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mode = match modes[k].get(symbol).cloned().flatten() {
+                    Some(m) => PbMode::parse(&m),
+                    None if active => PbMode::Normal,
+                    None => stop,
+                };
+                pb_modes.insert((symbol.clone(), pside), mode);
+            }
+        }
+        if !output.diagnostics.symbol_states.is_empty() {
+            let extra: BTreeSet<String> = positions
+                .iter()
+                .map(|p| p.symbol.clone())
+                .chain(open_orders.iter().map(|o| o.symbol.clone()))
+                .collect();
+            for symbol in extra {
+                for (k, pside) in [PositionSide::Long, PositionSide::Short]
+                    .into_iter()
+                    .enumerate()
+                {
+                    pb_modes.entry((symbol.clone(), pside)).or_insert_with(|| {
+                        match modes[k].get(&symbol).cloned().flatten() {
+                            Some(m) => PbMode::parse(&m),
+                            None => stop,
+                        }
+                    });
+                }
+            }
+        }
+        let quotes: HashMap<String, MarketSnapshot> = tickers
+            .values()
+            .filter_map(|t| {
+                MarketSnapshot::from_ticker(t, quoted_ms).map(|q| (t.symbol.clone(), q))
+            })
+            .collect();
         self.cycles += 1;
         Ok(Cycle {
             symbols,
@@ -913,8 +968,95 @@ impl LiveRunner9 {
             output,
             orders,
             open_orders,
+            positions,
+            quotes,
+            pb_modes,
+            close_unavailable,
             hsl_overrides: hsl_reasons,
         })
+    }
+
+    /// passivbot v9's order plan for a cycle: executable orders, churn
+    /// evidence, reconciliation against the open orders, close-first
+    /// creations, the cancel-first barrier, the pre-create market filter,
+    /// churn admission and the create capacity (`calc_orders_to_cancel_and_create`
+    /// and `execute_order_plan` up to submission).
+    pub async fn plan_orders(&mut self, cycle: &Cycle, recent: &[RecentExecution]) -> Result<Plan> {
+        let now = (self.wall)();
+        let hedge_mode = self.exchange_hedge_mode && self.cfg.config_hedge_mode()?;
+        let params = ReconcileParams {
+            hedge_mode,
+            match_tolerance: self.live_f64("order_match_tolerance_fraction", 0.0002),
+            max_cancels_per_batch: self.live_f64("max_n_cancellations_per_batch", 5.0).max(0.0)
+                as usize,
+            max_creates_per_batch: self.live_f64("max_n_creations_per_batch", 3.0).max(0.0)
+                as usize,
+            exact_unstuck_closes: true,
+            inline_barrier: false,
+        };
+        let pos_size = |symbol: &str, pside: PositionSide| -> f64 {
+            cycle
+                .positions
+                .iter()
+                .find(|p| p.symbol == symbol && p.pside == pside)
+                .map_or(0.0, |p| p.size)
+        };
+        let last = |symbol: &str| -> f64 { cycle.quotes.get(symbol).map_or(0.0, |q| q.last) };
+        let mut ideal = reconcile::to_executable(&cycle.orders, &pos_size, &last);
+        let mono = (self.mono)();
+        let risk_pairs: HashSet<(String, PositionSide)> = cycle
+            .orders
+            .iter()
+            .filter(|o| o.risk_critical)
+            .map(|o| (o.symbol.clone(), o.pside))
+            .collect();
+        self.churn
+            .evaluate(&cycle.symbols, &mut ideal, &risk_pairs, mono);
+        let open: Vec<OrderRec> = cycle
+            .open_orders
+            .iter()
+            .map(|o| reconcile::normalize_open_order(o, hedge_mode))
+            .collect();
+        let modes = |symbol: &str, pside: PositionSide| -> PbMode {
+            cycle
+                .pb_modes
+                .get(&(symbol.to_string(), pside))
+                .copied()
+                .unwrap_or(PbMode::Normal)
+        };
+        let mut plan = reconcile::reconcile_with(
+            &ideal,
+            &open,
+            &modes,
+            &last,
+            recent,
+            now,
+            &params,
+            &cycle.close_unavailable,
+        );
+        let uncovered = uncovered_closes(&plan.creates, &open, &cycle.positions, hedge_mode);
+        let is_uncovered = |o: &OrderRec| uncovered.iter().any(|u| same_order(u, o));
+        close_first(&mut plan, &is_uncovered, hedge_mode);
+        cancel_first_barrier(&mut plan, hedge_mode);
+        let client = self.client.clone();
+        let fetch = || client.fetch_tickers();
+        let wall = self.wall.clone();
+        let outcome = self
+            .market_filter
+            .filter_fresh_creations(
+                &fetch,
+                &mut self.snapshots,
+                &cycle.quotes,
+                std::mem::take(&mut plan.creates),
+                &*wall,
+            )
+            .await;
+        plan.creates = outcome.kept;
+        plan.skipped_market_snapshot = outcome.skipped_snapshot;
+        plan.skipped_market_distance = outcome.skipped_distance;
+        reconcile::admit_and_cap_v9(&mut plan, &params, (&mut self.churn, mono), &is_uncovered);
+        one_write(&mut plan);
+        Ok(plan)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1110,6 +1252,164 @@ fn prepend(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, first: u64, until: u64) {
     *buf = out;
 }
 
+fn pside_of<T: serde::Serialize>(p: &T) -> Result<PositionSide> {
+    match serde_json::to_value(p)?.as_str() {
+        Some("long") => Ok(PositionSide::Long),
+        Some("short") => Ok(PositionSide::Short),
+        other => bail!("unknown position side {other:?}"),
+    }
+}
+
+/// A position's size with the sign of its side.
+fn signed_size(p: &Position) -> f64 {
+    if p.pside == PositionSide::Short {
+        -p.size.abs()
+    } else {
+        p.size.abs()
+    }
+}
+
+fn close_side(pside: PositionSide) -> Side {
+    if pside == PositionSide::Long {
+        Side::Sell
+    } else {
+        Side::Buy
+    }
+}
+
+/// `_cancel_first_scope`.
+fn scope(o: &OrderRec, hedge_mode: bool) -> (String, Option<PositionSide>) {
+    (o.symbol.clone(), hedge_mode.then_some(o.pside))
+}
+
+fn same_order(a: &OrderRec, b: &OrderRec) -> bool {
+    a.symbol == b.symbol
+        && a.side == b.side
+        && a.pside == b.pside
+        && a.qty == b.qty
+        && a.price == b.price
+        && a.reduce_only == b.reduce_only
+        && a.pb_order_type == b.pb_order_type
+}
+
+/// `_uncovered_close_candidates` over the planned creates: ordinary limit
+/// reduce-only closes of a held side whose scope has no resting close-side
+/// order (`_confirmed_uncovered_close_groups`; the runner reads every
+/// account surface fresh each cycle, so the snapshot is always confirmed).
+pub fn uncovered_closes(
+    creates: &[OrderRec],
+    open: &[OrderRec],
+    positions: &[Position],
+    hedge_mode: bool,
+) -> Vec<OrderRec> {
+    let ordinary = |o: &OrderRec| {
+        o.reduce_only && o.side == close_side(o.pside) && o.limit && !o.risk_critical
+    };
+    if !creates.iter().any(ordinary) {
+        return Vec::new();
+    }
+    let covered: HashSet<(String, Option<PositionSide>)> = open
+        .iter()
+        .filter(|o| o.side == close_side(o.pside))
+        .map(|o| scope(o, hedge_mode))
+        .collect();
+    creates
+        .iter()
+        .filter(|o| {
+            ordinary(o)
+                && !covered.contains(&scope(o, hedge_mode))
+                && positions
+                    .iter()
+                    .any(|p| p.symbol == o.symbol && p.pside == o.pside && p.size != 0.0)
+        })
+        .cloned()
+        .collect()
+}
+
+/// `_close_first_creations`: with both cancels and creates planned and none
+/// of them risk-critical or a panic, uncovered closes outside every cancel
+/// scope go out alone this cycle and every cancel waits for the next.
+fn close_first(plan: &mut Plan, uncovered: &dyn Fn(&OrderRec) -> bool, hedge_mode: bool) {
+    if plan.cancels.is_empty() || plan.creates.is_empty() {
+        return;
+    }
+    let critical = |o: &OrderRec| o.risk_critical || o.pb_order_type.contains("panic");
+    if plan.cancels.iter().chain(&plan.creates).any(critical) {
+        return;
+    }
+    let scopes: HashSet<(String, Option<PositionSide>)> =
+        plan.cancels.iter().map(|o| scope(o, hedge_mode)).collect();
+    let first: Vec<bool> = plan
+        .creates
+        .iter()
+        .map(|o| uncovered(o) && !scopes.contains(&scope(o, hedge_mode)))
+        .collect();
+    if !first.contains(&true) {
+        return;
+    }
+    let creates = std::mem::take(&mut plan.creates);
+    for (o, go) in creates.into_iter().zip(first) {
+        if go {
+            plan.creates.push(o);
+        } else {
+            plan.deferred_orders.push((o, "close_first"));
+        }
+    }
+    for o in std::mem::take(&mut plan.cancels) {
+        plan.deferred_orders.push((o, "close_first"));
+    }
+}
+
+/// The order executor for a line-9 config: `live.account.leverage` with its
+/// `coin_overrides`, and post-only limits when `live.execution.time_in_force`
+/// is `post_only`.
+pub fn executor(cfg: &ConfigV9, client: Arc<dyn ExchangeClient>) -> Executor {
+    let leverage = cfg
+        .live_value("leverage")
+        .ok()
+        .and_then(Value::as_f64)
+        .unwrap_or(10.0);
+    let mut by_symbol = HashMap::new();
+    if let Some(overrides) = cfg
+        .config()
+        .get("coin_overrides")
+        .and_then(Value::as_object)
+    {
+        for (coin, o) in overrides {
+            if let Some(l) = o.pointer("/live/account/leverage").and_then(Value::as_f64) {
+                by_symbol.insert(format!("{coin}/USDT:USDT"), l);
+            }
+        }
+    }
+    let post_only =
+        cfg.live_value("time_in_force").ok().and_then(Value::as_str) == Some("post_only");
+    Executor::new(
+        client,
+        post_only,
+        ExchangeConfigurator::new(leverage, by_symbol),
+    )
+}
+
+/// passivbot v9 admits one connector write per account cohort: every write
+/// requests a confirming account read, and until it lands the account is
+/// unavailable to the next write of the wave (`hsl_live.connector_write`,
+/// `_current_account_unavailable`). The cycle submits the first cancel, or
+/// with none the first create, and the rest wait for the next cycle.
+fn one_write(plan: &mut Plan) {
+    if !plan.cancels.is_empty() {
+        for o in plan.cancels.split_off(1) {
+            plan.deferred_orders.push((o, "write_confirm"));
+        }
+        for o in std::mem::take(&mut plan.creates) {
+            plan.deferred_orders.push((o, "write_confirm"));
+        }
+    } else if plan.creates.len() > 1 {
+        for o in plan.creates.split_off(1) {
+            plan.deferred_orders.push((o, "write_confirm"));
+        }
+    }
+}
+
 /// `compute_ideal_orders_json`: the input's JSON text, validated, through the
 /// engine (D8 text round trip).
 pub fn run_engine(input: &Value) -> Result<OrchestratorOutput> {
@@ -1138,57 +1438,135 @@ mod tests {
         assert!(buf[2..].iter().all(|c| c.c == 1.0));
     }
 
-    fn ideal(price: f64, qty: f64) -> IdealOrder {
-        IdealOrder {
+    fn rec(pside: PositionSide, side: Side, t: &str, price: f64) -> OrderRec {
+        OrderRec {
             symbol: "A/USDT:USDT".into(),
-            pside: PositionSide::Long,
-            side: Side::Buy,
-            qty,
+            side,
+            pside,
+            qty: 1.0,
             price,
-            pb_order_type: "entry_initial_normal_long".into(),
-            reduce_only: false,
-            market: false,
+            reduce_only: t.contains("close"),
+            limit: true,
+            pb_order_type: t.into(),
+            risk_critical: false,
+            churn_evidenced: false,
+            market_distance: None,
+            id: None,
+            custom_id: None,
         }
     }
 
-    fn open(id: &str, price: f64, qty: f64) -> OpenOrder {
-        OpenOrder {
-            id: id.into(),
-            client_id: Some("0x0000abcd".into()),
+    fn held(pside: PositionSide) -> Position {
+        Position {
             symbol: "A/USDT:USDT".into(),
-            side: Side::Buy,
-            pside: PositionSide::Long,
-            qty,
-            price,
-            reduce_only: false,
-            created_ms: None,
+            pside,
+            size: 1.0,
+            entry_price: 100.0,
+            leverage: None,
+            margin_mode: None,
+            updated_ms: None,
         }
     }
 
     #[test]
-    fn delta_matches_within_tolerance_and_cancels_the_rest() {
-        let d = order_delta(
-            &[ideal(100.0, 1.0), ideal(90.0, 1.0)],
-            &[open("1", 100.01, 1.0), open("2", 80.0, 1.0)],
-            0.0002,
-        );
-        assert_eq!(d.matched, 1);
-        assert_eq!(d.creates, vec![ideal(90.0, 1.0)]);
-        assert_eq!(d.cancels.len(), 1);
-        assert_eq!(d.cancels[0].id, "2");
-    }
-
-    #[test]
-    fn custom_ids_decode_to_order_types() {
-        let entry = OrderType::iter()
-            .find(|t| serde_json::to_value(t).unwrap() == "entry_initial_normal_long")
-            .unwrap();
-        let cid = format!("0x{:04x}deadbeef", entry.id());
+    fn a_close_is_uncovered_without_a_resting_close_on_its_scope() {
+        let close = rec(PositionSide::Long, Side::Sell, "close_grid_long", 101.0);
+        let positions = [held(PositionSide::Long)];
         assert_eq!(
-            pb_order_type_from_custom_id(Some(&cid)),
-            "entry_initial_normal_long"
+            uncovered_closes(std::slice::from_ref(&close), &[], &positions, true).len(),
+            1
         );
-        assert_eq!(pb_order_type_from_custom_id(Some("nohex")), "unknown");
-        assert_eq!(pb_order_type_from_custom_id(None), "unknown");
+        let resting = rec(PositionSide::Long, Side::Sell, "close_grid_long", 102.0);
+        assert!(
+            uncovered_closes(std::slice::from_ref(&close), &[resting], &positions, true).is_empty()
+        );
+        // A resting short close covers the long scope only in one-way mode.
+        let short_close = rec(PositionSide::Short, Side::Buy, "close_grid_short", 99.0);
+        assert_eq!(
+            uncovered_closes(
+                std::slice::from_ref(&close),
+                std::slice::from_ref(&short_close),
+                &positions,
+                true
+            )
+            .len(),
+            1
+        );
+        assert!(uncovered_closes(
+            std::slice::from_ref(&close),
+            &[short_close],
+            &positions,
+            false
+        )
+        .is_empty());
+        // Not held: not uncovered.
+        assert!(uncovered_closes(&[close], &[], &[], true).is_empty());
+    }
+
+    #[test]
+    fn one_write_per_cycle_cancels_first() {
+        let a = rec(
+            PositionSide::Long,
+            Side::Buy,
+            "entry_grid_normal_long",
+            99.0,
+        );
+        let b = rec(
+            PositionSide::Long,
+            Side::Buy,
+            "entry_grid_normal_long",
+            98.0,
+        );
+        let mut plan = Plan {
+            cancels: vec![a.clone(), b.clone()],
+            creates: vec![a.clone()],
+            ..Default::default()
+        };
+        one_write(&mut plan);
+        assert_eq!((plan.cancels.len(), plan.creates.len()), (1, 0));
+        assert_eq!(plan.deferred_orders.len(), 2);
+        let mut plan = Plan {
+            creates: vec![a.clone(), b],
+            ..Default::default()
+        };
+        one_write(&mut plan);
+        assert_eq!(plan.creates, vec![a]);
+    }
+
+    #[test]
+    fn close_first_sends_uncovered_closes_alone() {
+        let close = rec(PositionSide::Long, Side::Sell, "close_grid_long", 101.0);
+        let entry = rec(
+            PositionSide::Short,
+            Side::Sell,
+            "entry_grid_normal_short",
+            102.0,
+        );
+        let stale = rec(
+            PositionSide::Short,
+            Side::Sell,
+            "entry_grid_normal_short",
+            103.0,
+        );
+        let mut plan = Plan {
+            cancels: vec![stale.clone()],
+            creates: vec![entry.clone(), close.clone()],
+            ..Default::default()
+        };
+        let is_close = |o: &OrderRec| o.reduce_only;
+        close_first(&mut plan, &is_close, true);
+        assert_eq!(plan.creates, vec![close.clone()]);
+        assert!(plan.cancels.is_empty());
+        assert_eq!(plan.deferred_orders.len(), 2);
+
+        // Same scope as a cancel (one-way mode): nothing changes.
+        let mut plan = Plan {
+            cancels: vec![stale],
+            creates: vec![entry, close],
+            ..Default::default()
+        };
+        close_first(&mut plan, &is_close, false);
+        assert_eq!(plan.creates.len(), 2);
+        assert_eq!(plan.cancels.len(), 1);
     }
 }

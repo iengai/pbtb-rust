@@ -12,13 +12,26 @@
 //! filter (`market_filter.rs`) runs between the two, as in Python.
 
 use crate::churn::ChurnGate;
-use crate::live::PlannedOrder;
 use passivbot_rust::types::OrderType;
 use pb_exchange_bybit::{OpenOrder, PositionSide, Side};
 use std::collections::{BTreeMap, HashSet};
 use strum::IntoEnumIterator;
 
 pub const CUSTOM_ID_MAX_LEN: usize = 36;
+
+/// One planned exchange action derived from an engine order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedOrder {
+    pub symbol: String,
+    pub side: Side,
+    pub pside: PositionSide,
+    pub qty: f64,
+    pub price: f64,
+    pub order_type: String,
+    pub reduce_only: bool,
+    pub market: bool,
+    pub risk_critical: bool,
+}
 
 /// Bot-side order (a resting open order or a planned create), normalised the
 /// way `snapshot_actual_orders` / `to_executable_orders` do.
@@ -260,6 +273,139 @@ pub struct ReconcileParams {
     pub match_tolerance: f64,
     pub max_cancels_per_batch: usize,
     pub max_creates_per_batch: usize,
+    /// passivbot v9: reduce-only `close_unstuck_*` orders are never
+    /// tolerance-matched, on either side (`apply_order_match_tolerance`'s
+    /// `exact_close`).
+    pub exact_unstuck_closes: bool,
+    /// Apply the cancel-first barrier (2.7) inside [`reconcile`]. passivbot
+    /// v9 runs its close-first creations between reconciliation and the
+    /// barrier, so line 9 calls [`cancel_first_barrier`] itself.
+    pub inline_barrier: bool,
+}
+
+/// Sides whose close branch the engine reported unavailable this cycle
+/// (passivbot v9 `close_unavailable_pairs_from_rust_output`), with the held
+/// position size of each such side.
+#[derive(Debug, Clone, Default)]
+pub struct CloseUnavailable {
+    /// `(symbol, pside)` -> signed held size (`None`: no usable position).
+    pub sides: BTreeMap<(String, PositionSide), Option<f64>>,
+}
+
+impl CloseUnavailable {
+    fn psides(&self, symbol: &str) -> Vec<PositionSide> {
+        self.sides
+            .keys()
+            .filter(|(s, _)| s == symbol)
+            .map(|(_, p)| *p)
+            .collect()
+    }
+}
+
+impl OrderRec {
+    fn is_panic(&self) -> bool {
+        self.pb_order_type.contains("panic")
+    }
+
+    fn is_unstuck_close(&self) -> bool {
+        self.reduce_only && self.pb_order_type.starts_with("close_unstuck_")
+    }
+}
+
+/// `preserve_close_unavailable_resting_closes`: of the cancels on a side
+/// whose close branch is unavailable, keep the resting limit reduce-only
+/// closes nearest to touch while their total stays within the held size
+/// less the reduce-only quantity the engine planned for the side. Skipped
+/// for a side in `panic` or `manual`, with a planned panic, or without a
+/// held position of the side's sign. Returns the indices into `cancels` to
+/// keep resting.
+fn preserved_closes(
+    symbol: &str,
+    wanted: &[&OrderRec],
+    cancels: &[&OrderRec],
+    close: &CloseUnavailable,
+    modes: &dyn Fn(&str, PositionSide) -> PbMode,
+) -> HashSet<usize> {
+    let mut kept = HashSet::new();
+    for pside in close.psides(symbol) {
+        if matches!(modes(symbol, pside), PbMode::Panic | PbMode::Manual) {
+            continue;
+        }
+        if wanted.iter().any(|o| o.pside == pside && o.is_panic()) {
+            continue;
+        }
+        let Some(size) = close.sides[&(symbol.to_string(), pside)] else {
+            continue;
+        };
+        if size == 0.0 || (size > 0.0) != (pside == PositionSide::Long) {
+            continue;
+        }
+        let close_side = if pside == PositionSide::Long {
+            Side::Sell
+        } else {
+            Side::Buy
+        };
+        let mut budget = decimal(size.abs());
+        for o in wanted.iter().filter(|o| o.pside == pside && o.reduce_only) {
+            budget -= decimal(o.qty);
+        }
+        let mut candidates: Vec<usize> = (0..cancels.len())
+            .filter(|&i| {
+                let o = cancels[i];
+                o.pside == pside
+                    && o.reduce_only
+                    && o.side == close_side
+                    && o.limit
+                    && !o.is_panic()
+                    && !o.pb_order_type.starts_with("entry_")
+            })
+            .collect();
+        candidates.sort_by(|&a, &b| {
+            let ord = cancels[a]
+                .price
+                .partial_cmp(&cancels[b].price)
+                .unwrap_or(std::cmp::Ordering::Equal);
+            if pside == PositionSide::Short {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+        for i in candidates {
+            let qty = decimal(cancels[i].qty);
+            if qty > 0 && qty <= budget {
+                kept.insert(i);
+                budget -= qty;
+            }
+        }
+    }
+    kept
+}
+
+/// `Decimal(str(x))` for the preservation budget: Python's shortest repr as
+/// an exact scaled integer (18 fractional digits).
+fn decimal(x: f64) -> i128 {
+    let s = crate::pyjson::float_repr(x).unwrap_or_else(|_| "0".into());
+    let (mantissa, exp) = match s.split_once(['e', 'E']) {
+        Some((m, e)) => (m.to_string(), e.parse::<i32>().unwrap_or(0)),
+        None => (s.clone(), 0),
+    };
+    let neg = mantissa.starts_with('-');
+    let digits = mantissa.trim_start_matches('-');
+    let (int_part, frac_part) = digits.split_once('.').unwrap_or((digits, ""));
+    let all: String = format!("{int_part}{frac_part}");
+    let scale = 18 + exp - frac_part.len() as i32;
+    let mut v: i128 = all.parse().unwrap_or(0);
+    if scale >= 0 {
+        v = v.saturating_mul(10i128.saturating_pow(scale as u32));
+    } else {
+        v /= 10i128.pow((-scale) as u32);
+    }
+    if neg {
+        -v
+    } else {
+        v
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -362,6 +508,35 @@ pub fn reconcile(
     now_ms: u64,
     params: &ReconcileParams,
 ) -> Plan {
+    reconcile_with(
+        ideal,
+        open,
+        modes,
+        last_price,
+        recent,
+        now_ms,
+        params,
+        &CloseUnavailable::default(),
+    )
+}
+
+/// [`reconcile`] with passivbot v9's close-unavailable handling
+/// (`reconcile_symbol_orders` and the forced cancels of
+/// `calc_orders_to_cancel_and_create_from_ideal`): on such a side, resting
+/// orders that are not reduce-only never match a planned order, the
+/// preserved closes stay resting, and the remaining cancels skip tolerance
+/// matching.
+#[allow(clippy::too_many_arguments)]
+pub fn reconcile_with(
+    ideal: &[OrderRec],
+    open: &[OrderRec],
+    modes: &dyn Fn(&str, PositionSide) -> PbMode,
+    last_price: &dyn Fn(&str) -> f64,
+    recent: &[RecentExecution],
+    now_ms: u64,
+    params: &ReconcileParams,
+    close: &CloseUnavailable,
+) -> Plan {
     let mut plan = Plan::default();
     let symbols: HashSet<&str> = ideal
         .iter()
@@ -376,7 +551,12 @@ pub fn reconcile(
         let actual: Vec<&OrderRec> = open.iter().filter(|o| o.symbol == symbol).collect();
         let wanted: Vec<&OrderRec> = ideal.iter().filter(|o| o.symbol == symbol).collect();
         // 2.2 exact matching, first match wins in ideal-list order.
-        let mut used = vec![false; actual.len()];
+        let unavailable = close.psides(symbol);
+        let ineligible: Vec<bool> = actual
+            .iter()
+            .map(|a| unavailable.contains(&a.pside) && !a.reduce_only)
+            .collect();
+        let mut used = ineligible.clone();
         let mut creates: Vec<OrderRec> = Vec::new();
         for w in &wanted {
             let key = w.exact_key();
@@ -392,11 +572,27 @@ pub fn reconcile(
                 None => creates.push((*w).clone()),
             }
         }
-        let mut cancels: Vec<OrderRec> = actual
+        let leftover: Vec<usize> = (0..actual.len())
+            .filter(|&i| !used[i] || ineligible[i])
+            .collect();
+        let preserved = if unavailable.is_empty() {
+            HashSet::new()
+        } else {
+            let eligible: Vec<usize> = leftover
+                .iter()
+                .copied()
+                .filter(|&i| !ineligible[i])
+                .collect();
+            let rows: Vec<&OrderRec> = eligible.iter().map(|&i| actual[i]).collect();
+            preserved_closes(symbol, &wanted, &rows, close, modes)
+                .into_iter()
+                .map(|k| eligible[k])
+                .collect()
+        };
+        let mut cancels: Vec<OrderRec> = leftover
             .iter()
-            .enumerate()
-            .filter(|(i, _)| !used[*i])
-            .map(|(_, a)| (*a).clone())
+            .filter(|i| !preserved.contains(i))
+            .map(|&i| actual[i].clone())
             .collect();
         // 2.4 mode filters.
         cancels.retain(|o| match modes(symbol, o.pside) {
@@ -409,16 +605,24 @@ pub fn reconcile(
             PbMode::TpOnly | PbMode::TpOnlyWithActiveEntryCancellation => o.reduce_only,
             _ => true,
         });
+        let (forced, mut cancels): (Vec<OrderRec>, Vec<OrderRec>) = cancels
+            .into_iter()
+            .partition(|o| unavailable.contains(&o.pside));
         // 2.3 tolerance matching.
         if params.match_tolerance > 0.0 {
+            let exact = |o: &OrderRec| params.exact_unstuck_closes && o.is_unstuck_close();
+            let cur_idx: Vec<usize> = (0..creates.len())
+                .filter(|&i| !exact(&creates[i]))
+                .collect();
+            let cur: Vec<OrderRec> = cur_idx.iter().map(|&i| creates[i].clone()).collect();
             let prev: Vec<OrderRec> = cancels
                 .iter()
-                .filter(|o| o.pb_order_type != "unknown")
+                .filter(|o| o.pb_order_type != "unknown" && !exact(o))
                 .cloned()
                 .collect();
-            let pairs = max_matching(&creates, &prev, params.match_tolerance);
+            let pairs = max_matching(&cur, &prev, params.match_tolerance);
             if !pairs.is_empty() {
-                let matched_cur: HashSet<usize> = pairs.iter().map(|p| p.0).collect();
+                let matched_cur: HashSet<usize> = pairs.iter().map(|p| cur_idx[p.0]).collect();
                 let matched_prev_ids: HashSet<Option<String>> =
                     pairs.iter().map(|p| prev[p.1].id.clone()).collect();
                 creates = creates
@@ -431,6 +635,7 @@ pub fn reconcile(
                 plan.matched_tolerance += pairs.len();
             }
         }
+        cancels.extend(forced);
         to_cancel.extend(cancels);
         to_create.extend(creates);
     }
@@ -457,43 +662,13 @@ pub fn reconcile(
             .extend(held.into_iter().map(|o| (o, "cancel_capacity")));
         to_cancel = ro;
     }
+    plan.cancels = to_cancel;
+    plan.creates = to_create;
     // 2.7 cancel-first barrier.
-    if !to_cancel.is_empty() {
-        let scopes: HashSet<(String, Option<PositionSide>)> = to_cancel
-            .iter()
-            .map(|o| {
-                (
-                    o.symbol.clone(),
-                    if params.hedge_mode {
-                        Some(o.pside)
-                    } else {
-                        None
-                    },
-                )
-            })
-            .collect();
-        let (kept, held): (Vec<OrderRec>, Vec<OrderRec>) = to_create.into_iter().partition(|o| {
-            let scope = (
-                o.symbol.clone(),
-                if params.hedge_mode {
-                    Some(o.pside)
-                } else {
-                    None
-                },
-            );
-            // No bypass: Python's `_is_dedicated_protective_market_panic`
-            // (executor.py:120-128) needs `configure_creations=False`, which
-            // only the HSL protective-panic input path passes
-            // (passivbot_hsl.py:8191, 8335); the runner's panic closes go
-            // through the normal planning path (D16 item 3), where a market
-            // panic close waits for the scope's cancels like any create.
-            !scopes.contains(&scope)
-        });
-        plan.deferred_by_barrier += held.len();
-        plan.deferred_orders
-            .extend(held.into_iter().map(|o| (o, "barrier")));
-        to_create = kept;
+    if params.inline_barrier {
+        cancel_first_barrier(&mut plan, params.hedge_mode);
     }
+    let mut to_create = std::mem::take(&mut plan.creates);
     // 2.8 recent-execution guard (15 s; qty 1 %, price 0.2 %).
     let (kept, held): (Vec<OrderRec>, Vec<OrderRec>) = to_create.into_iter().partition(|o| {
         !recent.iter().any(|r| {
@@ -510,9 +685,45 @@ pub fn reconcile(
     plan.deferred_orders
         .extend(held.into_iter().map(|o| (o, "recent")));
     to_create = kept;
-    plan.cancels = to_cancel;
     plan.creates = to_create;
     plan
+}
+
+/// 2.7 cancel-first barrier: creates in the scope of a planned cancel wait
+/// for the next cycle (`execute_order_plan`'s `cancel_first_barrier`; the
+/// scope is the symbol, and the position side in hedge mode).
+pub fn cancel_first_barrier(plan: &mut Plan, hedge_mode: bool) {
+    let to_cancel = &plan.cancels;
+    let mut to_create = std::mem::take(&mut plan.creates);
+    if !to_cancel.is_empty() {
+        let scopes: HashSet<(String, Option<PositionSide>)> = to_cancel
+            .iter()
+            .map(|o| {
+                (
+                    o.symbol.clone(),
+                    if hedge_mode { Some(o.pside) } else { None },
+                )
+            })
+            .collect();
+        let (kept, held): (Vec<OrderRec>, Vec<OrderRec>) = to_create.into_iter().partition(|o| {
+            let scope = (
+                o.symbol.clone(),
+                if hedge_mode { Some(o.pside) } else { None },
+            );
+            // No bypass: Python's `_is_dedicated_protective_market_panic`
+            // (executor.py:120-128) needs `configure_creations=False`, which
+            // only the HSL protective-panic input path passes
+            // (passivbot_hsl.py:8191, 8335); the runner's panic closes go
+            // through the normal planning path (D16 item 3), where a market
+            // panic close waits for the scope's cancels like any create.
+            !scopes.contains(&scope)
+        });
+        plan.deferred_by_barrier += held.len();
+        plan.deferred_orders
+            .extend(held.into_iter().map(|o| (o, "barrier")));
+        to_create = kept;
+    }
+    plan.creates = to_create;
 }
 
 /// The tail of `execute_order_plan` after the pre-create market snapshot
@@ -555,6 +766,43 @@ pub fn admit_and_cap(
     plan.creates = to_create;
 }
 
+/// passivbot v9's [`admit_and_cap`]: an uncovered close is exempt from an
+/// exhausted churn allowance, and the creates are always put in stable
+/// priority order (risk-critical, then uncovered closes, then the rest)
+/// before the batch capacity (`_apply_creation_batch_capacity`).
+pub fn admit_and_cap_v9(
+    plan: &mut Plan,
+    params: &ReconcileParams,
+    churn: (&mut ChurnGate, f64),
+    uncovered_close: &dyn Fn(&OrderRec) -> bool,
+) {
+    let (gate, now_s) = churn;
+    let to_create = std::mem::take(&mut plan.creates);
+    let (admitted, deferred) =
+        gate.admit_with(to_create, &|o| o.market_distance, uncovered_close, now_s);
+    plan.deferred_churn += deferred.len();
+    plan.deferred_orders
+        .extend(deferred.into_iter().map(|o| (o, "churn")));
+    let mut to_create = admitted;
+    to_create.sort_by_key(|o| {
+        if o.risk_critical {
+            0
+        } else if uncovered_close(o) {
+            1
+        } else {
+            2
+        }
+    });
+    if to_create.len() > params.max_creates_per_batch {
+        let held = to_create.split_off(params.max_creates_per_batch);
+        plan.deferred_capacity += held.len();
+        plan.deferred_orders
+            .extend(held.into_iter().map(|o| (o, "create_capacity")));
+    }
+    gate.record_attempts(to_create.len(), now_s);
+    plan.creates = to_create;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,7 +839,124 @@ mod tests {
             match_tolerance: 0.0002,
             max_cancels_per_batch: 5,
             max_creates_per_batch: 3,
+            exact_unstuck_closes: false,
+            inline_barrier: true,
         }
+    }
+
+    #[test]
+    fn decimal_reads_python_repr() {
+        assert_eq!(decimal(0.1), 100_000_000_000_000_000);
+        assert_eq!(decimal(1e-5), 10_000_000_000_000);
+        assert_eq!(decimal(-2.5), -2_500_000_000_000_000_000);
+        assert_eq!(decimal(0.1) + decimal(0.2), decimal(0.3));
+    }
+
+    #[test]
+    fn unstuck_closes_are_never_tolerance_matched() {
+        let ideal = vec![rec(
+            "A",
+            Side::Sell,
+            PositionSide::Long,
+            1.0,
+            100.01,
+            "close_unstuck_long",
+            None,
+        )];
+        let open = vec![rec(
+            "A",
+            Side::Sell,
+            PositionSide::Long,
+            1.0,
+            100.0,
+            "close_unstuck_long",
+            Some("x"),
+        )];
+        let run = |exact: bool| {
+            let p = ReconcileParams {
+                exact_unstuck_closes: exact,
+                ..params()
+            };
+            reconcile(
+                &ideal,
+                &open,
+                &|_, _| PbMode::Normal,
+                &|_| 100.0,
+                &[],
+                0,
+                &p,
+            )
+        };
+        assert_eq!(run(false).matched_tolerance, 1);
+        let plan = run(true);
+        assert_eq!(plan.matched_tolerance, 0);
+        assert_eq!(plan.cancels.len(), 1);
+    }
+
+    #[test]
+    fn close_unavailable_keeps_resting_closes_within_the_held_size() {
+        let close = |qty: f64, price: f64, id: &str| {
+            rec(
+                "A",
+                Side::Sell,
+                PositionSide::Long,
+                qty,
+                price,
+                "close_grid_long",
+                Some(id),
+            )
+        };
+        let mut entry = rec(
+            "A",
+            Side::Buy,
+            PositionSide::Long,
+            1.0,
+            90.0,
+            "entry_grid_normal_long",
+            Some("e"),
+        );
+        entry.reduce_only = false;
+        // The entry matches the plan exactly but is not reduce-only on an
+        // unavailable side: cancelled and recreated.
+        let ideal = vec![entry.clone()];
+        let open = vec![
+            close(1.0, 103.0, "c3"),
+            close(1.0, 101.0, "c1"),
+            close(1.5, 102.0, "c2"),
+            entry,
+        ];
+        let mut cu = CloseUnavailable::default();
+        cu.sides.insert(("A".into(), PositionSide::Long), Some(2.0));
+        let plan = reconcile_with(
+            &ideal,
+            &open,
+            &|_, _| PbMode::Normal,
+            &|_| 100.0,
+            &[],
+            0,
+            &params(),
+            &cu,
+        );
+        let mut cancelled: Vec<_> = plan.cancels.iter().filter_map(|o| o.id.clone()).collect();
+        cancelled.sort();
+        // Nearest first: c1 (1.0) kept, c2 (1.5) over the remaining 1.0,
+        // c3 (1.0) kept.
+        assert_eq!(cancelled, vec!["c2".to_string(), "e".to_string()]);
+        assert_eq!(plan.deferred_by_barrier, 1);
+        assert_eq!(plan.matched_tolerance, 0);
+
+        // A panic mode side keeps nothing.
+        let plan = reconcile_with(
+            &[],
+            &open[..3],
+            &|_, _| PbMode::Panic,
+            &|_| 100.0,
+            &[],
+            0,
+            &params(),
+            &cu,
+        );
+        assert_eq!(plan.cancels.len(), 3);
     }
 
     #[test]

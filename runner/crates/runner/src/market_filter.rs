@@ -19,6 +19,7 @@
 //! (`live_market_snapshot_max_age_ms`), not a config value; planning fetches
 //! use the stricter `fetch` TTL (half of it, at least 1 s).
 
+#[cfg(feature = "engine-v8")]
 use crate::bot_params::ConfigView;
 use crate::reconcile::{order_market_diff, OrderRec};
 use anyhow::{bail, Result};
@@ -411,6 +412,7 @@ pub struct MarketFilter {
 impl MarketFilter {
     /// `_limit_order_create_max_market_dist_pct`: numeric, finite,
     /// `0 <= threshold < 1`; missing -> 0.8.
+    #[cfg(feature = "engine-v8")]
     pub fn from_config(cfg: &ConfigView) -> Result<Self> {
         let threshold = match cfg.live("limit_order_create_max_market_dist_pct") {
             None => 0.8,

@@ -125,6 +125,8 @@ fn main() -> Result<()> {
             .live("max_n_creations_per_batch")
             .and_then(Value::as_u64)
             .unwrap_or(3) as usize,
+        exact_unstuck_closes: false,
+        inline_barrier: true,
     };
     let stop = PbMode::parse(builder.stop_mode());
     let mut gate = ChurnGate::new(ChurnParams::from_config(&cfg));

@@ -9,6 +9,15 @@
 //! (`remote_calls.json`), so the account evolves exactly as it did in the
 //! recorded run and every later step is compared on the same state.
 //!
+//! Each cycle's order plan (`LiveRunner9::plan_orders`) is compared with the
+//! requests the Python bot sent in that cycle: the creates by symbol, sides,
+//! reduce-only flag, order type, quantity and price, the cancels by order id.
+//!
+//! With `--execute` the runner sends its own plan through its executor
+//! instead of replaying the Python requests (one runner cycle where the
+//! Python bot wrote, and at the end of each minute), and each minute's
+//! writes are compared with the Python bot's.
+//!
 //!     pb-mockrun9 --config <run>/config.json --scenario <run>/scenario.json \
 //!         --recordings <run>/recordings --calls <artifacts>/remote_calls.json
 
@@ -17,8 +26,9 @@ use clap::Parser;
 use pb_exchange_bybit::{ExchangeClient, NewOrder, OrderType, PositionSide, Side};
 use pb_runner::jsonexact::parse_exact;
 use pb_runner::mock_exchange::{MockExchange, Scenario};
+use pb_runner::reconcile::{pb_order_type_from_custom_id, OrderRec, RecentExecution};
 use pb_runner::v9::bot_params::ConfigV9;
-use pb_runner::v9::live::LiveRunner9;
+use pb_runner::v9::live::{executor, LiveRunner9};
 use pb_runner::v9::replay::{diff, path_class};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -41,6 +51,9 @@ struct Args {
     max_steps: usize,
     #[arg(long)]
     verbose: bool,
+    /// Execute the runner's own plan instead of replaying the Python requests.
+    #[arg(long)]
+    execute: bool,
 }
 
 /// `(path, message)` per mismatching leaf.
@@ -133,6 +146,67 @@ async fn replay_requests(mock: &MockExchange, calls: &[Value]) -> Result<(usize,
     Ok((created, cancelled))
 }
 
+/// A create as compared: symbol, side, position side, reduce-only, order
+/// type, quantity and price in Python's `repr`.
+type CreateKey = (String, String, String, bool, String, String, String);
+
+fn repr(x: f64) -> String {
+    pb_runner::pyjson::float_repr(x).unwrap_or_else(|_| format!("{x}"))
+}
+
+fn side_str(s: Side) -> &'static str {
+    match s {
+        Side::Buy => "buy",
+        Side::Sell => "sell",
+    }
+}
+
+fn pside_str(p: PositionSide) -> &'static str {
+    match p {
+        PositionSide::Long => "long",
+        PositionSide::Short => "short",
+    }
+}
+
+fn planned_create(o: &OrderRec) -> CreateKey {
+    (
+        o.symbol.clone(),
+        side_str(o.side).into(),
+        pside_str(o.pside).into(),
+        o.reduce_only,
+        o.pb_order_type.clone(),
+        repr(o.qty),
+        repr(o.price),
+    )
+}
+
+fn requested_creates(calls: &[Value]) -> Vec<CreateKey> {
+    calls
+        .iter()
+        .filter(|c| c["method"] == "create_order")
+        .map(|c| {
+            (
+                c["symbol"].as_str().unwrap_or("").to_string(),
+                c["side"].as_str().unwrap_or("").to_string(),
+                c["position_side"].as_str().unwrap_or("").to_string(),
+                c["reduce_only"].as_bool().unwrap_or(false),
+                pb_order_type_from_custom_id(c["client_order_id"].as_str()),
+                repr(c["amount"].as_f64().unwrap_or(0.0)),
+                repr(c["price"].as_f64().unwrap_or(0.0)),
+            )
+        })
+        .collect()
+}
+
+fn requested_cancels(calls: &[Value]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|c| c["method"] == "cancel_order")
+        .filter_map(|c| c.get("order_id").or_else(|| c.get("id")))
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -171,7 +245,15 @@ async fn main() -> Result<()> {
     }
     let m = mock.clone();
     let mut runner = LiveRunner9::new(cfg, mock.clone(), Arc::new(move || m.now_ms()), false)?;
+    let m = mock.clone();
+    runner.set_monotonic_clock(Arc::new(move || m.now_ms() as f64 / 1000.0));
     runner.warmup().await?;
+    let mut recent: Vec<RecentExecution> = Vec::new();
+    let mut exec = executor(runner.config(), mock.clone());
+    let mut minute_lines: Vec<String> = Vec::new();
+    let (mut minutes_cmp, mut minutes_same) = (0usize, 0usize);
+    let mut order_lines: Vec<String> = Vec::new();
+    let (mut order_cycles, mut order_same) = (0usize, 0usize);
     let last_rec = *recs.keys().next_back().expect("nonempty");
     let mut by_class: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let (mut steps, mut compared, mut bad, mut leaves) = (0usize, 0usize, 0usize, 0usize);
@@ -192,6 +274,8 @@ async fn main() -> Result<()> {
         // same way: plan, then apply that cycle's requests.
         let minute_calls = calls.get(&now).cloned().unwrap_or_default();
         let mut cycles: Vec<Vec<Value>> = Vec::new();
+        let mut rs_writes: Vec<String> = Vec::new();
+        let mut py_writes: Vec<String> = Vec::new();
         for c in minute_calls {
             if c["method"] == "fetch_balance" || cycles.is_empty() {
                 cycles.push(Vec::new());
@@ -234,7 +318,82 @@ async fn main() -> Result<()> {
                     best_misses = Some(misses);
                 }
             }
+            // Most of Python's cycles are confirming account reads after a
+            // write and plan nothing. Compare the cycles that wrote, and the
+            // minute's last cycle, which must want no further write.
+            let wrote = cycle_calls
+                .iter()
+                .any(|c| c["method"] == "create_order" || c["method"] == "cancel_order");
+            let last_cycle = std::ptr::eq(cycle_calls, cycles.last().expect("nonempty"));
+            if !wrote && !last_cycle {
+                if !args.execute {
+                    replay_requests(&mock, cycle_calls).await?;
+                }
+                continue;
+            }
+            if args.execute {
+                exec.exchange_config_mut()
+                    .set_markets(runner.markets().values());
+                let recent_now = exec.recent_executions(now).to_vec();
+                let plan = runner.plan_orders(&cycle, &recent_now).await?;
+                for o in &plan.cancels {
+                    rs_writes.push(format!("cancel {}", o.id.as_deref().unwrap_or("?")));
+                }
+                for o in &plan.creates {
+                    rs_writes.push(format!("create {:?}", planned_create(o)));
+                }
+                exec.execute(&plan, now)
+                    .await
+                    .map_err(|e| anyhow!("executor: {e}"))?;
+                for c in requested_creates(cycle_calls) {
+                    py_writes.push(format!("create {c:?}"));
+                }
+                for x in requested_cancels(cycle_calls) {
+                    py_writes.push(format!("cancel {x}"));
+                }
+                continue;
+            }
+            let plan = runner.plan_orders(&cycle, &recent).await?;
+            let mut want_c = requested_creates(cycle_calls);
+            let mut got_c: Vec<CreateKey> = plan.creates.iter().map(planned_create).collect();
+            let mut want_x = requested_cancels(cycle_calls);
+            let mut got_x: Vec<String> = plan.cancels.iter().filter_map(|o| o.id.clone()).collect();
+            want_c.sort();
+            got_c.sort();
+            want_x.sort();
+            got_x.sort();
+            order_cycles += 1;
+            if want_c == got_c && want_x == got_x {
+                order_same += 1;
+            } else {
+                order_lines.push(format!(
+                    "{now} creates want={want_c:?} got={got_c:?} cancels want={want_x:?} got={got_x:?} deferred={:?}",
+                    plan.deferred_orders
+                        .iter()
+                        .map(|(o, why)| format!("{} {} {}@{} {why}", o.symbol, o.pb_order_type, o.qty, o.price))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            for o in plan
+                .creates
+                .iter()
+                .filter(|o| want_c.contains(&planned_create(o)))
+            {
+                recent.push(RecentExecution {
+                    order: o.clone(),
+                    timestamp_ms: now,
+                });
+            }
+            recent.retain(|r| now.saturating_sub(r.timestamp_ms) < 15_000);
             replay_requests(&mock, cycle_calls).await?;
+        }
+        if args.execute && (!rs_writes.is_empty() || !py_writes.is_empty()) {
+            minutes_cmp += 1;
+            if rs_writes == py_writes {
+                minutes_same += 1;
+            } else {
+                minute_lines.push(format!("{now} python={py_writes:?} runner={rs_writes:?}"));
+            }
         }
         if !wanted.is_empty() {
             compared += wanted.len();
@@ -261,10 +420,24 @@ async fn main() -> Result<()> {
             println!("    {l}");
         }
     }
+    println!("ORDER PLAN mismatching cycles: {}", order_lines.len());
+    let n = if args.verbose { order_lines.len() } else { 5 };
+    for l in order_lines.iter().take(n) {
+        println!("    {l}");
+    }
     println!(
         "steps={steps} compared={compared} values={leaves} ok={} mismatching={bad}",
         compared - bad
     );
+    println!("order plans: cycles={order_cycles} same={order_same}");
+    if args.execute {
+        println!("WRITE minutes differing: {}", minute_lines.len());
+        let n = if args.verbose { minute_lines.len() } else { 5 };
+        for l in minute_lines.iter().take(n) {
+            println!("    {l}");
+        }
+        println!("executed: minutes with writes={minutes_cmp} same={minutes_same}");
+    }
     if bad > 0 {
         std::process::exit(1);
     }

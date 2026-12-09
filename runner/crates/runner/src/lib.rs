@@ -13,17 +13,13 @@ extern crate passivbot_rust_v9 as passivbot_rust;
 
 #[cfg(feature = "engine-v8")]
 pub mod bot_params;
-#[cfg(feature = "engine-v8")]
 pub mod churn;
 pub mod config;
-#[cfg(feature = "engine-v8")]
 pub mod cooldown;
 pub mod cycle_log;
 #[cfg(feature = "engine-v8")]
 pub mod emas;
-#[cfg(feature = "engine-v8")]
 pub mod exchange_config;
-#[cfg(feature = "engine-v8")]
 pub mod execute;
 #[cfg(feature = "engine-v8")]
 pub mod hsl;
@@ -32,12 +28,10 @@ pub mod hsl_coin;
 pub mod jsonexact;
 #[cfg(feature = "engine-v8")]
 pub mod live;
-#[cfg(feature = "engine-v8")]
 pub mod market_filter;
 pub mod mem;
 pub mod mock_exchange;
 pub mod pyjson;
-#[cfg(feature = "engine-v8")]
 pub mod reconcile;
 #[cfg(feature = "engine-v8")]
 pub mod snapshot;
