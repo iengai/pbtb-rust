@@ -32,8 +32,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 use pb_runner::jsonexact::parse_exact;
 use pb_runner::v9::bot_params::ConfigV9;
-use pb_runner::v9::emas::{Candle, LOG_RANGE_REL_TOLERANCE};
-use pb_runner::v9::replay::replay_candles;
+use pb_runner::v9::emas::Candle;
+use pb_runner::v9::replay::{diff, path_class, replay_candles};
 use pb_runner::v9::snapshot::{
     AccountState, ExchangeSpec, InputBuilder, SideState, SymbolState, ONE_HOUR_MS, ONE_MIN_MS,
 };
@@ -155,55 +155,6 @@ fn exchange_spec(sym: &Value) -> Result<ExchangeSpec> {
         maker_fee_fraction: e("maker_fee_fraction")?,
         taker_fee_fraction: e("taker_fee_fraction")?,
     })
-}
-
-fn is_log_range(path: &str) -> bool {
-    path.contains("/log_range/")
-}
-
-fn diff(
-    path: &str,
-    want: &Value,
-    got: &Value,
-    out: &mut Vec<(String, String)>,
-    leaves: &mut usize,
-) {
-    match (want, got) {
-        (Value::Object(a), Value::Object(b)) => {
-            for k in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
-                let p = format!("{path}/{k}");
-                match (a.get(k), b.get(k)) {
-                    (Some(x), Some(y)) => diff(&p, x, y, out, leaves),
-                    (x, y) => out.push((p, format!("recorded={x:?} rebuilt={y:?}"))),
-                }
-            }
-        }
-        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
-            for (i, (x, y)) in a.iter().zip(b).enumerate() {
-                diff(&format!("{path}/{i}"), x, y, out, leaves);
-            }
-        }
-        (Value::Number(x), Value::Number(y)) if is_log_range(path) && x.is_f64() && y.is_f64() => {
-            *leaves += 1;
-            let (x, y) = (
-                x.as_f64().unwrap_or(f64::NAN),
-                y.as_f64().unwrap_or(f64::NAN),
-            );
-            if (x - y).abs() > LOG_RANGE_REL_TOLERANCE * x.abs() {
-                out.push((path.into(), format!("recorded={x:?} rebuilt={y:?}")));
-            }
-        }
-        _ if want == got => *leaves += 1,
-        _ => out.push((path.into(), format!("recorded={want} rebuilt={got}"))),
-    }
-}
-
-/// `/symbols/3/emas/m1/close/0/1` -> `symbols/*/emas/m1/close/*/1`.
-fn path_class(path: &str) -> String {
-    path.split('/')
-        .map(|p| if p.parse::<usize>().is_ok() { "*" } else { p })
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn main() -> Result<()> {

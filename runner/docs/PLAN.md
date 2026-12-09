@@ -210,9 +210,11 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
       Order towards a paper dry-run: coin HSL, then the v9 live loop in
       dry-run (L9.3a), then the execution delta (L9.3b) and the image
       (L9.4); the EMA fallbacks and portfolio scope follow.
-- [ ] **L9.3a live loop, dry-run.** Wire the v9 snapshot, universe, realized
+- [x] **L9.3a live loop, dry-run.** Wire the v9 snapshot, universe, realized
       memory, coin HSL and the engine call into the cycle; plan and log orders
-      without sending them.
+      without sending them. `v9::live::LiveRunner9`, `pb-runner` with an
+      engine-v9 config runs it dry (`--live` refused); `pb-mockrun9` replays a
+      fake run's recordings and order calls (D32).
 - [ ] **L9.3b execution delta.** Read the v8.1.0..v9.0.0 diff of
       `live/reconciler.py` and `live/executor.py`; port behaviour changes;
       `pb-mockrun` end to end.

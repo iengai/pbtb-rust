@@ -124,7 +124,12 @@ async fn main() -> Result<()> {
             tracing::info!("check-only: config valid, exiting");
             return Ok(());
         }
-        anyhow::bail!("line 9 has no live loop yet (docs/PLAN.md L9.3)")
+        if args.live {
+            anyhow::bail!(
+                "line 9 does not send orders yet (docs/PLAN.md L9.3b); run without --live"
+            )
+        }
+        return run_dry_v9(&args, v9).await;
     }
     #[cfg(not(feature = "engine-v9"))]
     tracing::info!(
@@ -512,6 +517,106 @@ async fn run_bot(
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("shutdown requested");
                 return BotExit::Stop;
+            }
+        }
+    }
+}
+
+/// Line 9 dry run: plan every cycle against the account and log the ideal
+/// orders and how they differ from the open orders; nothing is sent.
+#[cfg(feature = "engine-v9")]
+async fn run_dry_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result<()> {
+    use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
+    use pb_runner::startup::{load_api_key, now_ms};
+    use pb_runner::v9::live::{order_delta, LiveRunner9};
+    use std::sync::Arc;
+
+    let user = cfg
+        .live_value("user")?
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("live.account.user missing"))?
+        .to_string();
+    let key = load_api_key(&args.api_keys, &user)?;
+    anyhow::ensure!(
+        key.exchange == "bybit",
+        "only bybit is supported (got {})",
+        key.exchange
+    );
+    let mut bybit_cfg = BybitConfig::mainnet(key.key, key.secret);
+    if let Some(ms) = cfg
+        .live_value("recv_window_ms")
+        .ok()
+        .and_then(serde_json::Value::as_u64)
+    {
+        bybit_cfg.recv_window_ms = ms;
+    }
+    let tolerance = cfg
+        .live_value("order_match_tolerance_fraction")
+        .ok()
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0002);
+    let delay = cfg
+        .live_value("execution_delay_seconds")
+        .ok()
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(2.0)
+        .max(0.5);
+    let client = Arc::new(BybitClient::new(bybit_cfg)?);
+    let mut runner = LiveRunner9::new(cfg, client, Arc::new(now_ms), true)?;
+    runner.warmup().await?;
+    tracing::info!(dry_run = true, "line 9 warmup complete");
+    let mut last_plan: Option<String> = None;
+    loop {
+        let t0 = std::time::Instant::now();
+        match runner.plan().await {
+            Ok(cycle) => {
+                let delta = order_delta(&cycle.orders, &cycle.open_orders, tolerance);
+                let signature = format!("{:?}", (&delta.creates, &delta.cancels));
+                let changed = last_plan.as_deref() != Some(signature.as_str());
+                let ms = t0.elapsed().as_millis();
+                if changed {
+                    tracing::info!(
+                        cycle = runner.cycles,
+                        ms,
+                        symbols = cycle.symbols.len(),
+                        ideal = cycle.orders.len(),
+                        open = cycle.open_orders.len(),
+                        matched = delta.matched,
+                        creates = delta.creates.len(),
+                        cancels = delta.cancels.len(),
+                        warnings = cycle.output.diagnostics.warnings.len(),
+                        "planned"
+                    );
+                    for o in &delta.cancels {
+                        tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %pb_runner::v9::live::pb_order_type_from_custom_id(o.client_id.as_deref()), "dry-run cancel");
+                    }
+                    for o in &delta.creates {
+                        tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %o.pb_order_type, market = o.market, "dry-run create");
+                    }
+                    for ((pside, symbol), reason) in &cycle.hsl_overrides {
+                        tracing::warn!(%symbol, pside, reason, "hsl mode override");
+                    }
+                    if !cycle.output.diagnostics.warnings.is_empty() {
+                        tracing::warn!(warnings = ?cycle.output.diagnostics.warnings, "engine warnings");
+                    }
+                    last_plan = Some(signature);
+                } else {
+                    tracing::debug!(cycle = runner.cycles, ms, "planned (unchanged)");
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %format!("{e:#}"), "[error] line 9 planning cycle failed");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+        if args.once {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs_f64(delay)) => {}
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!("shutdown requested");
+                return Ok(());
             }
         }
     }

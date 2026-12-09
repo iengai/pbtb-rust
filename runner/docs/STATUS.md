@@ -2,6 +2,27 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-09 -- line 9 live loop, dry-run (L9.3a)
+
+**Changed.** `v9::live::LiveRunner9` runs passivbot v9's planning cycle:
+balance hysteresis, positions, open orders, fills and closed pnl since the
+realized-memory origin, universe and mode overrides, 1m/1h candles sized per
+symbol (D32), trailing bundles, the entry-cooldown anchor with the position
+delta guard, coin HSL (wave to mode overrides), realized-loss memory, the
+orchestrator input and the engine call, then the order delta against open
+orders. `pb-runner` with an engine-v9 config runs the loop dry and logs the
+planned creates and cancels; `--live` is refused. `MarketSpec` carries
+Bybit's `launchTime` for the coin-age gate. New bin `pb-mockrun9` follows a
+fake run's recordings and order calls.
+
+**Verified.** `pb-mockrun9` on the 3-coin TM fake run: 578 of 596 engine
+calls identical, input and output; the 18 others are passivbot transients
+listed in D32. The loop with coin HSL
+configured has not been compared against a fake run; that run is next.
+
+**Next.** L9.3b execution delta, then the v900 image and the `9rs` task
+definition (L9.4); the EMA fallbacks and the fill-confirmation gate after.
+
 ## 2026-12-09 -- line 9 coin-scope HSL (L9.2)
 
 **Changed.** `v9::hsl` ports passivbot v9's live HSL for coin scope: the

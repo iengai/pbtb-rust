@@ -29,6 +29,11 @@ path = "src/bin/hslcheck9.rs"
 required-features = ["engine-v9"]
 
 [[bin]]
+name = "pb-mockrun9"
+path = "src/bin/mockrun9.rs"
+required-features = ["engine-v9"]
+
+[[bin]]
 name = "pb-plancheck"
 path = "src/bin/plancheck.rs"
 required-features = ["engine-v8"]

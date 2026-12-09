@@ -141,6 +141,11 @@ pub fn parse_markets(
             maker_fee,
             taker_fee,
             active: status == "Trading",
+            launch_ms: m
+                .get("launchTime")
+                .and_then(Value::as_str)
+                .and_then(|t| t.parse().ok())
+                .filter(|t| *t > 0),
         });
     }
     Ok(out)
