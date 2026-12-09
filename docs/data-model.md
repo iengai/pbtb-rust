@@ -14,7 +14,9 @@ Bot row      pk = "user_id#<user_id>", sk = "<bot_id>"
 
 Runtime row  pk = "user_id#<user_id>", sk = "ecs_task_metadata#<bot_id>"
              Attributes: status (starting/running/stopping/stopped), task_id,
-                         task_updated_at, task_current_version
+                         task_updated_at, task_current_version,
+                         pending_task_ids, stopped_task_ids (string sets,
+                         on a claim only)
              (observed ECS task state)
 ```
 
@@ -47,6 +49,8 @@ The observed `BotRuntime` for a bot — whether the ECS task is actually running
 | `task_id` | ECS task identifier |
 | `task_updated_at` | Timestamp of the last observed update |
 | `task_current_version` | Version counter for the runtime row |
+| `pending_task_ids` | String set, only on a `starting` claim: RUNNING events that arrived before the launcher attached its task id; `attach_started_task` settles the row to `running` when the attached id is among them |
+| `stopped_task_ids` | String set, only on a `starting` claim: STOPPED events the id-less claim refused; an id among them never settles the claim to `running` |
 
 ### Account row
 

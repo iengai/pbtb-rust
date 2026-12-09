@@ -444,6 +444,14 @@ mod tests {
             );
             Ok(())
         }
+        async fn note_running_on_claim(
+            &self,
+            _user_id: &str,
+            _bot_id: &str,
+            _task_id: &str,
+        ) -> Result<crate::domain::runtime::ClaimNote, DomainError> {
+            Ok(crate::domain::runtime::ClaimNote::Untouched)
+        }
     }
 
     /// In-memory StartLockRepository for the restart path: returns a preset

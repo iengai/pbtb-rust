@@ -1,10 +1,15 @@
-use crate::domain::runtime::{BotRuntime, BotRuntimeRepository, RuntimePhase};
+use crate::domain::runtime::{BotRuntime, BotRuntimeRepository, ClaimNote};
 use anyhow::Result;
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecordRunningOutcome {
-    Recorded { version: i64 },
+    Recorded {
+        version: i64,
+    },
+    /// Kept on a claim with no task id attached yet; the launcher's attach
+    /// settles the row if the ids match.
+    NotedOnClaim,
     SkippedStale,
 }
 
@@ -13,9 +18,12 @@ pub enum RecordRunningOutcome {
 ///
 /// This is an observation, not a restart: it sets phase + task_id, preserves the
 /// version/restart counter, and never starts or stops a task. `observed_at` is the
-/// EventBridge event time; an event no newer than the last observation is dropped
-/// (a STOPPED wins an equal-second tie) so a late/reordered RUNNING cannot flip a
-/// stopped bot back to running.
+/// EventBridge event time. `BotRuntime::admits_running_of` decides whether it may
+/// record: a late/reordered RUNNING must not flip a stopped bot back to running,
+/// and the RUNNING of the launch a `starting` claim made must land even when the
+/// launcher's clock stamped the claim ahead of the event. A RUNNING that reaches
+/// a claim before its task id is attached is kept on the claim for the attach to
+/// settle. The repository enforces the same rule atomically.
 pub struct RecordRunningTaskUseCase {
     runtimes: Arc<dyn BotRuntimeRepository>,
 }
@@ -34,21 +42,23 @@ impl RecordRunningTaskUseCase {
     ) -> Result<RecordRunningOutcome> {
         let existing = self.runtimes.find(user_id, bot_id).await?;
 
-        // Stale-event guard: ignore an event older than what we have already
-        // observed. At an equal second a recorded STOPPED wins the tie — RUNNING
-        // always precedes STOPPED for a task, so a same-second RUNNING is the
-        // reordered/stale one. The repository enforces the same rule atomically.
-        if let Some(prev) = &existing {
-            // At an equal second a recorded terminal/Stopping phase wins the tie:
-            // RUNNING always precedes STOPPING/STOPPED for a task, so a same-second
-            // RUNNING is the reordered/stale one and must not resurrect a task that
-            // is on its way down.
-            let stale = prev.observed_at > observed_at
-                || (prev.observed_at == observed_at
-                    && matches!(prev.phase, RuntimePhase::Stopped | RuntimePhase::Stopping));
-            if stale {
-                return Ok(RecordRunningOutcome::SkippedStale);
+        if let Some(prev) = &existing
+            && !prev.admits_running_of(task_id, observed_at)
+        {
+            if prev.holds_unattached_claim() {
+                let note = self
+                    .runtimes
+                    .note_running_on_claim(user_id, bot_id, task_id)
+                    .await?;
+                return Ok(match note {
+                    ClaimNote::Kept => RecordRunningOutcome::NotedOnClaim,
+                    ClaimNote::Settled => RecordRunningOutcome::Recorded {
+                        version: prev.version.max(1),
+                    },
+                    ClaimNote::Untouched => RecordRunningOutcome::SkippedStale,
+                });
             }
+            return Ok(RecordRunningOutcome::SkippedStale);
         }
 
         // Preserve the restart/generation counter; observing a running task is not a restart.
@@ -80,6 +90,7 @@ mod tests {
     #[derive(Default)]
     struct InMemoryRuntimes {
         runtimes: Mutex<HashMap<(String, String), BotRuntime>>,
+        noted: Mutex<Vec<String>>,
     }
     #[async_trait]
     impl BotRuntimeRepository for InMemoryRuntimes {
@@ -101,6 +112,15 @@ mod tests {
                 runtime.clone(),
             );
             Ok(())
+        }
+        async fn note_running_on_claim(
+            &self,
+            _user_id: &str,
+            _bot_id: &str,
+            task_id: &str,
+        ) -> Result<ClaimNote, DomainError> {
+            self.noted.lock().unwrap().push(task_id.to_string());
+            Ok(ClaimNote::Kept)
         }
     }
 
@@ -210,5 +230,73 @@ mod tests {
 
         let rt = runtimes.find("u", "b").await.unwrap().unwrap();
         assert_eq!(rt.phase, RuntimePhase::Stopped);
+    }
+
+    fn claim(task_id: Option<&str>, stamp: i64) -> BotRuntime {
+        BotRuntime {
+            user_id: "u".into(),
+            bot_id: "b".into(),
+            task_id: task_id.map(str::to_string),
+            phase: RuntimePhase::Starting,
+            version: 4,
+            observed_at: stamp,
+        }
+    }
+
+    #[tokio::test]
+    async fn records_running_of_the_claimed_task_older_than_the_claim() {
+        let runtimes = Arc::new(InMemoryRuntimes::default());
+        // A launcher whose clock runs ahead stamped the claim at t=2010, then
+        // attached task-new; ECS stamped its RUNNING at t=2001.
+        runtimes
+            .record(&claim(Some("task-new"), 2010))
+            .await
+            .unwrap();
+        let uc = RecordRunningTaskUseCase::new(runtimes.clone());
+
+        let outcome = uc.execute("u", "b", "task-new", 2001).await.unwrap();
+        assert_eq!(outcome, RecordRunningOutcome::Recorded { version: 4 });
+
+        let rt = runtimes.find("u", "b").await.unwrap().unwrap();
+        assert_eq!(rt.phase, RuntimePhase::Running);
+        assert_eq!(rt.task_id.as_deref(), Some("task-new"));
+    }
+
+    #[tokio::test]
+    async fn keeps_running_older_than_an_unattached_claim_on_the_claim() {
+        let runtimes = Arc::new(InMemoryRuntimes::default());
+        // The RUNNING beat attach_started_task, and the claim's stamp is ahead.
+        runtimes.record(&claim(None, 2010)).await.unwrap();
+        let uc = RecordRunningTaskUseCase::new(runtimes.clone());
+
+        let outcome = uc.execute("u", "b", "task-new", 2001).await.unwrap();
+        assert_eq!(outcome, RecordRunningOutcome::NotedOnClaim);
+        assert_eq!(
+            *runtimes.noted.lock().unwrap(),
+            vec!["task-new".to_string()]
+        );
+        assert_eq!(
+            runtimes.find("u", "b").await.unwrap().unwrap().phase,
+            RuntimePhase::Starting,
+            "only the attach, which knows the launched id, may settle the claim"
+        );
+    }
+
+    #[tokio::test]
+    async fn skips_running_of_another_task_older_than_the_claim() {
+        let runtimes = Arc::new(InMemoryRuntimes::default());
+        runtimes
+            .record(&claim(Some("task-new"), 2010))
+            .await
+            .unwrap();
+        let uc = RecordRunningTaskUseCase::new(runtimes.clone());
+
+        // A late RUNNING of the task the claim replaced must not take the row.
+        let outcome = uc.execute("u", "b", "task-old", 2001).await.unwrap();
+        assert_eq!(outcome, RecordRunningOutcome::SkippedStale);
+        assert!(runtimes.noted.lock().unwrap().is_empty());
+        let rt = runtimes.find("u", "b").await.unwrap().unwrap();
+        assert_eq!(rt.phase, RuntimePhase::Starting);
+        assert_eq!(rt.task_id.as_deref(), Some("task-new"));
     }
 }
