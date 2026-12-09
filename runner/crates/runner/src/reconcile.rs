@@ -711,9 +711,10 @@ pub fn cancel_first_barrier(plan: &mut Plan, hedge_mode: bool) {
             // No bypass: Python's `_is_dedicated_protective_market_panic`
             // (executor.py:120-128) needs `configure_creations=False`, which
             // only the HSL protective-panic input path passes
-            // (passivbot_hsl.py:8191, 8335); the runner's panic closes go
-            // through the normal planning path (D16 item 3), where a market
-            // panic close waits for the scope's cancels like any create.
+            // (passivbot_hsl.py:8191, 8335). On line 8 the runner's panic
+            // closes go through the normal planning path (D16 item 3); line 9
+            // takes market panic closes out before calling this
+            // (`v9::live::protective_barrier`, D36).
             !scopes.contains(&scope)
         });
         plan.deferred_by_barrier += held.len();
