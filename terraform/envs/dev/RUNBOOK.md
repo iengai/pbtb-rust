@@ -329,7 +329,7 @@ registers a new revision deregisters the old one, so a consumer left out keeps
 launching an INACTIVE revision. A target drags in what it depends on, so an
 apply of any one consumer re-registers a pending task-definition change too:
 the `guard-shell` hook refuses, from an agent session, an apply that targets a
-passivbot line or any consumer without every consumer. After the apply,
+passivbot line, a consumer or any block reading one without every consumer. After the apply,
 `python scripts/ops/pbtb_ops.py engine-table-check --skip-telebot` must exit 0;
 after the `telebot-deploy`, the same command without `--skip-telebot`. A
 revision deregistered by hand is checked first:

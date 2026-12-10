@@ -138,7 +138,7 @@ def unchecked_deregisters(command: str) -> bool:
     Read on the raw command: a newline, `;`, `|` or `||` ends a chain, so a
     check on one side does not vouch for a deregister on the other.
     """
-    for chain in re.split(r"\n|;|\|\|?|(?<!&)&(?!&)", command):
+    for chain in re.split(r"\n|;|\|\|?|(?<!&)&(?!&)", re.sub(r"\\\r?\n", " ", command)):
         checked: set[str] = set()
         for part in chain.split("&&"):
             if re.search(r"\bengine-table-check\b", part):
@@ -175,8 +175,11 @@ def verdict(command: str, identity: bool = True) -> str | None:
             return reason
     if DEREGISTER.search(flat) and unchecked_deregisters(command):
         return DEREGISTER_REASON
-    if TERRAFORM_APPLY.search(flat):
-        missing = missing_consumers(flat)
+    # Each apply is judged on its own -target flags: a plan beside it carries none of its scope.
+    joined = re.sub(r"\\\r?\n", " ", command)
+    applies = [seg for seg in re.split(r"\n|;|&&|\|\|?|(?<!&)&(?!&)", joined) if TERRAFORM_APPLY.search(seg)]
+    for seg in applies:
+        missing = missing_consumers(" ".join(seg.split()))
         if missing:
             return ("This apply re-registers a passivbot task definition and deregisters the old revision, "
                     "but leaves out launchers that hold the engine table; they would launch an inactive "
@@ -237,6 +240,12 @@ CASES: list[tuple[str, bool, bool]] = [
     ("terraform apply -target=module.lambda_daily_pnl_snapshot", True, True),
     # a block reading a consumer's output drags the consumer, and so the task definitions, in
     ("terraform apply -target=aws_lambda_permission.mcp_http_invoke", False, False),
+    ("terraform apply \\\n  -target=module.passivbot_task \\\n  -target=module.lambda_mcp_http", False, False),
+    ("terraform apply \\\n  -target=module.passivbot_task \\\n  -target=module.lambda_mcp_http \\\n"
+     "  -target=module.lambda_task_state_change_handler \\\n  -target=aws_ssm_parameter.telebot_base_env", True, True),
+    ("terraform plan -target=module.passivbot_task -target=module.lambda_task_state_change_handler "
+     "-target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env && "
+     "terraform apply -target=module.passivbot_task", False, False),
     ("terraform apply -target=aws_iam_role_policy.gh_deploy", False, False),
     ("bash -lc 'cd /app/terraform/envs/dev && terraform apply -target=module.lambda_task_state_change_handler "
      "-target=module.passivbot_task'", False, False),
