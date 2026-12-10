@@ -15,9 +15,9 @@ each row's ``audience``.
 
 Usage::
 
-    python scripts/backtest_templates.py [--only NAME ...] [--engine v7|v8]
+    python scripts/backtest_templates.py [--only NAME ...] [--engine v7|v8|v9]
         [--end-date DATE|now] [--ohlcv-source-dir DIR] [--force] [--no-sync]
-        [--capital-profile] [--pb-v8 DIR] [--pb-v7 DIR] [--cache-dir DIR]
+        [--capital-profile] [--pb-v8 DIR] [--pb-v7 DIR] [--pb-v9 DIR] [--cache-dir DIR]
 
 Each backtest runs as a subprocess inside its passivbot checkout with the
 checkout's own virtualenv. A template is skipped when its artifact already
@@ -100,12 +100,18 @@ AUDIENCES_URL = "s3://scalable-cluster-dev-return-charts/public/templates/audien
 PUBLIC_CACHE_CONTROL = "public, max-age=30"
 OUTPUT_DIR = REPO_ROOT / "site" / "templates"
 DEFAULT_CACHE_DIR = REPO_ROOT / ".cache" / "backtest_templates"
-# Sibling checkouts: the main passivbot tree is at v8.1.0; pb-v712 is a git
-# worktree of the same repo pinned to v7.12.0 with its own venv and Rust build.
+# Sibling checkouts: the main passivbot tree is at v8.1.0; pb-v712 and pb-v900
+# are git worktrees of the same repo pinned to v7.12.0 and v9.0.0, each with its
+# own venv and Rust build.
 DEFAULT_PB_V8 = REPO_ROOT.parent / "passivbot"
 DEFAULT_PB_V7 = REPO_ROOT.parent / "pb-v712"
+DEFAULT_PB_V9 = REPO_ROOT.parent / "pb-v900"
 
-ENGINE_VERSION = {"v8": "v8.1.0", "v7": "v7.12.0"}
+ENGINE_VERSION = {"v9": "v9.0.0", "v8": "v8.1.0", "v7": "v7.12.0"}
+# The engine lines whose configs passivbot validates strictly: a key it does not
+# know, our `pbtb` and `lab` blocks included, fails the run, so the run's copy
+# leaves them out.
+STRICT_ENGINES = ("v9",)
 # The balances a capital profile is run at: those above the template's own.
 CAPITAL_LADDER = (300, 500, 700, 1000, 1500, 2000, 3000, 5000, 10000)
 # A template offered from the ladder's top rung or above runs at these instead, the
@@ -129,6 +135,11 @@ REFERENCE_MINUTES = (60, 1)
 
 # Canonical metric name -> raw analysis.json keys, first present wins.
 #
+# v9 names each metric by its quantity and basis (`sharpe_ratio_strategy_equity`,
+# `drawdown_max_fraction_strategy_equity`, `backtest_completion_fraction`) and
+# reports no gain, adg, calmar or sterling; `run_metrics` reads a v9 run's gain
+# off its equity curve, and the rest stay null.
+#
 # Both engines emit most metrics twice, denominated in USD and in BTC, with a
 # ``_usd`` / ``_btc`` suffix; the site shows USD so the ``_usd`` variant comes
 # first. Keys whose value is identical in both denominations (position timing,
@@ -142,15 +153,15 @@ METRIC_KEYS: dict[str, tuple[str, ...]] = {
     "gain": ("gain_usd", "gain"),
     "adg": ("adg_usd", "adg"),
     "adg_w": ("adg_w_usd", "adg_w"),
-    "drawdown_worst": ("drawdown_worst_usd", "drawdown_worst"),
+    "drawdown_worst": ("drawdown_worst_usd", "drawdown_worst", "drawdown_max_fraction_strategy_equity"),
     "drawdown_worst_mean_1pct": (
         "drawdown_worst_mean_1pct_usd",
         "drawdown_worst_mean_1pct",
     ),
-    "sharpe_ratio": ("sharpe_ratio_usd", "sharpe_ratio"),
-    "sortino_ratio": ("sortino_ratio_usd", "sortino_ratio"),
+    "sharpe_ratio": ("sharpe_ratio_usd", "sharpe_ratio", "sharpe_ratio_strategy_equity"),
+    "sortino_ratio": ("sortino_ratio_usd", "sortino_ratio", "sortino_ratio_strategy_equity"),
     "calmar_ratio": ("calmar_ratio_usd", "calmar_ratio"),
-    "omega_ratio": ("omega_ratio_usd", "omega_ratio"),
+    "omega_ratio": ("omega_ratio_usd", "omega_ratio", "omega_ratio_strategy_equity"),
     "sterling_ratio": ("sterling_ratio_usd", "sterling_ratio"),
     "loss_profit_ratio": ("loss_profit_ratio", "loss_profit_ratio_usd"),
     "positions_held_per_day": ("positions_held_per_day",),
@@ -170,7 +181,7 @@ METRIC_KEYS: dict[str, tuple[str, ...]] = {
     ),
     # Fraction of the requested window the backtest actually covered; < 1
     # means the curve ends early (liquidation or missing candles).
-    "backtest_completion_ratio": ("backtest_completion_ratio",),
+    "backtest_completion_ratio": ("backtest_completion_ratio", "backtest_completion_fraction"),
 }
 
 # balance_and_equity.csv.gz column candidates, first present wins.
@@ -267,7 +278,7 @@ class Template:
             return list(coins[self.exchange])
         if isinstance(coins, list) and coins:
             return list(coins)
-        approved = (self.config.get("live") or {}).get("approved_coins") or {}
+        approved = (self.config.get("live") or {}).get("approved_coins") or universe_coins(self.config)
         if isinstance(approved, dict):
             merged: list[str] = []
             for side in ("long", "short"):
@@ -312,19 +323,34 @@ def position_class(config: dict) -> str | None:
     it has coins approved, so a one-coin template is ``single`` whatever
     ``n_positions`` says. ``multi`` never says how many: the artifacts are public
     and the count is a strategy parameter."""
-    approved = (config.get("live") or {}).get("approved_coins")
+    approved = (config.get("live") or {}).get("approved_coins") or universe_coins(config)
     held = []
     for side in ("long", "short"):
         bot = (config.get("bot") or {}).get(side) or {}
         risk = bot["risk"] if isinstance(bot.get("risk"), dict) else bot
-        if float(risk.get("total_wallet_exposure_limit") or 0) > 0:
-            n = float(risk.get("n_positions", bot.get("n_positions")) or 0)
+        # v9 names the exposure limit `total_wallet_exposure_limit_ratio` and the
+        # count `max_positions`, and switches a side off with `enabled`.
+        limit = risk.get("total_wallet_exposure_limit", risk.get("total_wallet_exposure_limit_ratio"))
+        if bot.get("enabled", True) is not False and float(limit or 0) > 0:
+            n = float(risk.get("n_positions", risk.get("max_positions", bot.get("n_positions"))) or 0)
             coins = approved.get(side) if isinstance(approved, dict) else approved
             held.append(round(min(n, len(coins)) if isinstance(coins, list) and coins else n))
     held = [n for n in held if n > 0]
     if not held:
         return None
     return "multi" if max(held) >= 2 else "single"
+
+
+def universe_coins(config: dict) -> dict:
+    """A v9 config's approved coins per side (``bot.<side>.universe.approved_coins``);
+    empty on an older config, which keeps them under ``live.approved_coins``."""
+    coins = {}
+    for side in ("long", "short"):
+        universe = ((config.get("bot") or {}).get(side) or {}).get("universe")
+        approved = universe.get("approved_coins") if isinstance(universe, dict) else None
+        if isinstance(approved, list) and approved:
+            coins[side] = approved
+    return coins
 
 
 def sync_templates(templates_dir: Path, profile: str | None, run=subprocess.run) -> None:
@@ -407,6 +433,8 @@ def run_backtest(
     run_dir.mkdir(parents=True)
 
     config = json.loads(template.raw.decode("utf-8"))
+    if template.engine in STRICT_ENGINES:
+        config = {k: v for k, v in config.items() if k not in OURS}
     config.setdefault("backtest", {})["base_dir"] = run_dir.as_posix()
     if template.end_date:
         config["backtest"]["end_date"] = template.end_date
@@ -442,7 +470,7 @@ def run_backtest(
         for label, attempt in attempts:
             config_path = run_dir / "config.json"
             config_path.write_text(json.dumps(attempt, ensure_ascii=False, indent=2), encoding="utf-8")
-            returncode = invoke_backtest(python, pb_dir, config_path, log, timeout)
+            returncode = invoke_backtest(python, pb_dir, config_path, log, timeout, template.engine)
             if returncode == 0:
                 break
             log.write(f"\n=== attempt '{label}' exited {returncode}\n".encode("utf-8"))
@@ -455,20 +483,15 @@ def run_backtest(
     return results[-1].parent, label
 
 
-def invoke_backtest(python: Path, pb_dir: Path, config_path: Path, log, timeout: float) -> int:
+def invoke_backtest(python: Path, pb_dir: Path, config_path: Path, log, timeout: float, engine: str = "v8") -> int:
     # Several templates ship with backtest.suite_enabled on, which makes
     # passivbot run its is_full/is_early/is_late scenario suite under
     # suite_runs/ instead of one full-window backtest; --suite n wins over
-    # the config on both engines.
-    cmd = [
-        str(python),
-        "src/backtest.py",
-        "--skip-rust-compile",
-        str(config_path),
-        "--disable_plotting",
-        "--suite",
-        "n",
-    ]
+    # the config on every engine.
+    cmd = [str(python), "src/backtest.py", "--skip-rust-compile", str(config_path), "--suite", "n"]
+    # v9 has no --disable_plotting and keeps the equity in an npz archive;
+    # --equity-csv also writes the balance_and_equity.csv.gz `load_points` reads.
+    cmd += ["--plots", "none", "--equity-csv"] if engine in STRICT_ENGINES else ["--disable_plotting"]
     # passivbot prints config excerpts containing the Chinese descriptions;
     # forcing UTF-8 keeps that from tripping the console codepage on Windows.
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
@@ -489,6 +512,23 @@ def pick_metrics(analysis: dict) -> dict:
                 value = analysis[key]
                 break
         metrics[canonical] = value
+    return metrics
+
+
+def equity_gain(result_dir: Path) -> float | None:
+    """Final over first equity of a run's curve: the gain of an engine whose
+    analysis reports none (v9)."""
+    rows = read_equity_rows(result_dir)
+    if not rows or not rows[0][2]:
+        return None
+    return rows[-1][2] / rows[0][2]
+
+
+def run_metrics(result_dir: Path) -> dict:
+    """A run's metrics, the gain read off its equity curve when its analysis has none."""
+    metrics = pick_metrics(json.loads((result_dir / "analysis.json").read_text(encoding="utf-8")))
+    if metrics.get("gain") is None:
+        metrics["gain"] = equity_gain(result_dir)
     return metrics
 
 
@@ -551,7 +591,8 @@ def downsample(rows: list[tuple]) -> list[tuple]:
     return [rows[j] for j in sorted(kept)]
 
 
-def load_points(result_dir: Path) -> list[dict]:
+def read_equity_rows(result_dir: Path) -> list[tuple]:
+    """The `(ts, balance, equity)` rows of a run's balance_and_equity.csv.gz."""
     rows = []
     with gzip.open(result_dir / "balance_and_equity.csv.gz", "rt", encoding="utf-8") as fh:
         reader = csv.reader(fh)
@@ -560,6 +601,11 @@ def load_points(result_dir: Path) -> list[dict]:
         eq_idx = next(header.index(c) for c in EQUITY_COLUMNS if c in header)
         for row in reader:
             rows.append((parse_timestamp(row[0]), float(row[bal_idx]), float(row[eq_idx])))
+    return rows
+
+
+def load_points(result_dir: Path) -> list[dict]:
+    rows = read_equity_rows(result_dir)
     if not rows:
         return []
 
@@ -598,7 +644,7 @@ def fill_shares(result_dir: Path) -> list[dict]:
 
 
 def profile_row(balance: float, result_dir: Path) -> dict:
-    metrics = pick_metrics(json.loads((result_dir / "analysis.json").read_text(encoding="utf-8")))
+    metrics = run_metrics(result_dir)
     return {
         "balance": balance,
         "gain": metrics.get("gain"),
@@ -669,7 +715,7 @@ def reference(template: Template, pb_dir: Path, cache_dir: Path, timeout: float)
     rows = []
     for minutes in REFERENCE_MINUTES:
         result_dir, _ = run_backtest(template, pb_dir, cache_dir, timeout, reference_minutes=minutes)
-        metrics = pick_metrics(json.loads((result_dir / "analysis.json").read_text(encoding="utf-8")))
+        metrics = run_metrics(result_dir)
         rows.append({
             "exchange": REFERENCE_EXCHANGE,
             "candle_minutes": minutes,
@@ -697,7 +743,6 @@ def capital_drawdown(profile: dict | None) -> dict | None:
 
 
 def build_artifact(template: Template, result_dir: Path, source_dir: str | None = None) -> dict:
-    analysis = json.loads((result_dir / "analysis.json").read_text(encoding="utf-8"))
     return {
         "name": template.name,
         # What a reader is shown the template as, against the name that
@@ -731,7 +776,7 @@ def build_artifact(template: Template, result_dir: Path, source_dir: str | None 
         # leverage, position counts and exposure caps. The description reaches
         # a signed-in user through the API instead.
         "strategies": template.strategies,
-        "metrics": completed(pick_metrics(analysis), template),
+        "metrics": completed(run_metrics(result_dir), template),
         # The coins the fills went to, which for a config that holds one
         # position are far fewer than the basket `coins` names.
         "traded": fill_shares(result_dir),
@@ -855,7 +900,7 @@ def publish_if_synced(synced: bool, profile: str | None, run=subprocess.run) -> 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", nargs="+", metavar="NAME", help="template names (file stems) to process")
-    parser.add_argument("--engine", choices=("v7", "v8"), help="restrict to one engine line")
+    parser.add_argument("--engine", choices=("v7", "v8", "v9"), help="restrict to one engine line")
     parser.add_argument("--end-date", metavar="DATE", help="run every template to this date (YYYY-MM-DD, or `now`) instead of its own window end")
     parser.add_argument("--ohlcv-source-dir", metavar="DIR", help="candle directory every run reads instead of the template's own, relative to each passivbot checkout")
     parser.add_argument("--force", action="store_true", help="rerun templates whose artifact is current")
@@ -867,6 +912,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--profile", default=os.environ.get("AWS_PROFILE", "dev"), help="AWS profile for the S3 sync")
     parser.add_argument("--pb-v8", type=Path, default=DEFAULT_PB_V8, help="passivbot v8.1.0 checkout")
     parser.add_argument("--pb-v7", type=Path, default=DEFAULT_PB_V7, help="passivbot v7.12.0 checkout")
+    parser.add_argument("--pb-v9", type=Path, default=DEFAULT_PB_V9, help="passivbot v9.0.0 checkout")
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="templates, logs and raw backtest output")
     parser.add_argument("--timeout", type=float, default=3 * 3600, help="seconds allowed per backtest")
     return parser.parse_args(argv)
@@ -889,8 +935,8 @@ def main(argv=None) -> int:
         templates = [t for t in templates if t.name in wanted]
     if args.engine:
         templates = [t for t in templates if t.engine == args.engine]
-    # A line with no checkout here (v9 and on) is not run on another line's engine: the site lists
-    # such a template from the overlay, marked as having no backtest.
+    # A line with no checkout here (v10 and on, or an unreadable stamp) is not run on another line's
+    # engine: the site lists such a template from the overlay, marked as having no backtest.
     unrunnable = [t for t in templates if t.engine not in ENGINE_VERSION]
     for template in unrunnable:
         print(f"[skip] {template.name} ({template.engine}) no backtester for this engine line")
@@ -898,7 +944,7 @@ def main(argv=None) -> int:
     # v8 runs first: its checkout is the primary one and the runs are the cheapest to verify.
     templates.sort(key=lambda t: (t.engine != "v8", t.name))
 
-    pb_dirs = {"v8": args.pb_v8.resolve(), "v7": args.pb_v7.resolve()}
+    pb_dirs = {"v9": args.pb_v9.resolve(), "v8": args.pb_v8.resolve(), "v7": args.pb_v7.resolve()}
     summary: list[tuple[str, str, float, str]] = []
     for template in templates:
         engine = ENGINE_VERSION[template.engine]

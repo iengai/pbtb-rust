@@ -259,7 +259,10 @@ into `dist/` after `vite build`. The build also copies `index.html` to
 (its docstring has the flags). The script syncs the `predefined/` templates
 from S3 and reruns each one through the passivbot engine its `config_version`
 selects (v8 → the `passivbot` checkout at v8.1.0, v7 → the `pb-v712` worktree
-at v7.12.0, both siblings of this repo with their own venv). A
+at v7.12.0, v9 → the `pb-v900` worktree at v9.0.0, all siblings of this repo
+with their own venv). A v9 run's copy leaves out the `pbtb` and `lab` blocks,
+which v9's strict validation refuses, and v9 reports no gain, adg, calmar or
+sterling: the gain is read off the run's equity curve and the rest stay null. A
 template is reproducible from its own file — window, coins and exchange are
 inside it — which is why the pipeline reruns rather than mining passivbot's
 `backtests/` directory, whose runs are named by pid and timestamp with no link
