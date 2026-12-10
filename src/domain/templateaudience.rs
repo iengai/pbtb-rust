@@ -22,6 +22,17 @@ pub struct PublishedTemplates {
     pub templates: Vec<PublishedTemplate>,
 }
 
+impl PublishedTemplates {
+    /// The overlay of these templates, `published` naming exactly them.
+    pub fn new(generated_at: i64, templates: Vec<PublishedTemplate>) -> Self {
+        Self {
+            generated_at,
+            published: templates.iter().map(|t| t.name.clone()).collect(),
+            templates,
+        }
+    }
+}
+
 /// What the public catalogue may show of a published template with no
 /// backtest: what a member's chooser lists, plus its engine line. Never a
 /// strategy parameter and never the description, which names some.

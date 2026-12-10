@@ -18,7 +18,7 @@ or the strategy lab:
     style          grid | martingale | ema_anchor      how the orders are parametrised
     profile        guard | steady | balanced | bold | extreme
     generation     the lab iteration; absent on a template that predates the lab
-    engine         v7 | v8                             the passivbot engine line
+    engine         v7 | v8 | v9 …                      the passivbot engine line (config_version's major)
 
 ``exchange`` is not a naming property but a template's scope: the template
 is made for one exchange's coins and capital, applies to that exchange's bots

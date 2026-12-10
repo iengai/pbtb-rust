@@ -82,11 +82,7 @@ impl SetTemplateAudienceUseCase {
         };
         let templates = published_templates(self.templates.as_ref()).await?;
         publisher
-            .publish(&PublishedTemplates {
-                generated_at: self.clock.now(),
-                published: templates.iter().map(|t| t.name.clone()).collect(),
-                templates,
-            })
+            .publish(&PublishedTemplates::new(self.clock.now(), templates))
             .await
     }
 }

@@ -100,6 +100,9 @@ class EngineLineTest(unittest.TestCase):
         for version, line in [("v7.12.0", "v7"), ("v8.1.0", "v8"), ("v9.0.0", "v9"), ("10.1", "v10")]:
             self.assertEqual(backtest_templates.detect_engine({"config_version": version}), line)
 
+    def test_an_unreadable_stamp_has_no_line(self):
+        self.assertIsNone(backtest_templates.detect_engine({"config_version": "nine"}))
+
     def test_an_unstamped_config_is_read_by_its_shape(self):
         self.assertEqual(backtest_templates.detect_engine({"bot": {"long": {"risk": {}}}}), "v8")
         self.assertEqual(backtest_templates.detect_engine({"bot": {"long": {}}}), "v7")
