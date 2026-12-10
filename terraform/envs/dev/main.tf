@@ -141,6 +141,7 @@ module "passivbot_task" {
   command            = each.value.command
   memory             = each.value.memory
   cpu                = each.value.cpu
+  extra_environment  = each.value.environment
   # coalesce() would skip an explicit "" (the original-family line), so test null.
   family_suffix      = each.value.family_suffix != null ? each.value.family_suffix : "-v${each.key}"
   log_retention_days = var.log_retention_days

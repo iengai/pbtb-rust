@@ -100,6 +100,12 @@ variable "bot_id" {
   default     = "required"
 }
 
+variable "extra_environment" {
+  description = "Extra container environment for this engine line, name => value (e.g. glibc malloc tuning for a Python line)."
+  type        = map(string)
+  default     = {}
+}
+
 variable "cpu" {
   description = "Task-level CPU units for this engine line (1024 = one vCPU). On EC2 it is a hard cap, so a line whose process is CPU-bound at startup needs more than the default."
   type        = number
