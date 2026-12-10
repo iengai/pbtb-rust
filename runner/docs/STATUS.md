@@ -2,6 +2,17 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-10 -- HSL closes only; trim after each cycle
+
+**Changed.** The HSL window keeps `(ts, close)` per minute and the line-9
+loop returns free allocator pages after each cycle (D41).
+
+**Verified.** Unit tests (projection bit-identical); `fakev9/hsl3`
+inputs 166/173, plans 205/209, execute 35/42, unchanged.
+
+**Next.** Rebuild `v900`; compare `v9rs-paper-3c96` memory with the
+117-132 MB it showed on `sha256:37baaaed` with three positions.
+
 ## 2026-12-10 -- HSL candle memory
 
 **Changed.** HSL keeps each symbol's 90-day 1m window once as float32

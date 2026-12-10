@@ -1905,6 +1905,7 @@ dependencies = [
  "aws-config",
  "aws-sdk-s3",
  "clap",
+ "libc",
  "passivbot_rust 0.1.0 (git+https://github.com/iengai/passivbot.git?rev=066966fc4095ea69cbe940d3aface5b7adc15df0)",
  "passivbot_rust 0.1.0 (git+https://github.com/iengai/passivbot.git?rev=e808cfd33fcd2bc086619cd56131744549161826)",
  "pb-exchange-bybit",

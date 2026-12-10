@@ -603,10 +603,28 @@ pub struct CandleSources<'a> {
 
 enum SourceRows<'a> {
     Native(HslCandleSource),
-    /// Finalized 1m rows, converted to the engine's 96-byte rows only for the
-    /// projection: a held engine copy of a 90-day window costs ~12 MB per
-    /// symbol, three times the borrowed float32 rows.
-    Minutes(&'a [Candle]),
+    /// Finalized 1m closes, converted to the engine's 96-byte rows only for
+    /// the projection: a held engine copy of a 90-day window costs ~12 MB per
+    /// symbol, six times the borrowed closes.
+    Minutes(&'a [MinuteClose]),
+}
+
+/// One finalized 1m candle as the HSL projection reads it: a 1m row
+/// contributes its close only (`hsl_prices.minute_prices_from_candles` reads
+/// open, high and low of coarser rows alone), at its float32 width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MinuteClose {
+    pub ts: u64,
+    pub close: f32,
+}
+
+impl From<&Candle> for MinuteClose {
+    fn from(c: &Candle) -> Self {
+        Self {
+            ts: c.ts,
+            close: c.c,
+        }
+    }
 }
 
 impl<'a> CandleSources<'a> {
@@ -619,7 +637,7 @@ impl<'a> CandleSources<'a> {
     }
 
     /// Finalized 1m rows, each observed at its close.
-    pub fn minutes(rows: &'a [Candle]) -> Self {
+    pub fn minutes(rows: &'a [MinuteClose]) -> Self {
         Self {
             has_candles: !rows.is_empty(),
             reasons: BTreeSet::new(),
@@ -640,10 +658,10 @@ impl<'a> CandleSources<'a> {
     }
 }
 
-fn minute_row(c: &Candle) -> CandleRow {
+fn minute_row(c: &MinuteClose) -> CandleRow {
     let ts = c.ts as i64;
-    let v = |x: f32| Some(f64::from(x)).filter(|x| x.is_finite());
-    (ts, 1, v(c.o), v(c.h), v(c.l), v(c.c), Some(ts + 60_000))
+    let close = Some(f64::from(c.close)).filter(|x| x.is_finite());
+    (ts, 1, None, None, None, close, Some(ts + 60_000))
 }
 
 /// `hsl_inputs.capture_candles` for one resolution: rows `(ts, o, h, l, c)`
@@ -1774,6 +1792,67 @@ impl Wave {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn minute_closes_project_as_the_full_candles_do() {
+        // Gaps, unusable closes (zero, negative, NaN, infinite) and a
+        // window edge that cuts rows on both sides.
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let base = 1_765_000_000_000u64 / 60_000 * 60_000;
+        let candles: Vec<Candle> = (0..5_000u64)
+            .filter(|i| i % 37 != 5 && i % 101 != 9)
+            .map(|i| {
+                let close = match i % 211 {
+                    3 => 0.0,
+                    17 => -1.0,
+                    41 => f64::NAN,
+                    97 => f64::INFINITY,
+                    _ => 0.1 + next(),
+                };
+                let (o, h, l) = (0.1 + next(), 2.0 + next(), next() * 0.1);
+                Candle::new([(base + i * 60_000) as f64, o, h, l, close, next()])
+            })
+            .collect();
+        let full: Vec<CandleRow> = candles
+            .iter()
+            .map(|c| {
+                let ts = c.ts as i64;
+                let v = |x: f32| Some(f64::from(x)).filter(|x| x.is_finite());
+                (ts, 1, v(c.o), v(c.h), v(c.l), v(c.c), Some(ts + 60_000))
+            })
+            .collect();
+        let closes: Vec<MinuteClose> = candles.iter().map(MinuteClose::from).collect();
+        let full = CandleSources::new(full, BTreeSet::new());
+        let compact = CandleSources::minutes(&closes);
+        for (start, end) in [
+            (base as i64, (base + 5_000 * 60_000) as i64),
+            (
+                (base + 123_456) as i64,
+                (base + 4_000 * 60_000 + 789) as i64,
+            ),
+            ((base - 600_000) as i64, (base + 30 * 60_000) as i64),
+        ] {
+            let (g1, last1, why1) = full.project(start, end).unwrap();
+            let (g2, last2, why2) = compact.project(start, end).unwrap();
+            let bits = |g: &HslPriceGrid| -> Vec<(String, u64)> {
+                g.values()
+                    .into_iter()
+                    .map(|(t, p)| (t, p.to_bits()))
+                    .collect()
+            };
+            assert!(!g1.values().is_empty());
+            assert_eq!(bits(&g1), bits(&g2));
+            assert_eq!(
+                last1.map(|(p, t)| (p.to_bits(), t)),
+                last2.map(|(p, t)| (p.to_bits(), t))
+            );
+            assert_eq!(why1, why2);
+        }
+    }
 
     fn cfg(name: &str, edit: impl FnOnce(&mut Value)) -> ConfigV9 {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

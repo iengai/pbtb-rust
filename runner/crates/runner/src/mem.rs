@@ -42,6 +42,19 @@ fn used_mb(usage: &str, stat: &str, inactive_key: &str) -> Option<u64> {
     Some(usage.saturating_sub(inactive) / (1024 * 1024))
 }
 
+/// Hand the allocator's free pages back to the kernel (glibc `malloc_trim`).
+/// A cycle's transient buffers (the HSL projection builds ~25 MB per held
+/// symbol) are freed into per-thread arenas that glibc keeps resident, so
+/// without this the container's figure carries every arena's high-water
+/// mark. Live allocations are untouched.
+pub fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim takes no pointers and only returns free pages.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

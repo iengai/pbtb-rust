@@ -819,6 +819,7 @@ async fn run_bot_v9(
                 }
             }
         }
+        pb_runner::mem::release_free_memory();
         if args.once {
             return BotExit::Stop;
         }

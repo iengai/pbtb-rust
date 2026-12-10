@@ -1717,3 +1717,23 @@ fill-confirmation state D32 lists is still not ported.
   close), so engine results are the same.
 - Evidence: unit tests; `pb-mockrun9` on `fakev9/hsl3` unchanged (inputs
   166/173, plans 205/209).
+
+## D41 (2026-12-10) Line-9 HSL closes only; trim after each cycle
+
+- A 1m row gives the HSL projection its close alone
+  (`minute_prices_from_candles` reads open, high and low of coarser rows
+  only), so the HSL window keeps `(ts, close)` per minute (16 B a row, ~2 MB
+  a 90-day symbol) and hands the engine 1m rows with open, high and low
+  empty. A unit test projects the same candles both ways over cut windows,
+  gaps and unusable closes and compares grids, last close and reasons
+  bit for bit.
+- Only the window's full minute grid feeds the engine: `HslPriceGrid` is
+  built by the engine's projection alone and `evaluate_grids_json` takes
+  the whole grid each call, so a running summary in place of the rows
+  cannot give the same inputs and is not attempted.
+- The line-9 loop calls glibc `malloc_trim(0)` after every cycle. The
+  projection's transient buffers (~25 MB per held symbol) are freed into
+  tokio worker arenas that glibc otherwise keeps resident. It changes no
+  value the loop computes.
+- Evidence: unit tests; `pb-mockrun9` on `fakev9/hsl3` unchanged (inputs
+  166/173, plans 205/209, execute 35/42).
