@@ -283,7 +283,7 @@ def main() -> int:
     else:
         print(f"\ncold-start gate at ${capital}:")
         try:
-            stress = stress_gate.run(raw, name, int(capital), {"v8": args.pb_v8, "v7": args.pb_v7},
+            stress = stress_gate.run(raw, name, int(capital), {"v9": args.pb_v9, "v8": args.pb_v8, "v7": args.pb_v7},
                                      args.stress_cache_dir, args.stress_timeout)
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             print(f"error: cold-start gate did not run, not uploaded: {exc}", file=sys.stderr)

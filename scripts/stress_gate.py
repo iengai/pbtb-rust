@@ -104,8 +104,7 @@ def run(config: dict, name: str, capital: int, pb_dirs: dict[str, Path], cache_d
             raise RuntimeError(f"no backtester for the {template.engine} engine line; "
                                f"the stress gate runs {', '.join(sorted(pb_dirs))} only")
         result_dir, _ = bt.run_backtest(template, pb_dirs[template.engine], cache_dir, timeout)
-        analysis = json.loads((result_dir / "analysis.json").read_text(encoding="utf-8"))
-        metrics = bt.pick_metrics(analysis)
+        metrics = bt.run_metrics(result_dir)
         why = failure(window, metrics)
         gain, drawdown = metrics.get("gain"), metrics.get("drawdown_worst")
         engine, source = bt.ENGINE_VERSION[template.engine], template.backtest.get("ohlcv_source_dir")
@@ -151,6 +150,7 @@ def covers(record: dict | None, config: dict, capital: int) -> bool:
 def add_engine_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--pb-v8", type=Path, default=bt.DEFAULT_PB_V8, help="passivbot v8.1.0 checkout")
     parser.add_argument("--pb-v7", type=Path, default=bt.DEFAULT_PB_V7, help="passivbot v7.12.0 checkout")
+    parser.add_argument("--pb-v9", type=Path, default=bt.DEFAULT_PB_V9, help="passivbot v9.0.0 checkout")
     parser.add_argument("--stress-cache-dir", type=Path, default=bt.REPO_ROOT / ".cache" / "stress_gate",
                         help="configs, logs and raw output of the stress runs")
     parser.add_argument("--stress-timeout", type=float, default=3600, help="seconds allowed per window")
@@ -166,7 +166,7 @@ def main() -> int:
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     try:
         record = run(config, Path(args.config).stem, args.capital,
-                     {"v8": args.pb_v8, "v7": args.pb_v7}, args.stress_cache_dir, args.stress_timeout)
+                     {"v9": args.pb_v9, "v8": args.pb_v8, "v7": args.pb_v7}, args.stress_cache_dir, args.stress_timeout)
     except (RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"error: cold-start gate did not run: {exc}", file=sys.stderr)
         return 1
