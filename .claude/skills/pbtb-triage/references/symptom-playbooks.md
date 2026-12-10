@@ -159,7 +159,7 @@ scoped `terraform apply`. Before reading code:
    task-def family the task runs on. A mismatch is normal between choosing a config
    and the next Stop/Run; it is a bug only if a *fresh* launch landed on the wrong
    family.
-2. `deploy-audit` — the engine table in the lambda and on the telebot host must
-   both match the latest revisions; a stale table launches an old revision.
+2. `deploy-audit` — the engine table in each launcher lambda (task-state, mcp-http)
+   and on the telebot host must all match the latest revisions; a stale table launches an old revision.
 3. Confirm the config itself: `aws s3 cp s3://scalable-cluster-dev-bot-configs/<uid>/<bot>/<bot>.json - | head -c 400`
    → `config_version`. No stamp is legal (legacy) and routes by shape.
