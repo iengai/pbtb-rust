@@ -181,9 +181,9 @@ function isOverlayTemplate(value: unknown): value is OverlayTemplate {
   );
 }
 
-// The overlay, or null when its `published` is unreadable. An overlay written
-// before it described its templates, or an entry of another shape, lists no
-// template beyond the snapshot's.
+// The overlay, or null when its `published` is unreadable. A missing or
+// non-array `templates`, or an entry of another shape, lists no template beyond
+// the snapshot's.
 export function parseOverlay(value: unknown): Overlay | null {
   const published = parsePublished(value);
   if (!published) return null;

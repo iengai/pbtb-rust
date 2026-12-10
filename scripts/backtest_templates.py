@@ -92,8 +92,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 S3_PREFIX = "s3://scalable-cluster-dev-bot-configs/predefined/"
 # The public catalogue's audience overlay (src/domain/templateaudience.rs): the
-# ids of the templates offered to everyone, which the site reads through the
-# showcase CDN over the snapshot's own `audience`. Every script that rebuilds
+# ids of the templates offered to everyone and each one's titles, engine line and
+# exchange, which the site reads through the showcase CDN over the snapshot's own
+# `audience` and to list a published template the snapshot has no backtest of. Every script that rebuilds
 # the snapshot from S3 rewrites it, so an overlay never outlives a newer one.
 AUDIENCES_URL = "s3://scalable-cluster-dev-return-charts/public/templates/audience.json"
 PUBLIC_CACHE_CONTROL = "public, max-age=30"
@@ -290,14 +291,15 @@ class Template:
         return top if isinstance(top, list) else None
 
 
-def detect_engine(config: dict) -> str:
+def detect_engine(config: dict) -> str | None:
     """The engine line a config runs on: its ``config_version``'s major, or — on
     one carrying none — its shape, since v8 nests each side's exposure under
-    ``risk``. The launcher routes a bot by the same rule."""
+    ``risk``. ``None`` for a stamp with no major to read, which the launcher
+    refuses. The launcher routes a bot by the same rule (``EngineVersion::of_config``)."""
     version = str(config.get("config_version") or "")
     if version:
         major = re.match(r"\s*[vV]?(\d+)", version)
-        return f"v{int(major.group(1))}" if major else "v7"
+        return f"v{int(major.group(1))}" if major else None
     bot = config.get("bot") or {}
     nested = any(isinstance((bot.get(side) or {}).get("risk"), dict) for side in ("long", "short"))
     return "v8" if nested else "v7"
@@ -788,7 +790,7 @@ def published_entries(templates_dir: Path) -> list[dict]:
             "title": text_or_none(meta.get("title")),
             "title_zh": text_or_none(meta.get("title_zh")),
             "engine": template.engine,
-            "exchange": template.exchange or "bybit",
+            "exchange": text_or_none(meta.get("exchange")) or "bybit",
         })
     return entries
 
