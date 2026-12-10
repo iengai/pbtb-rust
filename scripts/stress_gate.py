@@ -100,6 +100,9 @@ def run(config: dict, name: str, capital: int, pb_dirs: dict[str, Path], cache_d
         path.write_text(json.dumps(window_config(config, window, capital), ensure_ascii=False),
                         encoding="utf-8")
         template = bt.Template(path, end_date=window.end)
+        if template.engine not in pb_dirs:
+            raise RuntimeError(f"no backtester for the {template.engine} engine line; "
+                               f"the stress gate runs {', '.join(sorted(pb_dirs))} only")
         result_dir, _ = bt.run_backtest(template, pb_dirs[template.engine], cache_dir, timeout)
         analysis = json.loads((result_dir / "analysis.json").read_text(encoding="utf-8"))
         metrics = bt.pick_metrics(analysis)
@@ -141,7 +144,7 @@ def covers(record: dict | None, config: dict, capital: int) -> bool:
     source = (stress_config(config).get("backtest") or {}).get("ohlcv_source_dir")
     return (same_windows and record.get("capital") == capital
             and record.get("params_sha") == bt.params_sha(config)
-            and record.get("engine") == bt.ENGINE_VERSION[bt.detect_engine(config)]
+            and record.get("engine") == bt.ENGINE_VERSION.get(bt.detect_engine(config))
             and record.get("ohlcv_source_dir") == source)
 
 

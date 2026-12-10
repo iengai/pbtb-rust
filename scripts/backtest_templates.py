@@ -79,6 +79,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -295,7 +296,8 @@ def detect_engine(config: dict) -> str:
     ``risk``. The launcher routes a bot by the same rule."""
     version = str(config.get("config_version") or "")
     if version:
-        return "v8" if version.startswith("v8") else "v7"
+        major = re.match(r"\s*[vV]?(\d+)", version)
+        return f"v{int(major.group(1))}" if major else "v7"
     bot = config.get("bot") or {}
     nested = any(isinstance((bot.get(side) or {}).get("risk"), dict) for side in ("long", "short"))
     return "v8" if nested else "v7"
@@ -763,27 +765,54 @@ def write_index() -> None:
     write_json(OUTPUT_DIR / "index.json", rows)
 
 
-def published_templates(templates_dir: Path) -> list[str]:
-    """The ids a member is listed: every synced template not marked for the operator.
+def published_entries(templates_dir: Path) -> list[dict]:
+    """Every synced template a member is listed, described as the overlay's ``templates``
+    (``PublishedTemplate`` in src/domain/templateaudience.rs): ids, titles, engine line,
+    exchange; never a parameter or the description.
 
     The same rule as ``ConfigTemplate::is_operator_only``: only a ``pbtb.audience``
     of exactly ``"operator"`` retires a template.
     """
-    names = []
+    entries = []
     for path in sorted(templates_dir.glob("*.json")):
         if path.stat().st_size == 0:
             continue
         config = json.loads(path.read_text(encoding="utf-8"))
         meta = config.get("pbtb") if isinstance(config, dict) else None
-        if not (isinstance(meta, dict) and meta.get("audience") == "operator"):
-            names.append(path.stem)
-    return names
+        meta = meta if isinstance(meta, dict) else {}
+        if meta.get("audience") == "operator":
+            continue
+        template = Template(path)
+        entries.append({
+            "name": path.stem,
+            "title": text_or_none(meta.get("title")),
+            "title_zh": text_or_none(meta.get("title_zh")),
+            "engine": template.engine,
+            "exchange": template.exchange or "bybit",
+        })
+    return entries
+
+
+def text_or_none(value) -> str | None:
+    """A title as ``ConfigTemplate::title`` reads it: trimmed, and none when blank."""
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def published_templates(templates_dir: Path) -> list[str]:
+    """The ids a member is listed: every synced template not marked for the operator."""
+    return [entry["name"] for entry in published_entries(templates_dir)]
 
 
 def publish_template_audiences(templates_dir: Path, profile: str | None, run=subprocess.run) -> None:
     """Write the public catalogue's overlay from templates just synced from S3."""
+    entries = published_entries(templates_dir)
     body = json.dumps(
-        {"generated_at": int(time.time()), "published": published_templates(templates_dir)},
+        {
+            "generated_at": int(time.time()),
+            "published": [entry["name"] for entry in entries],
+            "templates": entries,
+        },
+        ensure_ascii=False,
         separators=(",", ":"),
     )
     cmd = [
@@ -858,6 +887,12 @@ def main(argv=None) -> int:
         templates = [t for t in templates if t.name in wanted]
     if args.engine:
         templates = [t for t in templates if t.engine == args.engine]
+    # A line with no checkout here (v9 and on) is not run on another line's engine: the site lists
+    # such a template from the overlay, marked as having no backtest.
+    unrunnable = [t for t in templates if t.engine not in ENGINE_VERSION]
+    for template in unrunnable:
+        print(f"[skip] {template.name} ({template.engine}) no backtester for this engine line")
+    templates = [t for t in templates if t.engine in ENGINE_VERSION]
     # v8 runs first: its checkout is the primary one and the runs are the cheapest to verify.
     templates.sort(key=lambda t: (t.engine != "v8", t.name))
 
