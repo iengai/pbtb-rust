@@ -165,13 +165,16 @@ egress outage".
    `passivbot_engines` in `terraform.tfvars`. Never set `family_suffix = ""` —
    that is reserved for the line that inherited the original family.
 3. `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
-   The targets are every consumer of `local.td_passivbot_by_engine` /
-   `local.passivbot_families`: grep them rather than copying this list. An
+   The targets are every consumer of the engine table:
+   `python scripts/ops/engine_consumers.py` lists them, and the `guard-shell`
+   hook refuses an apply that targets a passivbot line without all of them. Then
+   `python scripts/ops/pbtb_ops.py engine-table-check --skip-telebot` must exit 0. An
    `rs` line's moving image tag also goes into `pb_runner.protected_tags`
    (`main.tf`), applied with
    `-target='module.ecr.aws_ecr_lifecycle_policy.this["pb_runner"]'`.
-4. `telebot-deploy` (`passivbot_revisions=latest`). No code change and no
-   `lambda-deploy` are needed: both binaries read the table from env.
+4. `telebot-deploy` (`passivbot_revisions=latest`), then
+   `pbtb_ops.py engine-table-check` (telebot included) must exit 0. No code
+   change and no `lambda-deploy` are needed: both binaries read the table from env.
 5. Nothing launches on the new line until a config stamped `config_version: v9.x`
    is chosen for a bot and that bot is Stop/Run.
 
@@ -179,7 +182,10 @@ Changing an existing line's `memory` or `image_tag` registers a new revision
 and deregisters the old one, so it needs the same four targets as step 3 and
 the `telebot-deploy` of step 4. A launcher left out keeps the old ARN and every
 Run / Restart through it fails with `TaskDefinition is inactive`;
-`deploy-audit` names the stale launcher.
+`engine-table-check` exits 1 naming the stale launcher and its `-target`. A
+revision deregistered by hand goes through the same check, which the hook
+enforces: `engine-table-check --deregister <family>:<rev> && aws ecs
+deregister-task-definition --task-definition <family>:<rev>`.
 
 Memory per line: size from the line's own observed RSS (`bot-status --memory`
 after warm-up and after a day), not by copying another line's number. A task on

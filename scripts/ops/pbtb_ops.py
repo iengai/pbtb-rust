@@ -7,6 +7,9 @@ same answers with one command instead of re-deriving where things live:
   bot-status [BOT_ID|all] [--memory]   desired vs observed state per bot
   deploy-audit                         what is deployed vs what main/terraform say (and the
                                        sha telebot runs: the rollback point)
+  engine-table-check [--skip-telebot] [--deregister FAMILY:REV]
+                                       exit 1 unless every launcher names the latest ACTIVE
+                                       revision of every line (run after each passivbot apply)
   rollback-plan PR [--running-sha SHA] how to revert a merged PR and redeploy, or why an agent
                                        may not do it alone (exit 2)
   telebot-logs [--since 30m] [--grep X] [--app] telebot logs on the NAT host (journald, or the app with --app)
@@ -454,12 +457,8 @@ def cmd_deploy_audit(a):
 
     # --- passivbot task definitions per engine line
     print("\n== passivbot task definitions ==")
-    fams = aws(["ecs", "list-task-definition-families", "--family-prefix", c["passivbot_family_prefix"],
-                "--status", "ACTIVE"], a.profile, a.region)["families"]
-    latest_by_family = {}
-    for fam in sorted(fams):
-        td = aws(["ecs", "describe-task-definition", "--task-definition", fam], a.profile, a.region)["taskDefinition"]
-        latest_by_family[fam] = td
+    latest_by_family = active_passivbot_families(c, a)
+    for fam, td in latest_by_family.items():
         eng = family_engine(fam, c["passivbot_family_prefix"])
         shadow = is_shadow_family(fam, c["passivbot_family_prefix"])
         print(f"{eng or ('shadow' if shadow else '?')}: {fam}:{td['revision']}  image={td['containerDefinitions'][0]['image'].split(':')[-1]}  memory={td.get('memory')}")
@@ -477,48 +476,14 @@ def cmd_deploy_audit(a):
                                 f"{fam}:{cur['revision']} (picks up the new one on its next restart)")
 
     # --- the engine table each launcher holds vs the latest revisions
-    expected = {key: td["taskDefinitionArn"] for f, td in latest_by_family.items()
-                if (key := family_engine(f, c["passivbot_family_prefix"]))}
     print("\n== engine table: launchers vs latest revisions ==")
-    # Every launcher holds its own copy of the engine table; an apply that
-    # targets only some leaves the rest launching a deregistered revision
-    # ("TaskDefinition is inactive").
-    launcher_lambdas = {"task-state": "module.lambda_task_state_change_handler",
-                        "mcp-http": "module.lambda_mcp_http"}
-    tables = []
-    lam_envs = {}
-    for short, module in launcher_lambdas.items():
-        fname = c["lambdas"][short]
-        lam = aws(["lambda", "get-function-configuration", "--function-name", fname], a.profile, a.region)
-        env = (lam.get("Environment") or {}).get("Variables") or {}
-        lam_envs[short] = env
-        tables.append((f"lambda {short}", env.get("APP__ECS__TD_PASSIVBOT_BY_ENGINE"),
-                       f"terraform apply -target={module}"))
-        print(f"lambda {fname}: sha={lam['CodeSha256'][:12]} modified={lam['LastModified'][:16]}")
-    # The host's table is only comparable when the host answered; an unprobed
-    # or absent host has its own finding above and must not read as "no table".
-    for label, tbl, fix in tables + ([("telebot", host_table, "telebot-deploy")] if host_probed else []):
-        if not tbl:
-            findings.append(f"{label} has no engine table")
-            continue
-        got = dict(e.split("=", 1) for e in tbl.split(",") if "=" in e)
-        for eng, arn in expected.items():
-            if got.get(eng) != arn:
-                findings.append(f"{label} engine {eng} -> {got.get(eng, 'MISSING').split('/')[-1]} "
-                                f"but latest is {arn.split('/')[-1]} -> re-run "
-                                f"{fix}")
-        for eng in got:
-            if eng not in expected:
-                findings.append(f"{label} registers engine {eng} which has no task-definition family")
-    for short, env in lam_envs.items():
-        if "APP__ECS__TD_PASSIVBOT_ARN" in env:
-            findings.append(f"lambda {short} still carries APP__ECS__TD_PASSIVBOT_ARN "
-                            f"(retired key; the engine table replaces it) -> "
-                            f"terraform apply -target={launcher_lambdas[short]}")
+    findings += engine_table_findings(c, a, latest_by_family, host_table if host_probed else None,
+                                      check_telebot=host_probed, strict=False)
 
     # --- other lambdas: just show
+    launchers = set(ENGINE_TABLE_CONSUMERS.values())
     for short, fname in c["lambdas"].items():
-        if short in launcher_lambdas:
+        if short in launchers:
             continue
         l2 = aws(["lambda", "get-function-configuration", "--function-name", fname], a.profile, a.region)
         print(f"lambda {fname}: sha={l2['CodeSha256'][:12]} modified={l2['LastModified'][:16]}")
@@ -551,6 +516,146 @@ def cmd_deploy_audit(a):
             print(" -", f)
     else:
         print(" (none) deployed state matches main / terraform / ECR")
+
+
+# ---------------------------------------------------------------- engine table
+
+# Every terraform block that carries the engine table (or the families it is
+# built from), keyed by address: the lambda short name (cfg()["lambdas"]) that
+# holds it in APP__ECS__TD_PASSIVBOT_BY_ENGINE, or None for the telebot base-env
+# parameter (PBTB_PASSIVBOT_FAMILIES). tests/test_engine_consumers.py pins the
+# keys to what engine_consumers.py finds in terraform, so a new consumer fails
+# the gate until it is read here.
+ENGINE_TABLE_CONSUMERS = {
+    "module.lambda_task_state_change_handler": "task-state",
+    "module.lambda_mcp_http": "mcp-http",
+    "aws_ssm_parameter.telebot_base_env": None,
+}
+TABLE_KEY = "APP__ECS__TD_PASSIVBOT_BY_ENGINE"
+
+
+def parse_pairs(value: str | None) -> dict[str, str]:
+    """'7=a,8=b' -> {'7': 'a', '8': 'b'}."""
+    return dict(e.split("=", 1) for e in (value or "").split(",") if "=" in e)
+
+
+def table_findings(label: str, table: str | None, expected: dict[str, str], fix: str,
+                   deregister: tuple[str, ...] = ()) -> list[str]:
+    """How one launcher's engine table differs from the latest ACTIVE revisions.
+
+    `expected` maps engine key -> task-definition ARN; `deregister` holds
+    `family:revision` strings about to be deregistered, which no table may name.
+    """
+    if not table:
+        return [f"{label} has no engine table -> {fix}"]
+    got = parse_pairs(table)
+    out = []
+    for eng, arn in expected.items():
+        if got.get(eng) != arn:
+            out.append(f"{label} engine {eng} -> {got.get(eng, 'MISSING').split('/')[-1]} "
+                       f"but latest is {arn.split('/')[-1]} -> {fix}")
+    for eng, arn in got.items():
+        if eng not in expected:
+            out.append(f"{label} registers engine {eng} which has no task-definition family -> {fix}")
+        if arn.split("/")[-1] in deregister:
+            out.append(f"{label} engine {eng} still launches {arn.split('/')[-1]}, "
+                       f"which is about to be deregistered -> {fix} first")
+    return out
+
+
+def families_findings(label: str, families: str | None, expected: dict[str, str], fix: str) -> list[str]:
+    """How base-env's PBTB_PASSIVBOT_FAMILIES differs from the ACTIVE engine families."""
+    got = parse_pairs(families)
+    if got == expected:
+        return []
+    return [f"{label} PBTB_PASSIVBOT_FAMILIES is {families or 'MISSING'} but the ACTIVE engine "
+            f"families are {','.join(f'{k}={v}' for k, v in sorted(expected.items()))} -> {fix}"]
+
+
+def active_passivbot_families(c: dict, a) -> dict:
+    """family -> its latest ACTIVE task definition, shadows included."""
+    fams = aws(["ecs", "list-task-definition-families", "--family-prefix", c["passivbot_family_prefix"],
+                "--status", "ACTIVE"], a.profile, a.region)["families"]
+    return {fam: aws(["ecs", "describe-task-definition", "--task-definition", fam],
+                     a.profile, a.region)["taskDefinition"] for fam in sorted(fams)}
+
+
+def engine_table_findings(c: dict, a, latest_by_family: dict, host_table: str | None, *,
+                          check_telebot: bool, deregister: tuple[str, ...] = (),
+                          strict: bool = True) -> list[str]:
+    """Every consumer of the engine table compared with the latest ACTIVE revisions.
+
+    A revision bump deregisters the old revision in the same apply, so a
+    consumer left out of it launches an INACTIVE revision ("TaskDefinition is
+    inactive") until it is re-applied. Without `strict`, a consumer this
+    principal may not read (the diagnose CI role has no ssm:GetParameter) is
+    reported as unread instead of failing.
+    """
+    prefix = c["passivbot_family_prefix"]
+    expected = {key: td["taskDefinitionArn"] for f, td in latest_by_family.items()
+                if (key := family_engine(f, prefix))}
+    families = {key: f for f in latest_by_family if (key := family_engine(f, prefix))}
+    findings = []
+    for address, short in ENGINE_TABLE_CONSUMERS.items():
+        fix = f"terraform apply -target={address}"
+        if short is None:
+            try:
+                base = aws(["ssm", "get-parameter", "--name", c["base_env_param"],
+                            "--query", "Parameter.Value"], a.profile, a.region) or ""
+            except RuntimeError as e:
+                if strict:
+                    findings.append(f"telebot base-env not read ({e})")
+                else:
+                    print(f"base-env: not read ({e})")
+                continue
+            fam_line = next((l.split("=", 1)[1] for l in base.splitlines()
+                             if l.startswith("PBTB_PASSIVBOT_FAMILIES=")), None)
+            print(f"base-env PBTB_PASSIVBOT_FAMILIES={fam_line}")
+            findings += families_findings("telebot base-env", fam_line, families, fix)
+            continue
+        fname = c["lambdas"][short]
+        lam = aws(["lambda", "get-function-configuration", "--function-name", fname], a.profile, a.region)
+        env = (lam.get("Environment") or {}).get("Variables") or {}
+        print(f"lambda {fname}: sha={lam['CodeSha256'][:12]} modified={lam['LastModified'][:16]} "
+              f"table={env.get(TABLE_KEY)}")
+        findings += table_findings(f"lambda {short}", env.get(TABLE_KEY), expected, fix, deregister)
+        if "APP__ECS__TD_PASSIVBOT_ARN" in env:
+            findings.append(f"lambda {short} still carries APP__ECS__TD_PASSIVBOT_ARN "
+                            f"(retired key; the engine table replaces it) -> {fix}")
+    if check_telebot:
+        print(f"telebot host table={host_table}")
+        findings += table_findings("telebot", host_table, expected, "telebot-deploy (passivbot_revisions=latest)",
+                                   deregister)
+    return findings
+
+
+def cmd_engine_table_check(a):
+    """Fail (exit 1) unless every launcher points at the latest ACTIVE revision of every line."""
+    c = cfg(a.env)
+    if a.deregister and a.skip_telebot:
+        raise SystemExit("--deregister needs the telebot host checked too; drop --skip-telebot")
+    deregister = tuple(a.deregister or ())
+    latest_by_family = active_passivbot_families(c, a)
+    for fam, td in latest_by_family.items():
+        print(f"{family_engine(fam, c['passivbot_family_prefix']) or '-'}: {fam}:{td['revision']}")
+    findings = []
+    host_table = None
+    if not a.skip_telebot:
+        nat = nat_instance(c, a)
+        if not nat:
+            findings.append("NAT instance not found / not running -> the telebot table cannot be checked")
+        else:
+            out = ssm(nat, [f"echo TABLE=$(grep -E '^{TABLE_KEY}=' /etc/telebot/telebot.env 2>/dev/null | cut -d= -f2-)"], a)
+            host_table = next((l.split("=", 1)[1] for l in out.splitlines() if l.startswith("TABLE=")), "") or None
+    findings += engine_table_findings(c, a, latest_by_family, host_table,
+                                      check_telebot=not a.skip_telebot, deregister=deregister)
+    if findings:
+        print("\nENGINE TABLE CHECK FAILED")
+        for f in findings:
+            print(" -", f)
+        raise SystemExit(1)
+    print("\nengine table check: every consumer points at the latest ACTIVE revisions"
+          + (" (telebot host skipped)" if a.skip_telebot else ""))
 
 
 # ---------------------------------------------------------------- SSM helpers
@@ -1232,6 +1337,14 @@ def main(argv=None):
 
     s = sub.add_parser("deploy-audit", help="deployed state vs main / terraform / ECR")
     s.set_defaults(fn=cmd_deploy_audit)
+
+    s = sub.add_parser("engine-table-check",
+                       help="exit 1 unless every launcher's engine table names the latest ACTIVE revisions")
+    s.add_argument("--skip-telebot", action="store_true",
+                   help="right after an apply, before telebot-deploy has refreshed the host's table")
+    s.add_argument("--deregister", action="append", metavar="FAMILY:REV",
+                   help="also fail while any launcher still names this revision (repeatable)")
+    s.set_defaults(fn=cmd_engine_table_check)
 
     s = sub.add_parser("telebot-logs", help="telebot logs on the NAT host: journald (the wrapper) or, with --app, the application")
     s.add_argument("--since", default="30m")
