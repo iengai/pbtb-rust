@@ -5,7 +5,7 @@ use crate::domain::configtemplate::ConfigTemplateRepository;
 use crate::domain::error::DomainError;
 use crate::domain::templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
 use crate::domain::user::Role;
-use crate::usecase::list_templates::published_names;
+use crate::usecase::list_templates::published_templates;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetAudienceOutcome {
@@ -80,11 +80,12 @@ impl SetTemplateAudienceUseCase {
         let Some(publisher) = &self.publisher else {
             return Ok(());
         };
-        let published = published_names(self.templates.as_ref()).await?;
+        let templates = published_templates(self.templates.as_ref()).await?;
         publisher
             .publish(&PublishedTemplates {
                 generated_at: self.clock.now(),
-                published,
+                published: templates.iter().map(|t| t.name.clone()).collect(),
+                templates,
             })
             .await
     }

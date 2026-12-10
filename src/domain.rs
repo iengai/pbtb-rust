@@ -30,5 +30,5 @@ pub use returncurve::ReturnCurveRepository;
 pub use runtime::{BotRuntimeRepository, RuntimePhase, StartLockRepository};
 pub use secret::{random_token, token_digest};
 pub use showcase::{Published, ShowcasePublisher};
-pub use templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
+pub use templateaudience::{PublishedTemplate, PublishedTemplates, TemplateAudiencePublisher};
 pub use user::{Role, User, UserRepository, UserStatus};

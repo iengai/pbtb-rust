@@ -1,19 +1,24 @@
 use crate::domain::configtemplate::ConfigTemplateRepository;
+use crate::domain::engine::EngineVersion;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::Exchange;
+use crate::domain::templateaudience::PublishedTemplate;
 use crate::domain::user::Role;
 use std::sync::Arc;
 
 /// One template as a chooser shows it: its id, the title a reader picks it by,
 /// the exchange it was made for, so a chooser for one bot offers only that
-/// bot's exchange, the level it asks for, so a surface can mark what the
-/// caller cannot apply yet without hiding it, and whether it is the
-/// operator's alone.
+/// bot's exchange, the engine line it runs on (`None` on an unreadable stamp,
+/// which launching refuses anyway), the level it asks for, so a surface can
+/// mark what the caller cannot apply yet without hiding it, and whether it is
+/// the operator's alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateListing {
     pub name: String,
     pub title: Option<String>,
+    pub title_zh: Option<String>,
     pub exchange: Exchange,
+    pub engine: Option<EngineVersion>,
     pub min_vip_level: u8,
     pub operator_only: bool,
 }
@@ -64,7 +69,9 @@ async fn listings(
         };
         listings.push(TemplateListing {
             title: template.title().map(str::to_owned),
+            title_zh: template.title_zh().map(str::to_owned),
             exchange,
+            engine: template.engine_version().ok(),
             min_vip_level: template.min_vip_level(),
             operator_only,
             name,
@@ -73,17 +80,23 @@ async fn listings(
     Ok(listings)
 }
 
-/// The ids of the templates offered to everyone: what a member is listed, and
-/// so what the public catalogue may name. The listing is one page of the
-/// bucket's keys, so past a thousand templates one missing here reads as
-/// retired on the public pages.
-pub(crate) async fn published_names(
+/// The templates offered to everyone: what a member is listed, and so what the
+/// public catalogue may name. The listing is one page of the bucket's keys, so
+/// past a thousand templates one missing here reads as retired on the public
+/// pages.
+pub(crate) async fn published_templates(
     templates: &dyn ConfigTemplateRepository,
-) -> Result<Vec<String>, DomainError> {
+) -> Result<Vec<PublishedTemplate>, DomainError> {
     Ok(listings(templates, Role::Member)
         .await?
         .into_iter()
-        .map(|listing| listing.name)
+        .map(|listing| PublishedTemplate {
+            name: listing.name,
+            title: listing.title,
+            title_zh: listing.title_zh,
+            engine: listing.engine.map(|e| e.to_string()),
+            exchange: listing.exchange.as_str().to_string(),
+        })
         .collect())
 }
 
@@ -142,7 +155,9 @@ mod tests {
         TemplateListing {
             name: "open".to_string(),
             title: None,
+            title_zh: None,
             exchange: Exchange::Bybit,
+            engine: Some(EngineVersion::new(7)),
             min_vip_level: 0,
             operator_only: false,
         }
@@ -152,7 +167,9 @@ mod tests {
         TemplateListing {
             name: "gated".to_string(),
             title: Some("Gated".to_string()),
+            title_zh: None,
             exchange: Exchange::Bybit,
+            engine: Some(EngineVersion::new(7)),
             min_vip_level: 5,
             operator_only: false,
         }
@@ -162,7 +179,9 @@ mod tests {
         TemplateListing {
             name: "internal".to_string(),
             title: Some("Internal".to_string()),
+            title_zh: None,
             exchange: Exchange::Bybit,
+            engine: Some(EngineVersion::new(7)),
             min_vip_level: 0,
             operator_only: true,
         }
@@ -207,6 +226,57 @@ mod tests {
         assert_eq!(
             got,
             vec![("hl", Exchange::Hyperliquid), ("by", Exchange::Bybit)]
+        );
+    }
+
+    #[tokio::test]
+    async fn each_listing_carries_its_engine_line_and_chinese_title() {
+        let uc = ListTemplatesUseCase::new(Arc::new(Templates(vec![
+            template(
+                "v9",
+                json!({ "config_version": "v9.0.0", "pbtb": { "title_zh": " 九 " } }),
+            ),
+            template("v8", json!({ "bot": { "long": { "risk": {} } } })),
+            template("bad", json!({ "config_version": "nine" })),
+        ])));
+
+        let listed = uc.execute(Role::Member).await.expect("list");
+
+        let got: Vec<_> = listed
+            .iter()
+            .map(|l| (l.name.as_str(), l.engine, l.title_zh.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("v9", Some(EngineVersion::new(9)), Some("九")),
+                ("v8", Some(EngineVersion::new(8)), None),
+                ("bad", None, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_published_templates_are_a_members_listing_described() {
+        let templates = Templates(vec![
+            template(
+                "v9",
+                json!({ "config_version": "v9.0.0", "pbtb": { "title": "Nine", "exchange": "hyperliquid" } }),
+            ),
+            template("internal", json!({ "pbtb": { "audience": "operator" } })),
+        ]);
+
+        let published = published_templates(&templates).await.expect("published");
+
+        assert_eq!(
+            published,
+            vec![PublishedTemplate {
+                name: "v9".into(),
+                title: Some("Nine".into()),
+                title_zh: None,
+                engine: Some("v9".into()),
+                exchange: "hyperliquid".into(),
+            }]
         );
     }
 }

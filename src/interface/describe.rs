@@ -76,12 +76,14 @@ pub(crate) fn config(config: &BotConfig) -> Value {
     })
 }
 
-/// A template as the chooser lists it: its id, its title, the level it asks
-/// for and whom it is offered to.
+/// A template as the chooser lists it: its id, its titles, its engine line,
+/// the level it asks for and whom it is offered to.
 pub(crate) fn listing(listing: &TemplateListing) -> Value {
     json!({
         "name": listing.name,
         "title": listing.title,
+        "title_zh": listing.title_zh,
+        "engine": listing.engine.map(|e| e.to_string()),
         "exchange": listing.exchange.as_str(),
         "min_vip_level": listing.min_vip_level,
         "audience": Audience::of(listing.operator_only).as_str(),

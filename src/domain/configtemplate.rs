@@ -1,3 +1,4 @@
+use crate::domain::engine::EngineVersion;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::{Exchange, declared_exchange};
 use async_trait::async_trait;
@@ -126,6 +127,21 @@ impl ConfigTemplate {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    /// The Chinese title (`pbtb.title_zh`), on the same terms as [`Self::title`].
+    pub fn title_zh(&self) -> Option<&str> {
+        self.config_data
+            .get("pbtb")
+            .and_then(|m| m.get("title_zh"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// The engine line the template runs on; see [`EngineVersion::of_config`].
+    pub fn engine_version(&self) -> Result<EngineVersion, DomainError> {
+        EngineVersion::of_config(&self.config_data)
     }
 }
 
