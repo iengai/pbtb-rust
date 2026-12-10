@@ -68,6 +68,7 @@ mod tests {
         let overlay = PublishedTemplates {
             generated_at: 1_700_000_000,
             published: vec!["tpl-a".into(), "tpl-c".into()],
+            templates: vec![],
         };
 
         store.publish(&overlay).await.unwrap();
@@ -88,6 +89,7 @@ mod tests {
                 .publish(&PublishedTemplates {
                     generated_at: 1,
                     published,
+                    templates: vec![],
                 })
                 .await
                 .unwrap();

@@ -596,6 +596,8 @@ async fn a_template_is_described_never_dumped() {
         json!([{
             "name": "v7-template",
             "title": "10-coin basket · Balanced · $1k",
+            "title_zh": "十币组合 · 平衡 · $1k",
+            "engine": "v7",
             "exchange": "bybit",
             "min_vip_level": 0,
             "audience": "everyone"
@@ -641,6 +643,8 @@ async fn a_template_above_the_callers_level_is_refused_but_never_hidden() {
         json!([{
             "name": "gated",
             "title": "10-coin basket · Balanced · $1k",
+            "title_zh": "十币组合 · 平衡 · $1k",
+            "engine": "v7",
             "exchange": "bybit",
             "min_vip_level": 3,
             "audience": "everyone"
@@ -879,6 +883,18 @@ async fn the_template_audience_switch_publishes_what_a_member_is_listed() {
         json!("updated")
     );
     assert_eq!(last(), Some(vec!["tpl-a".to_string(), "tpl-b".to_string()]));
+    let overlay = h.template_audiences.published().last().cloned().unwrap();
+    assert_eq!(
+        serde_json::to_value(&overlay.templates[0]).unwrap(),
+        json!({
+            "name": "tpl-a",
+            "title": "10-coin basket · Balanced · $1k",
+            "title_zh": "十币组合 · 平衡 · $1k",
+            "engine": "v7",
+            "exchange": "bybit",
+        }),
+        "the overlay lists each published template without a backtest of it"
+    );
 
     h.template_audiences.fail_with(Retryability::Transient);
     let transient = operator.handle(set("operator")).await;
