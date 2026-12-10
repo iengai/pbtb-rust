@@ -1828,13 +1828,22 @@ mod tests {
         let closes: Vec<MinuteClose> = candles.iter().map(MinuteClose::from).collect();
         let full = CandleSources::new(full, BTreeSet::new());
         let compact = CandleSources::minutes(&closes);
-        for (start, end) in [
-            (base as i64, (base + 5_000 * 60_000) as i64),
+        for (start, end, expect) in [
+            (
+                base as i64,
+                (base + 5_000 * 60_000) as i64,
+                &["unusable_historical_candle", "forward_filled_price"][..],
+            ),
             (
                 (base + 123_456) as i64,
                 (base + 4_000 * 60_000 + 789) as i64,
+                &["forward_filled_price"][..],
             ),
-            ((base - 600_000) as i64, (base + 30 * 60_000) as i64),
+            (
+                (base - 600_000) as i64,
+                (base + 30 * 60_000) as i64,
+                &["unusable_historical_candle", "backfilled_price"][..],
+            ),
         ] {
             let (g1, last1, why1) = full.project(start, end).unwrap();
             let (g2, last2, why2) = compact.project(start, end).unwrap();
@@ -1851,6 +1860,9 @@ mod tests {
                 last2.map(|(p, t)| (p.to_bits(), t))
             );
             assert_eq!(why1, why2);
+            for reason in expect {
+                assert!(why1.iter().any(|r| r == reason), "{reason} not exercised");
+            }
         }
     }
 
