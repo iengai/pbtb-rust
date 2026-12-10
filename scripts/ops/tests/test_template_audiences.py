@@ -31,7 +31,9 @@ def templates(**audiences) -> tempfile.TemporaryDirectory:
     scratch = tempfile.TemporaryDirectory()
     root = Path(scratch.name)
     for name, pbtb in audiences.items():
-        (root / f"{name}.json").write_text(json.dumps({"pbtb": pbtb, "bot": {}}), encoding="utf-8")
+        version = pbtb.pop("config_version", "v8.1.0")
+        config = {"config_version": version, "pbtb": pbtb, "bot": {}}
+        (root / f"{name}.json").write_text(json.dumps(config), encoding="utf-8")
     # The prefix mirrored as a zero-byte object, as `aws s3 sync` leaves it.
     (root / "predefined.json").write_bytes(b"")
     return scratch
@@ -57,6 +59,21 @@ class PublishedTemplatesTest(unittest.TestCase):
         self.assertEqual(aws.uploads()[0]["published"], ["open"])
         self.assertIsInstance(aws.uploads()[0]["generated_at"], int)
 
+    def test_the_overlay_describes_each_published_template_without_its_parameters(self):
+        aws = FakeAws()
+        with templates(
+            nine={"config_version": "v9.0.0", "title": " Nine ", "title_zh": "九", "exchange": "hyperliquid",
+                  "description": "leverage 3"},
+            plain={"title": ""},
+            retired={"audience": "operator", "title": "Gone"},
+        ) as root:
+            backtest_templates.publish_template_audiences(Path(root), "dev", run=aws)
+        self.assertEqual(aws.uploads()[0]["templates"], [
+            {"name": "nine", "title": "Nine", "title_zh": "九", "engine": "v9", "exchange": "hyperliquid"},
+            {"name": "plain", "title": None, "title_zh": None, "engine": "v8", "exchange": "bybit"},
+        ])
+        self.assertEqual(aws.uploads()[0]["published"], ["nine", "plain"])
+
     def test_a_run_on_cached_templates_publishes_nothing(self):
         aws = FakeAws()
         backtest_templates.publish_if_synced(False, "dev", run=aws)
@@ -76,6 +93,16 @@ class PublishedTemplatesTest(unittest.TestCase):
         backtest_templates.republish_template_audiences(None, run=aws)
         self.assertEqual([cmd[:3] for cmd, _ in aws.calls], [["aws", "s3", "sync"], ["aws", "s3", "cp"]])
         self.assertNotIn("--profile", aws.calls[1][0], "no profile: the CLI's own default")
+
+
+class EngineLineTest(unittest.TestCase):
+    def test_the_line_is_the_stamps_major(self):
+        for version, line in [("v7.12.0", "v7"), ("v8.1.0", "v8"), ("v9.0.0", "v9"), ("10.1", "v10")]:
+            self.assertEqual(backtest_templates.detect_engine({"config_version": version}), line)
+
+    def test_an_unstamped_config_is_read_by_its_shape(self):
+        self.assertEqual(backtest_templates.detect_engine({"bot": {"long": {"risk": {}}}}), "v8")
+        self.assertEqual(backtest_templates.detect_engine({"bot": {"long": {}}}), "v7")
 
 
 if __name__ == "__main__":
