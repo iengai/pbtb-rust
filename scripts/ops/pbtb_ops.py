@@ -634,7 +634,8 @@ def cmd_engine_table_check(a):
     c = cfg(a.env)
     if a.deregister and a.skip_telebot:
         raise SystemExit("--deregister needs the telebot host checked too; drop --skip-telebot")
-    deregister = tuple(a.deregister or ())
+    # A full ARN and `family:rev` name the same revision; the tables are compared by the latter.
+    deregister = tuple(d.split("/")[-1] for d in a.deregister or ())
     latest_by_family = active_passivbot_families(c, a)
     for fam, td in latest_by_family.items():
         print(f"{family_engine(fam, c['passivbot_family_prefix']) or '-'}: {fam}:{td['revision']}")

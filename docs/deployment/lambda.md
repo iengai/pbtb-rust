@@ -96,7 +96,10 @@ The deploy role and its policy are Terraform-managed in
 ```
 AWS_PROFILE=dev terraform apply \
   -target=aws_iam_role.gh_lambda_deploy \
-  -target=aws_iam_role_policy.gh_lambda_deploy
+  -target=aws_iam_role_policy.gh_lambda_deploy \
+  -target=module.lambda_task_state_change_handler \
+  -target=module.lambda_mcp_http \
+  -target=aws_ssm_parameter.telebot_base_env
 ```
 
 Then set the GitHub repository secret **`AWS_LAMBDA_DEPLOY_ROLE_ARN`** to the

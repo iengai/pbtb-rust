@@ -149,15 +149,27 @@ def blocks(text: str) -> list[tuple[str, list[str], str, list[tuple[str, str]]]]
 
 
 def _refs(body: str, tokens: set[str]) -> bool:
-    return any(re.search(re.escape(t) + r"(?![\w-])", body) for t in tokens)
+    return any(re.search(r"(?<![\w.-])" + re.escape(t) + r"(?![\w-])", body) for t in tokens)
 
 
-def consumers(env_dir: Path = ENV_DIR) -> set[str]:
-    """Terraform addresses of every block that reads the passivbot task definitions."""
+def _parse(env_dir: Path) -> list:
     parsed = []
     for f in sorted(env_dir.glob("*.tf")):
         parsed.extend(blocks(f.read_text(encoding="utf-8")))
-    tokens = {SOURCE}
+    return parsed
+
+
+def _address(kind: str, labels: list[str]) -> str | None:
+    if kind == "module" and labels:
+        return f"module.{labels[0]}"
+    if kind == "resource" and len(labels) == 2:
+        return f"{labels[0]}.{labels[1]}"
+    return None
+
+
+def _derived_locals(parsed: list, tokens: set[str]) -> set[str]:
+    """`tokens` plus every local computed from one of them, to a fixed point."""
+    tokens = set(tokens)
     changed = True
     while changed:
         changed = False
@@ -169,17 +181,38 @@ def consumers(env_dir: Path = ENV_DIR) -> set[str]:
                 if tok not in tokens and _refs(body, tokens):
                     tokens.add(tok)
                     changed = True
+    return tokens
+
+
+def _readers(parsed: list, tokens: set[str]) -> set[str]:
     found = set()
     for kind, labels, body, _ in parsed:
-        if kind == "module" and labels:
-            addr = f"module.{labels[0]}"
-        elif kind == "resource" and len(labels) == 2:
-            addr = f"{labels[0]}.{labels[1]}"
-        else:
-            continue
-        if addr != SOURCE and _refs(body, tokens):
+        addr = _address(kind, labels)
+        if addr and addr != SOURCE and _refs(body, tokens):
             found.add(addr)
     return found
+
+
+def consumers(env_dir: Path = ENV_DIR) -> set[str]:
+    """Terraform addresses of every block that reads the passivbot task definitions."""
+    parsed = _parse(env_dir)
+    return _readers(parsed, _derived_locals(parsed, {SOURCE}))
+
+
+def dependents(env_dir: Path = ENV_DIR) -> set[str]:
+    """Every block whose apply drags the task definitions in: the consumers and
+    whatever reads them (a lambda permission naming the function, a policy
+    naming the base-env parameter), to a fixed point."""
+    parsed = _parse(env_dir)
+    tokens = {SOURCE}
+    found: set[str] = set()
+    while True:
+        tokens = _derived_locals(parsed, tokens)
+        new = _readers(parsed, tokens) - found
+        if not new:
+            return found
+        found |= new
+        tokens |= new
 
 
 def targets_of(command: str) -> list[str]:
@@ -206,15 +239,13 @@ def touches(target: str, address: str) -> bool:
 def missing_targets(command: str, env_dir: Path = ENV_DIR) -> list[str]:
     """Consumers an apply leaves out when it can re-register a passivbot line, else [].
 
-    A target drags in everything it depends on, and every consumer depends on
-    the task definitions, so an apply of any one consumer re-registers a
-    pending task-definition change too.
+    A target drags in everything it depends on, so an apply of any block in
+    dependents() re-registers a pending task-definition change too.
     """
     targets = targets_of(command)
-    found = consumers(env_dir)
-    if not any(touches(t, a) for t in targets for a in found | {SOURCE}):
+    if not any(touches(t, a) for t in targets for a in dependents(env_dir) | {SOURCE}):
         return []
-    return sorted(a for a in found if not any(covers(t, a) for t in targets))
+    return sorted(a for a in consumers(env_dir) if not any(covers(t, a) for t in targets))
 
 
 if __name__ == "__main__":
