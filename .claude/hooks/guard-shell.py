@@ -10,6 +10,12 @@ rule that a script can decide lives here so no session has to remember it.
   terraform destroy, or apply -destroy         never from an agent
   terraform apply without -target              the NAT is the sole trading egress;
                                                an unscoped apply can rebuild it
+  terraform apply targeting a passivbot line   the apply deregisters the old revision;
+    without every engine-table consumer        a launcher left out launches an
+                                               inactive one (scripts/ops/engine_consumers.py)
+  aws ecs deregister-task-definition not       a launcher may still name that revision
+    chained after `pbtb_ops.py
+    engine-table-check --deregister … &&`
   aws ecs run-task / stop-task                 launching or stopping a live
                                                trading task is a human's call
   gh auth token|login|logout|switch|refresh|   the person's keyring, or a way to
@@ -93,6 +99,16 @@ RULES: list[tuple[re.Pattern[str], str]] = [
         "scripts/ops/agent_identity.py (status, refresh).",
     ),
 ]
+DEREGISTER = re.compile(r"\baws\b(?:\s+\S+)*?\s+ecs\s+deregister-task-definition\b")
+CHECKED_DEREGISTER = re.compile(r"\bengine-table-check\b[^;|&]*--deregister\b[^;|&]*&&[^;|]*?"
+                                r"\becs\s+deregister-task-definition\b")
+DEREGISTER_REASON = (
+    "Deregistering a task-definition revision breaks any launcher still naming it (\"TaskDefinition is "
+    "inactive\"). Chain it after the check: python scripts/ops/pbtb_ops.py engine-table-check "
+    "--deregister <family>:<rev> && aws ecs deregister-task-definition --task-definition <family>:<rev>"
+)
+TERRAFORM_APPLY = re.compile(TERRAFORM + r"apply\b")
+
 # Only while the session lacks the identity env: then these act as the person.
 NO_IDENTITY_RULE = (
     re.compile(GH + r"(?=\s|$)|" + GIT + r"\s+(?:--?[\w-]+(?:=\S+)?\s+)*(?:push|commit)\b"),
@@ -117,6 +133,20 @@ def has_identity() -> bool:
     return agent_identity.session_has_identity()
 
 
+def missing_consumers(command: str) -> list[str]:
+    """Engine-table consumers an apply leaves out; engine_consumers.py owns the rule.
+
+    Appended to the path like agent_identity above. A checkout without the module
+    cannot be checked and is let through: the regex rules still apply.
+    """
+    sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts" / "ops"))
+    try:
+        import engine_consumers
+    except ImportError:
+        return []
+    return engine_consumers.missing_targets(command)
+
+
 def verdict(command: str, identity: bool = True) -> str | None:
     """The refusal reason for a command, or None when it may run."""
     flat = " ".join(command.split())
@@ -124,6 +154,15 @@ def verdict(command: str, identity: bool = True) -> str | None:
     for pattern, reason in rules:
         if pattern.search(flat):
             return reason
+    if DEREGISTER.search(flat) and not CHECKED_DEREGISTER.search(flat):
+        return DEREGISTER_REASON
+    if TERRAFORM_APPLY.search(flat):
+        missing = missing_consumers(flat)
+        if missing:
+            return ("This apply re-registers a passivbot task definition and deregisters the old revision, "
+                    "but leaves out launchers that hold the engine table; they would launch an inactive "
+                    "revision. Add: " + " ".join(f"-target={m}" for m in missing)
+                    + " (python scripts/ops/engine_consumers.py lists them all).")
     return None
 
 
@@ -163,6 +202,23 @@ CASES: list[tuple[str, bool, bool]] = [
     ("terraform destroy -target=module.x", False, False),
     ("MSYS_NO_PATHCONV=1 docker exec app-node bash -lc 'cd /app && terraform apply'", False, False),
     ("terraform apply -replace=module.lambda_x.module.base.aws_lambda_function.this", False, False),
+    # a passivbot line's apply must carry every consumer of the engine table
+    ("terraform apply -target='module.passivbot_task[\"9\"]' -target=module.lambda_task_state_change_handler "
+     "-target=aws_ssm_parameter.telebot_base_env", False, False),
+    ("terraform apply -target='module.passivbot_task[\"9\"]' -target=module.lambda_task_state_change_handler "
+     "-target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env", True, True),
+    ("terraform apply -target=module.passivbot_task -target module.lambda_task_state_change_handler "
+     "-target module.lambda_mcp_http -target aws_ssm_parameter.telebot_base_env", True, True),
+    ("terraform -chdir=terraform/envs/dev apply -target=module.passivbot_task.aws_ecs_task_definition.main", False, False),
+    ("terraform plan -target='module.passivbot_task[\"9\"]'", True, True),
+    ("terraform apply -target=module.lambda_mcp_http", True, True),
+    ("aws ecs deregister-task-definition --task-definition scalable-cluster-dev-passivbot-v9:1", False, False),
+    ("python scripts/ops/pbtb_ops.py engine-table-check --deregister scalable-cluster-dev-passivbot-v9:1 "
+     "&& aws ecs deregister-task-definition --task-definition scalable-cluster-dev-passivbot-v9:1", True, True),
+    ("python scripts/ops/pbtb_ops.py engine-table-check --deregister x:1; "
+     "aws ecs deregister-task-definition --task-definition x:1", False, False),
+    ("python scripts/ops/pbtb_ops.py engine-table-check --deregister x:1 || "
+     "aws ecs deregister-task-definition --task-definition x:1", False, False),
     ("aws ecs describe-tasks --cluster c --tasks t", True, True),
     ("aws ecs list-tasks --cluster c", True, True),
     ("python scripts/ops/pbtb_ops.py bot-status all --memory", True, True),

@@ -319,6 +319,18 @@ sync rule as before, now per line:
 **Rule: every passivbot apply is followed by a telebot-deploy.** A deliberate
 telebot-only pin knowingly diverges from the lambda until the next apply.
 
+**Every consumer goes in the same apply, and the result is checked.** The
+consumers are every block that reads `module.passivbot_task` directly or through
+a local (`python scripts/ops/engine_consumers.py` lists them: today both
+launcher lambdas and `aws_ssm_parameter.telebot_base_env`). The apply that
+registers a new revision deregisters the old one, so a consumer left out keeps
+launching an INACTIVE revision. The `guard-shell` hook refuses such an apply
+from an agent session. After the apply,
+`python scripts/ops/pbtb_ops.py engine-table-check --skip-telebot` must exit 0;
+after the `telebot-deploy`, the same command without `--skip-telebot`. A
+revision deregistered by hand is checked first:
+`engine-table-check --deregister <family>:<rev> && aws ecs deregister-task-definition …`.
+
 ### First apply of the per-engine split
 
 The migration from the single `module.passivbot_task` to the per-line map is
@@ -350,8 +362,9 @@ still works once telebot-deploy is done).
 3. Scoped apply -- the new family, the lambda (bakes the table), and the telebot
    base-env parameter in `telebot.tf` (carries the families):
    `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
-   Never a blanket apply (see the NAT section above).
-4. `telebot-deploy` with `passivbot_revisions=latest`.
+   Never a blanket apply (see the NAT section above). Then
+   `pbtb_ops.py engine-table-check --skip-telebot`.
+4. `telebot-deploy` with `passivbot_revisions=latest`, then `pbtb_ops.py engine-table-check`.
 5. Only templates stamped `config_version: v9.x` will launch on it; every
    existing bot keeps its line until its config is switched.
 
