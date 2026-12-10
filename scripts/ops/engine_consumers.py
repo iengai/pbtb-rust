@@ -23,128 +23,124 @@ ENV_DIR = Path(__file__).resolve().parents[2] / "terraform" / "envs" / "dev"
 SOURCE = "module.passivbot_task"
 _HEADER = re.compile(r'^\s*(module|resource|data|locals|output|variable|terraform|provider|moved|import|check)\b'
                      r'((?:\s+"[^"]*")*)\s*\{')
-_ATTR = re.compile(r"^\s*([A-Za-z_][\w-]*)\s*=")
-_HEREDOC = re.compile(r"<<-?\s*([A-Za-z_]\w*)")
+_ATTR = re.compile(r"^\s*([A-Za-z_][\w-]*)\s*=(?!=)")
+_HEREDOC = re.compile(r"<<-?([A-Za-z_]\w*)[ \t]*\n")
+
+
+def scan(text: str) -> tuple[str, str]:
+    """Two views of an HCL source, both the length of the input.
+
+    `code` has comments blanked and keeps everything else, so a reference
+    inside `"${…}"` is still seen. `struct` additionally blanks every string
+    and heredoc, interpolations included, so the braces and `=` left in it are
+    the block structure. Newlines survive in both.
+    """
+    code, struct = [], []
+    # Each frame is "code" with its own brace count (a `${` interpolation is
+    # code inside a string) or "str".
+    stack: list[list] = [["code", 0]]
+    i, n = 0, len(text)
+
+    def emit(s: str, structural: bool):
+        code.append(s)
+        struct.append(s if structural else "".join(ch if ch == "\n" else " " for ch in s))
+
+    while i < n:
+        c = text[i]
+        top = stack[-1]
+        in_string = top[0] == "str"
+        if in_string:
+            if c == "\\" and i + 1 < n:
+                emit(text[i:i + 2], False)
+                i += 2
+            elif c == '"':
+                emit(c, False)
+                stack.pop()
+                i += 1
+            elif text.startswith("${", i) or text.startswith("%{", i):
+                emit(text[i:i + 2], False)
+                stack.append(["interp", 0])
+                i += 2
+            else:
+                emit(c, False)
+                i += 1
+            continue
+        nested = len(stack) > 1
+        if c == '"':
+            emit(c, False)
+            stack.append(["str", 0])
+            i += 1
+        elif c == "#" or text.startswith("//", i):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            code.append(" " * (end - i))
+            struct.append(" " * (end - i))
+            i = end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            blank = "".join(ch if ch == "\n" else " " for ch in text[i:end])
+            code.append(blank)
+            struct.append(blank)
+            i = end
+        elif (m := _HEREDOC.match(text, i)):
+            # Heredoc body runs to the line holding only the marker.
+            body_start = m.end()
+            close = re.compile(r"^[ \t]*" + re.escape(m.group(1)) + r"[ \t]*$", re.M).search(text, body_start)
+            end = n if close is None else close.end()
+            emit(text[i:end], False)
+            i = end
+        elif c == "{":
+            top[1] += 1
+            emit(c, not nested)
+            i += 1
+        elif c == "}":
+            if top[0] == "interp" and top[1] == 0:
+                stack.pop()
+                emit(c, False)
+            else:
+                top[1] -= 1
+                emit(c, not nested)
+            i += 1
+        else:
+            emit(c, not nested)
+            i += 1
+    return "".join(code), "".join(struct)
 
 
 def strip_comments(text: str) -> str:
-    """The source with comments blanked out, strings and heredocs kept.
-
-    Newlines survive so line structure (and thus attribute starts) is intact.
-    """
-    out, i, n = [], 0, len(text)
-    in_str = False
-    heredoc = None
-    while i < n:
-        c = text[i]
-        if heredoc is not None:
-            end = text.find("\n", i)
-            stop = n if end < 0 else end + 1
-            line = text[i:stop]
-            out.append(line)
-            if line.strip() == heredoc:
-                heredoc = None
-            i = stop
-            continue
-        if in_str:
-            out.append(c)
-            if c == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if c == '"':
-                in_str = False
-            i += 1
-            continue
-        if c == '"':
-            in_str = True
-            out.append(c)
-            i += 1
-            continue
-        if c == "#" or text.startswith("//", i):
-            end = text.find("\n", i)
-            i = n if end < 0 else end
-            continue
-        if text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            seg = text[i:n if end < 0 else end + 2]
-            out.append("\n" * seg.count("\n"))
-            i = n if end < 0 else end + 2
-            continue
-        m = _HEREDOC.match(text, i)
-        if m:
-            heredoc = m.group(1)
-            end = text.find("\n", i)
-            stop = n if end < 0 else end + 1
-            out.append(text[i:stop])
-            i = stop
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-def _depth_changes(line: str) -> int:
-    """Net brace depth of one comment-free line, braces inside strings ignored."""
-    depth, in_str, i = 0, False, 0
-    while i < len(line):
-        c = line[i]
-        if in_str:
-            if c == "\\":
-                i += 2
-                continue
-            if c == '"':
-                in_str = False
-        elif c == '"':
-            in_str = True
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-        i += 1
-    return depth
+    """The source with comments blanked out, strings and heredocs kept."""
+    return scan(text)[0]
 
 
 def blocks(text: str) -> list[tuple[str, list[str], str, list[tuple[str, str]]]]:
-    """Top-level blocks as (kind, labels, body, attributes at depth 1).
-
-    Heredoc lines are part of the body but do not move the depth.
-    """
+    """Top-level blocks as (kind, labels, body, attributes at depth 1)."""
+    code, struct = scan(text)
     result = []
     depth = 0
     cur = None
     attr = None
-    heredoc = None
-    for line in strip_comments(text).splitlines():
-        if heredoc is not None:
-            if cur is not None:
-                cur[2].append(line)
-                if attr is not None:
-                    attr[1].append(line)
-            if line.strip() == heredoc:
-                heredoc = None
-            continue
-        m = _HEREDOC.search(line)
-        if m and '"' not in line[:m.start()].replace('\\"', ""):
-            heredoc = m.group(1)
+    for line, shape in zip(code.split("\n"), struct.split("\n")):
         if depth == 0:
             h = _HEADER.match(line)
             if h:
-                labels = re.findall(r'"([^"]*)"', h.group(2))
-                cur = (h.group(1), labels, [line], [])
+                cur = (h.group(1), re.findall(r'"([^"]*)"', h.group(2)), [line], [])
                 attr = None
+                inner = shape[shape.find("{") + 1:]
+                if inner.count("{") - inner.count("}") == -1:
+                    # A one-line block: `locals { t = expr }`.
+                    a = _ATTR.match(inner)
+                    if a:
+                        cur[3].append((a.group(1), [line]))
         elif cur is not None:
             cur[2].append(line)
-            if depth == 1:
-                a = _ATTR.match(line)
-                if a:
-                    attr = (a.group(1), [line])
-                    cur[3].append(attr)
-                elif attr is not None:
-                    attr[1].append(line)
+            a = _ATTR.match(shape) if depth == 1 else None
+            if a:
+                attr = (a.group(1), [line])
+                cur[3].append(attr)
             elif attr is not None:
                 attr[1].append(line)
-        depth += _depth_changes(line)
+        depth += shape.count("{") - shape.count("}")
         if depth == 0 and cur is not None:
             result.append((cur[0], cur[1], "\n".join(cur[2]),
                            [(name, "\n".join(body)) for name, body in cur[3]]))
@@ -187,28 +183,38 @@ def consumers(env_dir: Path = ENV_DIR) -> set[str]:
 
 
 def targets_of(command: str) -> list[str]:
-    """The -target addresses of a terraform command, quotes removed."""
+    """The -target addresses of a terraform command, quotes and trailing shell syntax removed."""
     raw = re.findall(r"(?:^|\s)-target(?:=|\s+)('[^']*'|\"(?:[^\"\\]|\\.)*\"|\S+)", command)
     out = []
     for t in raw:
         if len(t) >= 2 and t[0] == t[-1] and t[0] in "'\"":
             t = t[1:-1]
-        out.append(t.replace('\\"', '"'))
+        out.append(t.replace('\\"', '"').rstrip("'\"`;)&|"))
     return out
 
 
 def covers(target: str, address: str) -> bool:
-    """Whether -target=<target> includes the block at <address>."""
-    return (target == address or address.startswith(target + ".") or address.startswith(target + "[")
-            or target.startswith(address + ".") or target.startswith(address + "["))
+    """Whether -target=<target> applies the whole block at <address>."""
+    return target == address or address.startswith(target + ".") or address.startswith(target + "[")
+
+
+def touches(target: str, address: str) -> bool:
+    """Whether -target=<target> applies any part of the block at <address>."""
+    return covers(target, address) or target.startswith(address + ".") or target.startswith(address + "[")
 
 
 def missing_targets(command: str, env_dir: Path = ENV_DIR) -> list[str]:
-    """Consumers an apply leaves out when it targets a passivbot line, else []."""
+    """Consumers an apply leaves out when it can re-register a passivbot line, else [].
+
+    A target drags in everything it depends on, and every consumer depends on
+    the task definitions, so an apply of any one consumer re-registers a
+    pending task-definition change too.
+    """
     targets = targets_of(command)
-    if not any(covers(t, SOURCE) for t in targets):
+    found = consumers(env_dir)
+    if not any(touches(t, a) for t in targets for a in found | {SOURCE}):
         return []
-    return sorted(a for a in consumers(env_dir) if not any(covers(t, a) for t in targets))
+    return sorted(a for a in found if not any(covers(t, a) for t in targets))
 
 
 if __name__ == "__main__":

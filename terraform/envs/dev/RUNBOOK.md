@@ -35,7 +35,8 @@ next section, which costs seconds instead.
 
 1. Pause/*quiesce* trading (stop bots; nothing should need egress).
 2. `terraform apply` (scoped if possible, e.g. `-target=module.network.aws_instance.nat`
-   plus the `aws_ssm_parameter.telebot_base_env`). This rebuilds the NAT and
+   plus `aws_ssm_parameter.telebot_base_env` and the engine-table consumers that
+   come with it, see "Every consumer goes in the same apply"). This rebuilds the NAT and
    (re)publishes base-env.
 3. **Immediately** run the **telebot-deploy** workflow (tag `latest`,
    `passivbot_revisions=latest`). This writes the env file and brings telebot up.
@@ -211,7 +212,9 @@ image and the applied base-env come from the same commit.
    ```bash
    AWS_PROFILE=dev terraform apply \
      -target=module.network.aws_instance.nat \
-     -target=aws_ssm_parameter.telebot_base_env
+     -target=aws_ssm_parameter.telebot_base_env \
+     -target=module.lambda_task_state_change_handler \
+     -target=module.lambda_mcp_http
    ```
 
 6. **Bring telebot back.** Wait for the new primary's cloud-init, then run the
@@ -321,11 +324,12 @@ telebot-only pin knowingly diverges from the lambda until the next apply.
 
 **Every consumer goes in the same apply, and the result is checked.** The
 consumers are every block that reads `module.passivbot_task` directly or through
-a local (`python scripts/ops/engine_consumers.py` lists them: today both
-launcher lambdas and `aws_ssm_parameter.telebot_base_env`). The apply that
+a local; `python scripts/ops/engine_consumers.py` lists them. The apply that
 registers a new revision deregisters the old one, so a consumer left out keeps
-launching an INACTIVE revision. The `guard-shell` hook refuses such an apply
-from an agent session. After the apply,
+launching an INACTIVE revision. A target drags in what it depends on, so an
+apply of any one consumer re-registers a pending task-definition change too:
+the `guard-shell` hook refuses, from an agent session, an apply that targets a
+passivbot line or any consumer without every consumer. After the apply,
 `python scripts/ops/pbtb_ops.py engine-table-check --skip-telebot` must exit 0;
 after the `telebot-deploy`, the same command without `--skip-telebot`. A
 revision deregistered by hand is checked first:
@@ -338,7 +342,7 @@ carried by chained `moved` blocks. Terraform refuses a targeted plan that leaves
 a moved instance out, so this one apply must target the whole map, not a single
 line:
 
-`terraform apply -target=module.passivbot_task -target=module.lambda_task_state_change_handler -target=aws_ssm_parameter.telebot_base_env`
+`terraform apply -target=module.passivbot_task -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`
 
 Expected: 3 to add (the "8" family + log group, the lambda's config-read
 policy), 3 to change (the "7" task definition -- only its `Version` tag, family

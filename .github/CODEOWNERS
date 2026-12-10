@@ -13,6 +13,7 @@
 /scripts/ops/fix_issue.py        @iengai
 /scripts/ops/claude_harness.py   @iengai
 /scripts/ops/agent_identity.py   @iengai
+/scripts/ops/engine_consumers.py @iengai
 /scripts/ops/diagnose_issue.py   @iengai
 /.claude/hooks/                  @iengai
 /.claude/settings*.json          @iengai
