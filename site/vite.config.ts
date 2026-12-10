@@ -24,8 +24,13 @@ function staticDirs(dirs: string[]): Plugin {
     const dir = dirs.find((d) => rel === d || rel.startsWith(`${d}/`));
     if (!dir) return next();
     const file = join(root, rel);
-    if (!file.startsWith(join(root, dir)) || !existsSync(file) || !statSync(file).isFile()) {
-      return next();
+    if (!file.startsWith(join(root, dir))) return next();
+    // A missing file answers 404 as on GitHub Pages, not the SPA's index.html:
+    // the pages read a 404 under these directories as "nothing published".
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      res.statusCode = 404;
+      res.end();
+      return;
     }
     res.setHeader("Content-Type", types[extname(file)] ?? "application/octet-stream");
     res.setHeader("Cache-Control", "no-cache");

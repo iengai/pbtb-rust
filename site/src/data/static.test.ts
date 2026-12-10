@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exchangeLink } from "./exchange";
-import { isRetired, parsePublished, staticData } from "./static";
+import { engineLine, isRetired, parseOverlay, parsePublished, staticData } from "./static";
 
 describe("exchangeLink", () => {
   const bybitLink = (url: string | null | undefined) => exchangeLink(url, "bybit");
@@ -67,7 +67,42 @@ describe("the template audience overlay", () => {
   });
 });
 
-describe("staticData.templatesPublished", () => {
+describe("the overlay's templates", () => {
+  const nine = { name: "tpl-9", title: "Nine", title_zh: null, engine: "v9", exchange: "bybit" };
+
+  it("describes each published template", () => {
+    const overlay = parseOverlay({ published: ["tpl-9"], templates: [nine] });
+    expect(overlay).toEqual({ published: new Set(["tpl-9"]), templates: [nine] });
+  });
+
+  it("drops an entry of another shape and reads a missing field as null", () => {
+    const overlay = parseOverlay({
+      published: ["tpl-9", "tpl-x"],
+      templates: [{ name: "tpl-9", exchange: "bybit" }, { name: "tpl-x" }, "tpl-y", { ...nine, title: 3 }],
+    });
+    expect(overlay?.templates).toEqual([{ name: "tpl-9", title: null, title_zh: null, engine: null, exchange: "bybit" }]);
+  });
+
+  it("lists nothing beyond the snapshot from an overlay that describes no template", () => {
+    expect(parseOverlay({ published: ["tpl-a"], templates: "x" })?.templates).toEqual([]);
+    expect(parseOverlay({ templates: [nine] })).toBeNull();
+  });
+});
+
+describe("engineLine", () => {
+  it("reads the major line from a version or a line", () => {
+    expect(engineLine("v8.1.0")).toBe("v8");
+    expect(engineLine("7.12.0")).toBe("v7");
+    expect(engineLine("v9")).toBe("v9");
+    expect(engineLine(" V10.0.1 ")).toBe("v10");
+  });
+
+  it("gives null with nothing to read", () => {
+    for (const v of [null, undefined, "", "nine"]) expect(engineLine(v)).toBeNull();
+  });
+});
+
+describe("staticData.templatesOverlay", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -75,7 +110,7 @@ describe("staticData.templatesPublished", () => {
 
   it("reads the overlay's ids", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ generated_at: 1, published: ["tpl-a"] })));
-    expect(await staticData.templatesPublished()).toEqual(new Set(["tpl-a"]));
+    expect(await staticData.templatesOverlay()).toEqual({ published: new Set(["tpl-a"]), templates: [] });
   });
 
   it("gives null for a missing, failed or malformed overlay", async () => {
@@ -87,7 +122,7 @@ describe("staticData.templatesPublished", () => {
       async () => new Response("{not json"),
     ]) {
       vi.stubGlobal("fetch", reply);
-      expect(await staticData.templatesPublished()).toBeNull();
+      expect(await staticData.templatesOverlay()).toBeNull();
     }
   });
 
@@ -100,7 +135,7 @@ describe("staticData.templatesPublished", () => {
           init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
         }),
     );
-    const pending = staticData.templatesPublished();
+    const pending = staticData.templatesOverlay();
     await vi.advanceTimersByTimeAsync(3000);
     expect(await pending).toBeNull();
   });

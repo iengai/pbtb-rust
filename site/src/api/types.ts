@@ -56,6 +56,10 @@ export type Me = {
 export type TemplateListing = {
   name: string;
   title: string | null;
+  title_zh?: string | null;
+  /** The engine major line, `v8`; null on an unreadable stamp. */
+  engine?: string | null;
+  exchange: string;
   min_vip_level: number;
   audience: "everyone" | "operator";
 };
