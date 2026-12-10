@@ -196,8 +196,8 @@ window on its own, from `starting_balance = capital_usdt`, which must complete
 (no liquidation) inside its drawdown cap. The windows and caps are the
 strategy lab's eligibility gates (passivbot
 `strategy_lab/scripts/harvest_round16.py`; a lab round that changes them edits
-`WINDOWS`). It needs the passivbot checkout of the config's engine (`--pb-v8`
-/ `--pb-v7`, the defaults are `backtest_templates.py`'s) and takes a few
+`WINDOWS`). It needs the passivbot checkout of the config's engine (`--pb-v9`
+/ `--pb-v8` / `--pb-v7`, the defaults are `backtest_templates.py`'s) and takes a few
 minutes; from a git worktree the defaults resolve beside the worktree, so
 pass them. The run is kept as `lab.stress` (`capital`, `params_sha`, `engine`,
 `ohlcv_source_dir`, `passed`, each window's `return` as a fraction, drawdown

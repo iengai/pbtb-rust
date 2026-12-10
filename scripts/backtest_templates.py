@@ -140,7 +140,7 @@ REFERENCE_MINUTES = (60, 1)
 # reports no gain, adg, calmar or sterling; `run_metrics` reads a v9 run's gain
 # off its equity curve, and the rest stay null.
 #
-# Both engines emit most metrics twice, denominated in USD and in BTC, with a
+# v7 and v8 emit most metrics twice, denominated in USD and in BTC, with a
 # ``_usd`` / ``_btc`` suffix; the site shows USD so the ``_usd`` variant comes
 # first. Keys whose value is identical in both denominations (position timing,
 # loss/profit ratio, completion ratio) are written once without a suffix.
@@ -331,13 +331,20 @@ def position_class(config: dict) -> str | None:
     approved = (config.get("live") or {}).get("approved_coins") or universe_coins(config)
     held = []
     for side in ("long", "short"):
-        bot = (config.get("bot") or {}).get(side) or {}
-        risk = bot["risk"] if isinstance(bot.get("risk"), dict) else bot
-        # v9 names the exposure limit `total_wallet_exposure_limit_ratio` and the
-        # count `max_positions`, and switches a side off with `enabled`.
-        limit = risk.get("total_wallet_exposure_limit", risk.get("total_wallet_exposure_limit_ratio"))
-        if bot.get("enabled", True) is not False and float(limit or 0) > 0:
-            n = float(risk.get("n_positions", risk.get("max_positions", bot.get("n_positions"))) or 0)
+        if is_v9_shape(config):
+            # v9 names the exposure limit `total_wallet_exposure_limit_ratio` and the
+            # count `max_positions`, a side inherits both from `bot.global`, and a
+            # side is off unless `enabled` says otherwise.
+            if v9_side(config, side).get("enabled") is not True:
+                continue
+            limit = v9_side_value(config, side, "risk", "total_wallet_exposure_limit_ratio")
+            n = float(v9_side_value(config, side, "risk", "max_positions") or 0)
+        else:
+            bot = (config.get("bot") or {}).get(side) or {}
+            risk = bot["risk"] if isinstance(bot.get("risk"), dict) else bot
+            limit = risk.get("total_wallet_exposure_limit")
+            n = float(risk.get("n_positions", bot.get("n_positions")) or 0)
+        if float(limit or 0) > 0:
             coins = approved.get(side) if isinstance(approved, dict) else approved
             held.append(round(min(n, len(coins)) if isinstance(coins, list) and coins else n))
     held = [n for n in held if n > 0]
@@ -346,13 +353,36 @@ def position_class(config: dict) -> str | None:
     return "multi" if max(held) >= 2 else "single"
 
 
+def is_v9_shape(config: dict) -> bool:
+    """Whether the config is on the v9 schema or later, by its stamp."""
+    engine = detect_engine(config)
+    return engine is not None and int(engine[1:]) >= 9
+
+
+def v9_side(config: dict, side: str) -> dict:
+    side_bot = ((config.get("bot") or {}).get(side))
+    return side_bot if isinstance(side_bot, dict) else {}
+
+
+def v9_side_value(config: dict, side: str, block: str, key: str):
+    """A v9 side's setting: ``bot.<side>.<block>.<key>``, else the
+    ``bot.global.<block>.<key>`` every side inherits."""
+    for owner in (v9_side(config, side), v9_side(config, "global")):
+        section = owner.get(block)
+        if isinstance(section, dict) and section.get(key) is not None:
+            return section[key]
+    return None
+
+
 def universe_coins(config: dict) -> dict:
-    """A v9 config's approved coins per side (``bot.<side>.universe.approved_coins``);
-    empty on an older config, which keeps them under ``live.approved_coins``."""
+    """A v9 config's approved coins per side (``bot.<side>.universe.approved_coins``,
+    else ``bot.global``'s); empty on an older config, which keeps them under
+    ``live.approved_coins``."""
+    if not is_v9_shape(config):
+        return {}
     coins = {}
     for side in ("long", "short"):
-        universe = ((config.get("bot") or {}).get(side) or {}).get("universe")
-        approved = universe.get("approved_coins") if isinstance(universe, dict) else None
+        approved = v9_side_value(config, side, "universe", "approved_coins")
         if isinstance(approved, list) and approved:
             coins[side] = approved
     return coins
@@ -603,7 +633,8 @@ def read_equity_rows(result_dir: Path) -> list[tuple]:
     """The `(ts, balance, equity)` rows of a run's balance_and_equity.csv.gz.
 
     v9 writes the file under the run's reports/ and leaves the balance blank
-    on the first minutes, before its wallet is sampled; those rows are skipped."""
+    until the first fill; with no position open the balance is the equity, so
+    such a row takes its equity as its balance."""
     rows = []
     path = result_dir / "balance_and_equity.csv.gz"
     if not path.exists():
@@ -614,9 +645,11 @@ def read_equity_rows(result_dir: Path) -> list[tuple]:
         bal_idx = next(header.index(c) for c in BALANCE_COLUMNS if c in header)
         eq_idx = next(header.index(c) for c in EQUITY_COLUMNS if c in header)
         for row in reader:
-            if not row[bal_idx] or not row[eq_idx]:
+            if not row[eq_idx]:
                 continue
-            rows.append((parse_timestamp(row[0]), float(row[bal_idx]), float(row[eq_idx])))
+            equity = float(row[eq_idx])
+            balance = float(row[bal_idx]) if row[bal_idx] else equity
+            rows.append((parse_timestamp(row[0]), balance, equity))
     return rows
 
 
