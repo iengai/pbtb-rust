@@ -126,6 +126,8 @@ Knowledge is filed by *how it reaches an agent's context*, not by topic. Each fa
 
 A change to an input that a bootstrap script, a terraform comment or an ops script describes or reads (an AMI, a volume, a metrics setting, a log group) greps `terraform/`, `scripts/ops/` and `.claude/skills/` for the old input's name and every reader of what it produced, and fixes each in the same PR.
 
+A change to a sizing value in `terraform.tfvars` (memory, cpu, instance type) greps `terraform/envs/dev/RUNBOOK.md`, `docs/` and `.claude/skills/` for the old number, and for any check those files name to measure it, in the same PR.
+
 Budgets, checked by the verify gate: `AGENTS.md` ≤ 6 KB, `.claude/CLAUDE.md` ≤ 1.5 KB, `REVIEW.md` ≤ 4 KB, each skill `description` ≤ 300 bytes. A budget is met by demoting a fact to the next layer, never by raising the budget.
 
 - A skill `description` says *when* to use the skill, not what it knows; the body's first paragraph says what the skill knows that the reader does not.

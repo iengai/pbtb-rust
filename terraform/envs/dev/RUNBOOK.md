@@ -387,8 +387,9 @@ Same S3 contract as the v7/v8 image; what differs at launch:
   API); one demo account per bot, since bots on one account share positions.
   The telebot's own balance/PnL views read api.bybit.com and show nothing for
   a paper or demo bot.
-- Memory is provisional (1024 MiB). The ECS pool takes at most two Python
-  bots at once; check `bot-status all --memory` before starting a second.
+- Memory is 1536 MiB, sized on a 17-coin TM config. Python tasks emit no
+  mem heartbeat, so `bot-status --memory` cannot check this line. The ECS
+  pool takes at most two Python bots at once.
 
 ### pb-runner runtime (`rs`): the pure-Rust image of a line
 
