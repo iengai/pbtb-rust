@@ -150,7 +150,7 @@ pub struct LiveRunner9 {
     hsl: HslState,
     /// HSL candle sources: 1m rows over the HSL history window of every
     /// symbol held or filled in it.
-    hsl_m1: BTreeMap<String, Vec<Candle>>,
+    hsl_m1: BTreeMap<String, Vec<hsl::MinuteClose>>,
     /// Per-symbol start of the 1h window (`pin_h1_start`).
     h1_start: BTreeMap<String, u64>,
     churn: ChurnGate,
@@ -1343,7 +1343,11 @@ impl LiveRunner9 {
                 .await?;
             let buf = self.hsl_m1.entry(symbol).or_default();
             let keep = ((end.saturating_sub(floor)) / ONE_MIN_MS + 1) as usize;
-            merge(buf, rows, end, keep);
+            let fresh = finalized(rows, end)
+                .iter()
+                .map(hsl::MinuteClose::from)
+                .collect();
+            merge_rows(buf, fresh, |c| c.ts, keep);
             buf.retain(|c| c.ts >= floor);
         }
         Ok(())
@@ -1351,29 +1355,37 @@ impl LiveRunner9 {
 }
 
 /// Keep finalized rows up to `end`, newest `keep`, one per timestamp.
-/// A fetched row replaces a kept one at the same timestamp, and the later of
-/// two fetched duplicates wins. Rows that all follow `buf` (the per-minute
-/// HSL refresh) are appended in place: rebuilding a 90-day window every
-/// minute churns ~10 MB per symbol.
 fn merge(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, end: u64, keep: usize) {
-    let mut fresh: Vec<Candle> = rows
-        .into_iter()
+    merge_rows(buf, finalized(rows, end), |c| c.ts, keep);
+}
+
+/// The fetched rows up to `end`.
+fn finalized(rows: Vec<[f64; 6]>, end: u64) -> Vec<Candle> {
+    rows.into_iter()
         .map(Candle::new)
         .filter(|c| c.ts <= end)
-        .collect();
-    fresh.sort_by_key(|c| c.ts);
+        .collect()
+}
+
+/// Merge `fresh` into the sorted `buf`, keeping the newest `keep` rows. A
+/// fresh row replaces a kept one at the same timestamp, and the later of two
+/// fresh duplicates wins. Rows that all follow `buf` (the per-minute HSL
+/// refresh) are appended in place: rebuilding a 90-day window every minute
+/// churns ~10 MB per symbol.
+fn merge_rows<T: Copy>(buf: &mut Vec<T>, mut fresh: Vec<T>, ts: fn(&T) -> u64, keep: usize) {
+    fresh.sort_by_key(ts);
     fresh.reverse();
-    fresh.dedup_by_key(|c| c.ts);
+    fresh.dedup_by_key(|c| ts(c));
     fresh.reverse();
     let after = match (buf.last(), fresh.first()) {
-        (Some(last), Some(first)) => first.ts > last.ts,
+        (Some(last), Some(first)) => ts(first) > ts(last),
         _ => true,
     };
     if after {
         buf.extend(fresh);
     } else {
-        let mut by_ts: BTreeMap<u64, Candle> = buf.iter().map(|c| (c.ts, *c)).collect();
-        by_ts.extend(fresh.into_iter().map(|c| (c.ts, c)));
+        let mut by_ts: BTreeMap<u64, T> = buf.iter().map(|c| (ts(c), *c)).collect();
+        by_ts.extend(fresh.into_iter().map(|c| (ts(&c), c)));
         *buf = by_ts.into_values().collect();
     }
     if buf.len() > keep {
