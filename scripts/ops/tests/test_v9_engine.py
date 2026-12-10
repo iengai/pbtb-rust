@@ -40,7 +40,7 @@ def write_run(path: Path, analysis: dict, equities: list[float]) -> Path:
     (path / "reports").mkdir()
     with gzip.open(path / "reports" / "balance_and_equity.csv.gz", "wt", encoding="utf-8") as fh:
         fh.write("timestamp,usd_total_balance,usd_total_equity\n")
-        fh.write("2024-03-14 23:59:00,,1000.0\n")
+        fh.write(f"2024-03-14 23:59:00,,{equities[0]}\n")
         for i, equity in enumerate(equities):
             fh.write(f"2024-03-{15 + i:02d} 00:00:00,{equity},{equity}\n")
     return path
@@ -60,6 +60,24 @@ class V9Template(unittest.TestCase):
         self.assertEqual(template.engine, "v9")
         self.assertEqual(template.coins, COINS)
 
+    def test_a_side_inherits_from_bot_global_and_is_off_unless_enabled(self):
+        # The layout of passivbot v9.0.0's own examples: the shared values under bot.global.
+        config = {
+            "config_version": "v9.0.0",
+            "bot": {
+                "global": {"risk": {"max_positions": 10, "total_wallet_exposure_limit_ratio": 1.5},
+                           "universe": {"approved_coins": COINS}},
+                "long": {"enabled": True},
+                "short": {"risk": {"total_wallet_exposure_limit_ratio": 1.0}},
+            },
+        }
+        self.assertEqual(bt.universe_coins(config), {"long": COINS, "short": COINS})
+        self.assertEqual(bt.position_class(config), "multi")
+        config["bot"]["long"]["risk"] = {"max_positions": 1}
+        self.assertEqual(bt.position_class(config), "single", "a side's own value wins over bot.global's")
+        config["bot"]["long"] = {}
+        self.assertIsNone(bt.position_class(config), "no side enabled: v9 defaults `enabled` to off")
+
     def test_a_v9_run_reads_the_v9_metric_names_and_its_gain_off_the_curve(self):
         analysis = {
             "drawdown_max_fraction_strategy_equity": 0.27,
@@ -73,6 +91,15 @@ class V9Template(unittest.TestCase):
         self.assertAlmostEqual(metrics["sharpe_ratio"], 0.08)
         self.assertEqual(metrics["backtest_completion_ratio"], 1.0)
         self.assertIsNone(metrics["adg"])
+
+    def test_the_curve_starts_at_the_first_row_before_any_fill(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = write_run(Path(root), {}, [1000.0, 2000.0])
+            rows = bt.read_equity_rows(run)
+            points = bt.load_points(run)
+        self.assertEqual(rows[0][1:], (1000.0, 1000.0), "a blank balance before the first fill is the equity")
+        self.assertEqual(points[0]["ts"], rows[0][0])
+        self.assertEqual(points[-1]["balance"], 200.0)
 
     def test_an_engine_that_reports_a_gain_keeps_it(self):
         with tempfile.TemporaryDirectory() as root:
