@@ -602,7 +602,10 @@ lock, or the NAT.
   ```
   AWS_PROFILE=dev terraform apply \
     -target=aws_iam_role.gh_lambda_deploy \
-    -target=aws_iam_role_policy.gh_lambda_deploy
+    -target=aws_iam_role_policy.gh_lambda_deploy \
+    -target=module.lambda_task_state_change_handler \
+    -target=module.lambda_mcp_http \
+    -target=aws_ssm_parameter.telebot_base_env
   ```
   Then set GitHub secret `AWS_LAMBDA_DEPLOY_ROLE_ARN` from the
   `lambda_task_state_change_gh_deploy_role_arn` output. As with any apply here, the

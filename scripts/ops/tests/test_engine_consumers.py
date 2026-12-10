@@ -141,6 +141,12 @@ class MissingTargetsTest(unittest.TestCase):
         self.assertEqual(engine_consumers.missing_targets("terraform apply -target=module.lambda_mcp_http"),
                          ["aws_ssm_parameter.telebot_base_env", "module.lambda_task_state_change_handler"])
 
+    def test_a_reader_of_a_consumer_drags_the_task_definitions_in(self):
+        self.assertIn("aws_lambda_permission.mcp_http_invoke", engine_consumers.dependents())
+        self.assertIn("aws_iam_role_policy.gh_deploy", engine_consumers.dependents())
+        self.assertEqual(len(engine_consumers.missing_targets(
+            "terraform apply -target=aws_lambda_permission.mcp_http_invoke")), 3)
+
     def test_an_apply_of_an_unrelated_block_is_not_concerned(self):
         self.assertEqual(engine_consumers.missing_targets(
             "terraform apply -target=module.lambda_daily_pnl_snapshot"), [])

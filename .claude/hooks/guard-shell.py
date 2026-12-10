@@ -142,10 +142,11 @@ def unchecked_deregisters(command: str) -> bool:
         checked: set[str] = set()
         for part in chain.split("&&"):
             if re.search(r"\bengine-table-check\b", part):
-                checked.update(re.findall(r"--deregister[= ]['\"]?([^\s'\"]+)", part))
+                checked.update(r.split("/")[-1] for r in
+                               re.findall(r"--deregister[= ]['\"]?([^\s'\"]+)", part))
             if DEREGISTER.search(part):
                 revs = re.findall(r"--task-definition[= ]['\"]?([^\s'\"]+)", part)
-                if not revs or any(r not in checked for r in revs):
+                if not revs or any(r.split("/")[-1] not in checked for r in revs):
                     return True
     return False
 
@@ -234,6 +235,9 @@ CASES: list[tuple[str, bool, bool]] = [
     ("terraform apply -target=module.lambda_mcp_http", False, False),
     ("terraform apply -target=module.lambda_task_state_change_handler", False, False),
     ("terraform apply -target=module.lambda_daily_pnl_snapshot", True, True),
+    # a block reading a consumer's output drags the consumer, and so the task definitions, in
+    ("terraform apply -target=aws_lambda_permission.mcp_http_invoke", False, False),
+    ("terraform apply -target=aws_iam_role_policy.gh_deploy", False, False),
     ("bash -lc 'cd /app/terraform/envs/dev && terraform apply -target=module.lambda_task_state_change_handler "
      "-target=module.passivbot_task'", False, False),
     ("terraform apply -target=module.passivbot_task -target=module.lambda_task_state_change_handler.aws_iam_role.x "
@@ -247,6 +251,8 @@ CASES: list[tuple[str, bool, bool]] = [
      "aws ecs deregister-task-definition --task-definition x:1", False, False),
     ("python scripts/ops/pbtb_ops.py engine-table-check --deregister a:1 && "
      "aws ecs deregister-task-definition --task-definition b:2", False, False),
+    ("python scripts/ops/pbtb_ops.py engine-table-check --deregister arn:aws:ecs:r:1:task-definition/a:1 && "
+     "aws ecs deregister-task-definition --task-definition a:1", True, True),
     ("python scripts/ops/pbtb_ops.py engine-table-check --deregister a:1 && "
      "aws ecs deregister-task-definition --task-definition a:1; "
      "aws ecs deregister-task-definition --task-definition c:3", False, False),
