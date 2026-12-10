@@ -206,14 +206,21 @@ into `dist/` after `vite build`. The build also copies `index.html` to
   out otherwise; its page stays reachable by link). The `audience` here is the
   snapshot's: everyone but the operator reads it through the overlay
   `templates/audience.json` beside the showcase (`VITE_SHOWCASE_URL`,
-  `{generated_at, published[id]}`; `staticData.templatesPublished`), where a
+  `{generated_at, published[id], templates[{name, title, title_zh, engine, exchange}]}`;
+  `staticData.templatesOverlay`), where a
   template the overlay does not name is retired, and the snapshot's mark holds
   only while there is no overlay (none written, an error, or no answer in 3 s;
   locally, with no `VITE_SHOWCASE_URL`, always). For the operator both pages
   read the audience live from `GET /api/v1/templates` instead, and a template's
   page offers Retire / Publish (`PUT /api/v1/templates/{name}/audience`), which
   rewrites the overlay; the public pages follow within about half a minute.
-  How the overlay is kept is in docs/data-model.md. `templates/<name>.json` — the same
+  A template the snapshot holds no backtest of (not rerun since its upload, or
+  on an engine line `backtest_templates.py` has no checkout for) is listed
+  from the overlay's `templates` (the operator's, from `GET /api/v1/templates`)
+  as a card without numbers, marked "no backtest yet", and its page shows the
+  same head with the switch and the apply. The list filters by engine line
+  (`v7`, `v8`, `v9`, the major of a backtest's `engine` or the overlay's) once
+  it holds more than one. How the overlay is kept is in docs/data-model.md. `templates/<name>.json` — the same
   (without `capital_drawdown`) plus `capital_profile` (`{key, rows[{balance, gain,
   drawdown_worst, coins[{coin, share}]}]}`: the same parameters and window started
   from the template's own balance and each larger rung of

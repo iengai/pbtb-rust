@@ -15,7 +15,8 @@ import {
   templateTitle,
 } from "../components/ui";
 import { fmtCap } from "../chart/showcase";
-import { isRetired, staticData, type TemplateBacktest } from "../data/static";
+import { exchangeLabel } from "../data/exchange";
+import { type OverlayTemplate, engineLine, isRetired, staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { ConfigChart } from "./ConfigChart";
 import { fmtGain, fmtMetric, metricRows, tierOf, tradedLabels, wipedOut } from "./metrics";
@@ -37,16 +38,33 @@ export function ConfigDetail() {
     operator ? "templates:live" : "templates:live:none",
   );
   const overlay = useLoad(
-    () => (operator ? Promise.resolve(null) : staticData.templatesPublished()),
+    () => (operator ? Promise.resolve(null) : staticData.templatesOverlay()),
     operator ? "templates:published:none" : "templates:published",
   );
-  const liveAudience = live.data?.templates.find((tpl) => tpl.name === name)?.audience;
+  const liveEntry = live.data?.templates.find((tpl) => tpl.name === name);
+  const liveAudience = liveEntry?.audience;
+  // A template the snapshot holds no backtest of, described by the API (the
+  // operator) or the overlay (everyone else, published templates alone).
+  const stub: OverlayTemplate | null =
+    data || loading
+      ? null
+      : liveEntry
+        ? {
+            name,
+            title: liveEntry.title,
+            title_zh: liveEntry.title_zh ?? null,
+            engine: liveEntry.engine ?? null,
+            exchange: liveEntry.exchange,
+          }
+        : ((overlay.data?.published.has(name) && overlay.data.templates.find((tpl) => tpl.name === name)) ||
+          null);
+  const settled = (!session || !me.loading) && (operator ? !live.loading : !overlay.loading);
   // A retired template is applied by the operator's account alone; the page
   // shows everyone the backtest and offers the apply to no one else.
   const retired = liveAudience
     ? liveAudience === "operator"
     : data
-      ? isRetired(data, overlay.data ?? null)
+      ? isRetired(data, overlay.data?.published ?? null)
       : false;
   const canApply = !retired || operator;
   const [applying, setApplying] = useState(false);
@@ -66,7 +84,9 @@ export function ConfigDetail() {
       <Crumbs
         items={[
           { to: "/configs", label: t.common.nav.configs },
-          { label: data ? templateTitle(data, lang) : <span className="mono">{name}</span> },
+          {
+            label: data || stub ? templateTitle(data ?? stub!, lang) : <span className="mono">{name}</span>,
+          },
         ]}
       />
       <ErrorBanner error={error} onRetry={reload} />
@@ -274,9 +294,70 @@ export function ConfigDetail() {
           )}
         </>
       )}
+      {stub && (
+        <>
+          <div className="page-head top">
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <h1>{templateTitle(stub, lang)}</h1>
+                {engineLine(stub.engine) && <Badge>{engineLine(stub.engine)}</Badge>}
+                <Badge>{t.configs.noBacktestBadge}</Badge>
+                {retired && <Badge>{t.configs.retiredBadge}</Badge>}
+              </div>
+              <div className="sub" style={{ marginTop: 4 }}>
+                <span className="mono">{stub.name}</span> · {exchangeLabel(stub.exchange)}
+                {retired && ` · ${t.configs.detail.retiredNote}`}
+              </div>
+            </div>
+            <div className="btn-row">
+              {operator && liveAudience && (
+                <button type="button" className="btn" onClick={() => setSwitching(true)}>
+                  {retired ? t.configs.audience.publish : t.configs.audience.retire}
+                </button>
+              )}
+              {canApply && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => (session ? setApplying(true) : navigate("/"))}
+                >
+                  {t.configs.detail.applyCta}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="msg">{t.configs.noBacktestNote}</div>
+          {applying && (
+            <ApplyDialog
+              template={stub}
+              onClose={() => setApplying(false)}
+              onDone={(msg) => {
+                setApplying(false);
+                setNotice(msg);
+              }}
+            />
+          )}
+          {switching && (
+            <AudienceDialog
+              template={stub}
+              retire={!retired}
+              onClose={() => setSwitching(false)}
+              onDone={(msg) => {
+                setSwitching(false);
+                setNotice(msg);
+                live.reload();
+              }}
+            />
+          )}
+        </>
+      )}
+      {!loading && !error && !data && !stub && settled && <div className="msg">{t.common.notFound}</div>}
     </>
   );
 }
+
+// What the dialogs need of a template: its id and its titles.
+type TemplateRef = { name: string; title?: string | null; title_zh?: string | null };
 
 function AudienceDialog({
   template,
@@ -284,7 +365,7 @@ function AudienceDialog({
   onClose,
   onDone,
 }: {
-  template: TemplateBacktest;
+  template: TemplateRef;
   retire: boolean;
   onClose: () => void;
   onDone: (msg: string) => void;
@@ -329,7 +410,7 @@ function ApplyDialog({
   onClose,
   onDone,
 }: {
-  template: TemplateBacktest;
+  template: TemplateRef;
   onClose: () => void;
   onDone: (msg: string) => void;
 }) {

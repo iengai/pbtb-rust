@@ -16,7 +16,14 @@ import {
 } from "../components/ui";
 import { currentTemplate } from "../chart/showcase";
 import { exchangeLabel } from "../data/exchange";
-import { SLOW_EDGE_MS, isRetired, staticData, type TemplateSummary } from "../data/static";
+import {
+  type OverlayTemplate,
+  SLOW_EDGE_MS,
+  engineLine,
+  isRetired,
+  staticData,
+  type TemplateSummary,
+} from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { SORTS, SORT_KEYS, type SortKey, fmtGain, fmtMetric, sortTemplates, tradedLabels, wipedOut } from "./metrics";
 
@@ -24,6 +31,11 @@ import { SORTS, SORT_KEYS, type SortKey, fmtGain, fmtMetric, sortTemplates, trad
 // retired (`audience: operator`, the operator's account alone).
 type Catalogue = "published" | "retired";
 const POSITION_CLASSES = ["single", "multi"] as const;
+
+// Whether a template passes the exchange and engine-line filters ("all" passes everything).
+function inFilters(tpl: { exchange: string; engine: string | null }, exchange: string, engine: string): boolean {
+  return (exchange === "all" || tpl.exchange === exchange) && (engine === "all" || engineLine(tpl.engine) === engine);
+}
 
 export function Configs() {
   const t = useT();
@@ -40,6 +52,8 @@ export function Configs() {
   // A template is made for one exchange and applies to that exchange's bots
   // alone, so the list splits by it once it holds more than one.
   const [exchange, setExchange] = useState<string>("all");
+  // The engine line (`v8`, `v9`): a template runs on the line it was proven on.
+  const [engine, setEngine] = useState<string>("all");
   // The key the list is sorted by, and whether its own direction is reversed:
   // a second press on the chosen key turns the list around.
   const [sort, setSort] = useState<{ key: SortKey; flip: boolean }>({ key: "gain", flip: false });
@@ -52,7 +66,7 @@ export function Configs() {
     operator ? "templates:live" : "templates:live:none",
   );
   const overlay = useLoad(
-    () => (operator ? Promise.resolve(null) : staticData.templatesPublished()),
+    () => (operator ? Promise.resolve(null) : staticData.templatesOverlay()),
     operator ? "templates:published:none" : "templates:published",
   );
   const liveRetired = useMemo(
@@ -64,31 +78,63 @@ export function Configs() {
     () =>
       (data ?? []).filter(
         (tpl) =>
-          (liveRetired.get(tpl.name) ?? isRetired(tpl, overlay.data ?? null)) === (catalogue === "retired"),
+          (liveRetired.get(tpl.name) ?? isRetired(tpl, overlay.data?.published ?? null)) ===
+          (catalogue === "retired"),
       ),
     [data, catalogue, liveRetired, overlay.data],
   );
+  // The templates of this catalogue the snapshot holds no backtest of: a
+  // publish reaches the list at once (the operator's, from the API) or within
+  // the overlay's cache (everyone else's), not at the next snapshot rebuild,
+  // and a template on an engine line the pipeline cannot run is listed at all.
+  const pending = useMemo((): OverlayTemplate[] => {
+    if (!data) return [];
+    const backtested = new Set(data.map((tpl) => tpl.name));
+    const described: OverlayTemplate[] = operator
+      ? (live.data?.templates ?? [])
+          .filter((tpl) => (tpl.audience === "operator") === (catalogue === "retired"))
+          .map((tpl) => ({
+            name: tpl.name,
+            title: tpl.title,
+            title_zh: tpl.title_zh ?? null,
+            engine: tpl.engine ?? null,
+            exchange: tpl.exchange,
+          }))
+      : catalogue === "published"
+        ? (overlay.data?.templates ?? []).filter((tpl) => overlay.data?.published.has(tpl.name))
+        : [];
+    return described.filter((tpl) => !backtested.has(tpl.name));
+  }, [data, operator, live.data, overlay.data, catalogue]);
   const classes = useMemo(
     () => POSITION_CLASSES.filter((c) => offered.some((tpl) => tpl.positions === c)),
     [offered],
   );
   const offeredExchanges = useMemo(
-    () => Array.from(new Set(offered.map((tpl) => tpl.exchange))).sort(),
-    [offered],
+    () => Array.from(new Set([...offered, ...pending].map((tpl) => tpl.exchange))).sort(),
+    [offered, pending],
   );
+  const offeredEngines = useMemo(
+    () =>
+      Array.from(
+        new Set([...offered, ...pending].map((tpl) => engineLine(tpl.engine)).filter((e) => e != null)),
+      ).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))),
+    [offered, pending],
+  );
+
   const shown = useMemo(
     () =>
       sortTemplates(
         offered.filter(
-          (tpl) =>
-            (positions === "all" || tpl.positions === positions) &&
-            (exchange === "all" || tpl.exchange === exchange),
+          (tpl) => (positions === "all" || tpl.positions === positions) && inFilters(tpl, exchange, engine),
         ),
         sort.key,
         sort.flip,
       ),
-    [offered, positions, exchange, sort],
+    [offered, positions, exchange, engine, sort],
   );
+  // A template without a backtest has no position class on record, so a position filter leaves it
+  // out; it follows the sort's order nowhere and comes after the backtested ones.
+  const pendingShown = positions === "all" ? pending.filter((tpl) => inFilters(tpl, exchange, engine)) : [];
   // The bots holding each template now. The account's own come from the API,
   // one read per bot since the list carries no config; the showcase's from the
   // public files, left out for the operator, whose own bots they are.
@@ -133,6 +179,11 @@ export function Configs() {
     return by;
   }, [mine.data, showcase.data, operator, session, me.loading]);
   const exchanges = Array.from(new Set(shown.map((tpl) => tpl.exchange))).join(", ");
+  const resetFilters = () => {
+    setPositions("all");
+    setExchange("all");
+    setEngine("all");
+  };
   // The list is drawn once what decides it has answered: which templates it
   // holds (the role, then the live audience or the overlay) and the showcase
   // bots a visitor's cards name, up to the slow-edge deadline. Drawn from the
@@ -150,7 +201,9 @@ export function Configs() {
       <div className="page-head">
         <div>
           <h1>{t.configs.list.title}</h1>
-          <div className="sub">{settled ? t.configs.list.lead(shown.length, offered.length, exchanges) : " "}</div>
+          <div className="sub">{settled
+              ? t.configs.list.lead(shown.length + pendingShown.length, offered.length + pending.length, exchanges)
+              : " "}</div>
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           {operator && (
@@ -164,8 +217,7 @@ export function Configs() {
                   className={`range${tab === c ? " on" : ""}`}
                   onClick={() => {
                     setTab(c);
-                    setPositions("all");
-                    setExchange("all");
+                    resetFilters();
                   }}
                 >
                   {t.configs.list.tabs[c]}
@@ -190,6 +242,27 @@ export function Configs() {
                   onClick={() => setExchange(e)}
                 >
                   {exchangeLabel(e)}
+                </button>
+              ))}
+            </div>
+          )}
+          {offeredEngines.length > 1 && (
+            <div className="ranges">
+              <button
+                type="button"
+                className={`range${engine === "all" ? " on" : ""}`}
+                onClick={() => setEngine("all")}
+              >
+                {t.configs.list.allEngines}
+              </button>
+              {offeredEngines.map((e) => (
+                <button
+                  key={e}
+                  type="button"
+                  className={`range${engine === e ? " on" : ""}`}
+                  onClick={() => setEngine(e)}
+                >
+                  {e}
                 </button>
               ))}
             </div>
@@ -239,7 +312,10 @@ export function Configs() {
           {shown.map((tpl) => (
             <TemplateCard key={tpl.name} tpl={tpl} holders={holders.get(tpl.name)} />
           ))}
-          {shown.length === 0 && <div className="msg">{t.configs.list.empty[catalogue]}</div>}
+          {pendingShown.map((tpl) => (
+            <PendingCard key={tpl.name} tpl={tpl} holders={holders.get(tpl.name)} />
+          ))}
+          {shown.length + pendingShown.length === 0 && <div className="msg">{t.configs.list.empty[catalogue]}</div>}
         </div>
       )}
     </>
@@ -266,6 +342,7 @@ function TemplateCard({
           <Link to={`/configs/${encodeURIComponent(tpl.name)}`}>{templateTitle(tpl, lang)}</Link>
         </div>
         {wiped && <Badge>{t.configs.liquidatedBadge}</Badge>}
+        <EngineBadge engine={tpl.engine} />
         <TemplateTags tpl={tpl} />
       </div>
       <div className="mid">
@@ -304,6 +381,45 @@ function TemplateCard({
         <span className="mono">{tpl.name}</span>
         <br />
         {t.configs.list.backtestRange(tpl.start.slice(0, 7), tpl.end.slice(0, 7), tpl.exchange)}
+      </div>
+    </div>
+  );
+}
+
+function EngineBadge({ engine }: { engine: string | null | undefined }) {
+  const line = engineLine(engine);
+  return line ? <Badge>{line}</Badge> : null;
+}
+
+// A published template the snapshot holds no backtest of: what the overlay or
+// the API says of it, and where it is held, without a number.
+function PendingCard({
+  tpl,
+  holders,
+}: {
+  tpl: OverlayTemplate;
+  holders: { mine: HolderBot[]; showcase: HolderBot[] } | undefined;
+}) {
+  const t = useT();
+  const { lang } = useLang();
+  return (
+    <div className="tcard">
+      <div className="head">
+        <div className="name">
+          <Link to={`/configs/${encodeURIComponent(tpl.name)}`}>{templateTitle(tpl, lang)}</Link>
+        </div>
+        <EngineBadge engine={tpl.engine} />
+        <Badge>{t.configs.noBacktestBadge}</Badge>
+      </div>
+      <div className="hint">{t.configs.noBacktestNote}</div>
+      {holders && holders.mine.length > 0 && <HolderBots bots={holders.mine} label={t.configs.list.myBots} />}
+      {holders && holders.showcase.length > 0 && (
+        <HolderBots bots={holders.showcase} label={t.configs.list.showcaseBots} />
+      )}
+      <div className="hint">
+        <span className="mono">{tpl.name}</span>
+        <br />
+        {exchangeLabel(tpl.exchange)}
       </div>
     </div>
   );

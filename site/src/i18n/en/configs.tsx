@@ -9,6 +9,11 @@ export const configs = {
   wipedOut: "wiped out",
   // A retired template: offered to the operator's account only.
   retiredBadge: "retired",
+  // A published template the catalogue holds no backtest of yet: the pipeline has not run it, or
+  // cannot run its engine line.
+  noBacktestBadge: "no backtest yet",
+  noBacktestNote:
+    "Published, but no backtest of it is on this site yet. Its numbers appear once the backtest pipeline has run it.",
   // How many coins a template holds at once, as a class: the list's first split
   // and the first tag on a card.
   positions: { single: "Single position", multi: "Multi position" },
@@ -29,6 +34,7 @@ export const configs = {
     tabs: { published: "Published", retired: "Retired" },
     allPositions: "All",
     allExchanges: "All exchanges",
+    allEngines: "All engines",
     templates: "templates",
     empty: { published: "No templates published yet.", retired: "No retired templates." },
     maxDd: "Max DD",

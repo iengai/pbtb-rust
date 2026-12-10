@@ -152,6 +152,60 @@ export function parsePublished(value: unknown): Set<string> | null {
   return new Set(published);
 }
 
+/** A published template as the overlay describes it: enough to list one the committed snapshot
+ *  holds no backtest of. `engine` is the major line (`v9`). */
+export type OverlayTemplate = {
+  name: string;
+  title: string | null;
+  title_zh: string | null;
+  engine: string | null;
+  exchange: string;
+};
+
+/** The overlay: which templates are published now, and each one described. */
+export type Overlay = { published: Set<string>; templates: OverlayTemplate[] };
+
+function optionalString(value: unknown): value is string | null | undefined {
+  return value == null || typeof value === "string";
+}
+
+function isOverlayTemplate(value: unknown): value is OverlayTemplate {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.name === "string" &&
+    typeof v.exchange === "string" &&
+    optionalString(v.title) &&
+    optionalString(v.title_zh) &&
+    optionalString(v.engine)
+  );
+}
+
+// The overlay, or null when its `published` is unreadable. An overlay written
+// before it described its templates, or an entry of another shape, lists no
+// template beyond the snapshot's.
+export function parseOverlay(value: unknown): Overlay | null {
+  const published = parsePublished(value);
+  if (!published) return null;
+  const raw = (value as { templates?: unknown }).templates;
+  const templates = (Array.isArray(raw) ? raw.filter(isOverlayTemplate) : []).map((tpl) => ({
+    name: tpl.name,
+    title: tpl.title ?? null,
+    title_zh: tpl.title_zh ?? null,
+    engine: tpl.engine ?? null,
+    exchange: tpl.exchange,
+  }));
+  return { published, templates };
+}
+
+// A template's engine major line, `v8`, from the version a backtest names
+// (`v8.1.0`) or the line the API and the overlay name (`v8`); null when there
+// is none to read.
+export function engineLine(version: string | null | undefined): string | null {
+  const major = /^v?(\d+)/i.exec(version?.trim() ?? "")?.[1];
+  return major ? `v${Number(major)}` : null;
+}
+
 // Whether a template is retired: by the overlay when there is one, which names
 // every published template, and by the committed snapshot's own mark when
 // there is none.
@@ -164,13 +218,13 @@ export function isRetired(tpl: { name: string; audience?: "operator" | null }, p
 // with no showcase row.
 export const SLOW_EDGE_MS = 3000;
 
-async function templatesPublished(): Promise<Set<string> | null> {
+async function templatesOverlay(): Promise<Overlay | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SLOW_EDGE_MS);
   try {
     const r = await fetch(`${SHOWCASE}templates/audience.json`, { cache: "no-cache", signal: controller.signal });
     if (!r.ok) return null;
-    return parsePublished(await r.json());
+    return parseOverlay(await r.json());
   } catch {
     return null;
   } finally {
@@ -180,8 +234,10 @@ async function templatesPublished(): Promise<Set<string> | null> {
 
 export const staticData = {
   templates: () => getJSON<TemplateSummary[]>(`${BASE}templates/index.json`),
-  templatesPublished,
-  template: (name: string) => getJSON<TemplateBacktest>(`${BASE}templates/${encodeURIComponent(name)}.json`),
+  templatesOverlay,
+  // Null for a template the snapshot holds no backtest of.
+  template: (name: string) =>
+    getJSONOrNull<TemplateBacktest>(`${BASE}templates/${encodeURIComponent(name)}.json`),
   showcase: showcaseIndex,
   showcaseBot,
   // Every showcase bot's full series, for the config page's live runs. A bot

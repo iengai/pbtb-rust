@@ -142,9 +142,11 @@ const showcase: Record<string, { public_url: string | null; public: boolean }> =
 };
 
 const templates: TemplateListing[] = [
-  { name: "tpl-bzwt9jn2", title: "10-coin basket · Balanced · $1k · BZWT", min_vip_level: 0, audience: "everyone" },
-  { name: "tpl-8ctkayqd", title: "8-coin basket · Bold · $300 · 8CTK", min_vip_level: 0, audience: "operator" },
-  { name: "tpl-san8qrvj", title: "3-coin basket · Steady · $100", min_vip_level: 3, audience: "everyone" },
+  { name: "tpl-bzwt9jn2", title: "10-coin basket · Balanced · $1k · BZWT", engine: "v8", exchange: "bybit", min_vip_level: 0, audience: "everyone" },
+  { name: "tpl-8ctkayqd", title: "8-coin basket · Bold · $300 · 8CTK", engine: "v8", exchange: "bybit", min_vip_level: 0, audience: "operator" },
+  { name: "tpl-san8qrvj", title: "3-coin basket · Steady · $100", engine: "v8", exchange: "bybit", min_vip_level: 3, audience: "everyone" },
+  // A published template the committed snapshot holds no backtest of.
+  { name: "tpl-v9nobt00", title: "v9 basket · no backtest yet", title_zh: "v9 组合 · 暂无回测", engine: "v9", exchange: "bybit", min_vip_level: 0, audience: "everyone" },
 ];
 
 const summary = (b: BotDetail): BotSummary => ({
