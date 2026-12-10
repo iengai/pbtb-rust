@@ -216,8 +216,7 @@ fn main() -> Result<()> {
             let mark_at = pair["mark_at"].as_i64().unwrap_or_default();
             let from_close = size == 0.0
                 && sources.get(&sym).is_some_and(|s: &CandleSources| {
-                    HslCandleSource::new(s.rows.clone())
-                        .project_native(start, now, 0)
+                    s.project(start, now)
                         .is_ok_and(|(_, last, _)| last == Some((mark, mark_at)))
                 });
             let from_fill = size == 0.0

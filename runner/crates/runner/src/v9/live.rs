@@ -1284,7 +1284,11 @@ impl LiveRunner9 {
                 )
             })
             .collect();
-        let sources = self.hsl_candle_sources();
+        let sources: BTreeMap<String, hsl::CandleSources> = self
+            .hsl_m1
+            .iter()
+            .map(|(s, rows)| (s.clone(), hsl::CandleSources::minutes(rows)))
+            .collect();
         let input = CaptureInput {
             now_ms: now as i64,
             max_current_age_ms: 10_000,
@@ -1344,49 +1348,37 @@ impl LiveRunner9 {
         }
         Ok(())
     }
-
-    fn hsl_candle_sources(&self) -> BTreeMap<String, hsl::CandleSources> {
-        let mut sources = BTreeMap::new();
-        for (symbol, rows) in &self.hsl_m1 {
-            let out: Vec<hsl::CandleRow> = rows
-                .iter()
-                .map(|c| {
-                    let ts = c.ts as i64;
-                    let v = |x: f32| Some(f64::from(x)).filter(|x| x.is_finite());
-                    (
-                        ts,
-                        1,
-                        v(c.o),
-                        v(c.h),
-                        v(c.l),
-                        v(c.c),
-                        Some(ts + ONE_MIN_MS as i64),
-                    )
-                })
-                .collect();
-            sources.insert(
-                symbol.clone(),
-                hsl::CandleSources::new(out, BTreeSet::new()),
-            );
-        }
-        sources
-    }
 }
 
 /// Keep finalized rows up to `end`, newest `keep`, one per timestamp.
+/// A fetched row replaces a kept one at the same timestamp, and the later of
+/// two fetched duplicates wins. Rows that all follow `buf` (the per-minute
+/// HSL refresh) are appended in place: rebuilding a 90-day window every
+/// minute churns ~10 MB per symbol.
 fn merge(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, end: u64, keep: usize) {
-    let mut by_ts: BTreeMap<u64, Candle> = buf.iter().map(|c| (c.ts, *c)).collect();
-    for r in rows {
-        let c = Candle::new(r);
-        if c.ts <= end {
-            by_ts.insert(c.ts, c);
-        }
+    let mut fresh: Vec<Candle> = rows
+        .into_iter()
+        .map(Candle::new)
+        .filter(|c| c.ts <= end)
+        .collect();
+    fresh.sort_by_key(|c| c.ts);
+    fresh.reverse();
+    fresh.dedup_by_key(|c| c.ts);
+    fresh.reverse();
+    let after = match (buf.last(), fresh.first()) {
+        (Some(last), Some(first)) => first.ts > last.ts,
+        _ => true,
+    };
+    if after {
+        buf.extend(fresh);
+    } else {
+        let mut by_ts: BTreeMap<u64, Candle> = buf.iter().map(|c| (c.ts, *c)).collect();
+        by_ts.extend(fresh.into_iter().map(|c| (c.ts, c)));
+        *buf = by_ts.into_values().collect();
     }
-    let mut out: Vec<Candle> = by_ts.into_values().collect();
-    if out.len() > keep {
-        out.drain(..out.len() - keep);
+    if buf.len() > keep {
+        buf.drain(..buf.len() - keep);
     }
-    *buf = out;
 }
 
 /// Put the fetched rows in `[first, until)` ahead of `buf`, whose first row
@@ -1745,6 +1737,34 @@ pub fn run_engine(input: &Value) -> Result<OrchestratorOutput> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_replaces_overlaps_and_appends_newer_rows() {
+        let row = |m: u64, c: f64| [(m * ONE_MIN_MS) as f64, c, c, c, c, 1.0];
+        let closes = |buf: &[Candle]| -> Vec<(u64, f32)> {
+            buf.iter().map(|c| (c.ts / ONE_MIN_MS, c.c)).collect()
+        };
+        let mut buf: Vec<Candle> = (1..=4).map(|m| Candle::new(row(m, 1.0))).collect();
+        // Unordered, a duplicate (the later wins) and the open minute 7.
+        merge(
+            &mut buf,
+            vec![row(6, 3.0), row(5, 2.0), row(6, 4.0), row(7, 9.0)],
+            6 * ONE_MIN_MS,
+            5,
+        );
+        assert_eq!(
+            closes(&buf),
+            vec![(2, 1.0), (3, 1.0), (4, 1.0), (5, 2.0), (6, 4.0)]
+        );
+        // An overlap replaces the kept row.
+        merge(&mut buf, vec![row(4, 8.0), row(7, 5.0)], 7 * ONE_MIN_MS, 5);
+        assert_eq!(
+            closes(&buf),
+            vec![(3, 1.0), (4, 8.0), (5, 2.0), (6, 4.0), (7, 5.0)]
+        );
+        merge(&mut buf, Vec::new(), 7 * ONE_MIN_MS, 5);
+        assert_eq!(buf.len(), 5);
+    }
 
     #[test]
     fn backfill_takes_only_rows_before_the_buffer() {
