@@ -175,6 +175,12 @@ egress outage".
 5. Nothing launches on the new line until a config stamped `config_version: v9.x`
    is chosen for a bot and that bot is Stop/Run.
 
+Changing an existing line's `memory` or `image_tag` registers a new revision
+and deregisters the old one, so it needs the same four targets as step 3 and
+the `telebot-deploy` of step 4. A launcher left out keeps the old ARN and every
+Run / Restart through it fails with `TaskDefinition is inactive`;
+`deploy-audit` names the stale launcher.
+
 Memory per line: size from the line's own observed RSS (`bot-status --memory`
 after warm-up and after a day), not by copying another line's number. A task on
 an older revision that already exceeds the latest revision's limit will OOM on
