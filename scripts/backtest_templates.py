@@ -184,6 +184,11 @@ METRIC_KEYS: dict[str, tuple[str, ...]] = {
     "backtest_completion_ratio": ("backtest_completion_ratio", "backtest_completion_fraction"),
 }
 
+# v9 annualizes these ratios (daily mean over daily deviation, times
+# sqrt(year_days)); v7 and v8 report them per day, and the catalogue sorts and
+# compares the lines side by side, so a v9 value is brought back to per day.
+ANNUALIZED_KEYS = ("sharpe_ratio_strategy_equity", "sortino_ratio_strategy_equity")
+
 # balance_and_equity.csv.gz column candidates, first present wins.
 BALANCE_COLUMNS = ("usd_total_balance", "balance")
 EQUITY_COLUMNS = ("usd_total_equity", "equity")
@@ -490,7 +495,7 @@ def invoke_backtest(python: Path, pb_dir: Path, config_path: Path, log, timeout:
     # the config on every engine.
     cmd = [str(python), "src/backtest.py", "--skip-rust-compile", str(config_path), "--suite", "n"]
     # v9 has no --disable_plotting and keeps the equity in an npz archive;
-    # --equity-csv also writes the balance_and_equity.csv.gz `load_points` reads.
+    # --equity-csv also writes the reports/balance_and_equity.csv.gz `load_points` reads.
     cmd += ["--plots", "none", "--equity-csv"] if engine in STRICT_ENGINES else ["--disable_plotting"]
     # passivbot prints config excerpts containing the Chinese descriptions;
     # forcing UTF-8 keeps that from tripping the console codepage on Windows.
@@ -504,12 +509,15 @@ def invoke_backtest(python: Path, pb_dir: Path, config_path: Path, log, timeout:
 
 
 def pick_metrics(analysis: dict) -> dict:
+    year_days = (analysis.get("metric_metadata") or {}).get("year_days") or 365.25
     metrics = {}
     for canonical, candidates in METRIC_KEYS.items():
         value = None
         for key in candidates:
             if analysis.get(key) is not None:
                 value = analysis[key]
+                if key in ANNUALIZED_KEYS:
+                    value = value / year_days ** 0.5
                 break
         metrics[canonical] = value
     return metrics
@@ -592,14 +600,22 @@ def downsample(rows: list[tuple]) -> list[tuple]:
 
 
 def read_equity_rows(result_dir: Path) -> list[tuple]:
-    """The `(ts, balance, equity)` rows of a run's balance_and_equity.csv.gz."""
+    """The `(ts, balance, equity)` rows of a run's balance_and_equity.csv.gz.
+
+    v9 writes the file under the run's reports/ and leaves the balance blank
+    on the first minutes, before its wallet is sampled; those rows are skipped."""
     rows = []
-    with gzip.open(result_dir / "balance_and_equity.csv.gz", "rt", encoding="utf-8") as fh:
+    path = result_dir / "balance_and_equity.csv.gz"
+    if not path.exists():
+        path = result_dir / "reports" / "balance_and_equity.csv.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
         reader = csv.reader(fh)
         header = next(reader)
         bal_idx = next(header.index(c) for c in BALANCE_COLUMNS if c in header)
         eq_idx = next(header.index(c) for c in EQUITY_COLUMNS if c in header)
         for row in reader:
+            if not row[bal_idx] or not row[eq_idx]:
+                continue
             rows.append((parse_timestamp(row[0]), float(row[bal_idx]), float(row[eq_idx])))
     return rows
 
