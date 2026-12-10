@@ -36,8 +36,11 @@ def v9_config(**long_risk) -> dict:
 
 def write_run(path: Path, analysis: dict, equities: list[float]) -> Path:
     (path / "analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
-    with gzip.open(path / "balance_and_equity.csv.gz", "wt", encoding="utf-8") as fh:
+    # v9's layout: the curve under reports/, its first minute before the wallet is sampled.
+    (path / "reports").mkdir()
+    with gzip.open(path / "reports" / "balance_and_equity.csv.gz", "wt", encoding="utf-8") as fh:
         fh.write("timestamp,usd_total_balance,usd_total_equity\n")
+        fh.write("2024-03-14 23:59:00,,1000.0\n")
         for i, equity in enumerate(equities):
             fh.write(f"2024-03-{15 + i:02d} 00:00:00,{equity},{equity}\n")
     return path
@@ -60,14 +63,14 @@ class V9Template(unittest.TestCase):
     def test_a_v9_run_reads_the_v9_metric_names_and_its_gain_off_the_curve(self):
         analysis = {
             "drawdown_max_fraction_strategy_equity": 0.27,
-            "sharpe_ratio_strategy_equity": 0.08,
+            "sharpe_ratio_strategy_equity": 0.08 * 365.25 ** 0.5,
             "backtest_completion_fraction": 1.0,
         }
         with tempfile.TemporaryDirectory() as root:
             metrics = bt.run_metrics(write_run(Path(root), analysis, [1000.0, 900.0, 2500.0]))
         self.assertEqual(metrics["gain"], 2.5)
         self.assertEqual(metrics["drawdown_worst"], 0.27)
-        self.assertEqual(metrics["sharpe_ratio"], 0.08)
+        self.assertAlmostEqual(metrics["sharpe_ratio"], 0.08)
         self.assertEqual(metrics["backtest_completion_ratio"], 1.0)
         self.assertIsNone(metrics["adg"])
 
