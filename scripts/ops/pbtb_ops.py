@@ -479,15 +479,23 @@ def cmd_deploy_audit(a):
     # --- the engine table each launcher holds vs the latest revisions
     expected = {key: td["taskDefinitionArn"] for f, td in latest_by_family.items()
                 if (key := family_engine(f, c["passivbot_family_prefix"]))}
-    print("\n== engine table: lambda vs telebot vs latest revisions ==")
-    fn = c["lambdas"]["task-state"]
-    lam = aws(["lambda", "get-function-configuration", "--function-name", fn], a.profile, a.region)
-    lam_env = (lam.get("Environment") or {}).get("Variables") or {}
-    lam_table = lam_env.get("APP__ECS__TD_PASSIVBOT_BY_ENGINE")
-    print(f"lambda {fn}: sha={lam['CodeSha256'][:12]} modified={lam['LastModified'][:16]}")
+    print("\n== engine table: launchers vs latest revisions ==")
+    # Every launcher holds its own copy of the table: the restart lambda, the
+    # web/MCP lambda and telebot. An apply that targets only some of them leaves
+    # the others launching a deregistered revision ("TaskDefinition is inactive").
+    launcher_lambdas = ("task-state", "mcp-http")
+    tables = []
+    lam_envs = {}
+    for short in launcher_lambdas:
+        fname = c["lambdas"][short]
+        lam = aws(["lambda", "get-function-configuration", "--function-name", fname], a.profile, a.region)
+        env = (lam.get("Environment") or {}).get("Variables") or {}
+        lam_envs[short] = env
+        tables.append((f"lambda {short}", env.get("APP__ECS__TD_PASSIVBOT_BY_ENGINE")))
+        print(f"lambda {fname}: sha={lam['CodeSha256'][:12]} modified={lam['LastModified'][:16]}")
     # The host's table is only comparable when the host answered; an unprobed
     # or absent host has its own finding above and must not read as "no table".
-    for label, tbl in [("lambda", lam_table)] + ([("telebot", host_table)] if host_probed else []):
+    for label, tbl in tables + ([("telebot", host_table)] if host_probed else []):
         if not tbl:
             findings.append(f"{label} has no engine table")
             continue
@@ -496,17 +504,18 @@ def cmd_deploy_audit(a):
             if got.get(eng) != arn:
                 findings.append(f"{label} engine {eng} -> {got.get(eng, 'MISSING').split('/')[-1]} "
                                 f"but latest is {arn.split('/')[-1]} -> re-run "
-                                f"{'terraform apply (lambda target)' if label == 'lambda' else 'telebot-deploy'}")
+                                f"{'terraform apply (that lambda target)' if label.startswith('lambda') else 'telebot-deploy'}")
         for eng in got:
             if eng not in expected:
                 findings.append(f"{label} registers engine {eng} which has no task-definition family")
-    for k in ("APP__ECS__TD_PASSIVBOT_ARN",):
-        if k in lam_env:
-            findings.append(f"lambda still carries {k} (pre-#34 key / leftover mitigation) -> apply lambda target")
+    for short, env in lam_envs.items():
+        if "APP__ECS__TD_PASSIVBOT_ARN" in env:
+            findings.append(f"lambda {short} still carries APP__ECS__TD_PASSIVBOT_ARN "
+                            f"(pre-#34 key / leftover mitigation) -> apply that lambda target")
 
     # --- other lambdas: just show
     for short, fname in c["lambdas"].items():
-        if fname == fn:
+        if short in launcher_lambdas:
             continue
         l2 = aws(["lambda", "get-function-configuration", "--function-name", fname], a.profile, a.region)
         print(f"lambda {fname}: sha={l2['CodeSha256'][:12]} modified={l2['LastModified'][:16]}")
