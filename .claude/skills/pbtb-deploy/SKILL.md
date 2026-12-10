@@ -167,8 +167,8 @@ egress outage".
 3. `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
    The targets are every consumer of the engine table:
    `python scripts/ops/engine_consumers.py` lists them, and the `guard-shell`
-   hook refuses an apply that targets a passivbot line or any one consumer
-   without all of them (a target drags a pending task-definition change in). Then
+   hook refuses an apply that targets a passivbot line, a consumer or a block
+   reading one without all of them (a target drags a pending task-definition change in). Then
    `python scripts/ops/pbtb_ops.py engine-table-check --skip-telebot` must exit 0. An
    `rs` line's moving image tag also goes into `pb_runner.protected_tags`
    (`main.tf`), applied with
