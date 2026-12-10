@@ -50,12 +50,14 @@ max_size    = 3
 passivbot_engines = {
   "7" = { image_tag = "v7.12.0-arm64", memory = 400, family_suffix = "" }
   "8" = { image_tag = "v8.1.0-arm64", memory = 400 }
-  # passivbot v9 (Python), deploy/passivbot-image-v9. 1024 MiB is an unmeasured
-  # estimate (v9 keeps far larger candle caches than v8); size it from
-  # `bot-status --memory`. cpu 512: at the default 128 units the v9 process
-  # cannot finish its candle and HSL history refresh inside passivbot's own
-  # fetch budgets, so its plan stays stale.
-  "9" = { image_tag = "v9.0.0-arm64", memory = 1024, cpu = 512 }
+  # passivbot v9 (Python), deploy/passivbot-image-v9. memory 1536: a 17-coin
+  # TM config reaches ~920 MiB RSS within 30 min of a restart and passes 1024
+  # within the hour (the candle cache holds up to 200k 1m candles per symbol,
+  # which coin HSL's 90-day window needs). Python tasks emit no mem heartbeat,
+  # so `bot-status --memory` cannot size this line. cpu 512: at the default
+  # 128 units the v9 process cannot finish its candle and HSL history refresh
+  # inside passivbot's own fetch budgets, so its plan stays stale.
+  "9" = { image_tag = "v9.0.0-arm64", memory = 1536, cpu = 512 }
   # pb-runner (pure-Rust) image of line 8, used only by bots whose runtime is
   # `rs` (/runtime <bot_id> rs). Enabled 2026-09-08: the image is in the
   # pb-runner ECR repo and the telebot + lambda binaries that parse `8rs` are
