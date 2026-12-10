@@ -1359,7 +1359,8 @@ fn merge(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, end: u64, keep: usize) {
     merge_rows(buf, finalized(rows, end), |c| c.ts, keep);
 }
 
-/// The fetched rows up to `end`.
+/// The fetched rows at or before `end`, the newest finalized minute; a row
+/// after it is still forming.
 fn finalized(rows: Vec<[f64; 6]>, end: u64) -> Vec<Candle> {
     rows.into_iter()
         .map(Candle::new)
