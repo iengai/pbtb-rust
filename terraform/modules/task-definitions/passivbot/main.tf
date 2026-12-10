@@ -75,7 +75,7 @@ resource "aws_ecs_task_definition" "main" {
           name  = "BUCKET"
           value = var.s3_bucket_name
         },
-      ])
+      ], [for name, value in var.extra_environment : { name = name, value = value }])
     }, var.command == null ? {} : { command = var.command })
   ])
 

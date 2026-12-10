@@ -56,8 +56,18 @@ passivbot_engines = {
   # which coin HSL's 90-day window needs). Python tasks emit no mem heartbeat,
   # so `bot-status --memory` cannot size this line. cpu 512: at the default
   # 128 units the v9 process cannot finish its candle and HSL history refresh
-  # inside passivbot's own fetch budgets, so its plan stays stale.
-  "9" = { image_tag = "v9.0.0-arm64", memory = 1536, cpu = 512 }
+  # inside passivbot's own fetch budgets, so its plan stays stale. The malloc
+  # thresholds send HSL's large per-round temporaries to mmap, so freed heap
+  # goes back to the OS instead of staying in RSS (~100 MiB on a 17-coin TM).
+  "9" = {
+    image_tag = "v9.0.0-arm64"
+    memory    = 1536
+    cpu       = 512
+    environment = {
+      MALLOC_MMAP_THRESHOLD_ = "131072"
+      MALLOC_TRIM_THRESHOLD_ = "131072"
+    }
+  }
   # pb-runner (pure-Rust) image of line 8, used only by bots whose runtime is
   # `rs` (/runtime <bot_id> rs). Enabled 2026-09-08: the image is in the
   # pb-runner ECR repo and the telebot + lambda binaries that parse `8rs` are

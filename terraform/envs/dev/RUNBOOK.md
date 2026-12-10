@@ -407,6 +407,9 @@ Same S3 contract as the v7/v8 image; what differs at launch:
 - Memory is 1536 MiB, sized on a 17-coin TM config. Python tasks emit no
   mem heartbeat, so `bot-status --memory` cannot check this line. The ECS
   pool takes at most two Python bots at once.
+- The line's task env carries glibc `MALLOC_MMAP_THRESHOLD_` and
+  `MALLOC_TRIM_THRESHOLD_` (`passivbot_engines["9"].environment`). They return
+  HSL's freed per-round temporaries to the OS; the 1536 MiB figure assumes them.
 
 ### pb-runner runtime (`rs`): the pure-Rust image of a line
 
