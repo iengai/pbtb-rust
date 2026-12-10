@@ -87,7 +87,7 @@ sits Enabled · Stopped (or `🛑 Stopping` for ten minutes).
 2. `Failed to load configs` / missing field → **env/binary skew** (see the lambda
    row in the component map). Mitigate by restoring the key the old binary needs
    (`update-function-configuration` with the FULL variable map), then deploy the
-   right binary, then `terraform apply -target=module.lambda_task_state_change_handler`
+   right binary, then `terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`
    to drop the key.
 3. `SkippedNotEnabled` → the user turned the bot off; correct behaviour.
 4. `SkippedSuperseded` → the row has moved past the stopped task: a duplicate or

@@ -11,11 +11,12 @@ rule that a script can decide lives here so no session has to remember it.
   terraform apply without -target              the NAT is the sole trading egress;
                                                an unscoped apply can rebuild it
   terraform apply targeting a passivbot line   the apply deregisters the old revision;
-    without every engine-table consumer        a launcher left out launches an
-                                               inactive one (scripts/ops/engine_consumers.py)
-  aws ecs deregister-task-definition not       a launcher may still name that revision
-    chained after `pbtb_ops.py
-    engine-table-check --deregister … &&`
+    or any engine-table consumer without       a launcher left out launches an
+    every consumer                             inactive one (scripts/ops/engine_consumers.py)
+  aws ecs deregister-task-definition of a      a launcher may still name that revision
+    revision not checked earlier in its `&&`
+    chain by `pbtb_ops.py engine-table-check
+    --deregister <that revision>`
   aws ecs run-task / stop-task                 launching or stopping a live
                                                trading task is a human's call
   gh auth token|login|logout|switch|refresh|   the person's keyring, or a way to
@@ -100,8 +101,6 @@ RULES: list[tuple[re.Pattern[str], str]] = [
     ),
 ]
 DEREGISTER = re.compile(r"\baws\b(?:\s+\S+)*?\s+ecs\s+deregister-task-definition\b")
-CHECKED_DEREGISTER = re.compile(r"\bengine-table-check\b[^;|&]*--deregister\b[^;|&]*&&[^;|]*?"
-                                r"\becs\s+deregister-task-definition\b")
 DEREGISTER_REASON = (
     "Deregistering a task-definition revision breaks any launcher still naming it (\"TaskDefinition is "
     "inactive\"). Chain it after the check: python scripts/ops/pbtb_ops.py engine-table-check "
@@ -133,11 +132,30 @@ def has_identity() -> bool:
     return agent_identity.session_has_identity()
 
 
+def unchecked_deregisters(command: str) -> bool:
+    """Whether a deregister is not preceded, in its own `&&` chain, by a check of that revision.
+
+    Read on the raw command: a newline, `;`, `|` or `||` ends a chain, so a
+    check on one side does not vouch for a deregister on the other.
+    """
+    for chain in re.split(r"\n|;|\|\|?|(?<!&)&(?!&)", command):
+        checked: set[str] = set()
+        for part in chain.split("&&"):
+            if re.search(r"\bengine-table-check\b", part):
+                checked.update(re.findall(r"--deregister[= ]['\"]?([^\s'\"]+)", part))
+            if DEREGISTER.search(part):
+                revs = re.findall(r"--task-definition[= ]['\"]?([^\s'\"]+)", part)
+                if not revs or any(r not in checked for r in revs):
+                    return True
+    return False
+
+
 def missing_consumers(command: str) -> list[str]:
     """Engine-table consumers an apply leaves out; engine_consumers.py owns the rule.
 
-    Appended to the path like agent_identity above. A checkout without the module
-    cannot be checked and is let through: the regex rules still apply.
+    `scripts/ops` is not a package, so it is appended to the path before the
+    import. A checkout without the module cannot be checked and is let through:
+    the regex rules still apply.
     """
     sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts" / "ops"))
     try:
@@ -154,7 +172,7 @@ def verdict(command: str, identity: bool = True) -> str | None:
     for pattern, reason in rules:
         if pattern.search(flat):
             return reason
-    if DEREGISTER.search(flat) and not CHECKED_DEREGISTER.search(flat):
+    if DEREGISTER.search(flat) and unchecked_deregisters(command):
         return DEREGISTER_REASON
     if TERRAFORM_APPLY.search(flat):
         missing = missing_consumers(flat)
@@ -191,7 +209,8 @@ CASES: list[tuple[str, bool, bool]] = [
     # (command, allowed with the identity env, allowed without it)
     ("terraform plan -target=module.lambda_mcp_http", True, True),
     ("AWS_PROFILE=dev terraform -chdir=terraform/envs/dev plan -input=false -no-color", True, True),
-    ("terraform apply -target=module.lambda_task_state_change_handler -target=aws_ssm_parameter.telebot_base_env", True, True),
+    ("terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http "
+     "-target=aws_ssm_parameter.telebot_base_env", True, True),
     ("terraform apply -input=false -target module.chart_bucket", True, True),
     ("terraform -chdir=terraform/envs/dev apply -auto-approve -target=module.network.aws_instance.nat", True, True),
     ("terraform import 'module.x.aws_cloudwatch_log_group.this' /aws/lambda/x", True, True),
@@ -211,13 +230,27 @@ CASES: list[tuple[str, bool, bool]] = [
      "-target module.lambda_mcp_http -target aws_ssm_parameter.telebot_base_env", True, True),
     ("terraform -chdir=terraform/envs/dev apply -target=module.passivbot_task.aws_ecs_task_definition.main", False, False),
     ("terraform plan -target='module.passivbot_task[\"9\"]'", True, True),
-    ("terraform apply -target=module.lambda_mcp_http", True, True),
+    # any one consumer drags a pending task-definition change in with it
+    ("terraform apply -target=module.lambda_mcp_http", False, False),
+    ("terraform apply -target=module.lambda_task_state_change_handler", False, False),
+    ("terraform apply -target=module.lambda_daily_pnl_snapshot", True, True),
+    ("bash -lc 'cd /app/terraform/envs/dev && terraform apply -target=module.lambda_task_state_change_handler "
+     "-target=module.passivbot_task'", False, False),
+    ("terraform apply -target=module.passivbot_task -target=module.lambda_task_state_change_handler.aws_iam_role.x "
+     "-target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env", False, False),
     ("aws ecs deregister-task-definition --task-definition scalable-cluster-dev-passivbot-v9:1", False, False),
     ("python scripts/ops/pbtb_ops.py engine-table-check --deregister scalable-cluster-dev-passivbot-v9:1 "
      "&& aws ecs deregister-task-definition --task-definition scalable-cluster-dev-passivbot-v9:1", True, True),
     ("python scripts/ops/pbtb_ops.py engine-table-check --deregister x:1; "
      "aws ecs deregister-task-definition --task-definition x:1", False, False),
     ("python scripts/ops/pbtb_ops.py engine-table-check --deregister x:1 || "
+     "aws ecs deregister-task-definition --task-definition x:1", False, False),
+    ("python scripts/ops/pbtb_ops.py engine-table-check --deregister a:1 && "
+     "aws ecs deregister-task-definition --task-definition b:2", False, False),
+    ("python scripts/ops/pbtb_ops.py engine-table-check --deregister a:1 && "
+     "aws ecs deregister-task-definition --task-definition a:1; "
+     "aws ecs deregister-task-definition --task-definition c:3", False, False),
+    ("python scripts/ops/pbtb_ops.py engine-table-check --deregister x:1 && true\n"
      "aws ecs deregister-task-definition --task-definition x:1", False, False),
     ("aws ecs describe-tasks --cluster c --tasks t", True, True),
     ("aws ecs list-tasks --cluster c", True, True),

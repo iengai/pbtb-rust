@@ -61,6 +61,43 @@ data "aws_iam_policy_document" "reads" {
 output "table" {
   value = local.td_table
 }
+
+module "hash_in_interpolation" {
+  x = "${join("#", [for k, td in module.passivbot_task : k])}"
+}
+
+module "brace_in_nested_string" {
+  x = "${lookup(var.m, "}")}"
+  y = local.td_table
+}
+
+locals {
+  multi = (
+    var.a
+    == var.b
+  ) ? local.td_table : ""
+}
+
+module "via_multi" {
+  x = local.multi
+}
+
+locals { one_line = module.passivbot_task }
+
+module "via_one_line" {
+  x = local.one_line
+}
+
+resource "aws_iam_policy" "heredoc_arg" {
+  policy = format("%s", <<EOT
+{ unbalanced
+EOT
+  )
+}
+
+module "after_heredoc_arg" {
+  x = local.td_table
+}
 '''
 
 
@@ -72,7 +109,9 @@ class ConsumerScanTest(unittest.TestCase):
 
     def test_direct_derived_and_transitive_locals_are_followed(self):
         self.assertEqual(self.scan(FAKE_TF),
-                         {"module.launcher", "aws_ssm_parameter.base_env", "module.after_heredoc"})
+                         {"module.launcher", "aws_ssm_parameter.base_env", "module.after_heredoc",
+                          "module.hash_in_interpolation", "module.brace_in_nested_string",
+                          "module.via_multi", "module.via_one_line", "module.after_heredoc_arg"})
 
     def test_the_real_env_matches_what_the_check_reads(self):
         # A new consumer in terraform fails here until pbtb_ops reads its table.
@@ -98,15 +137,32 @@ class MissingTargetsTest(unittest.TestCase):
         cmd = f"terraform apply -target='module.passivbot_task[\"9\"]' {self.ALL}"
         self.assertEqual(engine_consumers.missing_targets(cmd), [])
 
-    def test_an_apply_without_a_passivbot_line_is_not_concerned(self):
-        self.assertEqual(engine_consumers.missing_targets("terraform apply -target=module.lambda_mcp_http"), [])
+    def test_one_consumer_alone_drags_the_task_definitions_in(self):
+        self.assertEqual(engine_consumers.missing_targets("terraform apply -target=module.lambda_mcp_http"),
+                         ["aws_ssm_parameter.telebot_base_env", "module.lambda_task_state_change_handler"])
+
+    def test_an_apply_of_an_unrelated_block_is_not_concerned(self):
+        self.assertEqual(engine_consumers.missing_targets(
+            "terraform apply -target=module.lambda_daily_pnl_snapshot"), [])
+
+    def test_a_narrower_target_does_not_cover_a_consumer(self):
+        cmd = (f"terraform apply -target=module.passivbot_task {self.ALL} "
+               "-target=module.lambda_mcp_http.aws_iam_role.x").replace("-target=module.lambda_mcp_http ", "")
+        self.assertEqual(engine_consumers.missing_targets(cmd), ["module.lambda_mcp_http"])
+
+    def test_a_target_closing_a_quoted_shell_command(self):
+        cmd = ("bash -lc 'cd /app && terraform apply -target=module.lambda_task_state_change_handler "
+               "-target=module.passivbot_task'")
+        self.assertEqual(engine_consumers.missing_targets(cmd),
+                         ["aws_ssm_parameter.telebot_base_env", "module.lambda_mcp_http"])
 
     def test_target_forms(self):
         self.assertEqual(engine_consumers.targets_of(
             "terraform apply -target 'module.a[\"9\"]' -target=\"module.b\" -target=c.d"),
             ['module.a["9"]', "module.b", "c.d"])
         self.assertTrue(engine_consumers.covers("module.passivbot_task", 'module.passivbot_task["9"]'))
-        self.assertTrue(engine_consumers.covers('module.passivbot_task["9"]', "module.passivbot_task"))
+        self.assertTrue(engine_consumers.touches('module.passivbot_task["9"]', "module.passivbot_task"))
+        self.assertFalse(engine_consumers.covers('module.passivbot_task["9"]', "module.passivbot_task"))
         self.assertFalse(engine_consumers.covers("module.passivbot_task_x", "module.passivbot_task"))
 
 
