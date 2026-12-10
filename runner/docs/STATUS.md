@@ -2,6 +2,18 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-10 -- HSL candle memory
+
+**Changed.** HSL keeps each symbol's 90-day 1m window once as float32
+rows and builds the engine's rows only per projection; the per-minute
+refresh appends instead of rebuilding (D40).
+
+**Verified.** Unit tests; `fakev9/hsl3` inputs 166/173 and plans 205/209,
+unchanged.
+
+**Next.** Rebuild `v900` and watch `v9rs-paper-3c96` memory with
+positions held (was 254 MB of 256 MiB on `sha256:3d33dcc1`).
+
 ## 2026-12-09 -- trailing anchor confirmation
 
 **Changed.** A trailing side anchors on its newest fill only once the

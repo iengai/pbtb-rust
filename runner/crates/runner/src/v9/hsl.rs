@@ -26,6 +26,7 @@ use passivbot_rust::hsl_v9_live::HslV9Replay;
 use serde_json::{json, Map, Value};
 
 use super::bot_params::ConfigV9;
+use super::emas::Candle;
 use super::realized::bootstrap_horizon_minutes;
 
 const PSIDES: [&str; 2] = ["long", "short"];
@@ -587,26 +588,62 @@ pub type CandleRow = (
     Option<i64>,
 );
 
+/// A minute-price grid, the last close with its time, and the reasons the
+/// projection disclosed.
+pub type Projection = (HslPriceGrid, Option<(f64, i64)>, Vec<String>);
+
 /// `hsl_candles.Sources` of one symbol: the factual 1m/5m/15m/1h reads over
 /// the history window, their capture reasons, and the resolutions whose read
 /// failed (`candle_<stage>_unavailable:<timeframe>`).
-pub struct CandleSources {
-    pub rows: Vec<CandleRow>,
+pub struct CandleSources<'a> {
     pub has_candles: bool,
     pub reasons: BTreeSet<String>,
-    native: HslCandleSource,
+    rows: SourceRows<'a>,
 }
 
-impl CandleSources {
+enum SourceRows<'a> {
+    Native(HslCandleSource),
+    /// Finalized 1m rows, converted to the engine's 96-byte rows only for the
+    /// projection: a held engine copy of a 90-day window costs ~12 MB per
+    /// symbol, three times the borrowed float32 rows.
+    Minutes(&'a [Candle]),
+}
+
+impl<'a> CandleSources<'a> {
     pub fn new(rows: Vec<CandleRow>, reasons: BTreeSet<String>) -> Self {
-        let has_candles = !rows.is_empty();
         Self {
-            native: HslCandleSource::new(rows.clone()),
-            rows,
-            has_candles,
+            has_candles: !rows.is_empty(),
             reasons,
+            rows: SourceRows::Native(HslCandleSource::new(rows)),
         }
     }
+
+    /// Finalized 1m rows, each observed at its close.
+    pub fn minutes(rows: &'a [Candle]) -> Self {
+        Self {
+            has_candles: !rows.is_empty(),
+            reasons: BTreeSet::new(),
+            rows: SourceRows::Minutes(rows),
+        }
+    }
+
+    /// The engine's minute-price projection of these candles over
+    /// `[start, end]`.
+    pub fn project(&self, start: i64, end: i64) -> Result<Projection, String> {
+        match &self.rows {
+            SourceRows::Native(native) => native.project_native(start, end, 0),
+            SourceRows::Minutes(rows) => {
+                let rows = rows.iter().map(minute_row).collect();
+                HslCandleSource::new(rows).project_native(start, end, 0)
+            }
+        }
+    }
+}
+
+fn minute_row(c: &Candle) -> CandleRow {
+    let ts = c.ts as i64;
+    let v = |x: f32| Some(f64::from(x)).filter(|x| x.is_finite());
+    (ts, 1, v(c.o), v(c.h), v(c.l), v(c.c), Some(ts + 60_000))
 }
 
 /// `hsl_inputs.capture_candles` for one resolution: rows `(ts, o, h, l, c)`
@@ -1005,7 +1042,7 @@ pub struct CaptureInput<'a> {
     /// The remote fetch interval that produced `fills`, when known.
     pub fill_interval: Option<(i64, i64)>,
     pub quotes: &'a BTreeMap<String, Quote>,
-    pub sources: &'a BTreeMap<String, CandleSources>,
+    pub sources: &'a BTreeMap<String, CandleSources<'a>>,
     pub c_mults: &'a BTreeMap<String, f64>,
     pub qty_steps: &'a BTreeMap<String, f64>,
     /// Restrict the capture to the scopes covering one symbol/side.
@@ -1253,7 +1290,7 @@ impl HslState {
                 };
                 if !projected.contains_key(symbol) {
                     let (grid, last, reasons) = match source {
-                        Some(s) => s.native.project_native(start, now, 0),
+                        Some(s) => s.project(start, now),
                         None => HslCandleSource::new(Vec::new()).project_native(start, now, 0),
                     }
                     .map_err(|e| anyhow!("HSL price projection failed for {symbol}: {e}"))?;

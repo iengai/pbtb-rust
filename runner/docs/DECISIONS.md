@@ -1701,3 +1701,19 @@ fill-confirmation state D32 lists is still not ported.
   unchanged (their plan differences come from the order-stream fill gate,
   D33, not from trailing anchors).
 
+## D40 (2026-12-10) Line-9 HSL candle memory
+
+- The HSL window of a coin-scope config is 90 days of 1m rows for every
+  symbol held or filled in it. The runner keeps those rows once, as float32
+  candles (32 B a row, ~4 MB a symbol), and converts one symbol at a time
+  to the engine's 96-byte rows only for its price projection, which is
+  dropped with the capture. Building and holding the engine rows (plus a
+  copy) for every symbol each cycle took the first paper bot from ~50 MB to
+  254 MB of its 256 MiB with three positions.
+- A minute's new rows are appended in place when they all follow the
+  buffer; any overlap takes the general merge (a fetched row replaces a kept
+  one, the later of two fetched duplicates wins).
+- The projection input is unchanged (the same rows, each observed at its
+  close), so engine results are the same.
+- Evidence: unit tests; `pb-mockrun9` on `fakev9/hsl3` unchanged (inputs
+  166/173, plans 205/209).
