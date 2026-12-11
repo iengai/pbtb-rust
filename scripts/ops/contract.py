@@ -13,7 +13,9 @@ tiers):
 
   - its body carries `Review-verdict: pass @ <sha>` naming pr-reviewer, with
     every tally on the line at 0 important, for the PR's head commit or for an
-    ancestor of it when every later commit is by the PR's author, has a subject starting
+    ancestor of it when every later commit is by the PR's author (for a cloud
+    PR, the owner's account or a commit carrying a `Claude-Session:` trailer,
+    since a cloud session commits under its own identity), has a subject starting
     `review:`, and changes only files the reviewed diff already changed (a fix for a
     finding the review raised needs no second review), and GitHub's compare of
     those commits fits in one read;
@@ -118,7 +120,8 @@ def cloud_session(pr: dict) -> bool:
                for n in ((pr.get("commits") or {}).get("nodes") or []))
 
 
-def followup_problem(sha: str, head: str, after: dict, reviewed: set[str], author_id: str) -> str:
+def followup_problem(sha: str, head: str, after: dict, reviewed: set[str], author_id: str,
+                     cloud: bool = False) -> str:
     """Why the commits after the reviewed one are not review fixes, or "".
 
     `after` is GitHub's compare of the reviewed commit with the head; `reviewed`
@@ -133,7 +136,9 @@ def followup_problem(sha: str, head: str, after: dict, reviewed: set[str], autho
     if len(after.get("files", [])) >= COMPARE_FILES:
         return f"the commits after the review change {COMPARE_FILES} files or more, as many as GitHub lists, so one may be unseen: review again"
     for c in after.get("commits", []):
-        if str((c.get("author") or {}).get("id")) != author_id:
+        by_author = str((c.get("author") or {}).get("id")) == author_id
+        by_session = cloud and CLOUD_TRAILER.search(c["commit"]["message"] or "") is not None
+        if not (by_author or by_session):
             return f"{c['sha'][:7]} after the reviewed commit is not by the PR's author: review the new commits"
         if not REVIEW_FIX.match(c["commit"]["message"]):
             return (f"{c['sha'][:7]} after the reviewed commit is not a `review:` fix: "
@@ -236,13 +241,14 @@ def compare(repo_name: str, base: str, head: str) -> dict:
     return json.loads(out)
 
 
-def github_followups(repo_name: str, pr: dict):
+def github_followups(repo_name: str, pr: dict, agent_id: str):
     author_id = str(actor_id(pr["author"]))
+    cloud = author_id != agent_id
 
     def judge(sha: str) -> str:
         after = compare(repo_name, sha, pr["headRefOid"])
         reviewed = changed_paths(compare(repo_name, pr["baseRefOid"], sha))
-        return followup_problem(sha, pr["headRefOid"], after, reviewed, author_id)
+        return followup_problem(sha, pr["headRefOid"], after, reviewed, author_id, cloud)
     return judge
 
 
@@ -254,7 +260,7 @@ def main() -> int:
     a = ap.parse_args()
     repo_name, agent_id = os.environ["GH_REPO"], os.environ.get("LOCAL_AGENT_USER_ID", "").strip()
     repo = fetch(repo_name, a.pr)
-    found = problems(repo, agent_id, github_followups(repo_name, repo["pullRequest"]))
+    found = problems(repo, agent_id, github_followups(repo_name, repo["pullRequest"], agent_id))
     for p in found:
         print(f"::error::{p}")
     print("contract: " + ("; ".join(found) if found else "clear"))

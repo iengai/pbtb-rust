@@ -327,7 +327,7 @@ def report(rows: list[dict], meta: dict, weeks: int) -> str:
 
 
 def write_csv(rows: list[dict], path: str) -> None:
-    keys = [k for k in rows[0] if k != "files"] if rows else []
+    keys = list(dict.fromkeys(k for r in rows for k in r if k != "files"))
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, keys, extrasaction="ignore")
         w.writeheader()
