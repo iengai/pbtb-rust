@@ -1,9 +1,11 @@
 name: contract
 
-# Whether a local agent PR may merge itself: a review verdict for its head
-# commit, no owner hold, and closing issues that ask for a merge tier
-# (scripts/ops/contract.py). The ruleset on main requires this check beside
-# `gate`; a PR by anyone else passes it, since a person merges that one.
+# Whether an agent PR may merge: a review verdict for its head commit, no
+# owner hold, and closing issues that ask for a merge tier
+# (scripts/ops/contract.py). An agent PR is the local agent App's, or one a
+# cloud session opened through the owner's account. The ruleset on main
+# requires this check beside `gate`; any other PR passes it, since a person
+# merges that one.
 #
 # A separate workflow from verify.yml: verify cancels its run in flight on a
 # new event for the ref, and a label or body edit would cancel a `gate` run.

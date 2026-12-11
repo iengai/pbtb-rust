@@ -1,0 +1,70 @@
+name: harness-metrics
+
+# The weekly harness report (docs/harness-metrics.md): reads the last eight
+# weeks of agent PRs, their verify / contract runs and timelines over the REST
+# API, and posts the report as a comment on the open issue titled
+# "Harness metrics (weekly)", filing it when none is open. The per-PR CSV is
+# the run's artifact. Read-only apart from that comment; nothing here touches
+# AWS or trading.
+
+on:
+  schedule:
+    - cron: '30 0 * * 1' # Monday 09:30 JST
+  workflow_dispatch:
+    inputs:
+      weeks:
+        description: Weeks in the report
+        default: '6'
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: harness-metrics
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LOCAL_AGENT_USER_ID: ${{ vars.LOCAL_AGENT_USER_ID }}
+      WEEKS: ${{ inputs.weeks || '6' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Collect
+        run: |
+          set -euo pipefail
+          case "$WEEKS" in ''|*[!0-9]*) echo "weeks must be a number"; exit 1;; esac
+          since=$(date -u -d "$(( WEEKS + 2 )) weeks ago" +%Y-%m-%d)
+          python3 scripts/ops/harness_metrics.py --cache .harness-metrics collect --since "$since"
+
+      - name: Report
+        run: |
+          set -euo pipefail
+          python3 scripts/ops/harness_metrics.py --cache .harness-metrics report --weeks "$WEEKS" --csv harness-metrics.csv > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: harness-metrics
+          path: |
+            harness-metrics.csv
+            report.md
+
+      - name: Post
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          title="Harness metrics (weekly)"
+          n=$(gh api "repos/$GH_REPO/issues?state=open&per_page=100" --jq "[.[] | select(.pull_request == null and .title == \"$title\")][0].number // empty")
+          if [ -z "$n" ]; then
+            n=$(gh api "repos/$GH_REPO/issues" -f title="$title" \
+                -f body="Weekly agent-harness metrics; one comment per run. Definitions: docs/harness-metrics.md." --jq .number)
+          fi
+          gh api "repos/$GH_REPO/issues/$n/comments" -F body=@report.md --jq .html_url
