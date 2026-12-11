@@ -2,6 +2,8 @@
 
 If this started from an issue: `closes #<n>` (the merge closes it; `refs #<n>` when it only touches one).
 
+A fix for what a recent PR broke names it on its own line: `Regression-of: #<n>` (docs/harness-metrics.md counts these).
+
 ## What
 
 ## Verification
