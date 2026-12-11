@@ -35,3 +35,4 @@ __pycache__/
 
 # The sample showcase `npm run fixtures` copies in for a local build.
 /site/data/
+.harness-metrics/
