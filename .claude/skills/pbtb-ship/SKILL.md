@@ -23,7 +23,9 @@ description: Get a change onto main: branch naming, the verify gate, the review 
 - Branch names follow AGENTS.md: `<type>/<kebab-case>` (`feat/…`, `fix/…`,
   `refactor/…`, `chore/…`, `infra/…`). Rename an auto-created `claude/…` branch
   before pushing, and before the PR exists: renaming the branch behind an open
-  PR closes that PR.
+  PR closes that PR. A cloud session pushes to the `claude/…` branch its
+  environment names instead; `contract` reads that prefix as its marker and
+  holds its PR to the same verdict as the App's.
 - Commit subjects: `<type>: <summary>` (lowercase imperative, ≤72 chars, the
   types in docs/conventions.md); the body explains *why* and the decision and
   ends with the `Co-Authored-By:` line the session instructions give you.
