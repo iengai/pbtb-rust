@@ -7,12 +7,15 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 **Changed.** The heartbeat logs the native HSL replays' `cache_info`
 counters summed over scopes (`hsl=`).
 
+**Verified.** Gate green; on `fakev9/hsl3` the counters show
+`retained_positions` growing by one per held pair per cycle and
+`committed_events` with each observation.
+
 **Why.** `v9rs-paper-4101` grows ~2.3 MB/h (3.7 MB per 1000 cycles) with
-three positions held. On `fakev9/hsl3` the replays' `retained_positions`
-grows by one per held pair per cycle and `committed_events` with each
-observation: the engine's ledger keeps every observation until its origin
-is twice the retention horizon old (180 days for a 90-day window), so
-memory and per-cycle work grow with uptime. Python calls the same replay.
+three positions held. The engine's ledger keeps every observation until it
+spans more than twice the retention horizon (180 days for a 90-day window),
+then trims back to one horizon, so memory and per-cycle work grow with
+uptime for up to 180 days. Python calls the same replay.
 
 **Next.** Owner decides how to bound it (recycle, memory, or accept the
 OOM relaunch).
