@@ -1029,6 +1029,18 @@ impl FactualReplays {
         self.scopes.get_mut(key)
     }
 
+    /// The native replays' `cache_info` counters summed over every scope
+    /// (retained events, prices, positions, budgets...), for the heartbeat.
+    pub fn cache_totals(&self) -> BTreeMap<String, usize> {
+        let mut totals = BTreeMap::new();
+        for replay in self.scopes.values() {
+            for (k, v) in replay.native.cache_info() {
+                *totals.entry(k).or_insert(0) += v;
+            }
+        }
+        totals
+    }
+
     pub fn len(&self) -> usize {
         self.scopes.len()
     }

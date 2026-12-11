@@ -756,6 +756,7 @@ async fn run_bot_v9(
                         ms_mean = hb.ms_mean,
                         ideal = cycle.orders.len(),
                         mem_mb,
+                        hsl = ?runner.hsl_cache_totals(),
                         "heartbeat"
                     );
                 }

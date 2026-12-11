@@ -2,6 +2,21 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-11 -- HSL replay counters in the line-9 heartbeat
+
+**Changed.** The heartbeat logs the native HSL replays' `cache_info`
+counters summed over scopes (`hsl=`).
+
+**Why.** `v9rs-paper-4101` grows ~2.3 MB/h (3.7 MB per 1000 cycles) with
+three positions held. On `fakev9/hsl3` the replays' `retained_positions`
+grows by one per held pair per cycle and `committed_events` with each
+observation: the engine's ledger keeps every observation until its origin
+is twice the retention horizon old (180 days for a 90-day window), so
+memory and per-cycle work grow with uptime. Python calls the same replay.
+
+**Next.** Owner decides how to bound it (recycle, memory, or accept the
+OOM relaunch).
+
 ## 2026-12-10 -- HSL closes only; trim after each cycle
 
 **Changed.** The HSL window keeps `(ts, close)` per minute and the line-9
