@@ -924,6 +924,8 @@ pub struct ScopeReplay {
     pub origin_ms: i64,
     pub last_seen_ms: i64,
     pub horizon_ms: i64,
+    /// Capture clock that created this owner.
+    created_ms: i64,
 }
 
 impl ScopeReplay {
@@ -935,6 +937,7 @@ impl ScopeReplay {
             origin_ms: start,
             last_seen_ms: now,
             horizon_ms: (now - start).max(cooldown_ms).max(60_000),
+            created_ms: now,
         }
     }
 
@@ -1029,6 +1032,10 @@ impl FactualReplays {
         self.scopes.get_mut(key)
     }
 
+    fn remove(&mut self, key: &Scope) {
+        self.scopes.remove(key);
+    }
+
     /// The native replays' `cache_info` counters summed over every scope
     /// (retained events, prices, positions, budgets...), for the heartbeat.
     pub fn cache_totals(&self) -> BTreeMap<String, usize> {
@@ -1113,10 +1120,21 @@ pub struct Decision {
 }
 
 /// Native HSL state carried across cycles.
-#[derive(Default)]
 pub struct HslState {
     pub replays: FactualReplays,
     pub budgets: BudgetObservations,
+    /// Owner age that makes an idle scope rebuildable ([`RECYCLE_AFTER_MS`]).
+    pub recycle_after_ms: i64,
+}
+
+impl Default for HslState {
+    fn default() -> Self {
+        Self {
+            replays: FactualReplays::default(),
+            budgets: BudgetObservations::default(),
+            recycle_after_ms: RECYCLE_AFTER_MS,
+        }
+    }
 }
 
 fn is_finite_num(v: f64, positive: bool) -> bool {
@@ -1516,6 +1534,7 @@ impl HslState {
     pub fn evaluate(&mut self, requests: &[Request]) -> Result<(Vec<Decision>, Vec<Unavailable>)> {
         let mut decisions = Vec::new();
         let mut unavailable = Vec::new();
+        let mut recycled = BTreeSet::new();
         for request in requests {
             let replay = self
                 .replays
@@ -1525,6 +1544,7 @@ impl HslState {
                 .evaluate(&request.metadata, &request.grids, request.now_ms)
                 .context("invalid HSL native evaluation")?;
             let origin_ms = replay.origin_ms;
+            let age_ms = request.now_ms - replay.created_ms;
             match check_output(request, &output, origin_ms)
                 .context("invalid HSL native evaluation")?
             {
@@ -1533,6 +1553,9 @@ impl HslState {
                     reason,
                 }),
                 Checked::Decision(action, native_reasons) => {
+                    if age_ms >= self.recycle_after_ms && recyclable(request, &action, &output) {
+                        recycled.insert(request.scope.clone());
+                    }
                     let mut reasons = request.reasons.clone();
                     reasons.extend(native_reasons);
                     decisions.push(Decision {
@@ -1546,8 +1569,37 @@ impl HslState {
                 }
             }
         }
+        if !recycled.is_empty() {
+            tracing::info!(scopes = ?recycled, "[hsl] rebuilding idle scope owners");
+            for scope in &recycled {
+                self.replays.remove(scope);
+            }
+            let kept = self.replays.scopes.keys().cloned().collect();
+            self.budgets.retain_scopes(&kept);
+        }
         Ok((decisions, unavailable))
     }
+}
+
+/// Age after which an idle scope owner is rebuilt from the exchange history.
+///
+/// The native replay keeps one account observation per pair per evaluation
+/// and replays all of them on every call until its ledger spans twice the
+/// acquisition horizon (180 days for a 90-day window), so its memory and its
+/// per-call cost grow with the cycle count (D42). Dropping an owner is the
+/// path a scope takes when it goes dormant past its horizon: the next capture
+/// creates a new owner whose initializer the native replay bootstraps from
+/// the retained fills and prices, as after a process restart.
+pub const RECYCLE_AFTER_MS: i64 = 86_400_000;
+
+/// A scope is rebuilt only while flat, `normal` and outside any cooldown, so
+/// no panic, halt or cooldown deadline is carried across the rebuild.
+fn recyclable(request: &Request, action: &Option<String>, output: &Value) -> bool {
+    !request.exposed
+        && action.as_deref() == Some("normal")
+        && output["risk"]["cooldown_until"]
+            .as_i64()
+            .is_none_or(|until| until <= request.now_ms)
 }
 
 /// The exposure budget of a scope that scales with excess allowance.
@@ -2026,6 +2078,35 @@ mod tests {
             "bootstrap_observed_ms": null, "retained_from_ms": null, "boundary_at_ms": null,
             "retention_horizon_ms": 60000, "reconstruction": "not_initialized"}});
         assert_eq!(continuity_status(&fresh, 10).unwrap(), (false, None));
+    }
+
+    #[test]
+    fn only_idle_normal_scopes_are_rebuilt() {
+        let request = |exposed: bool| Request {
+            scope: Scope {
+                mode: Mode::Coin,
+                pside: Some("long"),
+                symbol: Some("A".into()),
+            },
+            metadata: String::new(),
+            execution_type: "market".into(),
+            reasons: BTreeSet::new(),
+            grids: Vec::new(),
+            now_ms: 1_000,
+            slots: 1,
+            exposed,
+            drawdown_threshold_fraction: 0.1,
+            cooldown_ms: 0,
+        };
+        let output = |until: Value| json!({"risk": {"cooldown_until": until}});
+        let normal = Some("normal".to_string());
+        assert!(recyclable(&request(false), &normal, &output(Value::Null)));
+        assert!(recyclable(&request(false), &normal, &output(json!(1_000))));
+        assert!(!recyclable(&request(false), &normal, &output(json!(1_001))));
+        assert!(!recyclable(&request(true), &normal, &output(Value::Null)));
+        for action in [Some("panic".to_string()), Some("halted".to_string()), None] {
+            assert!(!recyclable(&request(false), &action, &output(Value::Null)));
+        }
     }
 
     #[test]

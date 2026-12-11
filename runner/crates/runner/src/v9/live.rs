@@ -290,6 +290,11 @@ impl LiveRunner9 {
     }
 
     /// The HSL replays' retained-state counters, for the heartbeat.
+    /// Rebuild idle HSL scopes after `ms` instead of the default day.
+    pub fn set_hsl_recycle_after_ms(&mut self, ms: i64) {
+        self.hsl.recycle_after_ms = ms;
+    }
+
     pub fn hsl_cache_totals(&self) -> BTreeMap<String, usize> {
         self.hsl.replays.cache_totals()
     }
