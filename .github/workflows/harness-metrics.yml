@@ -1,7 +1,7 @@
 name: harness-metrics
 
-# The weekly harness report (docs/harness-metrics.md): reads the last eight
-# weeks of agent PRs, their verify / contract runs and timelines over the REST
+# The weekly harness report (docs/harness-metrics.md): reads the agent PRs of
+# the report window plus two weeks (6 + 2 by default), their verify / contract runs and timelines over the REST
 # API, and posts the report as a comment on the open issue titled
 # "Harness metrics (weekly)", filing it when none is open. The per-PR CSV is
 # the run's artifact. Read-only apart from that comment; nothing here touches
@@ -62,7 +62,8 @@ jobs:
         run: |
           set -euo pipefail
           title="Harness metrics (weekly)"
-          n=$(gh api "repos/$GH_REPO/issues?state=open&per_page=100" --jq "[.[] | select(.pull_request == null and .title == \"$title\")][0].number // empty")
+          n=$(gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" --jq ".[] | select(.pull_request == null and .title == \"$title\") | .number")
+          n=${n%%$'\n'*}
           if [ -z "$n" ]; then
             n=$(gh api "repos/$GH_REPO/issues" -f title="$title" \
                 -f body="Weekly agent-harness metrics; one comment per run. Definitions: docs/harness-metrics.md." --jq .number)
