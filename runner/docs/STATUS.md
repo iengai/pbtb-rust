@@ -34,7 +34,7 @@ spans more than twice the retention horizon (180 days for a 90-day window),
 then trims back to one horizon, so memory and per-cycle work grow with
 uptime for up to 180 days. Python calls the same replay.
 
-**Next.** Bound it (next entry).
+**Next.** Bound it (D42).
 
 ## 2026-12-10 -- HSL closes only; trim after each cycle
 
