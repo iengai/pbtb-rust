@@ -1,15 +1,19 @@
-"""The `contract` check: whether a local agent PR may merge itself.
+"""The `contract` check: whether an agent PR may merge.
 
   contract.py check --pr N       (CI; env GH_TOKEN, GH_REPO, LOCAL_AGENT_USER_ID)
 
-A PR the local agent App authored (matched by its numeric user id,
-LOCAL_AGENT_USER_ID; unset fails every PR) passes only when all of these hold;
-every other PR passes, since a person merges it (docs/governance.md § Autonomy
+An agent PR is one the local agent App authored (matched by its numeric user
+id, LOCAL_AGENT_USER_ID; unset fails every PR), or one the owner's account
+authored from a cloud session: its head branch starts `claude/`, its body
+carries the Claude Code footer or the project attribution marker, or one of its
+last 100 commits carries a `Claude-Session:` or `Co-Authored-By: Claude`
+trailer (cloud_session). An agent PR passes only when all of these hold; every
+other PR passes, since a person merges it (docs/governance.md § Autonomy
 tiers):
 
   - its body carries `Review-verdict: pass @ <sha>` naming pr-reviewer, with
     every tally on the line at 0 important, for the PR's head commit or for an
-    ancestor of it when every later commit is the App's, has a subject starting
+    ancestor of it when every later commit is by the PR's author, has a subject starting
     `review:`, and changes only files the reviewed diff already changed (a fix for a
     finding the review raised needs no second review), and GitHub's compare of
     those commits fits in one read;
@@ -45,6 +49,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fix_issue  # noqa: E402
 
 HOLD = "hold"
+CLOUD_BRANCH = "claude/"
+CLOUD_BODY = re.compile(r"claude-projects-attribution|Generated (?:by|with) \[Claude Code\]")
+CLOUD_TRAILER = re.compile(r"^(?:Claude-Session:|Co-Authored-By: Claude\b)", re.M | re.I)
+COMMITS = 100
 REVIEW_FIX = re.compile(r"^review: ")
 REVIEWER = "pr-reviewer"
 VERDICT = re.compile(r"^Review-verdict:\s*pass\s*@\s*([0-9a-f]{7,40})\b(.*)$", re.M)
@@ -62,7 +70,8 @@ query($owner: String!, $name: String!, $pr: Int!) {{
     owner {{ ... on User {{ databaseId }} ... on Organization {{ databaseId }} }}
     holdLabel: label(name: "{HOLD}") {{ createdAt }}
     pullRequest(number: $pr) {{
-      body headRefOid baseRefOid createdAt
+      body headRefOid headRefName baseRefOid createdAt
+      commits(last: {COMMITS}) {{ nodes {{ commit {{ message }} }} }}
       author {{ {ACTOR} }}
       labels(first: 50) {{ nodes {{ name }} }}
       timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: {EVENTS}) {{
@@ -97,7 +106,19 @@ def changed_paths(compared: dict) -> set[str]:
     return paths
 
 
-def followup_problem(sha: str, head: str, after: dict, reviewed: set[str], agent_id: str) -> str:
+def cloud_session(pr: dict) -> bool:
+    """Whether a PR came from a Claude Code cloud session, which acts through
+    the owner's account: the branch it must push to, the footer and marker
+    its PR body carries, or the trailers its commits carry."""
+    if (pr.get("headRefName") or "").startswith(CLOUD_BRANCH):
+        return True
+    if CLOUD_BODY.search(pr.get("body") or ""):
+        return True
+    return any(CLOUD_TRAILER.search(n["commit"]["message"] or "")
+               for n in ((pr.get("commits") or {}).get("nodes") or []))
+
+
+def followup_problem(sha: str, head: str, after: dict, reviewed: set[str], author_id: str) -> str:
     """Why the commits after the reviewed one are not review fixes, or "".
 
     `after` is GitHub's compare of the reviewed commit with the head; `reviewed`
@@ -112,8 +133,8 @@ def followup_problem(sha: str, head: str, after: dict, reviewed: set[str], agent
     if len(after.get("files", [])) >= COMPARE_FILES:
         return f"the commits after the review change {COMPARE_FILES} files or more, as many as GitHub lists, so one may be unseen: review again"
     for c in after.get("commits", []):
-        if str((c.get("author") or {}).get("id")) != agent_id:
-            return f"{c['sha'][:7]} after the reviewed commit is not the App's: review the new commits"
+        if str((c.get("author") or {}).get("id")) != author_id:
+            return f"{c['sha'][:7]} after the reviewed commit is not by the PR's author: review the new commits"
         if not REVIEW_FIX.match(c["commit"]["message"]):
             return (f"{c['sha'][:7]} after the reviewed commit is not a `review:` fix: "
                     f"review the new commits and update the line")
@@ -181,12 +202,19 @@ def issue_problem(issue: dict, owner: object) -> str:
     return ""
 
 
+def agent_pr(repo: dict, agent_id: str) -> bool:
+    pr, author = repo["pullRequest"], actor_id(repo["pullRequest"]["author"])
+    if str(author) == agent_id:
+        return True
+    return author is not None and author == actor_id(repo["owner"]) and cloud_session(pr)
+
+
 def problems(repo: dict, agent_id: str, followups=None) -> list[str]:
-    """Everything that stops this PR merging itself; empty when it may."""
+    """Everything that stops this PR merging; empty when it may."""
     pr, owner = repo["pullRequest"], actor_id(repo["owner"])
     if not agent_id:
         return ["LOCAL_AGENT_USER_ID is unset, so no PR can be told apart from the agent's"]
-    if str(actor_id(pr["author"])) != agent_id:
+    if not agent_pr(repo, agent_id):
         return []
     found = [verdict_problem(pr["body"], pr["headRefOid"], followups), hold_problem(pr, owner, repo["holdLabel"])]
     found += [issue_problem(i, owner) for i in pr["closingIssuesReferences"]["nodes"]]
@@ -208,23 +236,25 @@ def compare(repo_name: str, base: str, head: str) -> dict:
     return json.loads(out)
 
 
-def github_followups(repo_name: str, pr: dict, agent_id: str):
+def github_followups(repo_name: str, pr: dict):
+    author_id = str(actor_id(pr["author"]))
+
     def judge(sha: str) -> str:
         after = compare(repo_name, sha, pr["headRefOid"])
         reviewed = changed_paths(compare(repo_name, pr["baseRefOid"], sha))
-        return followup_problem(sha, pr["headRefOid"], after, reviewed, agent_id)
+        return followup_problem(sha, pr["headRefOid"], after, reviewed, author_id)
     return judge
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    check = sub.add_parser("check", help="exit 1 when an agent PR may not merge itself")
+    check = sub.add_parser("check", help="exit 1 when an agent PR may not merge")
     check.add_argument("--pr", type=int, required=True)
     a = ap.parse_args()
     repo_name, agent_id = os.environ["GH_REPO"], os.environ.get("LOCAL_AGENT_USER_ID", "").strip()
     repo = fetch(repo_name, a.pr)
-    found = problems(repo, agent_id, github_followups(repo_name, repo["pullRequest"], agent_id))
+    found = problems(repo, agent_id, github_followups(repo_name, repo["pullRequest"]))
     for p in found:
         print(f"::error::{p}")
     print("contract: " + ("; ".join(found) if found else "clear"))
