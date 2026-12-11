@@ -1761,4 +1761,3 @@ fill-confirmation state D32 lists is still not ported.
 - Evidence: unit test of the idle rule; `pb-mockrun9 --hsl-recycle-ms` on
   `fakev9/hsl3` (coin RED with panic closes) gives the same inputs and plans
   as without rebuilds (see STATUS 2026-12-11).
-

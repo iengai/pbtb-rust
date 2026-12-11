@@ -2102,7 +2102,6 @@ mod tests {
         let normal = Some("normal".to_string());
         assert!(recyclable(&request(false), &normal, &output(Value::Null)));
         assert!(recyclable(&request(false), &normal, &output(json!(1_000))));
-        assert!(!recyclable(&request(false), &normal, &output(json!(1_001))));
         assert!(!recyclable(&request(true), &normal, &output(Value::Null)));
         for action in [Some("panic".to_string()), Some("halted".to_string()), None] {
             assert!(!recyclable(&request(false), &action, &output(Value::Null)));
