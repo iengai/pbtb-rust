@@ -289,6 +289,11 @@ impl LiveRunner9 {
         &self.cfg
     }
 
+    /// The HSL replays' retained-state counters, for the heartbeat.
+    pub fn hsl_cache_totals(&self) -> BTreeMap<String, usize> {
+        self.hsl.replays.cache_totals()
+    }
+
     pub fn markets(&self) -> &BTreeMap<String, MarketSpec> {
         &self.markets
     }
