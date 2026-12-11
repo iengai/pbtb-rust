@@ -173,6 +173,20 @@ class FollowupTest(unittest.TestCase):
     def test_a_commit_by_someone_else_fails(self):
         self.assertIn("not by the PR's author", self.judge(compared(("aaaaaaa", OWNER, "review: x"))))
 
+    def test_a_cloud_session_commit_after_the_verdict_passes(self):
+        msg = "review: take the nit\n\nClaude-Session: https://claude.ai/code/session_1"
+        after = compared(("aaaaaaa", None, msg))
+        self.assertEqual(contract.followup_problem("1234567", HEAD, after, {"docs/x.md"}, str(OWNER), cloud=True), "")
+
+    def test_a_cloud_pr_rejects_an_untagged_stranger(self):
+        after = compared(("aaaaaaa", OTHER, "review: x"))
+        self.assertIn("not by the PR's author",
+                      contract.followup_problem("1234567", HEAD, after, {"docs/x.md"}, str(OWNER), cloud=True))
+
+    def test_the_session_trailer_does_not_admit_a_commit_on_an_app_pr(self):
+        msg = "review: x\n\nClaude-Session: https://claude.ai/code/session_1"
+        self.assertIn("not by the PR's author", self.judge(compared(("aaaaaaa", OTHER, msg))))
+
     def test_a_file_the_review_did_not_cover_fails(self):
         after = compared(("aaaaaaa", AGENT, "review: x"), files=("docs/x.md", "src/new.rs"))
         self.assertIn("did not cover (src/new.rs)", self.judge(after))
