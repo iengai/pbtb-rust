@@ -2,6 +2,23 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-11 -- rebuild idle HSL scope owners daily
+
+**Changed.** A coin-HSL scope owner at least a day old is dropped when its
+decision is flat, `normal` and outside cooldown; the next capture rebuilds
+it from the exchange history (D42). `pb-mockrun9 --hsl-recycle-ms` sets the
+age.
+
+**Verified.** Unit test of the idle rule. `fakev9/hsl3` with rebuilds every
+10 minutes (27 rebuilds) and every minute (110): inputs 166/173 and plans
+205/209 with the same mismatch lines as without rebuilds.
+
+**Why.** The engine's ledger grows with every cycle for up to 180 days
+(STATUS entry below); a lossless compact store only slows that ~3x.
+
+**Next.** v900 rebuild; watch `hsl=` and mem_mb of `v9rs-paper-4101` over
+a day.
+
 ## 2026-12-11 -- HSL replay counters in the line-9 heartbeat
 
 **Changed.** The heartbeat logs the native HSL replays' `cache_info`
@@ -17,8 +34,7 @@ spans more than twice the retention horizon (180 days for a 90-day window),
 then trims back to one horizon, so memory and per-cycle work grow with
 uptime for up to 180 days. Python calls the same replay.
 
-**Next.** Owner decides how to bound it (recycle, memory, or accept the
-OOM relaunch).
+**Next.** Bound it (next entry).
 
 ## 2026-12-10 -- HSL closes only; trim after each cycle
 

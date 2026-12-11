@@ -60,6 +60,9 @@ struct Args {
     /// freezes it at the minute, as the fake exchange does.
     #[arg(long, default_value_t = 0)]
     wall_tick_ms: u64,
+    /// Rebuild idle HSL scopes after this many ms (default: one day).
+    #[arg(long)]
+    hsl_recycle_ms: Option<i64>,
 }
 
 /// `(path, message)` per mismatching leaf.
@@ -274,6 +277,9 @@ async fn main() -> Result<()> {
     let mut runner = LiveRunner9::new(cfg, mock.clone(), Arc::new(wall), false)?;
     let m = mock.clone();
     runner.set_monotonic_clock(Arc::new(move || m.now_ms() as f64 / 1000.0));
+    if let Some(ms) = args.hsl_recycle_ms {
+        runner.set_hsl_recycle_after_ms(ms);
+    }
     runner.warmup().await?;
     let mut recent: Vec<RecentExecution> = Vec::new();
     let mut exec = executor(runner.config(), mock.clone());

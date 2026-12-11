@@ -1737,3 +1737,28 @@ fill-confirmation state D32 lists is still not ported.
   value the loop computes.
 - Evidence: unit tests; `pb-mockrun9` on `fakev9/hsl3` unchanged (inputs
   166/173, plans 205/209, execute 35/42).
+
+## D42 (2026-12-11) Line-9 HSL owners are rebuilt daily while idle
+
+- The native `HslV9Replay` keeps one account observation per selected pair
+  per evaluation and replays every retained observation on each call; its
+  ledger is trimmed only once it spans more than twice the acquisition
+  horizon (180 days for a 90-day window). At ~625 cycles/h and 17 coin
+  scopes that is ~10.6k observations/h (~2.3 MB/h) and a per-call cost that
+  grows with uptime.
+- A lossless compact store of those observations was built on a fork branch
+  (`pb-runner/rlib-v9.0.0-hslfacts`, not used): the replay reads each
+  observation's source and capture clocks, so storage stays linear in the
+  cycle count and only shrinks ~3x. Dropping repeated observations is exact
+  only if no fill ever arrives late, which the engine does not enforce.
+- `HslState::evaluate` drops a scope owner that is at least
+  `RECYCLE_AFTER_MS` (one day) old and whose decision this cycle is flat,
+  `normal` and outside any cooldown, together with its budget observations.
+  This is the path Python takes for a scope dormant past its horizon: the
+  next capture creates a new owner that the engine bootstraps from the
+  retained fills and prices, as after a restart. A held, panicking or
+  halted scope keeps its owner until it is idle again.
+- Evidence: unit test of the idle rule; `pb-mockrun9 --hsl-recycle-ms` on
+  `fakev9/hsl3` (coin RED with panic closes) gives the same inputs and plans
+  as without rebuilds (see STATUS 2026-12-11).
+
