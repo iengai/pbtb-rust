@@ -59,13 +59,20 @@ passivbot_engines = {
   # inside passivbot's own fetch budgets, so its plan stays stale. The malloc
   # thresholds send HSL's large per-round temporaries to mmap, so freed heap
   # goes back to the OS instead of staying in RSS (~100 MiB on a 17-coin TM).
+  # The image is v9.0.0 plus the iengai/passivbot patch that reads the quote
+  # TTL from PASSIVBOT_LIVE_MARKET_SNAPSHOT_MAX_AGE_MS (upstream issue
+  # enarjord/passivbot#2505). At the hard-coded 10 s the account refresh
+  # here (11-16 s) outlives the planning quotes; with fallback EMAs the plan
+  # cannot retry on fresh quotes, so the bot plans nothing, silently, until
+  # restarted.
   "9" = {
-    image_tag = "v9.0.0-arm64"
+    image_tag = "v9.0.0-pbtb1-arm64"
     memory    = 1536
     cpu       = 512
     environment = {
-      MALLOC_MMAP_THRESHOLD_ = "131072"
-      MALLOC_TRIM_THRESHOLD_ = "131072"
+      MALLOC_MMAP_THRESHOLD_                    = "131072"
+      MALLOC_TRIM_THRESHOLD_                    = "131072"
+      PASSIVBOT_LIVE_MARKET_SNAPSHOT_MAX_AGE_MS = "30000"
     }
   }
   # pb-runner (pure-Rust) image of line 8, used only by bots whose runtime is

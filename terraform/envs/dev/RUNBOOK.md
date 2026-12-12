@@ -378,8 +378,16 @@ of v7's 400 MB -- measure after the first v8 bot start and adjust.
 ### Line 9 (passivbot v9, Python)
 
 Built from `deploy/passivbot-image-v9/` (the build script picks the directory
-by the tag's major) out of a v9.0.0 checkout:
-`python scripts/build_passivbot_image.py --tag v9.0.0-arm64 --passivbot-dir E:/projects/pb-v900 --no-wait`.
+by the tag's major) out of a checkout of `iengai/passivbot` branch
+`claude/project-thread-4r98yy` (upstream v9.0.0 plus our patches, one commit
+each, each naming its upstream issue):
+`python scripts/build_passivbot_image.py --tag v9.0.0-pbtb<N>-arm64 --passivbot-dir <checkout> --no-wait`.
+Bump `<N>` per patch set; the line's `image_tag` names it. Patches:
+
+- `pbtb1`: the quote TTL (`live_market_snapshot_max_age_ms`, hard 10 s
+  upstream) reads `PASSIVBOT_LIVE_MARKET_SNAPSHOT_MAX_AGE_MS` (clamped
+  5-60 s); line 9 sets 30 s. enarjord/passivbot#2505.
+
 Same S3 contract as the v7/v8 image; what differs at launch:
 
 - v9 refuses unknown config keys, so `pbtb_prepare.py` drops the top-level
