@@ -386,7 +386,11 @@ Bump `<N>` per patch set; the line's `image_tag` names it. Patches:
 
 - `pbtb1`: the quote TTL (`live_market_snapshot_max_age_ms`, hard 10 s
   upstream) reads `PASSIVBOT_LIVE_MARKET_SNAPSHOT_MAX_AGE_MS` (clamped
-  5-60 s); line 9 sets 30 s. enarjord/passivbot#2505.
+  5-60 s, logged once as `[config] market snapshot max age`); line 9 sets
+  30 s. The same TTL bounds the account surfaces (balance, positions, open
+  orders), so an exchange-side change with no fill event (a manual close)
+  can stay unseen up to 30 s; the quote-reuse fetch TTL stays 5 s.
+  enarjord/passivbot#2505.
 
 Same S3 contract as the v7/v8 image; what differs at launch:
 

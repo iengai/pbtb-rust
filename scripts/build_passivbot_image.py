@@ -17,7 +17,7 @@ else from deploy/passivbot-image/.
 Usage:
   python scripts/build_passivbot_image.py --tag v8.1.0-arm64
   python scripts/build_passivbot_image.py --tag v8.2.0-arm64 --passivbot-dir E:/projects/passivbot
-  python scripts/build_passivbot_image.py --tag v9.0.0-arm64 --passivbot-dir E:/projects/pb-v900
+  python scripts/build_passivbot_image.py --tag v9.0.0-pbtb1-arm64 --passivbot-dir <iengai/passivbot checkout>
 """
 
 import argparse

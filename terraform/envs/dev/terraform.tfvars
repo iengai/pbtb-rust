@@ -61,7 +61,7 @@ passivbot_engines = {
   # goes back to the OS instead of staying in RSS (~100 MiB on a 17-coin TM).
   # The image is v9.0.0 plus the iengai/passivbot patch that reads the quote
   # TTL from PASSIVBOT_LIVE_MARKET_SNAPSHOT_MAX_AGE_MS (upstream issue
-  # enarjord/passivbot#2505). At the hard-coded 10 s the account refresh
+  # enarjord/passivbot#2505). At the default 10 s the account refresh
   # here (11-16 s) outlives the planning quotes; with fallback EMAs the plan
   # cannot retry on fresh quotes, so the bot plans nothing, silently, until
   # restarted.
