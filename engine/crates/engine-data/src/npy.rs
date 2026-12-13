@@ -104,6 +104,9 @@ pub fn parse(bytes: &[u8]) -> Result<Table> {
             [_, c] => *c,
             _ => bail!("shape {shape:?}"),
         };
+        if cols == 0 || (shape[0] > 0 && cols > body.len()) {
+            bail!("shape {shape:?} does not fit {} body bytes", body.len());
+        }
         vec![s; cols]
     };
     let rows = shape.first().copied().unwrap_or(0);
@@ -111,11 +114,12 @@ pub fn parse(bytes: &[u8]) -> Result<Table> {
         bail!("structured shape {shape:?}");
     }
     let row_bytes: usize = fields.iter().map(|f| f.size()).sum();
-    if body.len() < rows * row_bytes {
-        bail!("body has {} bytes, need {}", body.len(), rows * row_bytes);
-    }
+    let need = rows
+        .checked_mul(row_bytes)
+        .filter(|&n| n <= body.len())
+        .ok_or_else(|| anyhow!("body has {} bytes, too few for shape {shape:?}", body.len()))?;
     let mut data = Vec::with_capacity(rows * fields.len());
-    for r in body[..rows * row_bytes].chunks_exact(row_bytes.max(1)) {
+    for r in body[..need].chunks_exact(row_bytes.max(1)) {
         let mut off = 0;
         for f in &fields {
             data.push(f.read(&r[off..]));

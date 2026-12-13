@@ -1,4 +1,5 @@
-//! Historical bar sources. Every hourly source yields the same shape, so a new
+//! Historical bar stores implementing `engine_core::ports::{HourlySource,
+//! MinuteSource}`. Every hourly source yields the same shape, so a new
 //! store (another exchange, S3, a database, passivbot's caches) is a new
 //! implementation and nothing else changes. [`Layered`] stacks sources in
 //! priority order, so data that exists somewhere is read from there and only
@@ -10,36 +11,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use engine_core::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
+use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
+use engine_core::ports::{HourlySource, Minute, MinuteSource, PortError};
 use serde_json::Value;
 
 use crate::npy;
 
-/// Completed 1h bars: sorted by `ts`, unique `ts`, `ts` on the hour.
-pub trait HourlySource: Send + Sync {
-    fn instruments(&self) -> Result<Vec<Instrument>>;
-    /// Empty for a symbol the source does not hold.
-    fn bars(&self, symbol: &str) -> Result<Vec<Candle>>;
-}
-
-/// One 1m candle; `volume` is base volume.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Minute {
-    pub ts: Ms,
-    pub open: f64,
-    pub high: f64,
-    pub low: f64,
-    pub close: f64,
-    pub volume: f64,
-}
-
-pub trait MinuteSource: Send + Sync {
-    fn symbols(&self) -> Vec<String>;
-    /// Sorted, unique `ts`; empty for an unknown symbol.
-    fn minutes(&self, symbol: &str) -> Result<Vec<Minute>>;
-    fn first_ts(&self, symbol: &str) -> Result<Option<Ms>> {
-        Ok(self.minutes(symbol)?.first().map(|m| m.ts))
-    }
+/// Store and file errors cross the port as permanent: retrying the same read
+/// does not help.
+pub(crate) fn port(e: anyhow::Error) -> PortError {
+    PortError::Permanent(format!("{e:#}"))
 }
 
 /// Keeps the first row of each `ts` after a stable sort, so earlier entries
@@ -193,12 +174,13 @@ impl NpyDir {
 }
 
 impl HourlySource for NpyDir {
-    fn bars(&self, symbol: &str) -> Result<Vec<Candle>> {
+    fn bars(&self, symbol: &str) -> Result<Vec<Candle>, PortError> {
         if let Some(b) = self.cache.lock().expect("cache lock").get(symbol) {
             return Ok(b.clone());
         }
         let bars: Vec<Candle> = self
-            .rows(symbol)?
+            .rows(symbol)
+            .map_err(port)?
             .iter()
             .map(|r| Candle {
                 ts: r[0] as Ms,
@@ -216,12 +198,12 @@ impl HourlySource for NpyDir {
         Ok(bars)
     }
 
-    fn instruments(&self) -> Result<Vec<Instrument>> {
+    fn instruments(&self) -> Result<Vec<Instrument>, PortError> {
         let mut out = Vec::new();
-        for s in self.stored()? {
+        for s in self.stored().map_err(port)? {
             let mut listed = self.meta.launch_ms(&s);
             if listed <= 0 {
-                match self.rows(&s)?.first() {
+                match self.rows(&s).map_err(port)?.first() {
                     Some(r) => listed = r[0] as Ms,
                     None => continue,
                 }
@@ -274,7 +256,7 @@ impl<M: MinuteSource> MinuteToHourly<M> {
 }
 
 impl<M: MinuteSource> HourlySource for MinuteToHourly<M> {
-    fn bars(&self, symbol: &str) -> Result<Vec<Candle>> {
+    fn bars(&self, symbol: &str) -> Result<Vec<Candle>, PortError> {
         if let Some(b) = self.cache.lock().expect("cache lock").get(symbol) {
             return Ok(b.clone());
         }
@@ -286,7 +268,7 @@ impl<M: MinuteSource> HourlySource for MinuteToHourly<M> {
         Ok(b)
     }
 
-    fn instruments(&self) -> Result<Vec<Instrument>> {
+    fn instruments(&self) -> Result<Vec<Instrument>, PortError> {
         let mut out = Vec::new();
         for s in self.source.symbols() {
             if let Some(t) = self.source.first_ts(&s)? {
@@ -309,7 +291,7 @@ pub struct Layered {
 }
 
 impl HourlySource for Layered {
-    fn bars(&self, symbol: &str) -> Result<Vec<Candle>> {
+    fn bars(&self, symbol: &str) -> Result<Vec<Candle>, PortError> {
         let mut all = Vec::new();
         for s in &self.sources {
             all.extend(s.bars(symbol)?);
@@ -318,7 +300,7 @@ impl HourlySource for Layered {
         Ok(all)
     }
 
-    fn instruments(&self) -> Result<Vec<Instrument>> {
+    fn instruments(&self) -> Result<Vec<Instrument>, PortError> {
         let mut listed: BTreeMap<String, Ms> = BTreeMap::new();
         for src in &self.sources {
             for i in src.instruments()? {
@@ -330,24 +312,6 @@ impl HourlySource for Layered {
             .into_iter()
             .map(|(symbol, listed_ms)| Instrument { symbol, listed_ms })
             .collect())
-    }
-}
-
-impl<T: HourlySource + ?Sized> HourlySource for std::sync::Arc<T> {
-    fn bars(&self, symbol: &str) -> Result<Vec<Candle>> {
-        (**self).bars(symbol)
-    }
-    fn instruments(&self) -> Result<Vec<Instrument>> {
-        (**self).instruments()
-    }
-}
-
-impl<T: HourlySource + ?Sized> HourlySource for &T {
-    fn bars(&self, symbol: &str) -> Result<Vec<Candle>> {
-        (**self).bars(symbol)
-    }
-    fn instruments(&self) -> Result<Vec<Instrument>> {
-        (**self).instruments()
     }
 }
 

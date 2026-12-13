@@ -8,12 +8,13 @@
 
 use std::collections::BTreeMap;
 
-use engine_core::account::{Account, Execution};
-use engine_core::decide::{DecisionInput, Order, OrderKind, Plan, Reason, decide};
-use engine_core::features::FeatureStore;
-use engine_core::market::{Candle, HOUR_MS, Instrument, Ms, OrderSide, Side};
+use engine_core::domain::account::{Account, Execution};
+use engine_core::domain::features::FeatureStore;
+use engine_core::domain::market::{Candle, HOUR_MS, Instrument, Ms, OrderSide, Side};
+use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
+use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::Fill;
-use engine_core::strategy::StrategyConfig;
+use engine_core::usecase::decide::{DecisionInput, decide};
 use serde::{Deserialize, Serialize};
 
 /// Hourly bars per symbol, sorted by `ts`, including history before `start_ms`

@@ -10,6 +10,10 @@ passivbot 1m caches v9+v8 mapped from the instrument list, `resample_hourly`
 keeping only full hours, `Layered`, `missing_hours`, `fill_missing`,
 `BybitHourly`) and `engine-cli` (binary `pbtb-bt`: `backtest`, `fill`).
 `engine-py` and `python/` are gone, along with the gate's Python step.
+`engine-core` split into `domain/`, `usecase/`, `ports` (the historical
+source traits moved there from `engine-data`); `tests/architecture.rs`
+enforces the layer table, inward-only crate dependencies and a core with no
+I/O. AGENTS.md lists every engine rule.
 
 **Verified.** 11 new Rust tests (npy round trip and structured dtype, both
 passivbot layouts, symbol mapping incl. `1000PEPE` and ambiguous coins,

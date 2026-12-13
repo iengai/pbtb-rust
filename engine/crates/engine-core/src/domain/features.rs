@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::market::{Candle, HOUR_MS, Ms};
+use crate::domain::market::{Candle, HOUR_MS, Ms};
 
 /// A streaming indicator over completed 1h bars.
 ///

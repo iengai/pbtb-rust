@@ -20,9 +20,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use engine_backtest::{BacktestData, Report, SimParams, run};
-use engine_core::market::{Candle, DAY_MS, Instrument, Ms};
-use engine_core::strategy::StrategyConfig;
-use engine_data::{BybitHourly, HourlySource, fill_missing};
+use engine_core::domain::market::{Candle, DAY_MS, Instrument, Ms};
+use engine_core::domain::strategy::StrategyConfig;
+use engine_core::ports::HourlySource;
+use engine_data::{BybitHourly, fill_missing};
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -132,7 +133,22 @@ fn parse_time(s: &str) -> Result<Ms> {
     let [y, m, d] = p[..] else {
         bail!("bad date {s}")
     };
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let month_days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=12).contains(&m) || !(1..=month_days[(m - 1) as usize]).contains(&d) {
         bail!("bad date {s}");
     }
     Ok(days_from_civil(y, m, d) * DAY_MS)
@@ -169,6 +185,14 @@ fn backtest(
     let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
     let cfg = StrategyConfig::from_json(&text)?;
     let extra: Value = serde_json::from_str(params).context("--params")?;
+    let Some(extra_obj) = extra.as_object() else {
+        bail!("--params must be a JSON object")
+    };
+    for k in ["start_ms", "end_ms", "starting_balance"] {
+        if extra_obj.contains_key(k) {
+            bail!("--params may not set {k}; use --start/--end/--balance");
+        }
+    }
     let (_, src) = open(data)?;
     let lo = start - (warmup_days * DAY_MS as f64) as Ms;
     let mut instruments = src.instruments()?;
@@ -354,6 +378,8 @@ mod tests {
         assert_eq!(parse_time("2000-03-01").unwrap(), 951_868_800_000);
         assert_eq!(parse_time("12345").unwrap(), 12_345);
         assert!(parse_time("2026-13-01").is_err());
+        assert!(parse_time("2026-02-29").is_err());
+        assert_eq!(parse_time("2024-02-29").unwrap(), 1_709_164_800_000);
         assert!(parse_time("x").is_err());
     }
 }
