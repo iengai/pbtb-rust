@@ -142,7 +142,7 @@ where
 /// caught up the next.
 async fn feed_hours(market: &BybitPublic, trader: &mut PaperTrader, from: Ms, to: Ms) {
     let symbols: Vec<String> = trader
-        .instruments
+        .instruments()
         .iter()
         .map(|i| i.symbol.clone())
         .collect();
@@ -272,11 +272,12 @@ async fn main() {
 
     // Warm up on every 1h bar closed by the current hour.
     let mut hour = now_ms().div_euclid(HOUR_MS) * HOUR_MS;
-    trader.instruments = retry("instruments", || market.instruments())
+    let instruments = retry("instruments", || market.instruments())
         .await
         .unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
+    trader.set_instruments(instruments);
     feed_hours(&market, &mut trader, hour - warmup, hour).await;
-    tracing::info!(symbols = trader.instruments.len(), "warmed up");
+    tracing::info!(symbols = trader.instruments().len(), "warmed up");
     // A restart inside an hour already decided waits for the next one.
     if state.decided_through_ms >= hour - HOUR_MS {
         hour += HOUR_MS;
@@ -314,7 +315,7 @@ async fn main() {
         // minute has been matched.
         if now_ms() >= hour + SETTLE_MS && matched_to >= hour {
             if let Ok(list) = retry("instruments", || market.instruments()).await {
-                trader.instruments = list;
+                trader.set_instruments(list);
             }
             feed_hours(&market, &mut trader, hour - warmup, hour).await;
             let tickers = retry("tickers", || market.prices())

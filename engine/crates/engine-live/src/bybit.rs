@@ -2,7 +2,10 @@
 //! klines and last prices. No key, no account.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::Duration;
+
+use tokio::time::Instant;
 
 use engine_core::domain::market::{Candle, Instrument, Ms};
 use engine_core::ports::PortError;
@@ -12,10 +15,49 @@ use serde_json::Value;
 pub const BASE_URL: &str = "https://api.bybit.com";
 /// The most klines one request returns.
 const KLINE_LIMIT: usize = 1000;
+/// The gap between two requests: 20 a second, a sixth of Bybit's 600 per 5 s
+/// per IP. The IP is the NAT every live bot trades through, so a rate limit
+/// this engine runs into is one the live bots would share.
+const REQUEST_GAP: Duration = Duration::from_millis(50);
+/// How long every request waits after Bybit answers one with its rate limit.
+const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(2);
 
 pub struct BybitPublic {
     http: reqwest::Client,
     base: String,
+    pace: Pace,
+}
+
+/// Spaces requests at least `gap` apart across every concurrent caller.
+struct Pace {
+    gap: Duration,
+    next: Mutex<Instant>,
+}
+
+impl Pace {
+    fn new(gap: Duration) -> Self {
+        Self {
+            gap,
+            next: Mutex::new(Instant::now()),
+        }
+    }
+
+    /// Waits for this request's slot.
+    async fn wait(&self) {
+        let slot = {
+            let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
+            let slot = (*next).max(Instant::now());
+            *next = slot + self.gap;
+            slot
+        };
+        tokio::time::sleep_until(slot).await;
+    }
+
+    /// Holds every later slot back by `pause` from now.
+    fn back_off(&self, pause: Duration) {
+        let mut next = self.next.lock().unwrap_or_else(|p| p.into_inner());
+        *next = (*next).max(Instant::now() + pause);
+    }
 }
 
 #[derive(Deserialize)]
@@ -60,10 +102,12 @@ impl BybitPublic {
         Ok(Self {
             http,
             base: base.trim_end_matches('/').to_string(),
+            pace: Pace::new(REQUEST_GAP),
         })
     }
 
     async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, PortError> {
+        self.pace.wait().await;
         let resp = self
             .http
             .get(format!("{}{path}", self.base))
@@ -72,7 +116,11 @@ impl BybitPublic {
             .await
             .map_err(|e| PortError::Transient(format!("{path}: {e}")))?;
         let status = resp.status();
-        if status.as_u16() == 429 || status.is_server_error() {
+        if status.as_u16() == 429 || status.as_u16() == 403 {
+            self.pace.back_off(RATE_LIMIT_PAUSE);
+            return Err(PortError::Transient(format!("{path}: http {status}")));
+        }
+        if status.is_server_error() {
             return Err(PortError::Transient(format!("{path}: http {status}")));
         }
         if !status.is_success() {
@@ -84,8 +132,12 @@ impl BybitPublic {
             .map_err(|e| PortError::Transient(format!("{path}: body: {e}")))?;
         match env.ret_code {
             0 => Ok(env.result),
-            // 10006: rate limit; 10016: service busy.
-            10006 | 10016 => Err(PortError::Transient(format!("{path}: {}", env.ret_msg))),
+            10006 => {
+                self.pace.back_off(RATE_LIMIT_PAUSE);
+                Err(PortError::Transient(format!("{path}: {}", env.ret_msg)))
+            }
+            // Service busy.
+            10016 => Err(PortError::Transient(format!("{path}: {}", env.ret_msg))),
             code => Err(PortError::Permanent(format!(
                 "{path}: {code} {}",
                 env.ret_msg
@@ -180,6 +232,7 @@ fn parse_instruments(result: &Value) -> Vec<Instrument> {
             Some(Instrument {
                 symbol: i["symbol"].as_str()?.to_string(),
                 listed_ms: i["launchTime"].as_str()?.parse().ok()?,
+                min_qty: num(&i["lotSizeFilter"]["minOrderQty"]).unwrap_or(0.0),
             })
         })
         .collect()
@@ -222,6 +275,37 @@ fn parse_tickers(result: &Value) -> BTreeMap<String, f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_are_spaced_by_the_gap_across_callers() {
+        let pace = Pace::new(Duration::from_millis(50));
+        let start = Instant::now();
+        futures::future::join_all((0..5).map(|_| pace.wait())).await;
+        assert_eq!(start.elapsed(), Duration::from_millis(200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limit_holds_every_later_request_back() {
+        let pace = Pace::new(Duration::from_millis(50));
+        let start = Instant::now();
+        pace.wait().await;
+        pace.back_off(Duration::from_secs(2));
+        pace.wait().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn an_instrument_carries_its_min_order_qty() {
+        let r = json!({"list": [
+            {"symbol": "BTCUSDT", "contractType": "LinearPerpetual", "settleCoin": "USDT",
+             "status": "Trading", "launchTime": "1", "lotSizeFilter": {"minOrderQty": "0.001"}},
+            {"symbol": "ETHUSDT", "contractType": "LinearPerpetual", "settleCoin": "USDT",
+             "status": "Trading", "launchTime": "1"}
+        ]});
+        let got = parse_instruments(&r);
+        assert_eq!(got[0].min_qty, 0.001);
+        assert_eq!(got[1].min_qty, 0.0, "no filter reads as no minimum");
+    }
 
     #[test]
     fn instruments_keep_usdt_perpetuals_only() {
