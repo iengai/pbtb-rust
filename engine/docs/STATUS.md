@@ -11,7 +11,7 @@ Newest entry first: what changed, what was verified, next action.
 `fetch.py`: `fill_missing` downloads only the hours no source has;
 `bybit_hourly`. CLI: `fill` subcommand, `--passivbot-root` on both commands.
 
-**Verified.** 5 new Python tests. On the lab machine, passivbot's AAVE 1m
+**Verified.** 7 new Python tests. On the lab machine, passivbot's AAVE 1m
 shards (2026-07-01..09, 216 h) resampled vs Bybit's own 1h klines: OHLC
 within 4.3e-8 (float32), turnover ratio median 1.00006 (p5..p95
 0.9997..1.0005). Lab 1h store: `strategy_lab/caches/ohlcv_1h_bybit`, 1173

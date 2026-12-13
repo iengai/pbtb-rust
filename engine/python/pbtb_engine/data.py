@@ -190,12 +190,18 @@ class PassivbotCache(MinuteSource):
 def resample_hourly(m: np.ndarray) -> np.ndarray:
     """1m ``[ts, o, h, l, c, base_volume]`` -> 1h ``COLUMNS``. Turnover is
     approximated as ``sum(volume * close)`` because passivbot keeps base volume
-    only. Every hour with at least one minute yields a bar."""
+    only. Only hours with all 60 minutes yield a bar: a partial hour (data
+    still being written, or a hole) is left missing so a better source or a
+    download fills it."""
     if not len(m):
         return _empty()
     hour = (m[:, 0] // HOUR_MS).astype(np.int64)
     starts = np.flatnonzero(np.r_[True, hour[1:] != hour[:-1]])
     ends = np.r_[starts[1:], len(m)]
+    full = (ends - starts) == 60
+    if not full.all():
+        keep = np.repeat(full, ends - starts)
+        return resample_hourly(m[keep]) if keep.any() else _empty()
     out = np.empty((len(starts), 6), dtype=np.float64)
     out[:, 0] = hour[starts] * HOUR_MS
     out[:, 1] = m[starts, 1]

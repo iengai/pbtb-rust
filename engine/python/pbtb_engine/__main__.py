@@ -15,7 +15,7 @@ import json
 import os
 
 from .backtest import _ms, run_backtest
-from .data import HOUR_MS, LayeredSource, MinuteToHourly, NpyDirSource, PassivbotCache
+from .data import LayeredSource, MinuteToHourly, NpyDirSource, PassivbotCache
 from .fetch import fill_missing
 
 
@@ -50,6 +50,9 @@ def main(argv=None) -> int:
     f.add_argument("--start", required=True)
     f.add_argument("--end", required=True)
     a = ap.parse_args(argv)
+    if a.passivbot_root and not a.instruments:
+        # The instrument list decides which passivbot directory is which symbol.
+        ap.error("--passivbot-root needs --instruments")
     if a.cmd == "fill":
         return _fill(a)
     _, src = _source(a)
@@ -79,12 +82,9 @@ def _fill(a) -> int:
     failed = []
     for s in symbols:
         m = perps.get(s, {})
-        hi = end
-        # A delisted symbol prints nothing new: stop at the data already stored.
-        if m.get("status") not in (None, "Trading"):
-            b = store.bars(s)
-            if len(b):
-                hi = min(hi, int(b[-1, 0]) + HOUR_MS)
+        # A delisted symbol prints nothing after its delivery time.
+        delivery = int(m.get("deliveryTime") or 0)
+        hi = min(end, delivery) if delivery > 0 else end
         try:
             n = fill_missing(store, have, s, start, hi, listed_ms=int(m.get("launchTime") or 0))
         except Exception as e:

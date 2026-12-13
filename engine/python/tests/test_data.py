@@ -30,6 +30,8 @@ def test_resample_hourly_aggregates_each_hour():
     assert list(h[0, :5]) == [0, 100.0, 159.5, 99.5, 159.0]
     assert h[1, 0] == HOUR_MS and h[1, 1] == 160.0 and h[1, 4] == 219.0
     assert h[0, 5] == sum(100.0 + i for i in range(60))
+    # Hour 1 has only 37 minutes and is dropped.
+    assert list(resample_hourly(minutes(0, 97))[:, 0]) == [0]
 
 
 def _v9_shard(path, rows):
