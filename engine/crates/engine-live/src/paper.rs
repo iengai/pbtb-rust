@@ -153,12 +153,14 @@ impl PaperTrader {
     /// The hourly step at `t` (a whole hour): close held symbols with no bar
     /// for `stale_close_hours`, decide, execute market orders at `prices`,
     /// re-decide on the new account for the resting set, as the backtester
-    /// does at each hour.
+    /// does at each hour. The resting set meets 1m bars from `placed` on
+    /// (never before `t`): a plan made late cannot fill on earlier prices.
     pub fn on_hour(
         &mut self,
         state: &mut PaperState,
         t: Ms,
         tickers: &BTreeMap<String, f64>,
+        placed: Ms,
     ) -> Vec<Fill> {
         for (s, px) in tickers {
             self.prices.insert(s.clone(), *px);
@@ -185,6 +187,7 @@ impl PaperTrader {
         if !plan.market.is_empty() {
             fills.extend(self.replan(state, t, &live));
         }
+        state.resting_since_ms = state.resting_since_ms.max(placed);
         state.decided_through_ms = t - HOUR_MS;
         fills
     }
@@ -557,6 +560,38 @@ mod tests {
         // The re-plan at that close left nothing for the flat symbol.
         assert!(state.resting.iter().all(|o| o.symbol != "A"));
         assert_eq!(state.resting_since_ms, 2 * MINUTE_MS);
+    }
+
+    #[test]
+    fn a_late_plan_never_fills_on_bars_from_before_it_was_made() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let mut trader = PaperTrader::new(cfg, PaperParams::default());
+        trader.prices.insert("A".into(), 100.0);
+        let mut state = short_with_take_profit();
+        let t = 10 * HOUR_MS;
+        trader.last_bar.insert("A".into(), t - HOUR_MS);
+        let placed = t + 40 * MINUTE_MS;
+        trader.on_hour(&mut state, t, &BTreeMap::new(), placed);
+        assert!(
+            state.resting.iter().any(|o| o.reason == Reason::TakeProfit),
+            "{:?}",
+            state.resting
+        );
+        let through = |ts: Ms| Candle {
+            ts,
+            open: 100.0,
+            high: 100.0,
+            low: 90.0,
+            close: 95.0,
+            turnover: 1.0,
+        };
+        let early = BTreeMap::from([("A".to_string(), vec![through(t + 5 * MINUTE_MS)])]);
+        assert!(trader.on_minute_bars(&mut state, &early).is_empty());
+        let later = BTreeMap::from([("A".to_string(), vec![through(placed)])]);
+        let fills = trader.on_minute_bars(&mut state, &later);
+        assert_eq!(fills.len(), 1, "{fills:?}");
+        assert_eq!(fills[0].reason, Reason::TakeProfit);
     }
 
     #[test]
