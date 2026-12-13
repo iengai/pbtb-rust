@@ -179,6 +179,12 @@ egress outage".
 5. Nothing launches on the new line until a config stamped `config_version: v9.x`
    is chosen for a bot and that bot is Stop/Run.
 
+A self-built engine line (`pbtb<major>`) follows the same steps; its image is
+built by `gh workflow run engine-image.yml --ref main -f promote=true` (the
+first promote also needs `-f accept_binary_change=true`), into the
+`pb_runner` repo under the moving tag `pbtb<major>`. Its bots launch from a
+config carrying `engine: {name: "pbtb", major}`.
+
 Changing an existing line's `memory` or `image_tag` registers a new revision
 and deregisters the old one, so it needs the same four targets as step 3 and
 the `telebot-deploy` of step 4. A launcher left out keeps the old ARN and every
