@@ -35,7 +35,7 @@ resource "aws_ecr_lifecycle_policy" "this" {
   # every count into a string -- ECR then rejects the policy with "does not
   # match any allowed primitive type (allowed: [integer])". Encoding each rule
   # on its own keeps the numbers numbers.
-  policy = "{\"rules\":[${join(",", compact([
+  policy = "{\"rules\":[${join(",", compact(concat([
     each.value.expire_untagged_after_days == null ? "" : jsonencode({
       rulePriority = 1
       description  = "Expire untagged images after ${each.value.expire_untagged_after_days} days"
@@ -46,21 +46,23 @@ resource "aws_ecr_lifecycle_policy" "this" {
         countNumber = each.value.expire_untagged_after_days
       }
       action = { type = "expire" }
-    }),
-    length(each.value.protected_tags) == 0 ? "" : jsonencode({
-      rulePriority = 2
-      description  = "Never expire ${join(", ", each.value.protected_tags)}"
+    })],
+    # One rule per protected tag: a rule whose tagPatternList holds several
+    # tags selects only images carrying all of them, which no image does.
+    [for i, tag in each.value.protected_tags : jsonencode({
+      rulePriority = 2 + i
+      description  = "Never expire ${tag}"
       selection = {
         tagStatus      = "tagged"
-        tagPatternList = each.value.protected_tags
+        tagPatternList = [tag]
         countType      = "imageCountMoreThan"
         countNumber    = 1
       }
       action = { type = "expire" }
-    }),
-    each.value.keep_last_images == null ? "" : jsonencode({
+    })],
+    [each.value.keep_last_images == null ? "" : jsonencode({
       # 2 when no tag is protected, so those repos' policies stay as they are.
-      rulePriority = length(each.value.protected_tags) == 0 ? 2 : 3
+      rulePriority = 2 + length(each.value.protected_tags)
       description  = "Keep the newest ${each.value.keep_last_images} images"
       selection = {
         tagStatus   = "any"
@@ -68,6 +70,6 @@ resource "aws_ecr_lifecycle_policy" "this" {
         countNumber = each.value.keep_last_images
       }
       action = { type = "expire" }
-    }),
-  ]))}]}"
+    })],
+  )))}]}"
 }
