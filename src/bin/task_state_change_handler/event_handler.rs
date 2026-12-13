@@ -192,8 +192,8 @@ pub(crate) async fn function_handler(
 
         // Task STOPPED -> delegate the restart-or-skip decision to the reconcile
         // use case. It checks desired state (Bot.enabled), whether the stop was an
-        // OOM or a restart's own StopTask, records observed runtime, and (re)starts
-        // the task when appropriate.
+        // OOM, a plan stall or a restart's own StopTask, records observed runtime,
+        // and (re)starts the task when appropriate.
         "STOPPED" => {
             tracing::info!(
                 "ECS task stopped: taskArn={}, clusterArn={}, stopCode={:?}, stoppedReason={:?}",
