@@ -1,0 +1,359 @@
+//! `pbtb-bt`: backtests and data top-ups.
+//!
+//! ```text
+//! pbtb-bt backtest --config C --store D --instruments J [--passivbot-root R]
+//!     --start 2026-08-16 --end 2026-12-13 --balance 300 --balance 1000 --out O
+//! pbtb-bt fill --store D --instruments J [--passivbot-root R] [--symbols A,B]
+//!     --start 2021-11-01 [--end now]
+//! ```
+//! `--passivbot-root` layers a passivbot checkout's 1m caches under the
+//! engine's 1h store: hours the store lacks are read from passivbot, and
+//! `fill` downloads only hours neither has.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use engine_backtest::{BacktestData, Report, SimParams, run};
+use engine_core::market::{Candle, DAY_MS, Instrument, Ms};
+use engine_core::strategy::StrategyConfig;
+use engine_data::{BybitHourly, HourlySource, fill_missing};
+use serde_json::{Value, json};
+
+#[derive(Parser)]
+#[command(
+    name = "pbtb-bt",
+    about = "Backtests and data top-ups for the pbtb engine"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(clap::Args)]
+struct DataArgs {
+    /// The engine's 1h store: `<SYMBOL>.npy` rows `[ts, o, h, l, c, volume, turnover]`.
+    #[arg(long)]
+    store: PathBuf,
+    /// Bybit instruments-info rows; also decides which passivbot directory is which symbol.
+    #[arg(long)]
+    instruments: PathBuf,
+    /// A passivbot checkout whose 1m caches back the store.
+    #[arg(long)]
+    passivbot_root: Option<PathBuf>,
+    /// Comma-separated subset of symbols.
+    #[arg(long, value_delimiter = ',')]
+    symbols: Vec<String>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run one config at one or more starting balances, in parallel.
+    Backtest {
+        #[arg(long)]
+        config: PathBuf,
+        #[command(flatten)]
+        data: DataArgs,
+        /// `YYYY-MM-DD` (UTC) or epoch ms.
+        #[arg(long)]
+        start: String,
+        #[arg(long)]
+        end: String,
+        #[arg(long, required = true)]
+        balance: Vec<f64>,
+        #[arg(long, default_value_t = 45.0)]
+        warmup_days: f64,
+        /// Extra `SimParams` fields as JSON, e.g. `{"slippage": 0.0005}`.
+        #[arg(long, default_value = "{}")]
+        params: String,
+        /// Writes `<out>/<balance>/{summary.json, equity.csv, fills.csv}`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Download the hours of every USDT perpetual that no source holds.
+    Fill {
+        #[command(flatten)]
+        data: DataArgs,
+        #[arg(long)]
+        start: String,
+        #[arg(long, default_value = "now")]
+        end: String,
+    },
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().cmd {
+        Cmd::Backtest {
+            config,
+            data,
+            start,
+            end,
+            balance,
+            warmup_days,
+            params,
+            out,
+        } => backtest(
+            &config,
+            &data,
+            (parse_time(&start)?, parse_time(&end)?),
+            &balance,
+            warmup_days,
+            &params,
+            out.as_deref(),
+        ),
+        Cmd::Fill { data, start, end } => fill(&data, parse_time(&start)?, parse_time(&end)?),
+    }
+}
+
+fn now_ms() -> Ms {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as Ms)
+}
+
+/// `now`, epoch ms, or `YYYY-MM-DD` at 00:00 UTC.
+fn parse_time(s: &str) -> Result<Ms> {
+    if s == "now" {
+        return Ok(now_ms());
+    }
+    if let Ok(ms) = s.parse::<Ms>() {
+        return Ok(ms);
+    }
+    let p: Vec<i64> = s
+        .split('-')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .with_context(|| format!("bad date {s}"))?;
+    let [y, m, d] = p[..] else {
+        bail!("bad date {s}")
+    };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        bail!("bad date {s}");
+    }
+    Ok(days_from_civil(y, m, d) * DAY_MS)
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn open(data: &DataArgs) -> Result<(std::sync::Arc<engine_data::NpyDir>, engine_data::Layered)> {
+    engine_data::open(
+        &data.store,
+        &data.instruments,
+        data.passivbot_root.as_deref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn backtest(
+    config: &Path,
+    data: &DataArgs,
+    (start, end): (Ms, Ms),
+    balances: &[f64],
+    warmup_days: f64,
+    params: &str,
+    out: Option<&Path>,
+) -> Result<()> {
+    let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
+    let cfg = StrategyConfig::from_json(&text)?;
+    let extra: Value = serde_json::from_str(params).context("--params")?;
+    let (_, src) = open(data)?;
+    let lo = start - (warmup_days * DAY_MS as f64) as Ms;
+    let mut instruments = src.instruments()?;
+    if !data.symbols.is_empty() {
+        instruments.retain(|i| data.symbols.contains(&i.symbol));
+    }
+    let bars = load_bars(&src, &instruments, lo, end)?;
+    instruments.retain(|i| bars.contains_key(&i.symbol));
+    let bt = BacktestData { instruments, bars };
+    let results: Vec<Result<(f64, Report)>> = thread::scope(|s| {
+        let handles: Vec<_> = balances
+            .iter()
+            .map(|&b| {
+                let (cfg, bt, extra) = (&cfg, &bt, &extra);
+                s.spawn(move || -> Result<(f64, Report)> {
+                    let mut p = json!({"start_ms": start, "end_ms": end, "starting_balance": b});
+                    if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+                        p.extend(e.clone());
+                    }
+                    let params: SimParams = serde_json::from_value(p).context("--params")?;
+                    Ok((b, run(cfg, bt, &params)?))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("backtest thread"))
+            .collect()
+    });
+    for r in results {
+        let (b, report) = r?;
+        let summary = summary(&report, start, end);
+        println!(
+            "{}",
+            serde_json::to_string(&json!({"balance": b, "summary": summary}))?
+        );
+        if let Some(out) = out {
+            write_outputs(&out.join(format!("{b}")), &report, &summary)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every symbol's bars in `[lo, end)`, read on a few threads.
+fn load_bars(
+    src: &dyn HourlySource,
+    instruments: &[Instrument],
+    lo: Ms,
+    end: Ms,
+) -> Result<BTreeMap<String, Vec<Candle>>> {
+    let workers = thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 8);
+    let chunks: Vec<&[Instrument]> = instruments
+        .chunks(instruments.len().div_ceil(workers).max(1))
+        .collect();
+    type Part = Result<Vec<(String, Vec<Candle>)>>;
+    let parts: Vec<Part> = thread::scope(|s| {
+        let hs: Vec<_> = chunks
+            .into_iter()
+            .map(|c| {
+                s.spawn(move || {
+                    let mut out = Vec::new();
+                    for i in c {
+                        let mut b = src.bars(&i.symbol)?;
+                        b.retain(|x| x.ts >= lo && x.ts < end);
+                        if !b.is_empty() {
+                            out.push((i.symbol.clone(), b));
+                        }
+                    }
+                    Ok(out)
+                })
+            })
+            .collect();
+        hs.into_iter()
+            .map(|h| h.join().expect("loader thread"))
+            .collect()
+    });
+    let mut bars = BTreeMap::new();
+    for p in parts {
+        bars.extend(p?);
+    }
+    Ok(bars)
+}
+
+fn summary(r: &Report, start: Ms, end: Ms) -> Value {
+    let mut v = serde_json::to_value(r).expect("report serializes");
+    if let Some(o) = v.as_object_mut() {
+        o.remove("fills");
+        o.remove("equity");
+        let days = ((end - start) as f64 / DAY_MS as f64).max(1e-9);
+        if r.multiple > 0.0 {
+            o.insert(
+                "annualized".into(),
+                json!(r.multiple.powf(365.0 / days) - 1.0),
+            );
+        }
+    }
+    v
+}
+
+fn label(v: &impl serde::Serialize) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn write_outputs(dir: &Path, r: &Report, summary: &Value) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(
+        dir.join("summary.json"),
+        serde_json::to_string_pretty(summary)?,
+    )?;
+    let mut eq = String::from("ts,equity\n");
+    for (t, e) in &r.equity {
+        writeln!(eq, "{t},{e}")?;
+    }
+    fs::write(dir.join("equity.csv"), eq)?;
+    let mut f = String::from("ts,symbol,side,order_side,qty,price,fee,reason\n");
+    for x in &r.fills {
+        writeln!(
+            f,
+            "{},{},{},{},{},{},{},{}",
+            x.ts,
+            x.symbol,
+            label(&x.side),
+            label(&x.order_side),
+            x.qty,
+            x.price,
+            x.fee,
+            label(&x.reason)
+        )?;
+    }
+    fs::write(dir.join("fills.csv"), f)?;
+    Ok(())
+}
+
+fn fill(data: &DataArgs, start: Ms, end: Ms) -> Result<()> {
+    let (store, have) = open(data)?;
+    let symbols = if data.symbols.is_empty() {
+        store.meta.usdt_perps()
+    } else {
+        data.symbols.clone()
+    };
+    let fetch = BybitHourly::default();
+    let now = now_ms();
+    let mut failed = Vec::new();
+    for s in &symbols {
+        // A delisted symbol prints nothing after its delivery time.
+        let delivery = store.meta.delivery_ms(s);
+        let hi = if delivery > 0 { end.min(delivery) } else { end };
+        match fill_missing(
+            &store,
+            &have,
+            &fetch,
+            s,
+            (start, hi),
+            store.meta.launch_ms(s),
+            now,
+        ) {
+            Ok(n) => println!("{s}: +{n}"),
+            Err(e) => {
+                println!("{s}: failed: {e:#}");
+                failed.push(s.as_str());
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!("failed: {}", failed.join(","));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dates_and_ms() {
+        assert_eq!(parse_time("1970-01-01").unwrap(), 0);
+        assert_eq!(parse_time("2026-12-13").unwrap(), 1_797_120_000_000);
+        assert_eq!(parse_time("2000-03-01").unwrap(), 951_868_800_000);
+        assert_eq!(parse_time("12345").unwrap(), 12_345);
+        assert!(parse_time("2026-13-01").is_err());
+        assert!(parse_time("x").is_err());
+    }
+}

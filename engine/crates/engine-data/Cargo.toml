@@ -1,0 +1,12 @@
+[package]
+name = "engine-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Historical bar stores for the engine: own 1h store, passivbot's 1m caches, layering, gap-only downloads."
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+anyhow.workspace = true
+serde_json.workspace = true
+ureq = { version = "3", features = ["json"] }

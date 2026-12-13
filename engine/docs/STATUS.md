@@ -2,30 +2,33 @@
 
 Newest entry first: what changed, what was verified, next action.
 
-## 2026-12-13 -- layered data sources, passivbot cache reuse
+## 2026-12-13 -- Rust data layer and CLI; Python removed
 
-**Changed.** `python/pbtb_engine/data.py`: `MinuteSource`, `PassivbotCache`
-(reads a passivbot checkout's v9 `caches/ohlcv/<ex>/1m` and v8
-`historical_data/ohlcvs_<ex>` shards), `resample_hourly`, `MinuteToHourly`,
-`LayeredSource` (first source per hour wins), `missing_hours`.
-`fetch.py`: `fill_missing` downloads only the hours no source has;
-`bybit_hourly`. CLI: `fill` subcommand, `--passivbot-root` on both commands.
+**Changed.** Owner rule 2026-12-13: Rust by default, Python only where it
+alone does the job. New crates `engine-data` (npy reader/writer, own 1h store,
+passivbot 1m caches v9+v8 mapped from the instrument list, `resample_hourly`
+keeping only full hours, `Layered`, `missing_hours`, `fill_missing`,
+`BybitHourly`) and `engine-cli` (binary `pbtb-bt`: `backtest`, `fill`).
+`engine-py` and `python/` are gone, along with the gate's Python step.
 
-**Verified.** 7 new Python tests. On the lab machine, passivbot's AAVE 1m
-shards (2026-07-01..09, 216 h) resampled vs Bybit's own 1h klines: OHLC
-within 4.3e-8 (float32), turnover ratio median 1.00006 (p5..p95
-0.9997..1.0005). Lab 1h store: `strategy_lab/caches/ohlcv_1h_bybit`, 1173
-USDT perps incl. 326 delisted, 2021-11-01..2026-12-13. passivbot holds 1m
-for only ~20 pool coins, so the universe-wide 1h store is not a duplicate.
+**Verified.** 11 new Rust tests (npy round trip and structured dtype, both
+passivbot layouts, symbol mapping incl. `1000PEPE` and ambiguous coins,
+layer priority, gap-only and open-hour-safe fill, instrument rows, dates).
+`pbtb-bt backtest` on the 881-symbol copytrade cache reproduces the Python
+run exactly (cooldown 24 h, 8/day, $3000: 1.0416x, dd 0.1275, 952
+positions; 4.8 s for two balances). On the lab machine passivbot's AAVE 1m
+shards resampled vs Bybit 1h klines: OHLC within 4.3e-8 (float32), turnover
+ratio median 1.00006. Lab 1h store: `strategy_lab/caches/ohlcv_1h_bybit`,
+1173 USDT perps incl. 326 delisted, 2021-11-01..2026-12-13.
 
-**Next.** 1m intrabar matching for traded symbols (from passivbot where it
-has them), measured against 1h matching; long-window Passive-Income runs.
+**Next.** Bar-size-independent order matching in `engine-core` (shared by
+1h backtest, 1m refinement and paper); long-window Passive-Income runs.
 
 ## 2026-12-13 -- engine core, backtester, Python bindings
 
 **Changed.** `engine-core` (indicators, config schema, account, `decide`,
-ports), `engine-backtest` (1h simulator), `engine-py` (`pbtb_engine_rs`),
-`python/pbtb_engine` (data source, runner, CLI), `configs/passive_income.json`.
+ports), `engine-backtest` (1h simulator), Python bindings and data loader (later
+replaced by Rust), `configs/passive_income.json`.
 
 **Verified.** 21 Rust tests and 2 Python tests. Passive-Income spec on the
 lab's 1h cache (881 Bybit perps, 2026-07-15..12-13; backtest 08-16..12-13,

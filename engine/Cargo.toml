@@ -3,7 +3,8 @@ resolver = "2"
 members = [
     "crates/engine-core",
     "crates/engine-backtest",
-    "crates/engine-py",
+    "crates/engine-cli",
+    "crates/engine-data",
 ]
 
 [workspace.package]
