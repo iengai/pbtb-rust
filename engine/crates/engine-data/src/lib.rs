@@ -1,7 +1,8 @@
 //! Historical market data for the engine: the engine's own 1h store, a
 //! read-only view of passivbot's 1m caches, layering by priority, and a
-//! downloader that fetches only what no source holds. This crate does I/O;
-//! `engine-core` never depends on it.
+//! downloader that fetches only what no source holds. The infrastructure
+//! layer: it implements `engine_core::ports` and does the I/O; `engine-core`
+//! never depends on it.
 
 pub mod fetch;
 pub mod npy;
@@ -10,15 +11,13 @@ pub mod source;
 
 pub use fetch::{BybitHourly, Fetcher, fill_missing};
 pub use passivbot::{PassivbotCache, passivbot_coin};
-pub use source::{
-    HourlySource, InstrumentMeta, Layered, Minute, MinuteSource, MinuteToHourly, NpyDir,
-    missing_hours, resample_hourly,
-};
+pub use source::{InstrumentMeta, Layered, MinuteToHourly, NpyDir, missing_hours, resample_hourly};
 
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use engine_core::ports::HourlySource;
 
 /// The engine's store, with passivbot's caches layered under it when `passivbot_root` is set.
 /// The store is shared with the layered view, so rows merged into it are

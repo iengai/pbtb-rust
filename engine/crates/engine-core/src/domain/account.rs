@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::market::{Ms, OrderSide, Side};
+use crate::domain::market::{Ms, OrderSide, Side};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Position {
@@ -141,7 +141,7 @@ impl Account {
                     );
                     *self
                         .opened_per_day
-                        .entry(ts.div_euclid(crate::market::DAY_MS))
+                        .entry(ts.div_euclid(crate::domain::market::DAY_MS))
                         .or_default() += 1;
                     effect.opened = true;
                 }

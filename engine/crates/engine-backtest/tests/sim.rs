@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use engine_backtest::{BacktestData, SimParams, run};
-use engine_core::decide::Reason;
-use engine_core::market::{Candle, HOUR_MS, Instrument, OrderSide};
-use engine_core::strategy::StrategyConfig;
+use engine_core::domain::market::{Candle, HOUR_MS, Instrument, OrderSide};
+use engine_core::domain::order::Reason;
+use engine_core::domain::strategy::StrategyConfig;
 use serde_json::json;
 
 fn cfg(ladder: serde_json::Value, exit: serde_json::Value) -> StrategyConfig {

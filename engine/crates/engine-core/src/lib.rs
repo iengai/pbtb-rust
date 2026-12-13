@@ -1,16 +1,13 @@
-//! Strategy core of the pbtb trading engine.
+//! Strategy core of the pbtb trading engine. No I/O: no network, files or
+//! clock. Layers, each depending only on the ones before it:
 //!
-//! Layers, each depending only on the ones above it in this list:
-//! - `market`: data types.
-//! - `features`: streaming indicators behind the `Indicator` trait.
-//! - `strategy`: the config schema (universe, score, entry, ladder, exit, risk).
-//! - `account`: positions and how fills change them.
-//! - `decide`: the pure decision step.
-//! - `ports`: the interfaces environments implement (`MarketData`, `Broker`).
+//! - `domain`: types and rules (market, indicators, strategy config,
+//!   account, orders).
+//! - `usecase`: the decision step.
+//! - `ports`: the interfaces that outer crates implement (`MarketData`,
+//!   `Broker`, `HourlySource`, `MinuteSource`). Implementations live in
+//!   `engine-data`, `engine-backtest` and the live crates, never here.
 
-pub mod account;
-pub mod decide;
-pub mod features;
-pub mod market;
+pub mod domain;
 pub mod ports;
-pub mod strategy;
+pub mod usecase;

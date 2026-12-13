@@ -12,24 +12,68 @@ work stands. Reply to the user in Chinese; docs and code comments in English.
 
 ## Rules
 
-- **Layers talk through interfaces only.** `engine-core` holds the types,
-  indicators (`Indicator`), strategy blocks, `decide()` and the ports
-  (`MarketData`, `Broker`). It does no I/O: no network, files or clock.
-  Anything environment-specific implements a port. Do not reach across a
-  layer to a concrete type.
+Every change follows these. The ones marked *(checked)* fail `cargo test`
+through `crates/engine-core/tests/architecture.rs` when broken; the others are
+checked in review. To change a rule, change this file first (with the owner's
+decision), then the check.
+
+### Layers and dependency direction
+
+| Layer | Where | May depend on |
+|---|---|---|
+| domain | `engine-core/src/domain/`: market types, indicators, strategy config, account, orders | nothing else in the engine |
+| usecase | `engine-core/src/usecase/`: `decide()` and future steps | domain |
+| ports | `engine-core/src/ports.rs`: `MarketData`, `Broker`, `HourlySource`, `MinuteSource` | domain |
+| infra | `engine-backtest`, `engine-data`, future live/paper crates: implement ports, do I/O | `engine-core` only |
+| interface | `engine-cli` (`pbtb-bt`), future live binaries: parse input, wire infra into usecases | any of the above |
+
+- Dependencies point inward only. A crate depends on another workspace crate
+  only as the `LAYERS` table allows; a new crate is added to that table on
+  purpose. *(checked)*
+- `domain` never uses `usecase` or `ports`; `usecase` never uses `ports`.
+  *(checked)*
+- `engine-core` does no I/O: no files, network, env, processes, threads or
+  clock, and depends on `serde`, `serde_json`, `thiserror` only. Time and
+  data come in as arguments. *(checked)*
+- An interface an outer layer needs is a trait in `ports`, implemented in an
+  infra crate. Infra crates never depend on each other; the interface layer
+  wires them together.
+- Infra errors cross a port as `PortError` (`Transient` = worth retrying,
+  `Permanent` = not).
+
+### Behaviour
+
 - **One decision path.** Backtest, paper and live call `decide()` and
-  `Account::apply_fill`; never copy that logic into a caller.
-- **Rust by default** (owner, 2026-12-13). Choose by overall efficiency,
-  not convenience: one-off tools are Rust too when that is more efficient,
-  and everything that runs live is Rust. Python only for what only Python
-  does well and would be costly to replace, such as interactive pandas
-  analysis or plots of `pbtb-bt` outputs (CSV/JSON); such scripts stay out of
-  this directory.
+  `Account::apply_fill`; never copy or fork that logic in a caller.
+- **One matching model.** How resting orders fill against a candle (adverse
+  path first, a gap fills at the open, no take-profit in a bar that filled an
+  adverse order) lives in one place and is shared by the 1h backtest, the 1m
+  refinement and paper trading; only the bar size differs. Paper fills on
+  live 1m data or better, never on the 1h bars the backtest uses, so paper
+  can audit the backtest.
+- **No look-ahead.** A decision at `t` sees only bars closed by `t`; data
+  stores never keep a candle that was still open when fetched.
 - **Config schema is versioned** (`CONFIG_VERSION`). Adding an optional field
   is compatible; renaming or changing a field's meaning bumps the version.
+- **Generic risk caps** (stop, exposure, per-symbol loss) are config items
+  with their own on/off, never hard-coded per strategy.
+
+### Language
+
+- **Rust by default** (owner, 2026-12-13). Choose by overall efficiency, not
+  convenience: one-off tools are Rust too when that is more efficient, and
+  everything that runs live is Rust. Python only for what only Python does
+  well and would be costly to replace, such as interactive pandas analysis or
+  plots of `pbtb-bt` outputs (CSV/JSON); such scripts stay out of this
+  directory.
+
+### Boundaries and safety
+
 - No dependency on the root crate or on `runner/`'s passivbot engine. Reusing
-  `runner/crates/exchange-bybit` is allowed only inside a `Broker` /
-  `MarketData` implementation.
+  `runner/crates/exchange-bybit` is allowed only inside an infra crate that
+  implements a port.
+- Data from other tools (passivbot caches) is read-only; map its names from
+  the exchange's instrument list, never from a directory listing.
 - Never trade from here without an explicit instruction in the current
   session; there is no live `Broker`.
 

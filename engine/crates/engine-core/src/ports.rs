@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::account::Account;
-use crate::decide::{Plan, Reason};
-use crate::market::{Candle, Instrument, Ms, OrderSide, Side};
+use crate::domain::account::Account;
+use crate::domain::market::{Candle, Instrument, Ms, OrderSide, Side};
+use crate::domain::order::{Plan, Reason};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PortError {
@@ -45,4 +45,51 @@ pub trait Broker {
     fn account(&mut self) -> Result<Account, PortError>;
     /// Executes `plan.market` and replaces the working orders with `plan.resting`.
     fn submit(&mut self, plan: &Plan, now: Ms) -> Result<Vec<Fill>, PortError>;
+}
+
+/// Historical completed 1h bars: sorted by `ts`, unique `ts`, `ts` on the
+/// hour. Backtests and data top-ups read through this; stores implement it.
+pub trait HourlySource: Send + Sync {
+    fn instruments(&self) -> Result<Vec<Instrument>, PortError>;
+    /// Empty for a symbol the source does not hold.
+    fn bars(&self, symbol: &str) -> Result<Vec<Candle>, PortError>;
+}
+
+/// One 1m candle; `volume` is base volume.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Minute {
+    pub ts: Ms,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
+
+/// Historical 1m candles.
+pub trait MinuteSource: Send + Sync {
+    fn symbols(&self) -> Vec<String>;
+    /// Sorted, unique `ts`; empty for an unknown symbol.
+    fn minutes(&self, symbol: &str) -> Result<Vec<Minute>, PortError>;
+    fn first_ts(&self, symbol: &str) -> Result<Option<Ms>, PortError> {
+        Ok(self.minutes(symbol)?.first().map(|m| m.ts))
+    }
+}
+
+impl<T: HourlySource + ?Sized> HourlySource for std::sync::Arc<T> {
+    fn instruments(&self) -> Result<Vec<Instrument>, PortError> {
+        (**self).instruments()
+    }
+    fn bars(&self, symbol: &str) -> Result<Vec<Candle>, PortError> {
+        (**self).bars(symbol)
+    }
+}
+
+impl<T: HourlySource + ?Sized> HourlySource for &T {
+    fn instruments(&self) -> Result<Vec<Instrument>, PortError> {
+        (**self).instruments()
+    }
+    fn bars(&self, symbol: &str) -> Result<Vec<Candle>, PortError> {
+        (**self).bars(symbol)
+    }
 }

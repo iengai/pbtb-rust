@@ -5,10 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use engine_core::market::Ms;
+use engine_core::domain::market::Ms;
+use engine_core::ports::{Minute, MinuteSource, PortError};
 
 use crate::npy;
-use crate::source::{Minute, MinuteSource, sort_unique_by_ts};
+use crate::source::{port, sort_unique_by_ts};
 
 /// passivbot's v8 coin directory for a Bybit USDT symbol: the quote is dropped
 /// and a `1000`/`10000`/... multiplier removed wherever it sits
@@ -101,11 +102,11 @@ impl MinuteSource for PassivbotCache {
         self.dirs.keys().cloned().collect()
     }
 
-    fn minutes(&self, symbol: &str) -> Result<Vec<Minute>> {
+    fn minutes(&self, symbol: &str) -> Result<Vec<Minute>, PortError> {
         let mut all = Vec::new();
         for d in self.dirs.get(symbol).into_iter().flatten() {
-            for f in Self::shard_files(d)? {
-                all.extend(Self::load(&f)?);
+            for f in Self::shard_files(d).map_err(port)? {
+                all.extend(Self::load(&f).map_err(port)?);
             }
         }
         sort_unique_by_ts(&mut all, |m| m.ts);
@@ -113,11 +114,11 @@ impl MinuteSource for PassivbotCache {
     }
 
     /// Earliest minute, from each layout's first non-empty shard only.
-    fn first_ts(&self, symbol: &str) -> Result<Option<Ms>> {
+    fn first_ts(&self, symbol: &str) -> Result<Option<Ms>, PortError> {
         let mut first: Option<Ms> = None;
         for d in self.dirs.get(symbol).into_iter().flatten() {
-            for f in Self::shard_files(d)? {
-                if let Some(t) = Self::load(&f)?.iter().map(|m| m.ts).min() {
+            for f in Self::shard_files(d).map_err(port)? {
+                if let Some(t) = Self::load(&f).map_err(port)?.iter().map(|m| m.ts).min() {
                     first = Some(first.map_or(t, |x| x.min(t)));
                     break;
                 }

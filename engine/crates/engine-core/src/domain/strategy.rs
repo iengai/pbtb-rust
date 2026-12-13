@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::features::IndicatorSpec;
-use crate::market::Side;
+use crate::domain::features::IndicatorSpec;
+use crate::domain::market::Side;
 
 /// The config schema version this build reads.
 pub const CONFIG_VERSION: u32 = 1;

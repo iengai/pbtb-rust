@@ -2,57 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
-use crate::account::{Account, Position};
-use crate::features::FeatureStore;
-use crate::market::{DAY_MS, HOUR_MS, Instrument, Ms, OrderSide, Side};
-use crate::strategy::{LegAnchor, Sizing, StrategyConfig};
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum OrderKind {
-    Market,
-    Limit {
-        price: f64,
-    },
-    /// Market order once price trades through `trigger` against the position.
-    Stop {
-        trigger: f64,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    Entry,
-    Add,
-    TakeProfit,
-    TrailingExit,
-    StopLoss,
-    TimeExit,
-    RiskClose,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Order {
-    pub symbol: String,
-    /// The position side this order belongs to.
-    pub side: Side,
-    pub order_side: OrderSide,
-    pub qty: f64,
-    pub kind: OrderKind,
-    pub reduce_only: bool,
-    pub reason: Reason,
-}
-
-/// `market` orders execute now; `resting` is the complete set of working
-/// orders the strategy wants, replacing whatever was resting before.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Plan {
-    pub market: Vec<Order>,
-    pub resting: Vec<Order>,
-}
+use crate::domain::account::{Account, Position};
+use crate::domain::features::FeatureStore;
+use crate::domain::market::{DAY_MS, HOUR_MS, Instrument, Ms};
+use crate::domain::order::{Order, OrderKind, Plan, Reason};
+use crate::domain::strategy::{LegAnchor, Sizing, StrategyConfig};
 
 pub struct DecisionInput<'a> {
     pub now: Ms,
@@ -353,8 +307,8 @@ pub fn percentiles(values: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::tests::x;
-    use crate::market::Candle;
+    use crate::domain::account::tests::x;
+    use crate::domain::market::{Candle, OrderSide, Side};
 
     fn cfg(entry: serde_json::Value, risk: serde_json::Value) -> StrategyConfig {
         let v = serde_json::json!({
@@ -519,7 +473,7 @@ mod tests {
             serde_json::json!({ "max_positions": 1, "max_symbol_loss": 0.01 }),
         );
         c.ladder.max_legs = 3;
-        c.ladder.legs = vec![crate::strategy::Leg {
+        c.ladder.legs = vec![crate::domain::strategy::Leg {
             distance: 0.1,
             from: LegAnchor::AvgPrice,
             qty_mult: 2.0,
@@ -567,7 +521,7 @@ mod tests {
 
     #[test]
     fn passive_income_config_loads() {
-        let s = include_str!("../../../configs/passive_income.json");
+        let s = include_str!("../../../../configs/passive_income.json");
         let c = StrategyConfig::from_json(s).unwrap();
         assert_eq!(c.leg(0).unwrap().qty_mult, 1.0);
         assert_eq!(c.leg(7).unwrap().from, LegAnchor::LastFill);

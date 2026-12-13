@@ -4,10 +4,11 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use engine_core::market::{HOUR_MS, Ms};
+use engine_core::domain::market::{HOUR_MS, Ms};
+use engine_core::ports::HourlySource;
 use serde_json::Value;
 
-use crate::source::{HourlySource, NpyDir, STORE_COLS, missing_hours};
+use crate::source::{NpyDir, STORE_COLS, missing_hours};
 
 /// Rows `[ts, o, h, l, c, volume, turnover]` with `start <= ts < end`, oldest first.
 pub trait Fetcher {
@@ -28,7 +29,10 @@ impl Default for BybitHourly {
             base_url: "https://api.bybit.com".into(),
             pause: Duration::from_millis(100),
             retries: 5,
-            agent: ureq::Agent::new_with_defaults(),
+            agent: ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(20)))
+                .build()
+                .into(),
         }
     }
 }
@@ -56,7 +60,9 @@ impl BybitHourly {
                 Ok(v) => last = Some(anyhow::anyhow!("retCode {}: {}", v["retCode"], v["retMsg"])),
                 Err(e) => last = Some(e),
             }
-            sleep(self.pause * 4 * 2u32.pow(attempt));
+            if attempt + 1 < self.retries {
+                sleep(self.pause * 4 * 2u32.pow(attempt));
+            }
         }
         Err(last.unwrap_or_else(|| anyhow::anyhow!("no attempt")))
     }
@@ -78,11 +84,13 @@ impl Fetcher for BybitHourly {
                     .into_iter()
                     .flatten()
                     .take(STORE_COLS)
-                    .filter_map(|x| x.as_str()?.parse().ok())
-                    .collect();
-                if let Ok(r) = <[f64; STORE_COLS]>::try_from(f)
-                    && (start..end).contains(&(r[0] as Ms))
-                {
+                    .map(|x| x.as_str().and_then(|t| t.parse().ok()))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| anyhow::anyhow!("{symbol}: malformed kline {k}"))?;
+                let Ok(r) = <[f64; STORE_COLS]>::try_from(f) else {
+                    bail!("{symbol}: short kline {k}");
+                };
+                if (start..end).contains(&(r[0] as Ms)) {
                     rows.push(r);
                 }
             }
