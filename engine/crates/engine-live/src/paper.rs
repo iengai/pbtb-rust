@@ -168,9 +168,17 @@ impl PaperTrader {
         self.last_bar.insert(symbol.to_string(), bar.ts);
     }
 
-    /// Symbols with resting orders: the ones whose 1m bars must be watched.
+    /// Symbols whose 1m bars must be watched: every held symbol, observed
+    /// each minute whether or not it has resting orders, and every symbol
+    /// with resting orders.
     pub fn watched(state: &PaperState) -> BTreeSet<String> {
-        state.resting.iter().map(|o| o.symbol.clone()).collect()
+        state
+            .account
+            .positions
+            .keys()
+            .cloned()
+            .chain(state.resting.iter().map(|o| o.symbol.clone()))
+            .collect()
     }
 
     /// The hourly step at `t` (a whole hour): close held symbols with no bar
@@ -229,9 +237,9 @@ impl PaperTrader {
         self.submit_plan(state, &plan, now, prices)
     }
 
-    /// Re-decide `symbols` only, as the backtester re-plans a symbol after
-    /// its own 1m fill: its reduce-only market orders execute now and its
-    /// resting orders are replaced; every other symbol keeps its orders.
+    /// Re-decide `symbols` only, as the backtester re-plans the symbols that
+    /// filled in a minute: their reduce-only market orders execute now and
+    /// their resting orders are replaced; every other symbol keeps its orders.
     fn replan_symbols(
         &mut self,
         state: &mut PaperState,
@@ -339,12 +347,14 @@ impl PaperTrader {
         fills
     }
 
-    /// 1m bars per watched symbol, each oldest first, matched minute by
-    /// minute as the backtester matches an hour on 1m candles: a held
-    /// symbol's bar meets its resting orders as they stood when that minute
-    /// opened, a fill is stamped with the candle's open time, and each symbol
-    /// that filled is re-planned at the minute's close, its reduce-only
-    /// market orders executing at the next minute's open.
+    /// 1m bars per watched symbol, each oldest first, walked minute by
+    /// minute across symbols as the backtester walks an hour on 1m candles.
+    /// Each held symbol's bar meets its resting orders as they stood when the
+    /// minute opened (a fill is stamped with the candle's open time), then
+    /// the bar is observed and its close recorded. Once every symbol is done,
+    /// one decision at the minute's close, on the latest closes, re-plans the
+    /// symbols that filled: their reduce-only market orders execute at that
+    /// close and their resting orders replace the old ones.
     pub fn on_minute_bars(
         &mut self,
         state: &mut PaperState,
@@ -363,45 +373,43 @@ impl PaperTrader {
                 let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
                     continue;
                 };
-                let Some(p) = state.account.positions.get_mut(symbol) else {
-                    // Resting orders only manage an open position.
-                    continue;
-                };
-                p.observe(bar.high, bar.low);
-                let mine: Vec<Order> = resting
-                    .iter()
-                    .filter(|o| &o.symbol == symbol)
-                    .cloned()
-                    .collect();
-                if mine.is_empty() {
-                    continue;
-                }
-                let hits = match_bar(
-                    &mine,
-                    state.account.positions.get(symbol),
-                    bar,
-                    self.params.min_notional,
-                );
-                if hits.is_empty() {
-                    continue;
-                }
-                filled.insert(symbol.clone());
-                let mut broker = PaperBroker {
-                    state: &mut *state,
-                    params: &self.params,
-                    prices: &self.prices,
-                    min_qty: &self.min_qty,
-                };
-                for hit in &hits {
-                    let o = &mine[hit.order];
-                    let (price, fee_rate) = match hit.liquidity {
-                        Liquidity::Maker => (hit.price, broker.params.maker_fee),
-                        Liquidity::Taker => (
-                            broker.slipped(o.order_side, hit.price),
-                            broker.params.taker_fee,
-                        ),
+                // Resting orders only manage an open position.
+                if state.account.positions.contains_key(symbol) {
+                    let mine: Vec<Order> = resting
+                        .iter()
+                        .filter(|o| &o.symbol == symbol)
+                        .cloned()
+                        .collect();
+                    let hits = match_bar(
+                        &mine,
+                        state.account.positions.get(symbol),
+                        bar,
+                        self.params.min_notional,
+                    );
+                    if !hits.is_empty() {
+                        filled.insert(symbol.clone());
+                    }
+                    let mut broker = PaperBroker {
+                        state: &mut *state,
+                        params: &self.params,
+                        prices: &self.prices,
+                        min_qty: &self.min_qty,
                     };
-                    fills.push(broker.execute(o, hit.qty, price, fee_rate, minute));
+                    for hit in &hits {
+                        let o = &mine[hit.order];
+                        let (price, fee_rate) = match hit.liquidity {
+                            Liquidity::Maker => (hit.price, broker.params.maker_fee),
+                            Liquidity::Taker => (
+                                broker.slipped(o.order_side, hit.price),
+                                broker.params.taker_fee,
+                            ),
+                        };
+                        fills.push(broker.execute(o, hit.qty, price, fee_rate, minute));
+                    }
+                }
+                // Matched, then observed, then priced: the backtest's order.
+                if let Some(p) = state.account.positions.get_mut(symbol) {
+                    p.observe(bar.high, bar.low);
                 }
                 self.prices.insert(symbol.clone(), bar.close);
             }
@@ -599,6 +607,26 @@ mod tests {
             close: (high + low) / 2.0,
             turnover: 1.0,
         }
+    }
+
+    #[test]
+    fn a_held_symbol_without_resting_orders_is_still_watched() {
+        let mut state = short_with_take_profit();
+        state.resting.clear();
+        assert!(PaperTrader::watched(&state).contains("A"));
+    }
+
+    #[test]
+    fn every_watched_symbol_s_minute_close_is_recorded() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let mut trader = PaperTrader::new(cfg, PaperParams::default());
+        trader.prices.insert("A".into(), 100.0);
+        let mut state = short_with_take_profit();
+        let bars = BTreeMap::from([("A".to_string(), vec![bar(0, 99.0, 97.0)])]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
+        assert!(fills.is_empty(), "{fills:?}");
+        assert_eq!(trader.prices["A"], bar(0, 99.0, 97.0).close);
     }
 
     #[test]
