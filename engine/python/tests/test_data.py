@@ -8,6 +8,7 @@ from pbtb_engine.data import (
     MinuteToHourly,
     NpyDirSource,
     PassivbotCache,
+    passivbot_coin,
     missing_hours,
     resample_hourly,
 )
@@ -51,7 +52,7 @@ def test_passivbot_cache_reads_both_layouts_v9_first(tmp_path):
     # v8 overlaps the v9 hour with other prices and adds the next hour.
     _v8_shard(f"{root}/historical_data/ohlcvs_bybit/AAA/1970-01-01.npy", minutes(0, 120, base=50.0))
     _v8_shard(f"{root}/historical_data/ohlcvs_bybit/BBB/1970-01-01.npy", minutes(0, 60))
-    c = PassivbotCache(root)
+    c = PassivbotCache(root, ["AAAUSDT", "BBBUSDT", "CCCUSDT"])
     assert c.symbols() == ["AAAUSDT", "BBBUSDT"]
     m = c.minutes("AAAUSDT")
     assert len(m) == 120 and m[0, 1] == 1.0 and m[60, 1] == 110.0
@@ -74,7 +75,7 @@ def test_layered_source_first_source_wins_and_earliest_listing(tmp_path):
     store = _store(tmp_path, "AAAUSDT", [1, 2], close=7.0)
     root = str(tmp_path / "pb")
     _v8_shard(f"{root}/historical_data/ohlcvs_bybit/AAA/1970-01-01.npy", minutes(0, 180))
-    src = LayeredSource(store, MinuteToHourly(PassivbotCache(root)))
+    src = LayeredSource(store, MinuteToHourly(PassivbotCache(root, ["AAAUSDT"])))
     b = src.bars("AAAUSDT")
     assert list(b[:, 0]) == [0, HOUR_MS, 2 * HOUR_MS]
     assert list(b[:, 4]) == [159.0, 7.0, 7.0]
@@ -93,17 +94,47 @@ def test_fill_missing_downloads_only_what_no_source_has(tmp_path):
     root = str(tmp_path / "pb")
     # passivbot holds hours 3 and 4.
     _v8_shard(f"{root}/historical_data/ohlcvs_bybit/AAA/1970-01-01.npy", minutes(3 * HOUR_MS, 120))
-    have = LayeredSource(store, MinuteToHourly(PassivbotCache(root)))
+    have = LayeredSource(store, MinuteToHourly(PassivbotCache(root, ["AAAUSDT"])))
     asked = []
 
     def fetch(symbol, lo, hi):
         asked.append((lo // HOUR_MS, hi // HOUR_MS))
         return np.array([[h * HOUR_MS, 2.0, 2.0, 2.0, 2.0, 1.0, 9.0] for h in range(lo // HOUR_MS, hi // HOUR_MS)])
 
-    assert fill_missing(store, have, "AAAUSDT", 0, 7 * HOUR_MS, fetch=fetch) == 3
+    assert fill_missing(store, have, "AAAUSDT", 0, 7 * HOUR_MS, fetch=fetch, now_ms=DAY) == 3
     assert asked == [(2, 3), (5, 7)]
     assert list(store.bars("AAAUSDT")[:, 0] // HOUR_MS) == [0, 1, 2, 5, 6]
     assert not [n for n in os.listdir(store.directory) if not n.endswith(".npy")]
     asked.clear()
-    assert fill_missing(store, have, "AAAUSDT", 0, 7 * HOUR_MS, fetch=fetch) == 0
+    assert fill_missing(store, have, "AAAUSDT", 0, 7 * HOUR_MS, fetch=fetch, now_ms=DAY) == 0
     assert asked == []
+
+
+def test_passivbot_v8_dirs_map_only_to_known_symbols(tmp_path):
+    root = str(tmp_path)
+    v8 = f"{root}/historical_data/ohlcvs_bybit"
+    _v8_shard(f"{v8}/PEPE/1970-01-01.npy", minutes(0, 60, base=5.0))
+    _v8_shard(f"{v8}/SHIB/1970-01-01.npy", minutes(0, 60, base=6.0))
+    _v8_shard(f"{v8}/BTCUSDT/1970-01-01.npy", minutes(0, 60, base=7.0))
+    _v8_shard(f"{v8}/ORPHAN/1970-01-01.npy", minutes(0, 60))
+    assert passivbot_coin("1000PEPEUSDT") == "PEPE" and passivbot_coin("10000SATSUSDT") == "SATS"
+    # SHIB is ambiguous: both SHIBUSDT and 1000SHIBUSDT exist.
+    c = PassivbotCache(root, ["1000PEPEUSDT", "SHIBUSDT", "1000SHIBUSDT", "BTCUSDT"])
+    assert c.symbols() == ["1000PEPEUSDT", "BTCUSDT"]
+    assert c.minutes("1000PEPEUSDT")[0, 1] == 5.0
+    assert c.minutes("BTCUSDT")[0, 1] == 7.0
+    assert c.first_ts("BTCUSDT") == 0 and c.first_ts("SHIBUSDT") is None
+
+
+def test_fill_missing_never_fetches_the_open_hour(tmp_path):
+    store = _store(tmp_path, "AAAUSDT", [0])
+    asked = []
+
+    def fetch(symbol, lo, hi):
+        asked.append((lo // HOUR_MS, hi // HOUR_MS))
+        return np.array([[h * HOUR_MS, 2.0, 2.0, 2.0, 2.0, 1.0, 9.0] for h in range(lo // HOUR_MS, hi // HOUR_MS)])
+
+    # 03:37 now: hour 3 is still open even though end is later.
+    now = 3 * HOUR_MS + 37 * MIN
+    assert fill_missing(store, store, "AAAUSDT", 0, 10 * HOUR_MS, fetch=fetch, now_ms=now) == 2
+    assert asked == [(1, 3)]

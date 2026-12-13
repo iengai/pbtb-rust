@@ -48,6 +48,10 @@ class MinuteSource(abc.ABC):
         """float64 array of shape (n, 6): ts, open, high, low, close, base volume;
         sorted, unique ts. Empty (0, 6) for an unknown symbol."""
 
+    def first_ts(self, symbol: str) -> int | None:
+        m = self.minutes(symbol)
+        return int(m[0, 0]) if len(m) else None
+
 
 def _empty() -> np.ndarray:
     return np.zeros((0, 6), dtype=np.float64)
@@ -81,6 +85,10 @@ class NpyDirSource(HourlySource):
             self._cache[symbol] = _sorted_unique(a[:, [0, 1, 2, 3, 4, 6]].astype(np.float64))
         return self._cache[symbol]
 
+    def known_symbols(self) -> list[str]:
+        """Symbols in the instruments file, stored or not."""
+        return sorted(self._meta)
+
     def invalidate(self, symbol: str) -> None:
         self._cache.pop(symbol, None)
         if symbol not in self._symbols:
@@ -99,35 +107,55 @@ class NpyDirSource(HourlySource):
         return out
 
 
-class PassivbotCache(MinuteSource):
-    """Read-only view of a passivbot checkout's 1m candles for one exchange.
+def passivbot_coin(symbol: str) -> str:
+    """passivbot's v8 coin directory for a Bybit USDT symbol: the quote is
+    dropped and a ``1000``/``10000``/... multiplier removed wherever it sits
+    (``1000PEPEUSDT`` -> ``PEPE``), as passivbot's ``symbol_to_coin`` does."""
+    coin = symbol[: -len("USDT")] if symbol.endswith("USDT") else symbol
+    i = coin.find("1000")
+    if i >= 0:
+        j = i + 1
+        while j < len(coin) and coin[j] == "0":
+            j += 1
+        coin = coin[:i] + coin[j:]
+    return coin
 
-    Two layouts exist and both are read; where they overlap the v9 one wins:
-    - v9: ``caches/ohlcv/<exchange>/1m/<COIN>_USDT_USDT/YYYY-MM-DD.npy``, a
-      structured array ``(ts, o, h, l, c, bv)``.
-    - v8: ``historical_data/ohlcvs_<exchange>/<COIN>/YYYY-MM-DD.npy``, a plain
-      ``(1440, 6)`` array ``[ts, o, h, l, c, volume]``.
-    Only USDT-margined linear contracts are mapped (``COIN`` -> ``COINUSDT``).
+
+class PassivbotCache(MinuteSource):
+    """Read-only view of a passivbot checkout's 1m candles for known Bybit
+    USDT symbols. Directories are looked up from ``symbols`` (usually the
+    exchange's instrument list), never listed blindly, so a passivbot directory
+    name can't become a symbol the exchange doesn't have.
+
+    Layouts, in priority order where they overlap:
+    - v9: ``caches/ohlcv/<exchange>/1m/<BASE>_USDT_USDT/YYYY-MM-DD.npy``, a
+      structured array ``(ts, o, h, l, c, bv)``; ``BASE`` keeps the multiplier.
+    - v8: ``historical_data/ohlcvs_<exchange>/<COIN>/*.npy``, plain
+      ``[ts, o, h, l, c, volume]`` rows; ``COIN`` per ``passivbot_coin``. A coin
+      two known symbols map to (``PEPEUSDT`` and ``1000PEPEUSDT``) is ambiguous
+      and not read.
+    - older v8: ``historical_data/ohlcvs_<exchange>/<SYMBOL>/*.npy``.
     """
 
-    def __init__(self, root: str, exchange: str = "bybit"):
+    def __init__(self, root: str, symbols: list[str], exchange: str = "bybit"):
         self.v9 = os.path.join(root, "caches", "ohlcv", exchange, "1m")
         self.v8 = os.path.join(root, "historical_data", f"ohlcvs_{exchange}")
-        self._cache: dict[str, np.ndarray] = {}
-
-    def _dirs(self, symbol: str) -> list[str]:
-        if not symbol.endswith("USDT"):
-            return []
-        coin = symbol[: -len("USDT")]
-        return [os.path.join(self.v9, f"{coin}_USDT_USDT"), os.path.join(self.v8, coin)]
+        usdt = sorted({s for s in symbols if s.endswith("USDT")})
+        coins: dict[str, list[str]] = {}
+        for s in usdt:
+            coins.setdefault(passivbot_coin(s), []).append(s)
+        self._dirs: dict[str, list[str]] = {}
+        for s in usdt:
+            dirs = [os.path.join(self.v9, f"{s[: -len('USDT')]}_USDT_USDT")]
+            if len(coins[passivbot_coin(s)]) == 1:
+                dirs.append(os.path.join(self.v8, passivbot_coin(s)))
+            dirs.append(os.path.join(self.v8, s))
+            dirs = [d for d in dirs if os.path.isdir(d)]
+            if dirs:
+                self._dirs[s] = dirs
 
     def symbols(self) -> list[str]:
-        out = set()
-        if os.path.isdir(self.v9):
-            out |= {n[: -len("_USDT_USDT")] + "USDT" for n in os.listdir(self.v9) if n.endswith("_USDT_USDT")}
-        if os.path.isdir(self.v8):
-            out |= {n + "USDT" for n in os.listdir(self.v8) if os.path.isdir(os.path.join(self.v8, n))}
-        return sorted(out)
+        return sorted(self._dirs)
 
     @staticmethod
     def _load(path: str) -> np.ndarray:
@@ -136,16 +164,27 @@ class PassivbotCache(MinuteSource):
             return np.column_stack([a[n].astype(np.float64) for n in a.dtype.names[:6]])
         return a[:, :6].astype(np.float64)
 
+    def _shards(self, symbol: str):
+        for d in self._dirs.get(symbol, []):
+            for f in sorted(glob.glob(os.path.join(d, "*.npy"))):
+                a = self._load(f)
+                if a.ndim == 2 and len(a):
+                    yield a
+
     def minutes(self, symbol: str) -> np.ndarray:
-        if symbol not in self._cache:
-            parts = []
-            for d in self._dirs(symbol):
-                for f in sorted(glob.glob(os.path.join(d, "*.npy"))):
-                    a = self._load(f)
-                    if a.ndim == 2 and len(a):
-                        parts.append(a)
-            self._cache[symbol] = _sorted_unique(np.concatenate(parts)) if parts else _empty()
-        return self._cache[symbol]
+        parts = list(self._shards(symbol))
+        return _sorted_unique(np.concatenate(parts)) if parts else _empty()
+
+    def first_ts(self, symbol: str) -> int | None:
+        """Earliest minute, from each layout's first shard only."""
+        firsts = []
+        for d in self._dirs.get(symbol, []):
+            for f in sorted(glob.glob(os.path.join(d, "*.npy"))):
+                a = self._load(f)
+                if a.ndim == 2 and len(a):
+                    firsts.append(int(a[:, 0].min()))
+                    break
+        return min(firsts) if firsts else None
 
 
 def resample_hourly(m: np.ndarray) -> np.ndarray:
@@ -168,20 +207,24 @@ def resample_hourly(m: np.ndarray) -> np.ndarray:
 
 
 class MinuteToHourly(HourlySource):
-    """An hourly view of a minute source. ``listed_ms`` is the first minute."""
+    """An hourly view of a minute source; keeps the hourly bars, not the
+    minutes. ``listed_ms`` is the first minute."""
 
     def __init__(self, source: MinuteSource):
         self.source = source
+        self._cache: dict[str, np.ndarray] = {}
 
     def bars(self, symbol: str) -> np.ndarray:
-        return resample_hourly(self.source.minutes(symbol))
+        if symbol not in self._cache:
+            self._cache[symbol] = resample_hourly(self.source.minutes(symbol))
+        return self._cache[symbol]
 
     def instruments(self) -> list[dict]:
         out = []
         for s in self.source.symbols():
-            m = self.source.minutes(s)
-            if len(m):
-                out.append({"symbol": s, "listed_ms": int(m[0, 0])})
+            t = self.source.first_ts(s)
+            if t is not None:
+                out.append({"symbol": s, "listed_ms": t})
         return out
 
 
