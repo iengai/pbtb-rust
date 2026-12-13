@@ -155,7 +155,7 @@ impl StartBotUseCase {
                             // A claim the launcher never attached to: track the live
                             // task, so Stop can reach it.
                             if rt.holds_unattached_claim() {
-                                self.locks
+                                self.runtimes
                                     .adopt_pending_task(user_id, bot_id, task_id, rt.observed_at)
                                     .await?;
                             }
@@ -314,6 +314,7 @@ mod tests {
     #[derive(Default)]
     struct InMemoryRuntimes {
         runtimes: Mutex<HashMap<(String, String), BotRuntime>>,
+        adopted: Mutex<Vec<(String, i64)>>,
     }
     impl InMemoryRuntimes {
         fn with(rt: BotRuntime) -> Self {
@@ -321,6 +322,7 @@ mod tests {
             map.insert((rt.user_id.clone(), rt.bot_id.clone()), rt);
             Self {
                 runtimes: Mutex::new(map),
+                adopted: Mutex::new(Vec::new()),
             }
         }
     }
@@ -345,6 +347,19 @@ mod tests {
             );
             Ok(())
         }
+        async fn adopt_pending_task(
+            &self,
+            _u: &str,
+            _b: &str,
+            task_id: &str,
+            claimed_at: i64,
+        ) -> Result<bool, DomainError> {
+            self.adopted
+                .lock()
+                .unwrap()
+                .push((task_id.to_string(), claimed_at));
+            Ok(true)
+        }
         async fn note_running_on_claim(
             &self,
             _user_id: &str,
@@ -361,7 +376,6 @@ mod tests {
         claim: StartClaim,
         acquire_calls: Mutex<usize>,
         attached: Mutex<Option<String>>,
-        adopted: Mutex<Vec<(String, i64)>>,
         released: Mutex<usize>,
     }
     impl MockLock {
@@ -370,7 +384,6 @@ mod tests {
                 claim,
                 acquire_calls: Mutex::new(0),
                 attached: Mutex::new(None),
-                adopted: Mutex::new(Vec::new()),
                 released: Mutex::new(0),
             }
         }
@@ -404,19 +417,6 @@ mod tests {
         ) -> Result<(), DomainError> {
             *self.attached.lock().unwrap() = Some(task_id.to_string());
             Ok(())
-        }
-        async fn adopt_pending_task(
-            &self,
-            _u: &str,
-            _b: &str,
-            task_id: &str,
-            claimed_at: i64,
-        ) -> Result<bool, DomainError> {
-            self.adopted
-                .lock()
-                .unwrap()
-                .push((task_id.to_string(), claimed_at));
-            Ok(true)
         }
         async fn release_start(&self, _u: &str, _b: &str, _now: i64) -> Result<(), DomainError> {
             *self.released.lock().unwrap() += 1;
@@ -887,7 +887,7 @@ mod tests {
         let controller = Arc::new(MockController::alive(&["task-live"]));
         let uc = use_case(
             bots,
-            runtimes,
+            runtimes.clone(),
             locks.clone(),
             runner.clone(),
             controller.clone(),
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(*locks.acquire_calls.lock().unwrap(), 0, "no reclaim");
         assert_eq!(*controller.liveness_calls.lock().unwrap(), 2);
         assert_eq!(
-            *locks.adopted.lock().unwrap(),
+            *runtimes.adopted.lock().unwrap(),
             vec![(
                 "task-live".to_string(),
                 NOW - START_LOCK_STALE_AFTER_SECS - 1
@@ -918,12 +918,18 @@ mod tests {
         let locks = Arc::new(MockLock::new(StartClaim::Acquired));
         let runner = Arc::new(MockRunner::ok("task-new"));
         let controller = Arc::new(MockController::alive(&["task-old"]));
-        let uc = use_case(bots, runtimes, locks.clone(), runner.clone(), controller);
+        let uc = use_case(
+            bots,
+            runtimes.clone(),
+            locks.clone(),
+            runner.clone(),
+            controller,
+        );
 
         let out = uc.execute("user-1", TOP, "bot-1").await.unwrap();
         assert_eq!(out, StartOutcome::AlreadyRunning);
         assert_eq!(runner.call_count(), 0);
-        assert!(locks.adopted.lock().unwrap().is_empty());
+        assert!(runtimes.adopted.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -938,7 +944,7 @@ mod tests {
         let controller = Arc::new(MockController::new(TaskLiveness::Gone));
         let uc = use_case(
             bots,
-            runtimes,
+            runtimes.clone(),
             locks.clone(),
             runner.clone(),
             controller.clone(),
@@ -952,6 +958,6 @@ mod tests {
             }
         );
         assert_eq!(*controller.liveness_calls.lock().unwrap(), 2);
-        assert!(locks.adopted.lock().unwrap().is_empty());
+        assert!(runtimes.adopted.lock().unwrap().is_empty());
     }
 }

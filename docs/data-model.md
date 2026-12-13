@@ -49,7 +49,7 @@ The observed `BotRuntime` for a bot — whether the ECS task is actually running
 | `task_id` | ECS task identifier |
 | `task_updated_at` | Timestamp of the last observed update |
 | `task_current_version` | Version counter for the runtime row |
-| `pending_task_ids` | String set, only on a `starting` claim: RUNNING events that arrived before the launcher attached its task id; `attach_started_task` settles the row to `running` when the attached id is among them; a stale claim is reclaimed only once each of them reads gone in ECS, and `adopt_pending_task` settles a stale claim with no id attached to `running` on a live one |
+| `pending_task_ids` | String set, only on a `starting` claim: RUNNING events that arrived before the launcher attached its task id; `attach_started_task` settles the row to `running` when the attached id is among them; a stale claim is reclaimed only once each of them reads gone in ECS, and `adopt_pending_task` settles a claim with no id attached to `running` on a live one (a stale claim on Run, any claim on Stop) |
 | `stopped_task_ids` | String set, only on a `starting` claim: STOPPED events the id-less claim refused; an id among them never settles the claim to `running` |
 
 ### Account row

@@ -181,6 +181,20 @@ pub trait BotRuntimeRepository: Send + Sync {
         bot_id: &str,
         task_id: &str,
     ) -> Result<ClaimNote, DomainError>;
+    /// Settle a stale claim with no task id attached to `running(task_id)`,
+    /// where `task_id` is a RUNNING kept on it (`pending_task_ids`) that ECS
+    /// reports alive: the launcher died between its RunTask and its attach,
+    /// and the live task is the one it launched or one the bot still runs.
+    /// Only while the row is still the claim stamped `claimed_at` with no id
+    /// attached and no STOPPED of `task_id` kept on it; returns whether it
+    /// settled.
+    async fn adopt_pending_task(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        task_id: &str,
+        claimed_at: i64,
+    ) -> Result<bool, DomainError>;
     /// Settle the row to `stopped` on `task_id`'s STOPPED: an absent row, or one
     /// that `BotRuntime::admits_stopped_of` the task; a row already `stopped`
     /// moves only forward in time. The default checks that with a read before
@@ -284,20 +298,6 @@ pub trait StartLockRepository: Send + Sync {
         bot_id: &str,
         task_id: &str,
     ) -> Result<(), DomainError>;
-    /// Settle a stale claim with no task id attached to `running(task_id)`,
-    /// where `task_id` is a RUNNING kept on it (`pending_task_ids`) that ECS
-    /// reports alive: the launcher died between its RunTask and its attach,
-    /// and the live task is the one it launched or one the bot still runs.
-    /// Only while the row is still the claim stamped `claimed_at` with no id
-    /// attached and no STOPPED of `task_id` kept on it; returns whether it
-    /// settled.
-    async fn adopt_pending_task(
-        &self,
-        user_id: &str,
-        bot_id: &str,
-        task_id: &str,
-        claimed_at: i64,
-    ) -> Result<bool, DomainError>;
     /// Release a held `starting` lock back to `stopped` after a failed launch. A
     /// no-op if the row has already advanced past `starting`.
     async fn release_start(&self, user_id: &str, bot_id: &str, now: i64)
@@ -369,6 +369,15 @@ mod tests {
         async fn record(&self, runtime: &BotRuntime) -> Result<(), DomainError> {
             *self.0.lock().unwrap() = Some(runtime.clone());
             Ok(())
+        }
+        async fn adopt_pending_task(
+            &self,
+            _u: &str,
+            _b: &str,
+            _task_id: &str,
+            _claimed_at: i64,
+        ) -> Result<bool, DomainError> {
+            Ok(false)
         }
         async fn note_running_on_claim(
             &self,

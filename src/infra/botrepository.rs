@@ -668,6 +668,41 @@ impl BotRuntimeRepository for DynamoBotRepository {
         cas_result(res, ClaimNote::Settled, ClaimNote::Untouched)
     }
 
+    async fn adopt_pending_task(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        task_id: &str,
+        claimed_at: i64,
+    ) -> Result<bool, DomainError> {
+        if task_id.is_empty() {
+            return Ok(false);
+        }
+        // `task_updated_at = :claimed_at` pins the claim the caller read: a
+        // reclaim restamps the row, so a newer claim is never adopted into.
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table_name)
+            .key("pk", AttributeValue::S(BotItem::construct_pk(user_id)))
+            .key(
+                "sk",
+                AttributeValue::S(BotECSTaskMetadata::construct_sk(bot_id)),
+            )
+            .update_expression("SET #st = :running, task_id = :tid, task_current_version = if_not_exists(task_current_version, :one) REMOVE pending_task_ids, stopped_task_ids")
+            .condition_expression("#st = :starting AND task_id = :empty AND task_updated_at = :claimed_at AND contains(pending_task_ids, :tid) AND NOT contains(stopped_task_ids, :tid)")
+            .expression_attribute_names("#st", "status")
+            .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
+            .expression_attribute_values(":running", AttributeValue::S("running".to_string()))
+            .expression_attribute_values(":one", AttributeValue::N("1".to_string()))
+            .expression_attribute_values(":empty", AttributeValue::S(String::new()))
+            .expression_attribute_values(":claimed_at", AttributeValue::N(claimed_at.to_string()))
+            .expression_attribute_values(":tid", AttributeValue::S(task_id.to_string()))
+            .send()
+            .await;
+        cas_result(res, true, false)
+    }
+
     /// The atomic form of `BotRuntime::admits_stopped_of`: a row that tracks the
     /// task settles whatever either stamp says (a clock-ahead telebot's future
     /// `stopping` stamp included; with no sweeper, a dropped settlement would
@@ -936,41 +971,6 @@ impl StartLockRepository for DynamoBotRepository {
                 }
             }
         }
-    }
-
-    async fn adopt_pending_task(
-        &self,
-        user_id: &str,
-        bot_id: &str,
-        task_id: &str,
-        claimed_at: i64,
-    ) -> Result<bool, DomainError> {
-        if task_id.is_empty() {
-            return Ok(false);
-        }
-        // `task_updated_at = :claimed_at` pins the claim the caller read: a
-        // reclaim restamps the row, so a newer claim is never adopted into.
-        let res = self
-            .client
-            .update_item()
-            .table_name(&self.table_name)
-            .key("pk", AttributeValue::S(BotItem::construct_pk(user_id)))
-            .key(
-                "sk",
-                AttributeValue::S(BotECSTaskMetadata::construct_sk(bot_id)),
-            )
-            .update_expression("SET #st = :running, task_id = :tid, task_current_version = if_not_exists(task_current_version, :one) REMOVE pending_task_ids, stopped_task_ids")
-            .condition_expression("#st = :starting AND task_id = :empty AND task_updated_at = :claimed_at AND contains(pending_task_ids, :tid) AND NOT contains(stopped_task_ids, :tid)")
-            .expression_attribute_names("#st", "status")
-            .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
-            .expression_attribute_values(":running", AttributeValue::S("running".to_string()))
-            .expression_attribute_values(":one", AttributeValue::N("1".to_string()))
-            .expression_attribute_values(":empty", AttributeValue::S(String::new()))
-            .expression_attribute_values(":claimed_at", AttributeValue::N(claimed_at.to_string()))
-            .expression_attribute_values(":tid", AttributeValue::S(task_id.to_string()))
-            .send()
-            .await;
-        cas_result(res, true, false)
     }
 
     async fn release_start(
