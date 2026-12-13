@@ -47,7 +47,7 @@ impl PassivbotCache {
         let v8 = root
             .join("historical_data")
             .join(format!("ohlcvs_{exchange}"));
-        let usdt: Vec<String> = symbols
+        let usdt: std::collections::BTreeSet<String> = symbols
             .into_iter()
             .filter(|s| s.ends_with("USDT"))
             .collect();
