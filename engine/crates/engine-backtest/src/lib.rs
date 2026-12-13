@@ -424,13 +424,13 @@ impl Sim<'_> {
         }
         let mut walk: Vec<Walk> = Vec::new();
         let mut hourly: Vec<(String, Vec<Order>, Candle)> = Vec::new();
-        for (symbol, orders) in by_symbol {
+        // Every held symbol is walked, with or without resting orders, so
+        // its extremes and closes reach the re-plans as they do in paper.
+        // Resting orders of a symbol not held never fill.
+        let held: Vec<String> = self.acct.positions.keys().cloned().collect();
+        for symbol in held.iter().map(String::as_str) {
             let Some(bar) = bar_at(symbol) else { continue };
-            // Resting orders only manage an open position.
-            if !self.acct.positions.contains_key(symbol) {
-                continue;
-            }
-            let orders = self.tradable(orders);
+            let orders = self.tradable(by_symbol.remove(symbol).unwrap_or_default());
             let minutes = match intrabar {
                 Some(src) => src
                     .minutes(symbol, t)
