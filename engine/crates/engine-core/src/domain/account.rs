@@ -151,8 +151,7 @@ impl Account {
         let Some(p) = self.positions.get_mut(symbol) else {
             return effect;
         };
-        // A reduce within rounding of the whole position closes it.
-        let full = qty >= p.qty * (1.0 - 1e-9);
+        let full = closes_position(p.qty, qty);
         let q = if full { p.qty } else { qty };
         let realized = p.side.sign() * (price - p.avg_price) * q;
         self.balance += realized;
@@ -165,6 +164,12 @@ impl Account {
         }
         effect
     }
+}
+
+/// Whether reducing a position of `held` by `qty` closes it: a reduce within
+/// rounding of the whole position counts as all of it.
+pub fn closes_position(held: f64, qty: f64) -> bool {
+    qty >= held * (1.0 - 1e-9)
 }
 
 #[cfg(test)]
