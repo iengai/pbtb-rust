@@ -314,8 +314,8 @@ def detect_engine(config: dict) -> str | None:
     refuses. A self-built engine config (top-level ``engine`` object) is
     ``pbtb<major>``, a line this script has no backtester for. The launcher
     routes a bot by the same rule (``EngineLine::of_config``)."""
-    engine = config.get("engine")
-    if engine is not None:
+    if "engine" in config:
+        engine = config["engine"]
         major = engine.get("major") if isinstance(engine, dict) else None
         ok = isinstance(engine, dict) and engine.get("name") == "pbtb" \
             and isinstance(major, int) and not isinstance(major, bool) and major > 0
@@ -992,7 +992,7 @@ def main(argv=None) -> int:
         templates = [t for t in templates if t.name in wanted]
     if args.engine:
         templates = [t for t in templates if t.engine == args.engine]
-    # A line with no checkout here (v10 and on, or an unreadable stamp) is not run on another line's
+    # A line with no checkout here (v10 and on, a self-built pbtb line, or an unreadable stamp) is not run on another line's
     # engine: the site lists such a template from the overlay, marked as having no backtest.
     unrunnable = [t for t in templates if t.engine not in ENGINE_VERSION]
     for template in unrunnable:

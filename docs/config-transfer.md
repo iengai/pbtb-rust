@@ -158,7 +158,7 @@ or the strategy lab:
 | `style` | `grid`, `martingale`, `ema_anchor` | v8 `live.strategy_kind`; every v7 config is the grid. One family, martingale-style averaging: the grid is v7's trailing grid, which v8 keeps as a deprecated compatibility strategy beside the trailing martingale, so it is not what the catalogue splits on (that is the position class, read off `n_positions`; site/README.md `positions`) |
 | `profile` | `guard` (≤12%), `steady` (≤20%), `balanced` (≤28%), `bold` (≤40%), `extreme` | the tier the worst drawdown across the strategy lab's robustness runs falls in, by the lab's bands (`strategy_lab/scripts/round22_accept.py` `BANDS`): the full-window backtest, the jittered parameters and the leave-one-coin-out runs at `capital_usdt`, and the capital scan at every balance from it up (`lab.notes` quotes them), so the site's full-window drawdown can sit in a lower tier than the profile; a template that predates the lab keeps the tier measured when it was published (under the earlier <10% / <25% / <35% / <60% bands); a Hyperliquid copy keeps its Bybit template's tier, since its own hourly run overstates the drawdown (its page shows both); one tuning on both engine lines keeps the more cautious |
 | `generation` | the lab iteration | `lab.iter`, counted per capital tier; absent on a template that predates the lab |
-| `engine` | `v7`, `v8` | `config_version`'s major, else the config's shape |
+| `engine` | `v7`, `v8`, `v9`, `pbtb1` | a top-level `engine` object's major (the self-built engine), else `config_version`'s major, else the config's shape |
 
 `title` / `title_zh` are composed from universe, profile and capital:
 `10-coin basket · Balanced · $1k`. Two templates listed together whose titles
