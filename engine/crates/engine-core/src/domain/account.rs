@@ -20,7 +20,8 @@ pub struct Position {
     pub last_fill_price: f64,
     pub last_fill_qty: f64,
     pub opened_ms: Ms,
-    /// Most favourable price seen since opening; drives trailing exits.
+    /// Most favourable price seen since the last opening or add fill; drives
+    /// trailing exits.
     pub best_price: f64,
 }
 
@@ -124,6 +125,9 @@ impl Account {
                     p.legs += 1;
                     p.last_fill_price = price;
                     p.last_fill_qty = qty;
+                    // The trailing run is measured from the new average, so
+                    // the best price restarts at the add.
+                    p.best_price = price;
                 }
                 None => {
                     self.positions.insert(
@@ -216,5 +220,24 @@ pub(crate) mod tests {
         a.apply_fill("X", &x(Side::Long, OrderSide::Sell, 5.0, 12.0, 0.0, 1));
         assert!(a.positions.is_empty());
         assert!((a.balance - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn an_add_restarts_the_best_price() {
+        let mut a = Account::new(1000.0);
+        let fill = |price: f64| Execution {
+            side: Side::Short,
+            order_side: OrderSide::Sell,
+            qty: 1.0,
+            price,
+            fee: 0.0,
+            ts: 0,
+        };
+        a.apply_fill("A", &fill(100.0));
+        a.positions.get_mut("A").unwrap().observe(100.0, 90.0);
+        a.apply_fill("A", &fill(110.0));
+        let p = &a.positions["A"];
+        assert_eq!(p.best_price, 110.0);
+        assert_eq!(p.avg_price, 105.0);
     }
 }
