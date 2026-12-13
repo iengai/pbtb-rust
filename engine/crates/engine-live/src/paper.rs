@@ -238,8 +238,8 @@ impl PaperTrader {
     }
 
     /// The decision at a minute's close, as the backtester makes it at every
-    /// 1m close: every held symbol's reduce-only market orders (risk and
-    /// time exits) execute now; only `filled` symbols have their resting
+    /// 1m close: the reduce-only market orders (risk and time exits) of every
+    /// held symbol with a bar this minute (`seen`) execute now; only `filled` symbols have their resting
     /// orders replaced, every other symbol keeps its own, and a symbol those
     /// market orders closed keeps none.
     fn decide_minute(
@@ -248,9 +248,13 @@ impl PaperTrader {
         now: Ms,
         prices: &BTreeMap<String, f64>,
         filled: &BTreeSet<String>,
+        seen: &BTreeSet<String>,
     ) -> Vec<Fill> {
         let mut plan = self.plan(state, now, prices);
-        plan.market.retain(|o| o.reduce_only);
+        // A held symbol without this minute's bar is priced only by its last
+        // hour; the backtest leaves its exits to the hourly decision too.
+        plan.market
+            .retain(|o| o.reduce_only && seen.contains(&o.symbol));
         plan.resting.retain(|o| filled.contains(&o.symbol));
         plan.resting.extend(
             state
@@ -382,10 +386,12 @@ impl PaperTrader {
             let resting = state.resting.clone();
             let close = minute + MINUTE_MS;
             let mut filled = BTreeSet::new();
+            let mut seen = BTreeSet::new();
             for (symbol, symbol_bars) in bars {
                 let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
                     continue;
                 };
+                seen.insert(symbol.clone());
                 // Resting orders only manage an open position.
                 if state.account.positions.contains_key(symbol) {
                     let mine: Vec<Order> = resting
@@ -428,7 +434,7 @@ impl PaperTrader {
             }
             if !state.account.positions.is_empty() || !filled.is_empty() {
                 let prices = self.prices.clone();
-                fills.extend(self.decide_minute(state, close, &prices, &filled));
+                fills.extend(self.decide_minute(state, close, &prices, &filled, &seen));
             }
         }
         fills
