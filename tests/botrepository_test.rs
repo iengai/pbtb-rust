@@ -697,7 +697,8 @@ async fn start_lock_restart_is_idempotent_per_stopped_task() {
         StartClaim::Acquired
     );
 
-    // The replacement comes up as task-2.
+    // The replacement is launched and attached, then comes up as task-2.
+    repo.attach_started_task(u, b, "task-2").await.unwrap();
     BotRuntimeRepository::record(
         &repo,
         &BotRuntime::running(u.into(), b.into(), "task-2".into(), 6, 1200),
@@ -973,7 +974,9 @@ async fn a_stopped_write_for_another_task_leaves_a_claim_or_a_later_running_row(
         "a Run still waits for the claimed launch"
     );
 
-    // The replacement comes up; a task-x stop stamped after its RUNNING.
+    // The replacement is attached and comes up; a task-x stop stamped after
+    // its RUNNING.
+    repo.attach_started_task(u, b, "task-y").await.unwrap();
     BotRuntimeRepository::record(
         &repo,
         &BotRuntime::running(u.into(), b.into(), "task-y".into(), 4, 2100),
