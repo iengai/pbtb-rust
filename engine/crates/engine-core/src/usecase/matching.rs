@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::account::Position;
+use crate::domain::account::{Position, closes_position};
 use crate::domain::market::{Candle, Side};
 use crate::domain::order::{Order, OrderKind, Reason};
 
@@ -33,6 +33,11 @@ pub struct BarFill {
 /// when the candle opened. Opening orders below `min_notional` at their fill
 /// price are skipped. Without a position nothing fills: resting orders only
 /// ever manage an open position.
+///
+/// Stateless across candles: each fill consumes (all or part of) its order.
+/// A caller that keeps orders resting over several candles passes, for the
+/// next candle, only what is still resting with its remaining qty, and the
+/// position after this candle's fills.
 pub fn match_bar(
     resting: &[Order],
     position: Option<&Position>,
@@ -124,7 +129,11 @@ pub fn match_bar(
                 price: if gapped { bar.open } else { price },
                 liquidity: Liquidity::Maker,
             });
-            qty -= fill_qty;
+            qty = if closes_position(qty, fill_qty) {
+                0.0
+            } else {
+                qty - fill_qty
+            };
         }
     }
     out
@@ -228,6 +237,36 @@ mod tests {
         let f = match_bar(&add, Some(&p), &bar(90.0, 91.0, 89.0), 0.0);
         assert_eq!((f[0].qty, f[0].price), (1.0, 90.0));
         assert_eq!(f[0].order, 0);
+    }
+
+    #[test]
+    fn take_profit_ladder_stops_at_the_position() {
+        let p = pos(Side::Long, 1.0, 100.0);
+        let tp = |px: f64| {
+            order(
+                Side::Long,
+                OrderKind::Limit { price: px },
+                Reason::TakeProfit,
+                0.1 + 0.2,
+            )
+        };
+        let resting = [tp(101.0), tp(102.0), tp(103.0), tp(104.0)];
+        let f = match_bar(&resting, Some(&p), &bar(100.0, 105.0, 100.0), 0.0);
+        let q: Vec<f64> = f.iter().map(|x| x.qty).collect();
+        assert_eq!(q.len(), 4);
+        assert!((q.iter().sum::<f64>() - 1.0).abs() < 1e-12 && q[3] > 0.09);
+        let f = match_bar(
+            &resting[..2],
+            Some(&pos(Side::Long, 0.6 + 1e-13, 100.0)),
+            &bar(100.0, 105.0, 100.0),
+            0.0,
+        );
+        assert_eq!(f.len(), 2);
+        let resting5 = [tp(101.0), tp(102.0), tp(103.0), tp(104.0), tp(104.5)];
+        assert_eq!(
+            match_bar(&resting5, Some(&p), &bar(100.0, 105.0, 100.0), 0.0).len(),
+            4
+        );
     }
 
     #[test]
