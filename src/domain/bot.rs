@@ -68,10 +68,6 @@ impl Bot {
         }
     }
 
-    /// A bot's id is its name, and the id is the row's sort key, where `#`
-    /// marks the `<kind>#` rows kept beside bots; a name carrying it would be
-    /// stored as something no reader recognises as a bot and vanish from every
-    /// listing.
     /// Whether this bot is paper: a Bybit bot keyed [`PAPER_API_KEY`], with
     /// no exchange account behind it. Matched trimmed and case-insensitive, as
     /// the runners read it.
@@ -90,6 +86,10 @@ impl Bot {
         }
     }
 
+    /// A bot's id is its name, and the id is the row's sort key, where `#`
+    /// marks the `<kind>#` rows kept beside bots; a name carrying it would be
+    /// stored as something no reader recognises as a bot and vanish from every
+    /// listing.
     pub fn validate_name(name: &str) -> Result<(), DomainError> {
         if name.is_empty() || name.contains('#') {
             return Err(DomainError::InvalidBotName(name.to_string()));
