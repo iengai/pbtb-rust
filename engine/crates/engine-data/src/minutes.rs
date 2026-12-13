@@ -2,7 +2,8 @@
 //! one file per 30-day block starting `day` days after the epoch, rows
 //! `[ts, o, h, l, c, volume, turnover]`. Only the symbol-hours a backtest
 //! asks for are kept, so the store stays small; passivbot's caches fill it
-//! before anything is downloaded.
+//! before anything is downloaded. An hour counts as held only with all 60
+//! minutes, so a partial or still-open hour is never matched on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -10,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use engine_core::domain::market::{Candle, DAY_MS, HOUR_MS, Ms};
+use engine_core::domain::market::{Candle, DAY_MS, HOUR_MS, MINUTE_MS, Ms};
 use engine_core::ports::{IntrabarSource, MinuteSource, PortError};
 
 use crate::fetch::Fetcher;
@@ -18,6 +19,7 @@ use crate::npy;
 use crate::source::{STORE_COLS, port, sort_unique_by_ts};
 
 pub const BLOCK_MS: Ms = 30 * DAY_MS;
+const MINUTES_PER_HOUR: usize = (HOUR_MS / MINUTE_MS) as usize;
 /// Blocks kept in memory; each is about 2.5 MB.
 const CACHE_BLOCKS: usize = 64;
 
@@ -94,6 +96,11 @@ impl MinuteStore {
         Ok(added)
     }
 
+    /// Whether all 60 minutes of `hour` are held.
+    fn has_hour(&self, symbol: &str, hour: Ms) -> Result<bool> {
+        Ok(self.hour_rows(symbol, hour)?.len() == MINUTES_PER_HOUR)
+    }
+
     /// Minutes of `[hour, hour + 1h)` held for `symbol`.
     fn hour_rows(&self, symbol: &str, hour: Ms) -> Result<Vec<[f64; STORE_COLS]>> {
         let rows = self.block(symbol, block_of(hour))?;
@@ -106,7 +113,7 @@ impl MinuteStore {
 impl IntrabarSource for MinuteStore {
     fn minutes(&self, symbol: &str, hour: Ms) -> Result<Option<Vec<Candle>>, PortError> {
         let rows = self.hour_rows(symbol, hour).map_err(port)?;
-        if rows.is_empty() {
+        if rows.len() != MINUTES_PER_HOUR {
             return Ok(None);
         }
         Ok(Some(
@@ -129,13 +136,14 @@ impl IntrabarSource for MinuteStore {
 pub struct MinuteFill {
     pub from_cache: usize,
     pub downloaded: usize,
-    /// Hours still without minutes (the exchange has none, or they are not closed yet).
+    /// Hours still without all 60 minutes: the exchange lacks some, or the
+    /// hour has not closed yet.
     pub still_missing: usize,
 }
 
-/// Puts the minutes of `hours` (hour starts) into `store`: passivbot's
-/// caches first, then `fetch` for whole hours neither holds. Hours that
-/// have not closed by `now` are skipped.
+/// Puts the minutes of `hours` (hour starts) into `store`: complete hours
+/// from passivbot's caches first, then `fetch` for the rest. Hours that have
+/// not closed by `now` are skipped and counted as still missing.
 pub fn fill_minutes(
     store: &MinuteStore,
     cache: Option<&dyn MinuteSource>,
@@ -145,21 +153,31 @@ pub fn fill_minutes(
     now: Ms,
 ) -> Result<MinuteFill> {
     let closed_before = now.div_euclid(HOUR_MS) * HOUR_MS;
+    let mut out = MinuteFill::default();
     let mut todo: BTreeSet<Ms> = BTreeSet::new();
-    for &h in hours.iter().filter(|&&h| h < closed_before) {
-        if store.hour_rows(symbol, h)?.is_empty() {
+    for &h in hours {
+        if h >= closed_before {
+            out.still_missing += 1;
+        } else if !store.has_hour(symbol, h)? {
             todo.insert(h);
         }
     }
-    let mut out = MinuteFill::default();
     if todo.is_empty() {
         return Ok(out);
     }
     if let Some(c) = cache {
         let mins = c.minutes(symbol).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut per_hour: BTreeMap<Ms, usize> = BTreeMap::new();
+        for m in &mins {
+            *per_hour
+                .entry(m.ts.div_euclid(HOUR_MS) * HOUR_MS)
+                .or_default() += 1;
+        }
+        let complete = |h: Ms| per_hour.get(&h) == Some(&MINUTES_PER_HOUR);
         let mut by_block: BTreeMap<Ms, Vec<[f64; STORE_COLS]>> = BTreeMap::new();
         for m in &mins {
-            if todo.contains(&m.ts.div_euclid(HOUR_MS).saturating_mul(HOUR_MS)) {
+            let h = m.ts.div_euclid(HOUR_MS) * HOUR_MS;
+            if todo.contains(&h) && complete(h) {
                 by_block.entry(block_of(m.ts)).or_default().push([
                     m.ts as f64,
                     m.open,
@@ -174,7 +192,13 @@ pub fn fill_minutes(
         for (b, rows) in by_block {
             out.from_cache += store.merge(symbol, b, &rows)?;
         }
-        todo.retain(|&h| store.hour_rows(symbol, h).is_ok_and(|r| r.is_empty()));
+        let mut rest = BTreeSet::new();
+        for &h in &todo {
+            if !store.has_hour(symbol, h)? {
+                rest.insert(h);
+            }
+        }
+        todo = rest;
     }
     for (lo, hi) in runs(&todo) {
         let rows = fetch.klines(symbol, 1, lo, hi)?;
@@ -187,7 +211,7 @@ pub fn fill_minutes(
         }
     }
     for &h in &todo {
-        if store.hour_rows(symbol, h)?.is_empty() {
+        if !store.has_hour(symbol, h)? {
             out.still_missing += 1;
         }
     }
@@ -209,7 +233,6 @@ fn runs(hours: &BTreeSet<Ms>) -> Vec<(Ms, Ms)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_core::domain::market::MINUTE_MS;
 
     struct Fake;
     impl Fetcher for Fake {
@@ -263,6 +286,7 @@ mod tests {
         let hours = BTreeSet::from([4 * HOUR_MS, 5 * HOUR_MS]);
         let r = fill_minutes(&store, None, &Fake, "AUSDT", &hours, now).unwrap();
         assert_eq!(r.downloaded, 60);
+        assert_eq!(r.still_missing, 1);
         assert!(store.minutes("AUSDT", 5 * HOUR_MS).unwrap().is_none());
         let _ = fs::remove_dir_all(&d);
     }
@@ -271,5 +295,59 @@ mod tests {
     fn merges_consecutive_hours() {
         let h = BTreeSet::from([0, HOUR_MS, 3 * HOUR_MS]);
         assert_eq!(runs(&h), vec![(0, 2 * HOUR_MS), (3 * HOUR_MS, 4 * HOUR_MS)]);
+    }
+}
+
+#[cfg(test)]
+mod partial_tests {
+    use super::*;
+    use engine_core::ports::Minute;
+
+    /// A passivbot cache holding hour 0 whole and hour 1 up to minute 29.
+    struct Cache;
+    impl MinuteSource for Cache {
+        fn symbols(&self) -> Vec<String> {
+            vec!["AUSDT".into()]
+        }
+        fn minutes(&self, _: &str) -> Result<Vec<Minute>, PortError> {
+            Ok((0..90)
+                .map(|i| Minute {
+                    ts: i * MINUTE_MS,
+                    open: 1.0,
+                    high: 1.0,
+                    low: 1.0,
+                    close: 1.0,
+                    volume: 1.0,
+                })
+                .collect())
+        }
+    }
+
+    /// Bybit serving only the first 10 minutes of any range.
+    struct Short;
+    impl Fetcher for Short {
+        fn klines(&self, _: &str, _: i64, start: Ms, _: Ms) -> Result<Vec<[f64; STORE_COLS]>> {
+            Ok((0..10)
+                .map(|i| [(start + i * MINUTE_MS) as f64, 2.0, 2.0, 2.0, 2.0, 1.0, 2.0])
+                .collect())
+        }
+    }
+
+    #[test]
+    fn partial_hours_are_neither_copied_nor_matched() {
+        let d = std::env::temp_dir().join(format!("engine-minutes-partial-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let store = MinuteStore::new(&d);
+        let hours = BTreeSet::from([0, HOUR_MS]);
+        let r = fill_minutes(&store, Some(&Cache), &Short, "AUSDT", &hours, BLOCK_MS).unwrap();
+        assert_eq!(r.from_cache, 60);
+        assert_eq!(r.downloaded, 10);
+        assert_eq!(r.still_missing, 1);
+        assert_eq!(
+            store.minutes("AUSDT", 0).unwrap().map(|m| m.len()),
+            Some(60)
+        );
+        assert!(store.minutes("AUSDT", HOUR_MS).unwrap().is_none());
+        let _ = fs::remove_dir_all(&d);
     }
 }

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
-use engine_core::domain::market::{Candle, HOUR_MS, Instrument, Ms, OrderSide, Side};
+use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide, Side};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Fill, IntrabarSource};
@@ -84,7 +84,7 @@ pub struct Report {
     /// Positions closed because their symbol stopped printing bars.
     pub stale_closes: u64,
     pub fees: f64,
-    /// Symbol-hours whose resting orders were matched on 1m candles.
+    /// Symbol-hours whose resting orders were matched on 1m candles (all 60 minutes held).
     pub minute_hours: u64,
     /// Symbol-hours that needed 1m candles the source lacks (matched on the 1h bar).
     pub missing_minutes: Vec<(String, Ms)>,
@@ -293,6 +293,8 @@ pub fn run_with(
     }
 
     let mut r = sim.report;
+    // Minute fills are appended symbol by symbol; a stable sort restores time order.
+    r.fills.sort_by_key(|f| f.ts);
     r.final_equity = r.equity.last().map_or(p.starting_balance, |e| e.1);
     r.multiple = r.final_equity / p.starting_balance;
     let mut hi = p.starting_balance;
@@ -418,6 +420,7 @@ impl Sim<'_> {
             if !self.acct.positions.contains_key(symbol) {
                 continue;
             }
+            let orders = self.tradable(orders);
             let minutes = match intrabar {
                 Some(src) => src
                     .minutes(symbol, t)
@@ -439,6 +442,14 @@ impl Sim<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Drops adds the exchange would reject for their size.
+    fn tradable(&self, mut orders: Vec<Order>) -> Vec<Order> {
+        orders.retain(|o| {
+            o.reduce_only || o.qty >= self.min_qty.get(&o.symbol).copied().unwrap_or(0.0)
+        });
+        orders
     }
 
     /// Fills `orders` against one candle; returns whether anything filled.
@@ -486,14 +497,15 @@ impl Sim<'_> {
                 let qty = self.order_qty(o);
                 if qty > 0.0 {
                     let px = self.slipped(o.order_side, m.close);
-                    self.fill(o, qty, px, self.p.taker_fee, m.ts);
+                    self.fill(o, qty, px, self.p.taker_fee, m.ts + MINUTE_MS);
                 }
             }
-            orders = plan
-                .resting
-                .into_iter()
-                .filter(|o| o.symbol == symbol)
-                .collect();
+            orders = self.tradable(
+                plan.resting
+                    .into_iter()
+                    .filter(|o| o.symbol == symbol)
+                    .collect(),
+            );
         }
     }
 
