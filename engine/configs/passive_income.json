@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "name": "passive_income_v1",
+  "side": "short",
+  "features": {
+    "atr_1h": { "kind": "atr", "hours": 14 },
+    "rise_30d": { "kind": "rise_from_low", "hours": 720 },
+    "rise_7d": { "kind": "rise_from_low", "hours": 168 },
+    "rise_24h": { "kind": "rise_from_low", "hours": 24 },
+    "ema20d_dev": { "kind": "ema_deviation", "span": 20.0, "bar_hours": 24 },
+    "drop_24h": { "kind": "drop_from_high", "hours": 24 }
+  },
+  "universe": { "min_age_days": 90.0, "exclude": [] },
+  "score": {
+    "terms": [
+      { "feature": "atr_1h", "weight": 1.0 },
+      { "feature": "rise_30d", "weight": 1.0 },
+      { "feature": "ema20d_dev", "weight": 1.0 },
+      { "feature": "rise_7d", "weight": 1.0 },
+      { "feature": "rise_24h", "weight": 1.0 }
+    ]
+  },
+  "entry": {
+    "top_n": 10,
+    "conditions": [ { "feature": "drop_24h", "min": 0.05 } ],
+    "reentry_cooldown_hours": 0.0
+  },
+  "ladder": {
+    "initial": { "equity_fraction": 0.01 },
+    "legs": [
+      { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 },
+      { "distance": 0.15, "from": "avg_price", "qty_mult": 2.0 },
+      { "distance": 0.22, "from": "avg_price", "qty_mult": 1.41 }
+    ],
+    "repeat": { "distance": 0.08, "from": "last_fill", "qty_mult": 1.0 },
+    "max_legs": 9
+  },
+  "exit": { "take_profit": 0.039 },
+  "risk": {
+    "max_positions": 25,
+    "max_total_exposure": 1.0,
+    "max_symbol_exposure": 0.25,
+    "max_symbol_loss": 0.05
+  }
+}

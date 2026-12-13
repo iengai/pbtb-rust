@@ -176,6 +176,36 @@ else
   gate runner-diffcheck $RC
 fi
 
+# 4c. engine/ (the self-built trading engine): its own cargo workspace,
+# gated when the branch touches it. engine-py is the Python extension: clippy
+# covers it, but its tests need libpython to link, so `cargo test` leaves it
+# out and the Python suite exercises it when maturin is installed.
+ENGINE_CHANGED=$(echo "$CHANGED" | grep -E '^engine/')
+RUN_ENGINE=0
+git rev-parse -q --verify origin/main >/dev/null 2>&1 || RUN_ENGINE=1
+[ -n "$ENGINE_CHANGED" ] && RUN_ENGINE=1
+if [ "$RUN_ENGINE" -eq 0 ]; then
+  echo "GATE engine: skipped (no engine/ change)"
+else
+  EC_PRE="cd engine"
+  [ "$MODE" = container ] && EC_PRE="$EC_PRE && export CARGO_TARGET_DIR='$CTARGET/engine'"
+  OUT=$(run_cargo "$EC_PRE && cargo fmt --check" 2>&1); RC=$?
+  gate engine-fmt $RC; [ $RC -ne 0 ] && show "$OUT" "^Diff in"
+  OUT=$(run_cargo "$EC_PRE && cargo clippy --locked --workspace --all-targets -- -D warnings" 2>&1); RC=$?
+  gate engine-clippy-D-warnings $RC; [ $RC -ne 0 ] && show "$OUT"
+  OUT=$(run_cargo "$EC_PRE && cargo test --locked --workspace --exclude engine-py" 2>&1); RC=$?
+  if echo "$OUT" | grep -qE "FAILED|panicked"; then RC=1; fi
+  gate engine-tests $RC
+  echo "$OUT" | grep -E "test result:" | sed 's/^/  /'
+  [ $RC -ne 0 ] && show "$OUT" "FAILED|panicked"
+  if run_cargo "[ -n \"\${VIRTUAL_ENV:-}\" ] && command -v maturin >/dev/null && python3 -I -c 'import numpy, pandas, pytest'" >/dev/null 2>&1; then
+    OUT=$(run_cargo "$EC_PRE && maturin develop --release -m crates/engine-py/Cargo.toml >/dev/null && cd python && python3 -P -m pytest -q tests" 2>&1); RC=$?
+    gate engine-python $RC; [ $RC -ne 0 ] && show "$OUT" "FAILED|Error|error"
+  else
+    echo "GATE engine-python: skipped (needs maturin, numpy, pandas, pytest in an active venv)"
+  fi
+fi
+
 # 5. terraform, only when touched
 if echo "$CHANGED" | grep -q '^terraform/'; then
   terraform fmt -check -recursive terraform/ >/dev/null 2>&1; gate terraform-fmt $?

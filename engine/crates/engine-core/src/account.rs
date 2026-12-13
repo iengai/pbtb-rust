@@ -1,0 +1,215 @@
+//! Account and position state, and how a fill changes it.
+//!
+//! The backtester, paper trading and the live reconciler all apply fills
+//! through `Account::apply_fill`, so positions evolve the same way everywhere.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::market::{Ms, OrderSide, Side};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    pub side: Side,
+    /// Base quantity, always > 0.
+    pub qty: f64,
+    pub avg_price: f64,
+    /// Fills that opened or added, including the first.
+    pub legs: u32,
+    pub last_fill_price: f64,
+    pub last_fill_qty: f64,
+    pub opened_ms: Ms,
+    /// Most favourable price seen since opening; drives trailing exits.
+    pub best_price: f64,
+}
+
+impl Position {
+    pub fn notional(&self, price: f64) -> f64 {
+        self.qty * price
+    }
+
+    pub fn unrealized(&self, price: f64) -> f64 {
+        self.side.sign() * (price - self.avg_price) * self.qty
+    }
+
+    /// Records the bar's range: the best price is the extreme in this side's favour.
+    pub fn observe(&mut self, high: f64, low: f64) {
+        self.best_price = match self.side {
+            Side::Long => self.best_price.max(high),
+            Side::Short => self.best_price.min(low),
+        };
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    /// Cash: deposits plus realized PnL minus fees.
+    pub balance: f64,
+    pub positions: BTreeMap<String, Position>,
+    /// When each symbol's last position fully closed.
+    pub last_exit_ms: BTreeMap<String, Ms>,
+    /// Positions opened per UTC day number.
+    pub opened_per_day: BTreeMap<i64, u32>,
+}
+
+/// One executed quantity at one price, for `Account::apply_fill`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Execution {
+    /// The position side the fill belongs to.
+    pub side: Side,
+    pub order_side: OrderSide,
+    pub qty: f64,
+    pub price: f64,
+    pub fee: f64,
+    pub ts: Ms,
+}
+
+/// What a fill did to the account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FillEffect {
+    pub realized: f64,
+    pub closed: bool,
+    pub opened: bool,
+}
+
+impl Account {
+    pub fn new(balance: f64) -> Self {
+        Self {
+            balance,
+            ..Self::default()
+        }
+    }
+
+    pub fn equity(&self, price_of: impl Fn(&str) -> Option<f64>) -> f64 {
+        self.balance
+            + self
+                .positions
+                .iter()
+                .map(|(s, p)| p.unrealized(price_of(s).unwrap_or(p.avg_price)))
+                .sum::<f64>()
+    }
+
+    pub fn total_notional(&self, price_of: impl Fn(&str) -> Option<f64>) -> f64 {
+        self.positions
+            .iter()
+            .map(|(s, p)| p.notional(price_of(s).unwrap_or(p.avg_price)))
+            .sum()
+    }
+
+    /// Applies a fill. A fill on the side that opens `side` opens or adds; one
+    /// on the other side reduces, and a reduce larger than the position closes
+    /// it without reversing.
+    pub fn apply_fill(&mut self, symbol: &str, x: &Execution) -> FillEffect {
+        let Execution {
+            side,
+            order_side,
+            qty,
+            price,
+            fee,
+            ts,
+        } = *x;
+        self.balance -= fee;
+        let mut effect = FillEffect {
+            realized: 0.0,
+            closed: false,
+            opened: false,
+        };
+        if order_side == side.opening() {
+            match self.positions.get_mut(symbol) {
+                Some(p) => {
+                    let total = p.qty + qty;
+                    p.avg_price = (p.avg_price * p.qty + price * qty) / total;
+                    p.qty = total;
+                    p.legs += 1;
+                    p.last_fill_price = price;
+                    p.last_fill_qty = qty;
+                }
+                None => {
+                    self.positions.insert(
+                        symbol.to_string(),
+                        Position {
+                            side,
+                            qty,
+                            avg_price: price,
+                            legs: 1,
+                            last_fill_price: price,
+                            last_fill_qty: qty,
+                            opened_ms: ts,
+                            best_price: price,
+                        },
+                    );
+                    *self
+                        .opened_per_day
+                        .entry(ts.div_euclid(crate::market::DAY_MS))
+                        .or_default() += 1;
+                    effect.opened = true;
+                }
+            }
+            return effect;
+        }
+        let Some(p) = self.positions.get_mut(symbol) else {
+            return effect;
+        };
+        // A reduce within rounding of the whole position closes it.
+        let full = qty >= p.qty * (1.0 - 1e-9);
+        let q = if full { p.qty } else { qty };
+        let realized = p.side.sign() * (price - p.avg_price) * q;
+        self.balance += realized;
+        effect.realized = realized;
+        p.qty -= q;
+        if full {
+            self.positions.remove(symbol);
+            self.last_exit_ms.insert(symbol.to_string(), ts);
+            effect.closed = true;
+        }
+        effect
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn x(
+        side: Side,
+        order_side: OrderSide,
+        qty: f64,
+        price: f64,
+        fee: f64,
+        ts: Ms,
+    ) -> Execution {
+        Execution {
+            side,
+            order_side,
+            qty,
+            price,
+            fee,
+            ts,
+        }
+    }
+
+    #[test]
+    fn short_add_and_close_realizes_against_average() {
+        let mut a = Account::new(1000.0);
+        a.apply_fill("X", &x(Side::Short, OrderSide::Sell, 1.0, 100.0, 0.0, 0));
+        a.apply_fill("X", &x(Side::Short, OrderSide::Sell, 1.0, 110.0, 0.0, 1));
+        let p = &a.positions["X"];
+        assert_eq!(p.legs, 2);
+        assert!((p.avg_price - 105.0).abs() < 1e-12);
+        let e = a.apply_fill("X", &x(Side::Short, OrderSide::Buy, 2.0, 100.0, 1.0, 2));
+        assert!(e.closed);
+        assert!((e.realized - 10.0).abs() < 1e-12);
+        assert!((a.balance - 1009.0).abs() < 1e-12);
+        assert_eq!(a.last_exit_ms["X"], 2);
+    }
+
+    #[test]
+    fn oversized_reduce_closes_without_reversing() {
+        let mut a = Account::new(0.0);
+        a.apply_fill("X", &x(Side::Long, OrderSide::Buy, 1.0, 10.0, 0.0, 0));
+        a.apply_fill("X", &x(Side::Long, OrderSide::Sell, 5.0, 12.0, 0.0, 1));
+        assert!(a.positions.is_empty());
+        assert!((a.balance - 2.0).abs() < 1e-12);
+    }
+}
