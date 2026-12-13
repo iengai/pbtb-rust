@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine_core::domain::market::{HOUR_MS, MINUTE_MS, Ms};
+use engine_core::domain::market::{Candle, HOUR_MS, MINUTE_MS, Ms};
 use engine_core::ports::{Fill, PortError};
 use engine_live::bybit::{BASE_URL, BybitPublic, Interval};
 use engine_live::envelope::{self, Mode};
@@ -37,6 +37,8 @@ const EXIT_WIPED_OUT: i32 = 30;
 const FETCH_CONCURRENCY: usize = 6;
 /// A bar is fetched this long after it closes, so the exchange has it.
 const SETTLE_MS: Ms = 5_000;
+/// How long past an hour the decision waits for that hour's 1m window.
+const MATCH_DEADLINE_MS: Ms = 10 * MINUTE_MS;
 
 fn now_ms() -> Ms {
     std::time::SystemTime::now()
@@ -256,7 +258,11 @@ async fn main() {
         }
         Ok(None) => {
             tracing::info!(balance, "new paper account");
-            PaperState::new(balance, now_ms())
+            let mut s = PaperState::new(balance, now_ms());
+            // The first plan, at the current hour, meets that hour's 1m bars
+            // from its start, as a backtest's plan at `t` meets bar `t`.
+            s.matched_through_ms = now_ms().div_euclid(HOUR_MS) * HOUR_MS - MINUTE_MS;
+            s
         }
         Err(e) => fail(
             EXIT_BAD_CONFIG,
@@ -282,8 +288,35 @@ async fn main() {
 
     let mut matched_to = state.matched_through_ms.div_euclid(MINUTE_MS) * MINUTE_MS + MINUTE_MS;
     loop {
-        // Decide at each whole hour once its bars have settled.
-        if now_ms() >= hour + SETTLE_MS {
+        // Match resting orders on every 1m bar closed since the last pass,
+        // never past the next undecided hour: the orders resting through
+        // that hour's last minute meet it before the hour's plan replaces
+        // them. After downtime this catches up on the old resting set.
+        let to = ((now_ms() - SETTLE_MS).div_euclid(MINUTE_MS) * MINUTE_MS).min(hour);
+        if to > matched_to {
+            match minute_window(
+                &market,
+                &state,
+                matched_to,
+                to,
+                now_ms() > hour + MATCH_DEADLINE_MS,
+            )
+            .await
+            {
+                Some(bars) => {
+                    let fills = trader.on_minute_bars(&mut state, &bars);
+                    matched_to = to;
+                    state.matched_through_ms = to - MINUTE_MS;
+                    record(store, &fills).await;
+                    save(store, &state).await;
+                }
+                None => tracing::warn!(from = matched_to, to, "1m window incomplete; retrying"),
+            }
+        }
+
+        // Decide at each whole hour once its bars have settled and its last
+        // minute has been matched.
+        if now_ms() >= hour + SETTLE_MS && matched_to >= hour {
             if let Ok(list) = retry("instruments", || market.instruments()).await {
                 trader.instruments = list;
             }
@@ -307,37 +340,37 @@ async fn main() {
                 fail(EXIT_WIPED_OUT, "the paper account is wiped out");
             }
             hour += HOUR_MS;
-        }
-
-        // Match resting orders on every 1m bar closed since the last pass.
-        let to = (now_ms() - SETTLE_MS).div_euclid(MINUTE_MS) * MINUTE_MS;
-        if to > matched_to {
-            let watched = PaperTrader::watched(&state);
-            let mut all = Vec::new();
-            let mut complete = true;
-            for s in watched {
-                match retry(&s, || market.klines(&s, Interval::Minute, matched_to, to)).await {
-                    Ok(bars) => all.extend(trader.on_minute_bars(&mut state, &s, &bars)),
-                    Err(e) => {
-                        complete = false;
-                        tracing::warn!(symbol = %s, "1m bars: {e}");
-                    }
-                }
-            }
-            // Matching a bar again is harmless: an order it filled has been
-            // replaced, and one it did not fill misses again. So the window
-            // only advances once every watched symbol got its bars.
-            if complete {
-                matched_to = to;
-                state.matched_through_ms = to - MINUTE_MS;
-            }
-            if !all.is_empty() {
-                record(store, &all).await;
-            }
-            save(store, &state).await;
+            continue;
         }
 
         let next_minute = (now_ms().div_euclid(MINUTE_MS) + 1) * MINUTE_MS + SETTLE_MS;
         sleep_until(next_minute.min(hour + SETTLE_MS)).await;
     }
+}
+
+/// The `[from, to)` 1m bars of every symbol with resting orders, or `None`
+/// while a symbol's fetch keeps failing: a minute matched with one symbol
+/// missing would re-plan past it, and its orders would never meet that bar.
+/// A symbol the exchange refuses outright has no bars; so does every symbol
+/// still failing once `give_up` is set, so the hour's decision is not held
+/// forever.
+async fn minute_window(
+    market: &BybitPublic,
+    state: &PaperState,
+    from: Ms,
+    to: Ms,
+    give_up: bool,
+) -> Option<BTreeMap<String, Vec<Candle>>> {
+    let mut out = BTreeMap::new();
+    for s in PaperTrader::watched(state) {
+        match retry(&s, || market.klines(&s, Interval::Minute, from, to)).await {
+            Ok(bars) => {
+                out.insert(s, bars);
+            }
+            Err(PortError::Permanent(e)) => tracing::warn!(symbol = %s, "1m bars: {e}"),
+            Err(e) if give_up => tracing::error!(symbol = %s, "1m bars: {e}; matched without them"),
+            Err(_) => return None,
+        }
+    }
+    Some(out)
 }
