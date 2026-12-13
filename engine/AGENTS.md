@@ -29,7 +29,7 @@ work stands. Reply to the user in Chinese; docs and code comments in English.
   `runner/crates/exchange-bybit` is allowed only inside a `Broker` /
   `MarketData` implementation.
 - Never trade from here without an explicit instruction in the current
-  session; there is no live `Broker` yet.
+  session; there is no live `Broker`.
 
 ## Commands
 

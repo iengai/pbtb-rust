@@ -152,3 +152,38 @@ fn stale_symbol_is_closed_at_last_price() {
     assert_eq!(r.stale_closes, 1);
     assert!((r.final_equity - 1010.0).abs() < 1e-9);
 }
+
+#[test]
+fn stop_after_add_in_same_bar_closes_whole_position() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 }),
+        json!({ "stop_loss": 0.12 }),
+    );
+    // Bar 3 runs to 115: the add at 110 fills first, then the stop at 112.
+    let d = data(&[(100.0, 115.0, 100.0, 114.0)]);
+    let r = run(&c, &d, &params(1, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 110.0),
+            (Reason::StopLoss, 112.0)
+        ]
+    );
+    let opened: f64 = r.fills[..2].iter().map(|f| f.qty).sum();
+    assert!((r.fills[2].qty - opened).abs() < 1e-12);
+    assert_eq!(r.positions_closed, 1);
+}
+
+#[test]
+fn symbol_without_bars_is_not_re_entered() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    // The only bar after warm-up is hour 3; the symbol prints nothing after it.
+    let d = data(&[(100.0, 100.0, 100.0, 100.0)]);
+    let r = run(&c, &d, &params(72, 1000.0)).unwrap();
+    assert_eq!(r.positions_opened, 1);
+    assert_eq!(r.stale_closes, 1);
+}
