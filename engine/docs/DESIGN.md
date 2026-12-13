@@ -10,7 +10,7 @@ doc (https://claude.ai/artifact/Ug5xepdsB4i2PwRzajXgrb).
 | `engine-core` | market types; streaming indicators behind `Indicator`; the strategy config (`StrategyConfig`: universe, score, entry, ladder, exit, risk); `Account`; `decide()`; ports `MarketData`, `Broker` | serde only |
 | `engine-backtest` | hour-by-hour simulator (a `Broker` in all but name), report | `engine-core` |
 | `engine-py` | Python module `pbtb_engine_rs`: `run_backtest`, `validate_config` | the two above |
-| `python/pbtb_engine` | `HourlySource` data sources, `run_backtest` wrapper, CLI | `pbtb_engine_rs`, numpy, pandas |
+| `python/pbtb_engine` | data sources behind `HourlySource`/`MinuteSource` (own 1h store, passivbot's 1m caches, layered by priority; `fill_missing` downloads only gaps), `run_backtest` wrapper, CLI | `pbtb_engine_rs`, numpy, pandas |
 
 Boundaries carry data, not types: configs and reports are JSON, bars are f64
 rows (`[ts, open, high, low, close, turnover]`, numpy `tobytes()`). Replacing a

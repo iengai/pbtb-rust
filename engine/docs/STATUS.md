@@ -2,6 +2,25 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-13 -- layered data sources, passivbot cache reuse
+
+**Changed.** `python/pbtb_engine/data.py`: `MinuteSource`, `PassivbotCache`
+(reads a passivbot checkout's v9 `caches/ohlcv/<ex>/1m` and v8
+`historical_data/ohlcvs_<ex>` shards), `resample_hourly`, `MinuteToHourly`,
+`LayeredSource` (first source per hour wins), `missing_hours`.
+`fetch.py`: `fill_missing` downloads only the hours no source has;
+`bybit_hourly`. CLI: `fill` subcommand, `--passivbot-root` on both commands.
+
+**Verified.** 5 new Python tests. On the lab machine, passivbot's AAVE 1m
+shards (2026-07-01..09, 216 h) resampled vs Bybit's own 1h klines: OHLC
+within 4.3e-8 (float32), turnover ratio median 1.00006 (p5..p95
+0.9997..1.0005). Lab 1h store: `strategy_lab/caches/ohlcv_1h_bybit`, 1173
+USDT perps incl. 326 delisted, 2021-11-01..2026-12-13. passivbot holds 1m
+for only ~20 pool coins, so the universe-wide 1h store is not a duplicate.
+
+**Next.** 1m intrabar matching for traded symbols (from passivbot where it
+has them), measured against 1h matching; long-window Passive-Income runs.
+
 ## 2026-12-13 -- engine core, backtester, Python bindings
 
 **Changed.** `engine-core` (indicators, config schema, account, `decide`,
