@@ -481,8 +481,8 @@ async fn running_of_another_task_newer_than_a_claim_leaves_it_starting() {
         .unwrap();
     assert_eq!((rt.phase, rt.task_id), (RuntimePhase::Starting, None));
 
-    // The attached task's own RUNNING, newer than the claim, still lands; a
-    // STOPPED of it kept before the attach still refuses it.
+    // The attached task's own RUNNING, newer than the claim, lands; a STOPPED
+    // of it kept before the attach refuses it.
     let b = "behind-own";
     repo.try_acquire_start(u, b, 2000, 600).await.unwrap();
     repo.attach_started_task(u, b, "task-new").await.unwrap();

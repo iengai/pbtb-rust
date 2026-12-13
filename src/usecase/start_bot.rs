@@ -154,7 +154,7 @@ impl StartBotUseCase {
                         Ok(TaskLiveness::Alive) => {
                             // A claim the launcher never attached to: track the live
                             // task, so Stop can reach it.
-                            if rt.phase == RuntimePhase::Starting && rt.task_id.is_none() {
+                            if rt.holds_unattached_claim() {
                                 self.locks
                                     .adopt_pending_task(user_id, bot_id, task_id, rt.observed_at)
                                     .await?;
