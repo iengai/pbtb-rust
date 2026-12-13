@@ -1761,3 +1761,23 @@ fill-confirmation state D32 lists is still not ported.
 - Evidence: unit test of the idle rule; `pb-mockrun9 --hsl-recycle-ms` on
   `fakev9/hsl3` (coin RED with panic closes) gives the same inputs and plans
   as without rebuilds (see STATUS 2026-12-11).
+
+## D43 (2026-12-13) Held HSL scopes are rebuilt too, with a margin
+
+- Under D42 a scope held for days keeps every account observation: on
+  `v9rs-paper-4101` two positions open since 2026-12-10 grew the process by
+  ~2.4 MB/h and pushed it to 227 MB of 256 MiB.
+- A held scope is now also rebuilt once its owner is a day old, when its
+  decision is `normal`, outside cooldown, and both drawdown signals (raw
+  and EMA) are below half its threshold. The rebuilt owner bootstraps the
+  current position from the snapshot and re-derives the signals from fills
+  and prices, as passivbot does after a restart with a position; the
+  margin keeps that from moving a scope across its threshold.
+- Evidence: unit test of the rule; `pb-mockrun9 --hsl-recycle-ms 60000` on
+  `fakev9/hsl3` also rebuilds the scopes while held (AVAX 1 -> 76, LINK
+  6 -> 110, XRP 5 -> 110 rebuilds against D42; the RED and panic closes on
+  ADA, AVAX, BNB included) and gives the same inputs (166/173)
+  and plans (205/209), with the same mismatch lines, as no rebuild.
+- The line-9 task memory is 384 MiB: one day of paper runs peaked at 227
+  and 234 MB with steps after native replays.
+

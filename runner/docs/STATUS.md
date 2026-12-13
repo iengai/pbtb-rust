@@ -2,6 +2,22 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-13 -- rebuild held HSL scopes too; line 9 at 384 MiB
+
+**Changed.** Held coin-HSL scopes are rebuilt daily while `normal` with
+both drawdown signals below half the threshold (D43); `9rs` task memory
+256 -> 384 MiB.
+
+**Verified.** Unit test; `fakev9/hsl3` with rebuilds every minute, held
+AVAX/LINK/XRP now rebuilt 76-110 times: inputs 166/173, plans 205/209,
+same mismatch lines as without rebuilds.
+
+**Why.** Paper 4101 (D42 build) peaked at 227 MB after 45 h, 4101-sp at
+234 MB; positions open since 2026-12-10 kept their observations.
+
+**Next.** v900 rebuild + scoped apply of the 9rs task definition and every
+consumer; a week of paper without OOM before a live trial.
+
 ## 2026-12-11 -- rebuild idle HSL scope owners daily
 
 **Changed.** A coin-HSL scope owner at least a day old is dropped when its

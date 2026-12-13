@@ -101,10 +101,9 @@ passivbot_engines = {
   # pb-runner image of line 9 (`v900`, moving like `v810`). No `--live`: a
   # bot with a real key only plans and logs here until the line-9 shadow
   # has run, while a paper bot (API key `paper`) trades its simulated
-  # account regardless (runner D35). 256 MiB is an unmeasured placeholder
-  # (line 9 keeps more candles per symbol than line 8); size it from
-  # `bot-status --memory` and lower it.
-  "9rs" = { image_tag = "v900", memory = 256, family_suffix = "-v9-rs", image_repo = "pb_runner" }
+  # account regardless (runner D35). 384 MiB from paper runs with 17 coins:
+  # 160-235 MB RSS over a day, with steps after native HSL replays (D42).
+  "9rs" = { image_tag = "v900", memory = 384, family_suffix = "-v9-rs", image_repo = "pb_runner" }
 }
 
 # pb-runner shadow runs (P5.2): dry-run tasks watching a live bot's account,
