@@ -349,3 +349,33 @@ fn minute_re_plans_do_not_see_whole_hour_fills_of_other_symbols() {
     );
     assert_eq!(r.missing_minutes, vec![("B".to_string(), 3 * HOUR_MS)]);
 }
+
+#[test]
+fn risk_closes_are_checked_every_minute_without_a_fill() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "legs": [], "max_legs": 1 }),
+        json!({ "take_profit": 0.5 }),
+    );
+    let mut v = serde_json::to_value(&c).unwrap();
+    v["risk"]["max_symbol_loss"] = json!(0.03);
+    let c = StrategyConfig::from_json(&v.to_string()).unwrap();
+    // The hour closes at 110 (a 10 loss, inside 3%), but minute 1 closes at
+    // 135: a 35 loss on equity 965 breaches it there.
+    let d = data(&[(100.0, 135.0, 100.0, 110.0)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 135.0, 100.0, 135.0),
+        (135.0, 135.0, 110.0, 110.0),
+    ]);
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&m)).unwrap();
+    let got: Vec<(Reason, f64, i64)> = r.fills.iter().map(|f| (f.reason, f.price, f.ts)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Reason::Entry, 100.0, 3 * HOUR_MS),
+            (Reason::RiskClose, 135.0, 3 * HOUR_MS + 2 * MINUTE_MS)
+        ]
+    );
+    let hourly = run(&c, &d, &params(1, 1000.0)).unwrap();
+    assert_eq!(hourly.fills.len(), 1);
+}

@@ -2,6 +2,20 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-13 -- exits checked every minute
+
+**Changed.** In the 1m walk, `decide` now runs at every minute's close,
+not only after a fill. Every walked symbol's reduce-only market orders
+(max_symbol_loss, stops, trailing, max hold) execute at that close.
+Symbols that filled also take new resting orders. Before this, risk closes
+waited for the next fill or the next hour. The Passive-Income comparison
+with the leader (lab `tmp_engine_stage/pi_1m/compare_his.md`) found that
+hourly checks let losses run past the 5% cap: IRYS lost 344 against a cap of
+about 57, and the overshoot cost 51 USDT on F and 701 on A over 09-01..12-08.
+
+**Verified.** New test: a loss that breaches the cap at minute 1 closes at
+that minute's close, where the 1h run holds on.
+
 ## 2026-12-13 -- 1m walk across symbols; paper on the platform
 
 **Changed.** The 1m walk now runs minute-major over every held symbol, the
