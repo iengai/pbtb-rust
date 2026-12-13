@@ -15,10 +15,11 @@ use serde_json::Value;
 pub const BASE_URL: &str = "https://api.bybit.com";
 /// The most klines one request returns.
 const KLINE_LIMIT: usize = 1000;
-/// The gap between two requests: 20 a second, a sixth of Bybit's 600 per 5 s
-/// per IP. The IP is the NAT every live bot trades through, so a rate limit
-/// this engine runs into is one the live bots would share.
-const REQUEST_GAP: Duration = Duration::from_millis(50);
+/// The gap between two requests: 10 a second, a twelfth of Bybit's 600 per
+/// 5 s per IP. The IP is the NAT every live bot trades through, and the live
+/// bots fetch at the top of the hour too; at 20 a second the hourly round
+/// still met the limit about 50 times.
+const REQUEST_GAP: Duration = Duration::from_millis(100);
 /// How long every request waits after Bybit answers one with its rate limit.
 const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(2);
 
