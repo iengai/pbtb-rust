@@ -1,0 +1,154 @@
+use std::collections::BTreeMap;
+
+use engine_backtest::{BacktestData, SimParams, run};
+use engine_core::decide::Reason;
+use engine_core::market::{Candle, HOUR_MS, Instrument, OrderSide};
+use engine_core::strategy::StrategyConfig;
+use serde_json::json;
+
+fn cfg(ladder: serde_json::Value, exit: serde_json::Value) -> StrategyConfig {
+    let v = json!({
+        "version": 1, "name": "t", "side": "short",
+        "features": { "rise": { "kind": "rise_from_low", "hours": 2 } },
+        "universe": {},
+        "score": { "terms": [ { "feature": "rise", "weight": 1.0 } ] },
+        "entry": { "top_n": 1 },
+        "ladder": ladder,
+        "exit": exit,
+        "risk": { "max_positions": 1 }
+    });
+    StrategyConfig::from_json(&v.to_string()).unwrap()
+}
+
+fn bar(h: i64, o: f64, hi: f64, lo: f64, c: f64) -> Candle {
+    Candle {
+        ts: h * HOUR_MS,
+        open: o,
+        high: hi,
+        low: lo,
+        close: c,
+        turnover: 1.0,
+    }
+}
+
+fn data(path: &[(f64, f64, f64, f64)]) -> BacktestData {
+    let mut bars: Vec<Candle> = (0..3).map(|h| bar(h, 100.0, 100.0, 100.0, 100.0)).collect();
+    for (i, &(o, hi, lo, c)) in path.iter().enumerate() {
+        bars.push(bar(3 + i as i64, o, hi, lo, c));
+    }
+    BacktestData {
+        instruments: vec![Instrument {
+            symbol: "A".into(),
+            listed_ms: 0,
+        }],
+        bars: BTreeMap::from([("A".to_string(), bars)]),
+    }
+}
+
+fn params(hours: i64, balance: f64) -> SimParams {
+    SimParams {
+        start_ms: 3 * HOUR_MS,
+        end_ms: (3 + hours) * HOUR_MS,
+        starting_balance: balance,
+        maker_fee: 0.0,
+        taker_fee: 0.0,
+        slippage: 0.0,
+        min_notional: 0.0,
+        stale_close_hours: 24.0,
+    }
+}
+
+fn reasons(r: &engine_backtest::Report) -> Vec<(Reason, f64)> {
+    r.fills
+        .iter()
+        .map(|f| (f.reason, (f.price * 1e6).round() / 1e6))
+        .collect()
+}
+
+#[test]
+fn short_entry_add_then_take_profit_at_new_average() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 }),
+        json!({ "take_profit": 0.05 }),
+    );
+    // Bar 3 rises to 112 (add at 110) and dips to 95: the take-profit at 95
+    // is not taken in the bar that added. Bar 4 reaches avg 105 * 0.95.
+    let d = data(&[(100.0, 112.0, 95.0, 108.0), (108.0, 108.0, 99.0, 100.0)]);
+    let r = run(&c, &d, &params(2, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 110.0),
+            (Reason::TakeProfit, 99.75)
+        ]
+    );
+    assert_eq!(r.fills[0].order_side, OrderSide::Sell);
+    assert_eq!(r.positions_closed, 1);
+    assert_eq!(r.winning_closes, 1);
+    // 2 units, avg 105, out at 99.75.
+    assert!((r.final_equity - 1010.5).abs() < 1e-9, "{}", r.final_equity);
+}
+
+#[test]
+fn gap_through_add_fills_at_open() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 }),
+        json!({}),
+    );
+    let d = data(&[(100.0, 101.0, 99.0, 100.0), (120.0, 121.0, 119.0, 120.0)]);
+    let r = run(&c, &d, &params(2, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 100.0), (Reason::Add, 120.0)]
+    );
+}
+
+#[test]
+fn stop_loss_fills_at_trigger_with_slippage() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({ "stop_loss": 0.2 }),
+    );
+    let d = data(&[(100.0, 101.0, 99.0, 100.0), (110.0, 125.0, 109.0, 118.0)]);
+    let mut p = params(2, 1000.0);
+    p.slippage = 0.01;
+    let r = run(&c, &d, &p).unwrap();
+    let got = reasons(&r);
+    assert_eq!(got[1].0, Reason::StopLoss);
+    // Entry sold at 100 * 0.99; stop triggers at 99 * 1.2 and buys 1% higher.
+    assert!((got[0].1 - 99.0).abs() < 1e-9);
+    assert!((got[1].1 - 99.0 * 1.2 * 1.01).abs() < 1e-9);
+    assert_eq!(r.losing_closes, 1);
+}
+
+#[test]
+fn liquidation_stops_the_run() {
+    let c = cfg(
+        json!({ "initial": { "equity_fraction": 5.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    let d = data(&[
+        (100.0, 101.0, 99.0, 100.0),
+        (100.0, 125.0, 99.0, 100.0),
+        (100.0, 100.0, 100.0, 100.0),
+    ]);
+    let r = run(&c, &d, &params(3, 100.0)).unwrap();
+    assert_eq!(r.liquidated_at, Some(4 * HOUR_MS));
+    assert_eq!(r.final_equity, 0.0);
+    assert!(r.worst_intrabar_drawdown >= 1.0);
+}
+
+#[test]
+fn stale_symbol_is_closed_at_last_price() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    let d = data(&[(100.0, 101.0, 99.0, 90.0)]);
+    let mut p = params(4, 1000.0);
+    p.stale_close_hours = 2.0;
+    let r = run(&c, &d, &p).unwrap();
+    assert_eq!(r.stale_closes, 1);
+    assert!((r.final_equity - 1010.0).abs() < 1e-9);
+}

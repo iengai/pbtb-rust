@@ -1,0 +1,12 @@
+[package]
+name = "engine-backtest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bar-by-bar simulator that drives engine-core's decide() over historical candles."
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
