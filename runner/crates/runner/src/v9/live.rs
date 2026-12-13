@@ -289,7 +289,7 @@ impl LiveRunner9 {
         &self.cfg
     }
 
-    /// Age at which idle HSL scopes are rebuilt (default
+    /// Age at which HSL scope owners are rebuilt (default
     /// [`hsl::RECYCLE_AFTER_MS`]).
     pub fn set_hsl_recycle_after_ms(&mut self, ms: i64) {
         self.hsl.recycle_after_ms = ms;

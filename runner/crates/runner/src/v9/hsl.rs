@@ -1123,7 +1123,7 @@ pub struct Decision {
 pub struct HslState {
     pub replays: FactualReplays,
     pub budgets: BudgetObservations,
-    /// Owner age that makes an idle scope rebuildable ([`RECYCLE_AFTER_MS`]).
+    /// Owner age that makes a scope rebuildable ([`RECYCLE_AFTER_MS`]).
     pub recycle_after_ms: i64,
 }
 
@@ -1570,7 +1570,7 @@ impl HslState {
             }
         }
         if !recycled.is_empty() {
-            tracing::info!(scopes = ?recycled, "[hsl] rebuilding idle scope owners");
+            tracing::info!(scopes = ?recycled, "[hsl] rebuilding scope owners");
             for scope in &recycled {
                 self.replays.remove(scope);
             }
@@ -1581,7 +1581,7 @@ impl HslState {
     }
 }
 
-/// Age after which an idle scope owner is rebuilt from the exchange history.
+/// Age after which a scope owner is rebuilt from the exchange history.
 ///
 /// The native replay keeps one account observation per pair per evaluation
 /// and replays all of them on every call until its ledger spans twice the

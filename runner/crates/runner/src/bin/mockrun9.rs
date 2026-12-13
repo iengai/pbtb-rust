@@ -60,7 +60,7 @@ struct Args {
     /// freezes it at the minute, as the fake exchange does.
     #[arg(long, default_value_t = 0)]
     wall_tick_ms: u64,
-    /// Rebuild idle HSL scopes after this many ms (default: one day).
+    /// Rebuild HSL scope owners after this many ms (default: one day).
     #[arg(long)]
     hsl_recycle_ms: Option<i64>,
 }
