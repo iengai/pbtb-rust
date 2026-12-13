@@ -5,13 +5,13 @@ doc (https://claude.ai/artifact/Ug5xepdsB4i2PwRzajXgrb).
 
 ## Layers
 
-The same four layers as the platform (domain, usecase, ports as the
-interfaces, infra, interface); the rules and their automatic checks are in
+The platform's layers: domain, usecase and ports (the interfaces) inside
+`engine-core`; infra and interface as crates around it; the rules and their automatic checks are in
 `AGENTS.md`.
 
 | Crate / package | Holds | Depends on |
 |---|---|---|
-| `engine-core` | `domain/` (market types; streaming indicators behind `Indicator`; `StrategyConfig`: universe, score, entry, ladder, exit, risk; `Account`; orders and `Plan`), `usecase/` (`decide()`), `ports` (`MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `PortError`) | serde only |
+| `engine-core` | `domain/` (market types; streaming indicators behind `Indicator`; `StrategyConfig`: universe, score, entry, ladder, exit, risk; `Account`; orders and `Plan`), `usecase/` (`decide()`), `ports` (`MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `PortError`) | serde, serde_json, thiserror |
 | `engine-backtest` | hour-by-hour simulator (a `Broker` in all but name), report | `engine-core` |
 | `engine-data` | historical bars behind `HourlySource`/`MinuteSource`: the engine's own 1h store (`NpyDir`), passivbot's 1m caches (`PassivbotCache`, v9 and v8 layouts, mapped from the exchange's instrument list), `Layered` (first source per hour wins), `fill_missing` (downloads only hours no source has, never the open hour) | `engine-core`, ureq |
 | `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv, fills.csv) and `fill` | all of the above |

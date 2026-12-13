@@ -30,14 +30,14 @@ decision), then the check.
 - Dependencies point inward only. A crate depends on another workspace crate
   only as the `LAYERS` table allows; a new crate is added to that table on
   purpose. *(checked)*
-- `domain` never uses `usecase` or `ports`; `usecase` never uses `ports`.
-  *(checked)*
+- `domain` never uses `usecase` or `ports`; `usecase` never uses `ports`;
+  `ports` never uses `usecase`. *(checked)*
 - `engine-core` does no I/O: no files, network, env, processes, threads or
   clock, and depends on `serde`, `serde_json`, `thiserror` only. Time and
   data come in as arguments. *(checked)*
 - An interface an outer layer needs is a trait in `ports`, implemented in an
-  infra crate. Infra crates never depend on each other; the interface layer
-  wires them together.
+  infra crate. Infra crates never depend on each other *(checked)*; the
+  interface layer wires them together.
 - Infra errors cross a port as `PortError` (`Transient` = worth retrying,
   `Permanent` = not).
 
