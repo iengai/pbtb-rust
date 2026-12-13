@@ -353,7 +353,7 @@ async fn main() {
     }
 }
 
-/// The `[from, to)` 1m bars of every symbol with resting orders, or `None`
+/// The `[from, to)` 1m bars of every watched symbol (held or with resting orders), or `None`
 /// while a symbol's fetch keeps failing: a minute matched with one symbol
 /// missing would re-plan past it, and its orders would never meet that bar.
 /// A symbol the exchange refuses outright has no bars; so does every symbol
