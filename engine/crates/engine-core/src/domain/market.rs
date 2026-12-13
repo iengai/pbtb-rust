@@ -26,6 +26,9 @@ pub struct Instrument {
     pub symbol: String,
     /// Listing time; coin age is measured from here.
     pub listed_ms: Ms,
+    /// Smallest order quantity the exchange accepts; 0 when unknown.
+    #[serde(default)]
+    pub min_qty: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -5,12 +5,18 @@
 //!     --start 2026-08-16 --end 2026-12-13 --balance 300 --balance 1000 --out O
 //! pbtb-bt fill --store D --instruments J [--passivbot-root R] [--symbols A,B]
 //!     --start 2021-11-01 [--end now]
+//! pbtb-bt fill-1m --minutes M [--passivbot-root R] --need O/1000/missing_1m.csv
 //! ```
 //! `--passivbot-root` layers a passivbot checkout's 1m caches under the
 //! engine's 1h store: hours the store lacks are read from passivbot, and
 //! `fill` downloads only hours neither has.
+//!
+//! `backtest --minutes M` matches held symbols on 1m candles from the 1m
+//! store and lists the symbol-hours it lacked in `missing_1m.csv`; `fill-1m`
+//! fetches exactly those (passivbot's caches first). Alternate the two until
+//! nothing is missing: a refined run can trade hours the previous one did not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,11 +25,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use engine_backtest::{BacktestData, Report, SimParams, run};
+use engine_backtest::{BacktestData, Report, SimParams, run_with};
 use engine_core::domain::market::{Candle, DAY_MS, Instrument, Ms};
 use engine_core::domain::strategy::StrategyConfig;
-use engine_core::ports::HourlySource;
-use engine_data::{BybitHourly, fill_missing};
+use engine_core::ports::{HourlySource, IntrabarSource};
+use engine_data::{BybitKlines, MinuteStore, PassivbotCache, fill_minutes, fill_missing};
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -72,9 +78,27 @@ enum Cmd {
         /// Extra `SimParams` fields as JSON, e.g. `{"slippage": 0.0005}`.
         #[arg(long, default_value = "{}")]
         params: String,
-        /// Writes `<out>/<balance>/{summary.json, equity.csv, fills.csv}`.
+        /// Writes `<out>/<balance>/{summary.json, equity.csv, fills.csv, missing_1m.csv}`.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// The engine's 1m store; held symbols are then matched minute by minute.
+        #[arg(long)]
+        minutes: Option<PathBuf>,
+    },
+    /// Put the symbol-hours listed in `missing_1m.csv` files into the 1m store.
+    #[command(name = "fill-1m")]
+    FillMinutes {
+        #[arg(long)]
+        minutes: PathBuf,
+        /// A passivbot checkout whose 1m caches are copied before downloading.
+        #[arg(long)]
+        passivbot_root: Option<PathBuf>,
+        /// Bybit instruments-info rows; maps passivbot directories to symbols.
+        #[arg(long)]
+        instruments: Option<PathBuf>,
+        /// `missing_1m.csv` files (`symbol,hour_ms`) from backtests.
+        #[arg(long, required = true)]
+        need: Vec<PathBuf>,
     },
     /// Download the hours of every USDT perpetual that no source holds.
     Fill {
@@ -98,6 +122,7 @@ fn main() -> Result<()> {
             warmup_days,
             params,
             out,
+            minutes,
         } => backtest(
             &config,
             &data,
@@ -106,8 +131,20 @@ fn main() -> Result<()> {
             warmup_days,
             &params,
             out.as_deref(),
+            minutes.as_deref(),
         ),
         Cmd::Fill { data, start, end } => fill(&data, parse_time(&start)?, parse_time(&end)?),
+        Cmd::FillMinutes {
+            minutes,
+            passivbot_root,
+            instruments,
+            need,
+        } => fill_1m(
+            &minutes,
+            passivbot_root.as_deref(),
+            instruments.as_deref(),
+            &need,
+        ),
     }
 }
 
@@ -181,6 +218,7 @@ fn backtest(
     warmup_days: f64,
     params: &str,
     out: Option<&Path>,
+    minutes: Option<&Path>,
 ) -> Result<()> {
     let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
     let cfg = StrategyConfig::from_json(&text)?;
@@ -193,12 +231,17 @@ fn backtest(
             bail!("--params may not set {k}; use --start/--end/--balance");
         }
     }
-    let (_, src) = open(data)?;
+    let (store, src) = open(data)?;
     let lo = start - (warmup_days * DAY_MS as f64) as Ms;
     let mut instruments = src.instruments()?;
     if !data.symbols.is_empty() {
         instruments.retain(|i| data.symbols.contains(&i.symbol));
     }
+    for i in &mut instruments {
+        i.min_qty = store.meta.min_qty(&i.symbol);
+    }
+    let minute_store = minutes.map(MinuteStore::new);
+    let intrabar = minute_store.as_ref().map(|m| m as &dyn IntrabarSource);
     let bars = load_bars(&src, &instruments, lo, end)?;
     instruments.retain(|i| bars.contains_key(&i.symbol));
     let bt = BacktestData { instruments, bars };
@@ -213,7 +256,7 @@ fn backtest(
                         p.extend(e.clone());
                     }
                     let params: SimParams = serde_json::from_value(p).context("--params")?;
-                    Ok((b, run(cfg, bt, &params)?))
+                    Ok((b, run_with(cfg, bt, &params, intrabar)?))
                 })
             })
             .collect();
@@ -283,6 +326,10 @@ fn summary(r: &Report, start: Ms, end: Ms) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.remove("fills");
         o.remove("equity");
+        o.insert(
+            "missing_minutes".into(),
+            json!(r.missing_minutes.len() as u64),
+        );
         let days = ((end - start) as f64 / DAY_MS as f64).max(1e-9);
         if r.multiple > 0.0 {
             o.insert(
@@ -328,6 +375,80 @@ fn write_outputs(dir: &Path, r: &Report, summary: &Value) -> Result<()> {
         )?;
     }
     fs::write(dir.join("fills.csv"), f)?;
+    let mut m = String::from("symbol,hour_ms\n");
+    for (s, h) in &r.missing_minutes {
+        writeln!(m, "{s},{h}")?;
+    }
+    fs::write(dir.join("missing_1m.csv"), m)?;
+    Ok(())
+}
+
+/// `symbol,hour_ms` rows from every `need` file, by symbol.
+fn read_needs(need: &[PathBuf]) -> Result<BTreeMap<String, BTreeSet<Ms>>> {
+    let mut out: BTreeMap<String, BTreeSet<Ms>> = BTreeMap::new();
+    for p in need {
+        let text = fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
+        for (n, line) in text.lines().enumerate().skip(1) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (s, h) = line
+                .split_once(',')
+                .with_context(|| format!("{}:{}: bad row", p.display(), n + 1))?;
+            let h: Ms = h
+                .trim()
+                .parse()
+                .with_context(|| format!("{}:{}: bad hour", p.display(), n + 1))?;
+            out.entry(s.trim().to_string()).or_default().insert(h);
+        }
+    }
+    Ok(out)
+}
+
+fn fill_1m(
+    minutes: &Path,
+    passivbot_root: Option<&Path>,
+    instruments: Option<&Path>,
+    need: &[PathBuf],
+) -> Result<()> {
+    let needs = read_needs(need)?;
+    let store = MinuteStore::new(minutes);
+    let cache = match (passivbot_root, instruments) {
+        (Some(root), Some(inst)) => {
+            let meta = engine_data::InstrumentMeta::load(inst)?;
+            Some(PassivbotCache::new(
+                root,
+                "bybit",
+                meta.symbols().map(str::to_string),
+            ))
+        }
+        (Some(_), None) => bail!("--passivbot-root needs --instruments"),
+        _ => None,
+    };
+    let fetch = BybitKlines::default();
+    let now = now_ms();
+    let mut failed = Vec::new();
+    for (s, hours) in &needs {
+        let c = cache
+            .as_ref()
+            .map(|c| c as &dyn engine_core::ports::MinuteSource);
+        match fill_minutes(&store, c, &fetch, s, hours, now) {
+            Ok(r) => println!(
+                "{s}: {} hours, +{} cached, +{} downloaded, {} still missing",
+                hours.len(),
+                r.from_cache,
+                r.downloaded,
+                r.still_missing
+            ),
+            Err(e) => {
+                println!("{s}: failed: {e:#}");
+                failed.push(s.as_str());
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!("failed: {}", failed.join(","));
+    }
     Ok(())
 }
 
@@ -338,7 +459,7 @@ fn fill(data: &DataArgs, start: Ms, end: Ms) -> Result<()> {
     } else {
         data.symbols.clone()
     };
-    let fetch = BybitHourly::default();
+    let fetch = BybitKlines::default();
     let now = now_ms();
     let mut failed = Vec::new();
     for s in &symbols {

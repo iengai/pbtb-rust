@@ -226,7 +226,8 @@ fn missing_hours_ranges() {
 struct Fake(RefCell<Vec<(i64, i64)>>);
 
 impl Fetcher for Fake {
-    fn hourly(&self, _: &str, lo: Ms, hi: Ms) -> Result<Vec<[f64; STORE_COLS]>> {
+    fn klines(&self, _: &str, interval_min: i64, lo: Ms, hi: Ms) -> Result<Vec<[f64; STORE_COLS]>> {
+        assert_eq!(interval_min, 60);
         self.0.borrow_mut().push((lo / HOUR_MS, hi / HOUR_MS));
         Ok((lo / HOUR_MS..hi / HOUR_MS)
             .map(|h| [(h * HOUR_MS) as f64, 2.0, 2.0, 2.0, 2.0, 1.0, 9.0])

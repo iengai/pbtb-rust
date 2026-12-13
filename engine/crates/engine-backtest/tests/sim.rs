@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
-use engine_backtest::{BacktestData, SimParams, run};
-use engine_core::domain::market::{Candle, HOUR_MS, Instrument, OrderSide};
+use engine_backtest::{BacktestData, SimParams, run, run_with};
+use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
 use engine_core::domain::order::Reason;
 use engine_core::domain::strategy::StrategyConfig;
+use engine_core::ports::{IntrabarSource, PortError};
 use serde_json::json;
 
 fn cfg(ladder: serde_json::Value, exit: serde_json::Value) -> StrategyConfig {
@@ -40,6 +41,7 @@ fn data(path: &[(f64, f64, f64, f64)]) -> BacktestData {
         instruments: vec![Instrument {
             symbol: "A".into(),
             listed_ms: 0,
+            min_qty: 0.0,
         }],
         bars: BTreeMap::from([("A".to_string(), bars)]),
     }
@@ -186,4 +188,95 @@ fn symbol_without_bars_is_not_re_entered() {
     let r = run(&c, &d, &params(72, 1000.0)).unwrap();
     assert_eq!(r.positions_opened, 1);
     assert_eq!(r.stale_closes, 1);
+}
+
+/// 1m candles for symbol "A" in hour 3 only.
+struct Minutes(Vec<(f64, f64, f64, f64)>);
+
+impl IntrabarSource for Minutes {
+    fn minutes(&self, symbol: &str, hour: Ms) -> Result<Option<Vec<Candle>>, PortError> {
+        if symbol != "A" || hour != 3 * HOUR_MS {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.0
+                .iter()
+                .enumerate()
+                .map(|(i, &(o, hi, lo, c))| Candle {
+                    ts: hour + i as Ms * MINUTE_MS,
+                    open: o,
+                    high: hi,
+                    low: lo,
+                    close: c,
+                    turnover: 1.0,
+                })
+                .collect(),
+        ))
+    }
+}
+
+fn ladder_cfg() -> StrategyConfig {
+    cfg(
+        json!({ "initial": { "quote": 100.0 }, "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 }),
+        json!({ "take_profit": 0.05 }),
+    )
+}
+
+#[test]
+fn minutes_take_profit_before_the_add_when_the_dip_comes_first() {
+    // The 1h bar alone says "add, no take-profit"; the minutes dip first.
+    let d = data(&[(100.0, 112.0, 95.0, 108.0)]);
+    let m = Minutes(vec![(100.0, 100.0, 95.0, 96.0), (96.0, 112.0, 96.0, 108.0)]);
+    let r = run_with(&ladder_cfg(), &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 100.0), (Reason::TakeProfit, 95.0)]
+    );
+    assert_eq!(r.fills[1].ts, 3 * HOUR_MS);
+    assert_eq!(r.minute_hours, 1);
+    assert!(r.missing_minutes.is_empty());
+}
+
+#[test]
+fn minutes_re_plan_the_take_profit_after_an_add() {
+    let d = data(&[(100.0, 112.0, 95.0, 108.0)]);
+    let m = Minutes(vec![
+        (100.0, 112.0, 100.0, 108.0),
+        (108.0, 108.0, 95.0, 96.0),
+    ]);
+    let r = run_with(&ladder_cfg(), &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 110.0),
+            (Reason::TakeProfit, 99.75)
+        ]
+    );
+    assert_eq!(r.fills[2].ts, 3 * HOUR_MS + MINUTE_MS);
+    assert!((r.final_equity - 1010.5).abs() < 1e-9, "{}", r.final_equity);
+}
+
+#[test]
+fn hours_without_minutes_fall_back_to_the_bar_and_are_listed() {
+    let d = data(&[(100.0, 112.0, 95.0, 108.0), (108.0, 108.0, 99.0, 100.0)]);
+    let none = Minutes(Vec::new());
+    let r = run_with(&ladder_cfg(), &d, &params(2, 1000.0), Some(&none)).unwrap();
+    let hourly = run(&ladder_cfg(), &d, &params(2, 1000.0)).unwrap();
+    assert_eq!(reasons(&r), reasons(&hourly));
+    assert_eq!(
+        r.missing_minutes,
+        vec![
+            ("A".to_string(), 3 * HOUR_MS),
+            ("A".to_string(), 4 * HOUR_MS)
+        ]
+    );
+}
+
+#[test]
+fn opening_orders_below_min_qty_are_skipped() {
+    let mut d = data(&[(100.0, 101.0, 99.0, 100.0)]);
+    d.instruments[0].min_qty = 2.0; // the 100 USDT entry is 1 unit
+    let r = run(&ladder_cfg(), &d, &params(1, 1000.0)).unwrap();
+    assert!(r.fills.is_empty());
 }

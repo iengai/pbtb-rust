@@ -2,6 +2,31 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-13 -- 1m matching, per-instrument min qty
+
+**Changed.** Owner: results must come from 1m matching, and Bybit's 5 USDT
+minimum is not applied to our orders. New port `IntrabarSource`;
+`engine_backtest::run_with` matches a held symbol's resting orders on the
+hour's 1m candles through `match_bar` and re-plans that symbol after every
+fill (take-profit follows the new average at once, as a live runner does).
+Hours without minutes fall back to the 1h bar and are listed
+(`Report::missing_minutes`, `missing_1m.csv`). `engine-data::MinuteStore`
+keeps only the symbol-hours a run asked for (30-day npy blocks);
+`pbtb-bt fill-1m` fills them from passivbot's caches, then Bybit 1m klines.
+`Instrument::min_qty` (from `lotSizeFilter.minOrderQty`) gates opening orders;
+`min_notional` default stays 0. `BybitHourly` became `BybitKlines` (any interval).
+
+**Verified.** 4 new backtest tests (dip-first minutes take profit before the
+add the 1h bar would assume; add then re-planned take-profit in the same
+hour; fallback lists missing hours and equals the 1h run; min qty), 3 store
+tests (only requested hours, not-yet-closed hour skipped, ranges).
+
+**Next.** Fill the 1m store on the lab machine (cloud cannot reach Bybit) for
+Passive-Income variants over 2022, 2026-03..12 and the leader's window, then
+report 1m results. Entry-timing study: the leader opens 92% of positions in
+batches (mean 3.6), mostly 07-09 and 14-16 UTC, within 20 min after the hour;
+batch timing does not track market state.
+
 ## 2026-12-13 -- shared matching model
 
 **Changed.** `engine-core::usecase::matching::match_bar(resting, position,

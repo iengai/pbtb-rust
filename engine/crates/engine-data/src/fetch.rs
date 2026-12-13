@@ -1,29 +1,36 @@
-//! Fills the engine's own 1h store only where no source has the hours.
+//! Fills the engine's own stores only where no source has the candles.
 
 use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use engine_core::domain::market::{HOUR_MS, Ms};
+use engine_core::domain::market::{HOUR_MS, MINUTE_MS, Ms};
 use engine_core::ports::HourlySource;
 use serde_json::Value;
 
 use crate::source::{NpyDir, STORE_COLS, missing_hours};
 
-/// Rows `[ts, o, h, l, c, volume, turnover]` with `start <= ts < end`, oldest first.
+/// Candles of `interval_min` minutes as rows `[ts, o, h, l, c, volume,
+/// turnover]` with `start <= ts < end`, oldest first.
 pub trait Fetcher {
-    fn hourly(&self, symbol: &str, start: Ms, end: Ms) -> Result<Vec<[f64; STORE_COLS]>>;
+    fn klines(
+        &self,
+        symbol: &str,
+        interval_min: i64,
+        start: Ms,
+        end: Ms,
+    ) -> Result<Vec<[f64; STORE_COLS]>>;
 }
 
 /// Bybit v5 public klines (linear), 1000 per request.
-pub struct BybitHourly {
+pub struct BybitKlines {
     pub base_url: String,
     pub pause: Duration,
     pub retries: u32,
     agent: ureq::Agent,
 }
 
-impl Default for BybitHourly {
+impl Default for BybitKlines {
     fn default() -> Self {
         Self {
             base_url: "https://api.bybit.com".into(),
@@ -37,10 +44,10 @@ impl Default for BybitHourly {
     }
 }
 
-impl BybitHourly {
-    fn page(&self, symbol: &str, lo: Ms, hi: Ms) -> Result<Value> {
+impl BybitKlines {
+    fn page(&self, symbol: &str, interval_min: i64, lo: Ms, hi: Ms) -> Result<Value> {
         let url = format!(
-            "{}/v5/market/kline?category=linear&symbol={symbol}&interval=60&start={lo}&end={hi}&limit=1000",
+            "{}/v5/market/kline?category=linear&symbol={symbol}&interval={interval_min}&start={lo}&end={hi}&limit=1000",
             self.base_url
         );
         let mut last = None;
@@ -68,13 +75,20 @@ impl BybitHourly {
     }
 }
 
-impl Fetcher for BybitHourly {
-    fn hourly(&self, symbol: &str, start: Ms, end: Ms) -> Result<Vec<[f64; STORE_COLS]>> {
+impl Fetcher for BybitKlines {
+    fn klines(
+        &self,
+        symbol: &str,
+        interval_min: i64,
+        start: Ms,
+        end: Ms,
+    ) -> Result<Vec<[f64; STORE_COLS]>> {
+        let step = interval_min * MINUTE_MS;
         let mut rows = Vec::new();
         let mut lo = start;
         while lo < end {
-            let hi = (lo + 1000 * HOUR_MS).min(end) - 1;
-            let v = self.page(symbol, lo, hi)?;
+            let hi = (lo + 1000 * step).min(end) - 1;
+            let v = self.page(symbol, interval_min, lo, hi)?;
             let Some(list) = v["result"]["list"].as_array() else {
                 bail!("{symbol}: no result.list");
             };
@@ -120,7 +134,7 @@ pub fn fill_missing(
     let have_ts: Vec<Ms> = have.bars(symbol)?.iter().map(|c| c.ts).collect();
     let mut new = Vec::new();
     for (lo, hi) in missing_hours(&have_ts, start.max(listed), end) {
-        new.extend(fetch.hourly(symbol, lo, hi)?);
+        new.extend(fetch.klines(symbol, 60, lo, hi)?);
     }
     if new.is_empty() {
         return Ok(0);

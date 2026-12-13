@@ -81,6 +81,19 @@ impl InstrumentMeta {
         self.num(symbol, "deliveryTime")
     }
 
+    /// `lotSizeFilter.minOrderQty`; 0 when unknown.
+    pub fn min_qty(&self, symbol: &str) -> f64 {
+        self.rows
+            .get(symbol)
+            .and_then(|r| r.get("lotSizeFilter")?.get("minOrderQty"))
+            .and_then(|v| match v {
+                Value::String(s) => s.parse().ok(),
+                Value::Number(n) => n.as_f64(),
+                _ => None,
+            })
+            .unwrap_or(0.0)
+    }
+
     /// USDT-margined linear perpetuals, any status.
     pub fn usdt_perps(&self) -> Vec<String> {
         self.rows
@@ -211,6 +224,7 @@ impl HourlySource for NpyDir {
             out.push(Instrument {
                 symbol: s,
                 listed_ms: listed,
+                min_qty: 0.0,
             });
         }
         Ok(out)
@@ -275,6 +289,7 @@ impl<M: MinuteSource> HourlySource for MinuteToHourly<M> {
                 out.push(Instrument {
                     symbol: s,
                     listed_ms: t,
+                    min_qty: 0.0,
                 });
             }
         }
@@ -310,7 +325,11 @@ impl HourlySource for Layered {
         }
         Ok(listed
             .into_iter()
-            .map(|(symbol, listed_ms)| Instrument { symbol, listed_ms })
+            .map(|(symbol, listed_ms)| Instrument {
+                symbol,
+                listed_ms,
+                min_qty: 0.0,
+            })
             .collect())
     }
 }
