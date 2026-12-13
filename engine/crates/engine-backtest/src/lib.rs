@@ -6,10 +6,11 @@
 //! adverse path first (adds and stops before take-profits), and a symbol that
 //! filled an adverse order in a bar does not also take profit in it.
 //!
-//! With an [`IntrabarSource`], a held symbol's resting orders are matched on
-//! the hour's 1m candles instead, and every fill re-plans that symbol the way
-//! a live runner does, so a take-profit follows the new average at once.
-//! Decisions on entries stay hourly. Hours the source lacks fall back to the
+//! With an [`IntrabarSource`], held symbols' resting orders are matched on
+//! the hour's 1m candles instead, all symbols minute by minute together, and
+//! a fill re-plans its symbol at that minute's close the way a live runner
+//! does, so a take-profit follows the new average at once. Decisions on
+//! entries stay hourly. Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
 
 use std::collections::BTreeMap;
@@ -105,6 +106,13 @@ pub enum BacktestError {
     Minutes(String),
 }
 
+/// A held symbol's resting orders and the hour's 1m candles.
+struct Walk {
+    symbol: String,
+    orders: Vec<Order>,
+    minutes: Vec<Candle>,
+}
+
 struct Sim<'a> {
     p: &'a SimParams,
     acct: Account,
@@ -114,9 +122,9 @@ struct Sim<'a> {
     min_qty: BTreeMap<String, f64>,
 }
 
-/// A symbol's plan for its own resting and reduce-only market orders after a
-/// fill at `price`.
-type Replan<'a> = dyn Fn(&Account, &str, f64) -> Plan + 'a;
+/// The plan at `now` with the given latest prices; after a 1m fill, a
+/// symbol keeps its own resting and reduce-only market orders from it.
+type Replan<'a> = dyn Fn(&Account, &BTreeMap<String, f64>, Ms) -> Plan + 'a;
 
 /// Matches resting orders on the 1h bars.
 pub fn run(
@@ -235,21 +243,19 @@ pub fn run_with(
             sim.execute_market(&replan, t, &open_of, &has_bar);
             replan
         };
-        let replan = |acct: &Account, symbol: &str, px: f64| {
-            let mut prices = live.clone();
-            prices.insert(symbol.to_string(), px);
+        let replan = |acct: &Account, prices: &BTreeMap<String, f64>, now: Ms| {
             decide(
                 cfg,
                 &DecisionInput {
-                    now: t,
+                    now,
                     instruments: &data.instruments,
-                    prices: &prices,
+                    prices,
                     features: &features,
                     account: acct,
                 },
             )
         };
-        sim.match_resting(&plan, t, &bar_at, intrabar, &replan)?;
+        sim.match_resting(&plan, t, &live, &bar_at, intrabar, &replan)?;
 
         // Worst case inside the bar, then the bar closes.
         let mut worst = sim.acct.balance;
@@ -403,6 +409,7 @@ impl Sim<'_> {
         &mut self,
         plan: &Plan,
         t: Ms,
+        live: &BTreeMap<String, f64>,
         bar_at: &dyn Fn(&str) -> Option<Candle>,
         intrabar: Option<&dyn IntrabarSource>,
         replan: &Replan,
@@ -414,6 +421,7 @@ impl Sim<'_> {
                 .or_default()
                 .push(o.clone());
         }
+        let mut walk: Vec<Walk> = Vec::new();
         for (symbol, orders) in by_symbol {
             let Some(bar) = bar_at(symbol) else { continue };
             // Resting orders only manage an open position.
@@ -429,9 +437,13 @@ impl Sim<'_> {
                 None => None,
             };
             match minutes {
-                Some(m) => {
+                Some(minutes) => {
                     self.report.minute_hours += 1;
-                    self.match_minutes(symbol, orders, &m, replan);
+                    walk.push(Walk {
+                        symbol: symbol.to_string(),
+                        orders,
+                        minutes,
+                    });
                 }
                 None => {
                     if intrabar.is_some() {
@@ -440,6 +452,9 @@ impl Sim<'_> {
                     self.match_candle(&orders, symbol, &bar, t);
                 }
             }
+        }
+        if !walk.is_empty() {
+            self.match_minutes(t, live, walk, replan);
         }
         Ok(())
     }
@@ -471,41 +486,65 @@ impl Sim<'_> {
         !fills.is_empty()
     }
 
-    /// Walks the hour minute by minute. After a fill the symbol is re-planned
-    /// at that minute's close: reduce-only market orders execute there and
-    /// the new resting orders replace the old ones.
+    /// Walks the hour minute by minute across every symbol at once, as
+    /// paper trading does, so no decision sees a later minute of another
+    /// symbol. Each minute: match each symbol's resting orders, then record
+    /// the minute's extremes and close; symbols that filled are then
+    /// re-planned at the minute's close: their reduce-only market orders
+    /// execute there and their new resting orders replace the old ones.
     fn match_minutes(
         &mut self,
-        symbol: &str,
-        mut orders: Vec<Order>,
-        minutes: &[Candle],
+        t: Ms,
+        live: &BTreeMap<String, f64>,
+        mut walk: Vec<Walk>,
         replan: &Replan,
     ) {
-        for m in minutes {
-            if !self.acct.positions.contains_key(symbol) {
-                break;
+        let mut prices = live.clone();
+        let mut ts = t;
+        while ts < t + HOUR_MS {
+            let close_ts = ts + MINUTE_MS;
+            let mut filled = Vec::new();
+            for (k, w) in walk.iter().enumerate() {
+                let Some(m) = w.minutes.iter().find(|m| m.ts == ts) else {
+                    continue;
+                };
+                if !self.acct.positions.contains_key(&w.symbol) {
+                    continue;
+                }
+                if self.match_candle(&w.orders, &w.symbol, m, m.ts) {
+                    filled.push(k);
+                }
+                if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {
+                    pos.observe(m.high, m.low);
+                }
+                prices.insert(w.symbol.clone(), m.close);
             }
-            if !self.match_candle(&orders, symbol, m, m.ts) {
-                continue;
-            }
-            let plan = replan(&self.acct, symbol, m.close);
-            for o in plan
-                .market
-                .iter()
-                .filter(|o| o.symbol == symbol && o.reduce_only)
-            {
-                let qty = self.order_qty(o);
-                if qty > 0.0 {
-                    let px = self.slipped(o.order_side, m.close);
-                    self.fill(o, qty, px, self.p.taker_fee, m.ts + MINUTE_MS);
+            if !filled.is_empty() {
+                let plan = replan(&self.acct, &prices, close_ts);
+                for k in filled {
+                    let symbol = walk[k].symbol.clone();
+                    let px = prices.get(&symbol).copied().unwrap_or(0.0);
+                    for o in plan
+                        .market
+                        .iter()
+                        .filter(|o| o.symbol == symbol && o.reduce_only)
+                    {
+                        let qty = self.order_qty(o);
+                        if qty > 0.0 {
+                            let fill_px = self.slipped(o.order_side, px);
+                            self.fill(o, qty, fill_px, self.p.taker_fee, close_ts);
+                        }
+                    }
+                    walk[k].orders = self.tradable(
+                        plan.resting
+                            .iter()
+                            .filter(|o| o.symbol == symbol)
+                            .cloned()
+                            .collect(),
+                    );
                 }
             }
-            orders = self.tradable(
-                plan.resting
-                    .into_iter()
-                    .filter(|o| o.symbol == symbol)
-                    .collect(),
-            );
+            ts = close_ts;
         }
     }
 

@@ -2,6 +2,27 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-13 -- 1m walk across symbols; paper on the platform
+
+**Changed.** The 1m walk now runs minute-major over every held symbol, the
+way `engine-live`'s paper trader handles each minute's bars. Each minute,
+each symbol's resting orders are matched, then the minute's extremes are
+observed and its close recorded. Symbols that filled are re-planned with
+`now` = the minute's close and the latest prices of every symbol. Before
+this, one symbol's whole hour ran before the next, so a re-plan could see
+another symbol's later minutes (look-ahead on exposure caps and
+`max_symbol_loss`), and it decided at the top of the hour.
+
+Platform thread (PR 284): `engine-live` follows the backtest's rules for
+min qty, fill timestamps and re-plans. It also throttles Bybit requests to
+one per 50 ms, with a 2 s global pause on 10006/429/403, because the
+trading NAT is shared. Paper `pi-paper` ($1000, `passive_income.json`)
+has run on the platform since 2026-12-13 14:52Z, for fill-by-fill
+reconciliation against a same-period 1m backtest.
+
+**Verified.** Engine tests pass, excluding `engine-live`, which fails to
+build on main until PR 284 lands.
+
 ## 2026-12-13 -- 1m matching, per-instrument min qty
 
 **Changed.** Owner: results must come from 1m matching, and Bybit's 5 USDT
