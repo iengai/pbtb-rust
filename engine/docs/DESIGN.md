@@ -11,7 +11,7 @@ The platform's layers: domain, usecase and ports (the interfaces) inside
 
 | Crate / package | Holds | Depends on |
 |---|---|---|
-| `engine-core` | `domain/` (market types; streaming indicators behind `Indicator`; `StrategyConfig`: universe, score, entry, ladder, exit, risk; `Account`; orders and `Plan`), `usecase/` (`decide()`), `ports` (`MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `PortError`) | serde, serde_json, thiserror |
+| `engine-core` | `domain/` (market types; streaming indicators behind `Indicator`; `StrategyConfig`: universe, score, entry, ladder, exit, risk; `Account`; orders and `Plan`), `usecase/` (`decide()`; `match_bar()`, the one matching model for every candle size), `ports` (`MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `PortError`) | serde, serde_json, thiserror |
 | `engine-backtest` | hour-by-hour simulator (a `Broker` in all but name), report | `engine-core` |
 | `engine-data` | historical bars behind `HourlySource`/`MinuteSource`: the engine's own 1h store (`NpyDir`), passivbot's 1m caches (`PassivbotCache`, v9 and v8 layouts, mapped from the exchange's instrument list), `Layered` (first source per hour wins), `fill_missing` (downloads only hours no source has, never the open hour) | `engine-core`, ureq |
 | `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv, fills.csv) and `fill` | all of the above |
@@ -42,7 +42,8 @@ working orders.
 
 Each hour `t`: decide on bars closed by `t`; market orders fill at bar `t`'s
 open (taker fee, slippage); re-decide on the new account for resting orders;
-match resting orders against bar `t`'s range; feed bar `t` to the indicators.
+match resting orders against bar `t`'s range with `match_bar` (fees and
+slippage by its maker/taker tag); feed bar `t` to the indicators.
 Inside a bar the adverse path comes first: adds and stops fill before a
 take-profit, and a symbol that filled an adverse order does not also take
 profit in that bar. A gap through a level fills at the open. Intrabar equity

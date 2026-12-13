@@ -2,6 +2,21 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-13 -- shared matching model
+
+**Changed.** `engine-core::usecase::matching::match_bar(resting, position,
+candle, min_notional) -> Vec<BarFill{order, qty, price, liquidity}>`: the
+intrabar rules for any candle size. `engine-backtest` matches resting
+orders through it; paper (platform thread, `engine-live`) and the coming 1m
+refinement call the same function.
+
+**Verified.** 3 unit tests (add then stop closes the grown position and
+blocks take-profit; gaps fill at the open; min notional and no position).
+Passive-Income run (cooldown 24 h, 8/day, $3000, 08-16..12-13):
+`fills.csv` and `equity.csv` byte-identical to the run before the change.
+
+**Next.** 1m refinement for traded symbols; long-window runs.
+
 ## 2026-12-13 -- Rust data layer and CLI; Python removed
 
 **Changed.** Owner rule 2026-12-13: Rust by default, Python only where it

@@ -15,6 +15,7 @@ use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::Fill;
 use engine_core::usecase::decide::{DecisionInput, decide};
+use engine_core::usecase::matching::{Liquidity, match_bar};
 use serde::{Deserialize, Serialize};
 
 /// Hourly bars per symbol, sorted by `ts`, including history before `start_ms`
@@ -346,87 +347,28 @@ impl Sim<'_> {
     }
 
     fn match_resting(&mut self, plan: &Plan, t: Ms, bar_at: &dyn Fn(&str) -> Option<Candle>) {
-        let mut by_symbol: BTreeMap<&str, Vec<&Order>> = BTreeMap::new();
+        let mut by_symbol: BTreeMap<&str, Vec<Order>> = BTreeMap::new();
         for o in &plan.resting {
-            by_symbol.entry(o.symbol.as_str()).or_default().push(o);
+            by_symbol
+                .entry(o.symbol.as_str())
+                .or_default()
+                .push(o.clone());
         }
         for (symbol, orders) in by_symbol {
             let Some(bar) = bar_at(symbol) else { continue };
-            let Some(side) = self.acct.positions.get(symbol).map(|p| p.side) else {
-                continue;
-            };
-            // Adverse orders in the order price reaches them.
-            let mut adverse: Vec<(&Order, f64)> = orders
-                .iter()
-                .filter_map(|o| match (o.kind, o.reason) {
-                    (OrderKind::Limit { price }, Reason::Add) => Some((*o, price)),
-                    (OrderKind::Stop { trigger }, _) => Some((*o, trigger)),
-                    _ => None,
-                })
-                .collect();
-            adverse.sort_by(|a, b| {
-                let da = -side.sign() * (a.1 - bar.open);
-                let db = -side.sign() * (b.1 - bar.open);
-                da.total_cmp(&db)
-            });
-            let mut adverse_filled = false;
-            for (o, level) in adverse {
-                let reached = match side {
-                    Side::Long => bar.low <= level,
-                    Side::Short => bar.high >= level,
+            let fills = match_bar(
+                &orders,
+                self.acct.positions.get(symbol),
+                &bar,
+                self.p.min_notional,
+            );
+            for f in fills {
+                let o = &orders[f.order];
+                let (px, rate) = match f.liquidity {
+                    Liquidity::Taker => (self.slipped(o.order_side, f.price), self.p.taker_fee),
+                    Liquidity::Maker => (f.price, self.p.maker_fee),
                 };
-                if !reached || !self.acct.positions.contains_key(symbol) {
-                    continue;
-                }
-                // A gap through the level fills at the open.
-                let gapped = match side {
-                    Side::Long => bar.open < level,
-                    Side::Short => bar.open > level,
-                };
-                let at = if gapped { bar.open } else { level };
-                match o.kind {
-                    OrderKind::Stop { .. } => {
-                        let qty = self.acct.positions.get(symbol).map_or(0.0, |p| p.qty);
-                        let px = self.slipped(o.order_side, at);
-                        self.fill(o, qty, px, self.p.taker_fee, t);
-                    }
-                    _ => {
-                        if self.opening_too_small(o, at) {
-                            continue;
-                        }
-                        self.fill(o, o.qty, at, self.p.maker_fee, t);
-                    }
-                }
-                adverse_filled = true;
-            }
-            if adverse_filled {
-                continue;
-            }
-            for o in orders {
-                let OrderKind::Limit { price } = o.kind else {
-                    continue;
-                };
-                if o.reason != Reason::TakeProfit {
-                    continue;
-                }
-                let reached = match side {
-                    Side::Long => bar.high >= price,
-                    Side::Short => bar.low <= price,
-                };
-                let qty = self.order_qty(o);
-                if reached && qty > 0.0 {
-                    let gapped = match side {
-                        Side::Long => bar.open > price,
-                        Side::Short => bar.open < price,
-                    };
-                    self.fill(
-                        o,
-                        qty,
-                        if gapped { bar.open } else { price },
-                        self.p.maker_fee,
-                        t,
-                    );
-                }
+                self.fill(o, f.qty, px, rate, t);
             }
         }
     }

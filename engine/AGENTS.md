@@ -22,7 +22,7 @@ decision), then the check.
 | Layer | Where | May depend on |
 |---|---|---|
 | domain | `engine-core/src/domain/`: market types, indicators, strategy config, account, orders | nothing else in the engine |
-| usecase | `engine-core/src/usecase/`: `decide()` and future steps | domain |
+| usecase | `engine-core/src/usecase/`: `decide()`, `match_bar()` and future steps | domain |
 | ports | `engine-core/src/ports.rs`: `MarketData`, `Broker`, `HourlySource`, `MinuteSource` | domain |
 | infra | `engine-backtest`, `engine-data`, future live/paper crates: implement ports, do I/O | `engine-core` only |
 | interface | `engine-cli` (`pbtb-bt`), future live binaries: parse input, wire infra into usecases | any of the above |
@@ -47,7 +47,7 @@ decision), then the check.
   `Account::apply_fill`; never copy or fork that logic in a caller.
 - **One matching model.** How resting orders fill against a candle (adverse
   path first, a gap fills at the open, no take-profit in a bar that filled an
-  adverse order) lives in one place and is shared by the 1h backtest, the 1m
+  adverse order) lives in `usecase::matching::match_bar` and is shared by the 1h backtest, the 1m
   refinement and paper trading; only the bar size differs. Paper fills on
   live 1m data or better, never on the 1h bars the backtest uses, so paper
   can audit the backtest.
