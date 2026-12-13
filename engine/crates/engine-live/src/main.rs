@@ -258,11 +258,7 @@ async fn main() {
         }
         Ok(None) => {
             tracing::info!(balance, "new paper account");
-            let mut s = PaperState::new(balance, now_ms());
-            // The first plan, at the current hour, meets that hour's 1m bars
-            // from its start, as a backtest's plan at `t` meets bar `t`.
-            s.matched_through_ms = now_ms().div_euclid(HOUR_MS) * HOUR_MS - MINUTE_MS;
-            s
+            PaperState::new(balance, now_ms())
         }
         Err(e) => fail(
             EXIT_BAD_CONFIG,
@@ -324,7 +320,15 @@ async fn main() {
             let tickers = retry("tickers", || market.prices())
                 .await
                 .unwrap_or_default();
-            let fills = trader.on_hour(&mut state, hour, &tickers);
+            // A plan made after its hour (a start or restart mid-hour, a held
+            // window) rests from the next whole minute: the bars before it
+            // were never in front of its orders.
+            let placed = (now_ms().div_euclid(MINUTE_MS) + 1) * MINUTE_MS;
+            let fills = trader.on_hour(&mut state, hour, &tickers, placed);
+            if placed > matched_to + MINUTE_MS {
+                matched_to = placed;
+                state.matched_through_ms = placed - MINUTE_MS;
+            }
             record(store, &fills).await;
             save(store, &state).await;
             let equity = state.account.equity(|s| trader.prices.get(s).copied());
