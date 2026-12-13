@@ -27,7 +27,7 @@ impl StopInfo {
     pub fn hit_restart_limit(&self) -> bool {
         self.exit_code == EXIT_RESTART_LIMIT
     }
-    /// The bot ended itself after planning stalled: relaunched like an OOM.
+    /// The bot ended itself after planning stalled; the reconcile relaunches it.
     pub fn is_plan_stalled(&self) -> bool {
         self.exit_code == EXIT_PLAN_STALLED && !self.stop_code.contains("UserInitiated")
     }

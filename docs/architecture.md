@@ -120,7 +120,7 @@ Observed runtime is read via `GetBotRuntimeUseCase`. `BotRuntimeRepository::find
 `ReconcileStoppedTaskUseCase` (`src/usecase/reconcile_stopped_task.rs`) owns the restart policy. It restarts a stopped task **only** when both conditions hold:
 
 1. **Desired state is ON** — `bot.enabled == true`.
-2. **The stop is restartable** — `StopInfo::is_restartable()`: either **memory-related** (`exit_code == 137` and `stop_code` does not contain `UserInitiated`), a **plan stall** (`exit_code == 31`, not `UserInitiated`: the line 9 image ends itself when no ordinary plan was accepted for `PASSIVBOT_PLAN_STALL_EXIT_S`; the relaunch also sends a Telegram notice), or a **requested restart** (`stop_code` contains `UserInitiated` and `stopped_reason` starts with `RESTART_REASON`, the `StopTask` reason `RestartBotUseCase` sends). Any other user-initiated stop — a user's Stop, an operator's console stop, the Lambda's own fail-safe stops — is final; relaunching every `UserInitiated` stop of an enabled bot would turn the fail-safe stop into a launch loop.
+2. **The stop is restartable** — `StopInfo::is_restartable()`: either **memory-related** (`exit_code == 137` and `stop_code` does not contain `UserInitiated`), a **plan stall** (`exit_code == 31`, not `UserInitiated`: the line 9 image ends itself when no ordinary plan was accepted for `PASSIVBOT_PLAN_STALL_EXIT_S`, three times that before its first plan; the relaunch also sends a Telegram notice, and is not capped: an exchange outage relaunches a line 9 bot about once per 90 min while it lasts), or a **requested restart** (`stop_code` contains `UserInitiated` and `stopped_reason` starts with `RESTART_REASON`, the `StopTask` reason `RestartBotUseCase` sends). Any other user-initiated stop — a user's Stop, an operator's console stop, the Lambda's own fail-safe stops — is final; relaunching every `UserInitiated` stop of an enabled bot would turn the fail-safe stop into a launch loop.
 
 The restart is claimed through the **exclusive start lock**, keyed on the stopped task id, so a duplicate or late STOPPED event (EventBridge is at-least-once) cannot spawn a second task. The use case returns one of:
 
@@ -128,7 +128,7 @@ The restart is claimed through the **exclusive start lock**, keyed on the stoppe
 |---------|---------|
 | `Restarted { task_id }` | A replacement task was launched. |
 | `SkippedNotEnabled` | Desired state is OFF; the user manually stopped it. Settled to stopped, never restarted. |
-| `SkippedNotRestartable` | Neither an OOM nor a requested restart (e.g. exit 0, or `UserInitiated` without the restart reason). Settled to stopped. |
+| `SkippedNotRestartable` | Neither an OOM, a plan stall nor a requested restart (e.g. exit 0, or `UserInitiated` without the restart reason). Settled to stopped. |
 | `SkippedSuperseded` | The stopped task is no longer the row's current task: the row has moved past it (step 3), or the restart claim finds the id gone. Nothing is written. |
 | `BotNotFound` | The bot no longer exists; the row is settled to stopped so it is not left showing Running, unless it has moved past the stopped task. |
 
@@ -138,7 +138,7 @@ The flow inside `execute` is ordered for safety:
 2. If the bot is missing, settle stopped (unless the row has moved past the stopped task) and return `BotNotFound`.
 3. If the row has moved past the stopped task (the rule is in [Stale-lock reclaim and liveness](#stale-lock-reclaim-and-liveness)), return `SkippedSuperseded` without writing. The claim in step 6 would refuse the event anyway; this step keeps steps 4–5 from writing.
 4. If `!enabled`, settle stopped and return `SkippedNotEnabled` — a bot the user manually disabled is never resurrected, even after an OOM.
-5. If the stop is neither memory-related nor a requested restart, settle stopped and return `SkippedNotRestartable`.
+5. If the stop is not restartable (memory-related, a plan stall or a requested restart), settle stopped and return `SkippedNotRestartable`.
 6. Claim the restart via `try_acquire_restart`; anything other than `Acquired` returns `SkippedSuperseded`.
 7. Re-validate desired state inside the held lock with a strongly-consistent read; if the bot was disabled mid-claim, release the lock and return `SkippedNotEnabled`.
 8. Launch the task; on failure release the lock and propagate the error.

@@ -272,7 +272,7 @@ pub(crate) async fn function_handler(
                 }
                 ReconcileOutcome::SkippedNotRestartable { newly_stopped } => {
                     tracing::warn!(
-                        "Task stop was neither memory-related nor a requested restart; skipping restart. taskArn={}",
+                        "Task stop was not restartable (OOM, plan stall, requested restart); skipping restart. taskArn={}",
                         task_arn
                     );
                     // The bot is enabled and now down for good: tell its owner,
