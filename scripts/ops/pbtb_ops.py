@@ -153,7 +153,15 @@ def since_to_ms(s: str) -> int:
 
 
 def engine_line(config: dict):
-    """Mirror of domain::engine::EngineVersion::of_config."""
+    """Mirror of domain::engine::EngineLine::of_config: a passivbot major as an
+    int, 'pbtb<major>' for the self-built engine, None when unreadable."""
+    engine = config.get("engine")
+    if engine is not None:
+        major = engine.get("major") if isinstance(engine, dict) else None
+        if isinstance(engine, dict) and engine.get("name") == "pbtb" \
+                and isinstance(major, int) and not isinstance(major, bool) and major > 0:
+            return f"pbtb{major}"
+        return None
     cv = config.get("config_version")
     if isinstance(cv, str):
         head = cv.strip().lstrip("vV").split(".")[0]
@@ -171,7 +179,8 @@ def family_engine(family: str, prefix: str):
     """The engine-table key a family serves.
 
     '…-passivbot' -> '7' (the line that inherited the unsuffixed family),
-    '…-passivbot-v8' -> '8', '…-passivbot-v8-rs' -> '8rs'.
+    '…-passivbot-v8' -> '8', '…-passivbot-v8-rs' -> '8rs',
+    '…-passivbot-pbtb1' -> 'pbtb1' (the self-built engine).
 
     Returned as the key string rather than a number because that string is the
     contract: it is what var.passivbot_engines is keyed by and what the telebot
@@ -181,6 +190,8 @@ def family_engine(family: str, prefix: str):
     suffix = family[len(prefix):]
     if suffix == "":
         return "7"
+    if m := re.fullmatch(r"-(pbtb[1-9]\d*)", suffix):
+        return m.group(1)
     m = re.fullmatch(r"-v(\d+)(-rs)?", suffix)
     return f"{m.group(1)}{'rs' if m.group(2) else ''}" if m else None
 
@@ -195,10 +206,19 @@ def is_shadow_family(family: str, prefix: str) -> bool:
     return re.fullmatch(r"-v\d+-rs-shadow-.+", family[len(prefix):]) is not None
 
 
-def engine_key_line(key) -> int | None:
-    """The passivbot line a key runs, dropping the runtime half: '8rs' -> 8."""
+def engine_key_line(key) -> int | str | None:
+    """The line a key runs, dropping the runtime half: '8rs' -> 8; a
+    self-built engine key is its own line: 'pbtb1' -> 'pbtb1'."""
+    if re.fullmatch(r"pbtb[1-9]\d*", str(key or "")):
+        return key
     m = re.fullmatch(r"(\d+)(rs)?", str(key or ""))
     return int(m.group(1)) if m else None
+
+
+def line_label(line) -> str:
+    """'v8' for a passivbot line or key, 'pbtb1' as is."""
+    s = str(line)
+    return s if s.startswith("pbtb") else f"v{s}"
 
 
 def table(rows: list[list[str]], header: list[str]) -> str:
@@ -306,14 +326,14 @@ def cmd_bot_status(a):
         # bot's own runtime attribute, which the config does not select.
         running_line = engine_key_line(running_engine)
         if t and cfg_engine and running_line and cfg_engine != running_line:
-            warnings.append(f"{name} ({bid}): config targets v{cfg_engine} but the running task is on v{running_engine} "
+            warnings.append(f"{name} ({bid}): config targets {line_label(cfg_engine)} but the running task is on {line_label(running_engine)} "
                             f"-> takes effect on the next Run, Restart or auto-restart")
         if enabled and not t and rt_status != "stopped":
             warnings.append(f"{name} ({bid}): enabled=true, runtime={rt_status}, but no RUNNING task")
         if not enabled and t:
             warnings.append(f"{name} ({bid}): enabled=false but a task is RUNNING (stop in flight?)")
         if cfg_engine is None:
-            warnings.append(f"{name} ({bid}): config_version {cv!r} is unparseable -> Run will be refused")
+            warnings.append(f"{name} ({bid}): engine / config_version {cv!r} is unparseable -> Run will be refused")
 
         mem = ""
         if a.memory and t:
@@ -329,7 +349,7 @@ def cmd_bot_status(a):
                                     f"(passivbot_engines[..].memory) BEFORE it restarts")
 
         rows.append([bid, name, str(enabled), rt_status, rt_task, fam_rev, image_tag, started,
-                     f"v{cfg_engine}" if cfg_engine else "?", cv, tpl, last_switch] + ([mem] if a.memory else []))
+                     line_label(cfg_engine) if cfg_engine else "?", cv, tpl, last_switch] + ([mem] if a.memory else []))
 
     header = ["bot_id", "name", "enabled", "runtime", "task", "task-def", "image", "started",
               "cfg-engine", "config_version", "template", "last switch"] + (["mem MB (util/res)"] if a.memory else [])
