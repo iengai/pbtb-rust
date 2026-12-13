@@ -495,9 +495,10 @@ impl Sim<'_> {
     /// Walks the hour minute by minute across every symbol at once, as
     /// paper trading does, so no decision sees a later minute of another
     /// symbol. Each minute: match each symbol's resting orders, then record
-    /// the minute's extremes and close; symbols that filled are then
-    /// re-planned at the minute's close: their reduce-only market orders
-    /// execute there and their new resting orders replace the old ones.
+    /// the minute's extremes and close; then one plan at the minute's close:
+    /// every walked symbol's reduce-only market orders (stops, risk closes,
+    /// trailing exits) execute there, and symbols that filled take its
+    /// resting orders.
     fn match_minutes(
         &mut self,
         t: Ms,
@@ -525,26 +526,31 @@ impl Sim<'_> {
                 }
                 prices.insert(w.symbol.clone(), m.close);
             }
-            if !filled.is_empty() {
-                let plan = replan(&self.acct, &prices, close_ts);
-                for k in filled {
-                    let symbol = walk[k].symbol.clone();
-                    let px = prices.get(&symbol).copied().unwrap_or(0.0);
-                    for o in plan
-                        .market
-                        .iter()
-                        .filter(|o| o.symbol == symbol && o.reduce_only)
-                    {
-                        let qty = self.order_qty(o);
-                        if qty > 0.0 {
-                            let fill_px = self.slipped(o.order_side, px);
-                            self.fill(o, qty, fill_px, self.p.taker_fee, close_ts);
-                        }
+            // Exits and risk checks are evaluated at every minute's close,
+            // like a live runner polling; only symbols that filled get new
+            // resting orders.
+            let plan = replan(&self.acct, &prices, close_ts);
+            for (k, w) in walk.iter_mut().enumerate() {
+                if !self.acct.positions.contains_key(&w.symbol) {
+                    continue;
+                }
+                let px = prices.get(&w.symbol).copied().unwrap_or(0.0);
+                for o in plan
+                    .market
+                    .iter()
+                    .filter(|o| o.symbol == w.symbol && o.reduce_only)
+                {
+                    let qty = self.order_qty(o);
+                    if qty > 0.0 {
+                        let fill_px = self.slipped(o.order_side, px);
+                        self.fill(o, qty, fill_px, self.p.taker_fee, close_ts);
                     }
-                    walk[k].orders = self.tradable(
+                }
+                if filled.contains(&k) {
+                    w.orders = self.tradable(
                         plan.resting
                             .iter()
-                            .filter(|o| o.symbol == symbol)
+                            .filter(|o| o.symbol == w.symbol)
                             .cloned()
                             .collect(),
                     );
