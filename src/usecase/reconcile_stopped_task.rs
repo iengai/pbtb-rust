@@ -18,11 +18,18 @@ pub struct StopInfo {
 /// pb-runner's exit once `live.max_n_restarts_per_day` is exceeded
 /// (pb-runner docs/CONTRACT.md, "Restarts").
 const EXIT_RESTART_LIMIT: i32 = 30;
+/// The line 9 image's exit when no ordinary plan was accepted for
+/// `PASSIVBOT_PLAN_STALL_EXIT_S` (iengai/passivbot `live/plan_watchdog.py`).
+const EXIT_PLAN_STALLED: i32 = 31;
 
 impl StopInfo {
     /// The runner gave up after its daily restart limit.
     pub fn hit_restart_limit(&self) -> bool {
         self.exit_code == EXIT_RESTART_LIMIT
+    }
+    /// The bot ended itself after planning stalled: relaunched like an OOM.
+    pub fn is_plan_stalled(&self) -> bool {
+        self.exit_code == EXIT_PLAN_STALLED && !self.stop_code.contains("UserInitiated")
     }
     pub fn is_memory_related(&self) -> bool {
         self.exit_code == 137 && !self.stop_code.contains("UserInitiated")
@@ -38,7 +45,7 @@ impl StopInfo {
     }
     /// Whether this stop is one the reconcile relaunches, desired state permitting.
     pub fn is_restartable(&self) -> bool {
-        self.is_memory_related() || self.is_restart_requested()
+        self.is_memory_related() || self.is_plan_stalled() || self.is_restart_requested()
     }
 }
 
@@ -327,6 +334,24 @@ mod tests {
             stopped_reason: None,
         };
         assert!(!stop.is_memory_related());
+    }
+
+    #[test]
+    fn plan_stalled_exit_is_restartable_unless_user_initiated() {
+        let stalled = StopInfo {
+            exit_code: 31,
+            stop_code: "EssentialContainerExited".to_string(),
+            stopped_reason: None,
+        };
+        assert!(stalled.is_plan_stalled());
+        assert!(stalled.is_restartable());
+        assert!(!stalled.is_memory_related());
+        let stopped_by_user = StopInfo {
+            stop_code: "UserInitiated".to_string(),
+            ..stalled
+        };
+        assert!(!stopped_by_user.is_plan_stalled());
+        assert!(!stopped_by_user.is_restartable());
     }
 
     #[test]
@@ -641,6 +666,49 @@ mod tests {
             Some("task-new"),
             "the replacement is attached to the held lock"
         );
+    }
+
+    #[tokio::test]
+    async fn enabled_bot_plan_stalled_exit_relaunches_through_the_lock() {
+        let bots = Arc::new(InMemoryBots::with(enabled_bot(true)));
+        let runtimes = Arc::new(InMemoryRuntimes::default());
+        let locks = Arc::new(MockLock::new(StartClaim::Acquired));
+        let runner = Arc::new(CountingRunner::default());
+        let uc = ReconcileStoppedTaskUseCase::new(
+            bots,
+            runtimes,
+            locks.clone(),
+            runner.clone(),
+            Arc::new(MockStopper::default()),
+            Arc::new(FixedTarget),
+        );
+
+        let outcome = uc
+            .execute(
+                "user-1",
+                "bot-1",
+                "stopped-task",
+                "cluster",
+                "container",
+                StopInfo {
+                    exit_code: 31,
+                    stop_code: "EssentialContainerExited".to_string(),
+                    stopped_reason: Some("Essential container in task exited".to_string()),
+                },
+                EVENT_AT,
+                EVENT_AT,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            outcome,
+            ReconcileOutcome::Restarted {
+                task_id: "task-new".to_string()
+            }
+        );
+        assert_eq!(*locks.restart_calls.lock().unwrap(), 1);
+        assert_eq!(*runner.calls.lock().unwrap(), 1);
     }
 
     #[tokio::test]

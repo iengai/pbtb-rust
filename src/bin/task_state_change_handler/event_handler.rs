@@ -247,6 +247,22 @@ pub(crate) async fn function_handler(
             match outcome {
                 ReconcileOutcome::Restarted { task_id } => {
                     tracing::info!("Started replacement task_id={}", task_id);
+                    // An OOM relaunch stays silent; a bot that ended itself over a
+                    // planning stall is reported, so a repeating stall is seen.
+                    if let (true, Some(notify)) =
+                        (stop_for_notify.is_plan_stalled(), &state.notify_stopped)
+                    {
+                        let send = notify.execute_stall_restarted(user_id, bot_id, &task_id);
+                        match tokio::time::timeout(NOTIFY_BUDGET, send).await {
+                            Ok(Ok(n)) => {
+                                tracing::info!("Stall restart notification sent to {} chat(s)", n)
+                            }
+                            Ok(Err(e)) => {
+                                tracing::error!("Stall restart notification failed: {e:#}")
+                            }
+                            Err(_) => tracing::error!("Stall restart notification timed out"),
+                        }
+                    }
                 }
                 ReconcileOutcome::SkippedNotEnabled => {
                     tracing::warn!(

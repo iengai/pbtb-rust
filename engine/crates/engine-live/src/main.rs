@@ -6,8 +6,8 @@
 //! `.../api-keys.json`. Exit codes: 10 env incomplete, 20 / 21 config / keys
 //! download failed, 22 an empty file, 23 a config this build cannot run,
 //! 24 a real exchange key (this build trades paper accounts only), 30 the
-//! paper account is wiped out. The platform relaunches a task only on an
-//! out-of-memory stop, so every other exit leaves the bot stopped.
+//! paper account is wiped out. The platform relaunches none of these exits,
+//! so each leaves the bot stopped.
 //!
 //! Without the three variables it runs locally:
 //! `pbtb-engine <config.json> <api-keys.json>`, keeping nothing.
