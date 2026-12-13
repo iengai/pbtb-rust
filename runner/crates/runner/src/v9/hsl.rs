@@ -2121,8 +2121,12 @@ mod tests {
         assert!(recyclable(&request(true), &normal, &held(0.0, 0.049)));
         assert!(!recyclable(&request(true), &normal, &held(0.05, 0.0)));
         assert!(!recyclable(&request(true), &normal, &held(0.0, 0.05)));
+        let cooling = json!({"risk": {"cooldown_until": 2_000,
+            "signal_raw_fraction": 0.0, "signal_ema_fraction": 0.0}});
+        assert!(!recyclable(&request(true), &normal, &cooling));
         for action in [Some("panic".to_string()), Some("halted".to_string()), None] {
             assert!(!recyclable(&request(false), &action, &output(Value::Null)));
+            assert!(!recyclable(&request(true), &action, &held(0.0, 0.0)));
         }
     }
 
