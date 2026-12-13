@@ -13,7 +13,10 @@ with the leader (lab `tmp_engine_stage/pi_1m/compare_his.md`) found that
 hourly checks let losses run past the 5% cap: IRYS lost 344 against a cap of
 about 57, and the overshoot cost 51 USDT on F and 701 on A over 09-01..12-08.
 
-**Verified.** New test: a loss that breaches the cap at minute 1 closes at
+Paper (`engine-live` `on_minute_bars`) mirrors this: each minute's
+decision executes every held symbol's forced exits.
+
+**Verified.** New tests (backtest and paper): a loss that breaches the cap at minute 1 closes at
 that minute's close, where the 1h run holds on.
 
 ## 2026-12-13 -- 1m walk across symbols; paper on the platform
