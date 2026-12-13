@@ -1592,14 +1592,25 @@ impl HslState {
 /// the retained fills and prices, as after a process restart.
 pub const RECYCLE_AFTER_MS: i64 = 86_400_000;
 
-/// A scope is rebuilt only while flat, `normal` and outside any cooldown, so
-/// no panic, halt or cooldown deadline is carried across the rebuild.
+/// A scope is rebuilt only while `normal` and outside any cooldown, so no
+/// panic, halt or cooldown deadline is carried across the rebuild. A held
+/// scope is rebuilt only while both drawdown signals stay below half its
+/// threshold: the rebuilt owner re-derives them from fills and prices rather
+/// than from the account observations, as a restart with a position does,
+/// and the margin keeps that from moving the scope across its threshold.
 fn recyclable(request: &Request, action: &Option<String>, output: &Value) -> bool {
-    !request.exposed
-        && action.as_deref() == Some("normal")
-        && output["risk"]["cooldown_until"]
+    let risk = &output["risk"];
+    let calm = || {
+        let margin = request.drawdown_threshold_fraction / 2.0;
+        ["signal_raw_fraction", "signal_ema_fraction"]
+            .iter()
+            .all(|k| risk[*k].as_f64().is_some_and(|v| v < margin))
+    };
+    action.as_deref() == Some("normal")
+        && risk["cooldown_until"]
             .as_i64()
             .is_none_or(|until| until <= request.now_ms)
+        && (!request.exposed || calm())
 }
 
 /// The exposure budget of a scope that scales with excess allowance.
@@ -2081,7 +2092,7 @@ mod tests {
     }
 
     #[test]
-    fn only_idle_normal_scopes_are_rebuilt() {
+    fn only_calm_normal_scopes_are_rebuilt() {
         let request = |exposed: bool| Request {
             scope: Scope {
                 mode: Mode::Coin,
@@ -2099,10 +2110,17 @@ mod tests {
             cooldown_ms: 0,
         };
         let output = |until: Value| json!({"risk": {"cooldown_until": until}});
+        let held = |raw: f64, ema: f64| {
+            json!({"risk": {"cooldown_until": null,
+                "signal_raw_fraction": raw, "signal_ema_fraction": ema}})
+        };
         let normal = Some("normal".to_string());
         assert!(recyclable(&request(false), &normal, &output(Value::Null)));
         assert!(recyclable(&request(false), &normal, &output(json!(1_000))));
         assert!(!recyclable(&request(true), &normal, &output(Value::Null)));
+        assert!(recyclable(&request(true), &normal, &held(0.0, 0.049)));
+        assert!(!recyclable(&request(true), &normal, &held(0.05, 0.0)));
+        assert!(!recyclable(&request(true), &normal, &held(0.0, 0.05)));
         for action in [Some("panic".to_string()), Some("halted".to_string()), None] {
             assert!(!recyclable(&request(false), &action, &output(Value::Null)));
         }
