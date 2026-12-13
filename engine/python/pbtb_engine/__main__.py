@@ -15,7 +15,7 @@ import json
 import os
 
 from .backtest import _ms, run_backtest
-from .data import LayeredSource, MinuteToHourly, NpyDirSource, PassivbotCache
+from .data import HOUR_MS, LayeredSource, MinuteToHourly, NpyDirSource, PassivbotCache
 from .fetch import fill_missing
 
 
@@ -23,7 +23,8 @@ def _source(a) -> tuple[NpyDirSource, LayeredSource | NpyDirSource]:
     store = NpyDirSource(a.npy_dir, a.instruments)
     if not a.passivbot_root:
         return store, store
-    return store, LayeredSource(store, MinuteToHourly(PassivbotCache(a.passivbot_root)))
+    known = sorted({*store.known_symbols(), *(i["symbol"] for i in store.instruments())})
+    return store, LayeredSource(store, MinuteToHourly(PassivbotCache(a.passivbot_root, known)))
 
 
 def main(argv=None) -> int:
@@ -70,19 +71,30 @@ def _fill(a) -> int:
     with open(a.instruments, encoding="utf-8") as fh:
         meta = json.load(fh)
     rows = meta if isinstance(meta, list) else list(meta.values())
-    launch = {m["symbol"]: int(m.get("launchTime") or 0) for m in rows}
-    if a.symbols:
-        symbols = a.symbols.split(",")
-    else:
-        symbols = sorted(
-            m["symbol"] for m in rows if m.get("contractType") == "LinearPerpetual" and m.get("quoteCoin") == "USDT"
-        )
+    perps = {
+        m["symbol"]: m for m in rows if m.get("contractType") == "LinearPerpetual" and m.get("quoteCoin") == "USDT"
+    }
+    symbols = a.symbols.split(",") if a.symbols else sorted(perps)
     start, end = _ms(a.start), _ms(a.end)
+    failed = []
     for s in symbols:
-        n = fill_missing(store, have, s, start, end, listed_ms=launch.get(s, 0))
+        m = perps.get(s, {})
+        hi = end
+        # A delisted symbol prints nothing new: stop at the data already stored.
+        if m.get("status") not in (None, "Trading"):
+            b = store.bars(s)
+            if len(b):
+                hi = min(hi, int(b[-1, 0]) + HOUR_MS)
+        try:
+            n = fill_missing(store, have, s, start, hi, listed_ms=int(m.get("launchTime") or 0))
+        except Exception as e:
+            failed.append(s)
+            print(f"{s}: failed: {e}", flush=True)
+            continue
         print(f"{s}: +{n}", flush=True)
-    return 0
-
+    if failed:
+        print(f"failed: {','.join(failed)}", flush=True)
+    return 1 if failed else 0
 
 if __name__ == "__main__":
     raise SystemExit(main())

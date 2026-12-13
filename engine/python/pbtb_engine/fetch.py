@@ -62,10 +62,15 @@ def fill_missing(
     end_ms: int,
     listed_ms: int = 0,
     fetch: Fetcher = bybit_hourly,
+    now_ms: int | None = None,
 ) -> int:
     """Fetch the hours of ``[max(start_ms, listed_ms), end_ms)`` that ``have``
-    lacks into ``store``; returns the number of rows added. Hours the exchange
-    has no candle for stay missing and are asked for again on the next call."""
+    lacks into ``store``; returns the number of rows added. The hour still
+    open at ``now_ms`` (default: the clock) and later ones are never fetched,
+    so a partial candle is never stored. Hours the exchange has no candle for
+    stay missing and are asked for again on the next call."""
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    end_ms = min(end_ms, now_ms // HOUR_MS * HOUR_MS)
     lo = max(start_ms, listed_ms)
     gaps = missing_hours(have.bars(symbol)[:, 0], lo, end_ms)
     new = [r for r in (fetch(symbol, a, b) for a, b in gaps) if len(r)]
