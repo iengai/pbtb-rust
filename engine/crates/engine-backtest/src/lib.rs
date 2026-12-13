@@ -299,7 +299,8 @@ pub fn run_with(
     }
 
     let mut r = sim.report;
-    // Minute fills are appended symbol by symbol; a stable sort restores time order.
+    // Whole-hour fallback fills are applied after the minute walk; a stable
+    // sort restores time order.
     r.fills.sort_by_key(|f| f.ts);
     r.final_equity = r.equity.last().map_or(p.starting_balance, |e| e.1);
     r.multiple = r.final_equity / p.starting_balance;
@@ -422,6 +423,7 @@ impl Sim<'_> {
                 .push(o.clone());
         }
         let mut walk: Vec<Walk> = Vec::new();
+        let mut hourly: Vec<(String, Vec<Order>, Candle)> = Vec::new();
         for (symbol, orders) in by_symbol {
             let Some(bar) = bar_at(symbol) else { continue };
             // Resting orders only manage an open position.
@@ -449,12 +451,16 @@ impl Sim<'_> {
                     if intrabar.is_some() {
                         self.report.missing_minutes.push((symbol.to_string(), t));
                     }
-                    self.match_candle(&orders, symbol, &bar, t);
+                    hourly.push((symbol.to_string(), orders, bar));
                 }
             }
         }
         if !walk.is_empty() {
             self.match_minutes(t, live, walk, replan);
+        }
+        // Whole-hour fills come last, so no minute's re-plan sees them.
+        for (symbol, orders, bar) in hourly {
+            self.match_candle(&orders, &symbol, &bar, t);
         }
         Ok(())
     }
