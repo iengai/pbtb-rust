@@ -469,6 +469,15 @@ mod tests {
             );
             Ok(())
         }
+        async fn adopt_pending_task(
+            &self,
+            _u: &str,
+            _b: &str,
+            _task_id: &str,
+            _claimed_at: i64,
+        ) -> Result<bool, DomainError> {
+            Ok(false)
+        }
         async fn note_running_on_claim(
             &self,
             _user_id: &str,

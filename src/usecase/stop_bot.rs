@@ -13,7 +13,7 @@ pub enum StopOutcome {
     NotRunning,
     /// A launch is mid-flight and its task id is not recorded yet, so the task
     /// cannot be located to stop. Desired state is already off; a retry once the
-    /// RUNNING event lands will stop it.
+    /// launcher attaches the id will stop it.
     StartInProgress,
     /// The task is already winding down (a prior Stop is still in flight); there
     /// is nothing new to do.
@@ -83,7 +83,11 @@ impl StopBotUseCase {
             Some(rt) if matches!(rt.phase, RuntimePhase::Running | RuntimePhase::Starting) => {
                 let version = rt.version;
                 let row_stamp = rt.observed_at;
-                match rt.task_id {
+                let task_id = match rt.task_id.clone() {
+                    Some(task_id) => Some(task_id),
+                    None => self.adopt_live_kept_task(user_id, bot_id, &rt).await?,
+                };
+                match task_id {
                     Some(task_id) => {
                         match self.stopper.stop(&self.cluster_arn, &task_id, reason).await {
                             Ok(()) => {
@@ -158,6 +162,43 @@ impl StopBotUseCase {
             Some(rt) if rt.phase == RuntimePhase::Stopping => Ok(StopOutcome::AlreadyStopping),
             _ => Ok(StopOutcome::NotRunning),
         }
+    }
+
+    /// On a claim with no task id attached, the first task kept on it
+    /// (`pending_task_ids`) that ECS reports alive, adopted so the row tracks
+    /// it: a launcher that died between its RunTask and its attach leaves its
+    /// live task only there. `None` while no kept task is alive, or when the
+    /// row moved on before the adoption.
+    async fn adopt_live_kept_task(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        rt: &BotRuntime,
+    ) -> Result<Option<String>, DomainError> {
+        if !rt.holds_unattached_claim() {
+            return Ok(None);
+        }
+        for task_id in &rt.pending_task_ids {
+            match self.stopper.liveness(&self.cluster_arn, task_id).await {
+                Ok(TaskLiveness::Alive) => {
+                    let adopted = self
+                        .runtimes
+                        .adopt_pending_task(user_id, bot_id, task_id, rt.observed_at)
+                        .await?;
+                    return Ok(adopted.then(|| task_id.clone()));
+                }
+                Ok(TaskLiveness::Gone) => {}
+                Err(e) => {
+                    let context = format!("could not check a task kept on the launch claim: {e:#}");
+                    return Err(DomainError::Repository {
+                        context,
+                        retry: Retryability::Permanent,
+                        source: e.into(),
+                    });
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -266,6 +307,28 @@ mod tests {
             );
             Ok(())
         }
+        async fn adopt_pending_task(
+            &self,
+            user_id: &str,
+            bot_id: &str,
+            task_id: &str,
+            claimed_at: i64,
+        ) -> Result<bool, DomainError> {
+            let mut rows = self.runtimes.lock().unwrap();
+            let Some(rt) = rows.get_mut(&(user_id.to_string(), bot_id.to_string())) else {
+                return Ok(false);
+            };
+            if !rt.holds_unattached_claim()
+                || rt.observed_at != claimed_at
+                || !rt.pending_task_ids.iter().any(|t| t == task_id)
+            {
+                return Ok(false);
+            }
+            rt.phase = RuntimePhase::Running;
+            rt.task_id = Some(task_id.to_string());
+            rt.pending_task_ids.clear();
+            Ok(true)
+        }
         async fn note_running_on_claim(
             &self,
             _user_id: &str,
@@ -284,6 +347,8 @@ mod tests {
         fail_stop: bool,
         /// Liveness answer; defaults to `Gone` to match the common case.
         liveness: Option<TaskLiveness>,
+        /// Tasks that read `Alive` whatever `liveness` says.
+        alive: Vec<&'static str>,
     }
     #[async_trait]
     impl TaskController for MockStopper {
@@ -295,7 +360,10 @@ mod tests {
             self.reasons.lock().unwrap().push(reason.to_string());
             Ok(())
         }
-        async fn liveness(&self, _cluster_arn: &str, _task_id: &str) -> Result<TaskLiveness> {
+        async fn liveness(&self, _cluster_arn: &str, task_id: &str) -> Result<TaskLiveness> {
+            if self.alive.contains(&task_id) {
+                return Ok(TaskLiveness::Alive);
+            }
             Ok(self.liveness.unwrap_or(TaskLiveness::Gone))
         }
     }
@@ -323,6 +391,7 @@ mod tests {
             phase: RuntimePhase::Starting,
             version: 1,
             observed_at: 1_699_999_000,
+            pending_task_ids: Vec::new(),
         }
     }
 
@@ -414,6 +483,53 @@ mod tests {
             stopper.stopped.lock().unwrap().is_empty(),
             "nothing to stop yet"
         );
+    }
+
+    #[tokio::test]
+    async fn unattached_claim_with_a_live_kept_task_adopts_and_stops_it() {
+        // The launcher died between RunTask and its attach; its task's RUNNING
+        // was kept on the claim beside a gone one.
+        let bots = Arc::new(InMemoryBots::with(bot(true)));
+        let runtimes = Arc::new(InMemoryRuntimes::with(BotRuntime {
+            pending_task_ids: vec!["task-gone".to_string(), "task-live".to_string()],
+            ..starting_runtime(None)
+        }));
+        let stopper = Arc::new(MockStopper {
+            alive: vec!["task-live"],
+            ..MockStopper::default()
+        });
+        let uc = use_case(bots.clone(), runtimes.clone(), stopper.clone());
+
+        let out = uc.execute("user-1", "bot-1").await.unwrap();
+        assert_eq!(
+            out,
+            StopOutcome::Stopped {
+                task_id: "task-live".to_string()
+            }
+        );
+        assert_eq!(
+            *stopper.stopped.lock().unwrap(),
+            vec!["task-live".to_string()]
+        );
+        let rt = runtimes.find("user-1", "bot-1").await.unwrap().unwrap();
+        assert_eq!(rt.phase, RuntimePhase::Stopping);
+        assert_eq!(rt.task_id.as_deref(), Some("task-live"));
+        assert!(!bots.get("user-1", "bot-1").unwrap().enabled);
+    }
+
+    #[tokio::test]
+    async fn unattached_claim_whose_kept_tasks_are_gone_reports_start_in_progress() {
+        let bots = Arc::new(InMemoryBots::with(bot(true)));
+        let runtimes = Arc::new(InMemoryRuntimes::with(BotRuntime {
+            pending_task_ids: vec!["task-gone".to_string()],
+            ..starting_runtime(None)
+        }));
+        let stopper = Arc::new(MockStopper::default());
+        let uc = use_case(bots, runtimes, stopper.clone());
+
+        let out = uc.execute("user-1", "bot-1").await.unwrap();
+        assert_eq!(out, StopOutcome::StartInProgress);
+        assert!(stopper.stopped.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
