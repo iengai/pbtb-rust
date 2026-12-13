@@ -114,7 +114,7 @@ SSM (`/scalable-cluster/dev/telebot/teloxide-token`) at container start.
 
 Two consumers resolve the passivbot task-def from **different** sources:
 
-- **Lambda** (auto-restart on OOM): the revisioned ARN baked at `terraform apply`.
+- **Lambda** (auto-restart on OOM or a plan-stall exit): the revisioned ARN baked at `terraform apply`.
 - **telebot** (user "Run bot"): the ARN resolved by `telebot-deploy` at deploy time.
 
 **Rule: every passivbot apply is followed by a `telebot-deploy`** (default

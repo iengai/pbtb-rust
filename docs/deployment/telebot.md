@@ -89,7 +89,7 @@ File: `.github/workflows/telebot-deploy.yml`. Deploys an image already in ECR on
 
 Two consumers resolve the passivbot task-def from **different** sources, and they can diverge:
 
-- **Lambda** (auto-restart on OOM) uses the revisioned ARN baked at `terraform apply` (`envs/dev/main.tf` → lambda `APP__ECS__TD_PASSIVBOT_BY_ENGINE`).
+- **Lambda** (auto-restart on OOM or a plan-stall exit) uses the revisioned ARN baked at `terraform apply` (`envs/dev/main.tf` → lambda `APP__ECS__TD_PASSIVBOT_BY_ENGINE`).
 - **Telebot** (user "Run bot") uses the ARN resolved by `telebot-deploy` at deploy time.
 
 If you bump passivbot via apply but do not re-run telebot-deploy, the lambda restarts at the new revision while telebot still launches the old one (or vice versa on a telebot-only rollback).

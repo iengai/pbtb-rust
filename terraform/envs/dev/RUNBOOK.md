@@ -395,9 +395,10 @@ Bump `<N>` per patch set; the line's `image_tag` names it. Patches:
   enarjord/passivbot#2505.
 - `pbtb2`: `PASSIVBOT_PLAN_STALL_EXIT_S` (seconds, at least 600, off when
   unset; line 9 sets 1800) starts a watchdog thread that exits **31** once no
-  ordinary plan was accepted for that long (logged `ordinary planning stalled
-  past the watchdog limit`). The task-state lambda relaunches exit 31 through
-  the start lock and sends a Telegram notice.
+  ordinary plan was accepted for that long, three times that before the first
+  plan (logged `ordinary planning stalled past the watchdog limit`). The
+  task-state lambda relaunches exit 31 through the start lock and sends a
+  Telegram notice.
 
 Same S3 contract as the v7/v8 image; what differs at launch:
 
