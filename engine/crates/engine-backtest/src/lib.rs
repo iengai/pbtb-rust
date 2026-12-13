@@ -5,6 +5,12 @@
 //! bar then feeds the indicators. Within one bar the matcher assumes the
 //! adverse path first (adds and stops before take-profits), and a symbol that
 //! filled an adverse order in a bar does not also take profit in it.
+//!
+//! With an [`IntrabarSource`], a held symbol's resting orders are matched on
+//! the hour's 1m candles instead, and every fill re-plans that symbol the way
+//! a live runner does, so a take-profit follows the new average at once.
+//! Decisions on entries stay hourly. Hours the source lacks fall back to the
+//! 1h bar and are listed in [`Report::missing_minutes`].
 
 use std::collections::BTreeMap;
 
@@ -13,7 +19,7 @@ use engine_core::domain::features::FeatureStore;
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, Ms, OrderSide, Side};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
-use engine_core::ports::Fill;
+use engine_core::ports::{Fill, IntrabarSource};
 use engine_core::usecase::decide::{DecisionInput, decide};
 use engine_core::usecase::matching::{Liquidity, match_bar};
 use serde::{Deserialize, Serialize};
@@ -39,7 +45,9 @@ pub struct SimParams {
     /// Adverse price impact on market and stop fills, as a fraction.
     #[serde(default)]
     pub slippage: f64,
-    /// Opening orders below this notional are skipped.
+    /// Opening orders below this notional are skipped. Bybit does not apply its
+    /// 5 USDT minimum to our broker-tagged orders, so the default is none;
+    /// each instrument's `min_qty` still applies.
     #[serde(default)]
     pub min_notional: f64,
     /// A held symbol with no bar for this long is closed at its last price.
@@ -76,6 +84,10 @@ pub struct Report {
     /// Positions closed because their symbol stopped printing bars.
     pub stale_closes: u64,
     pub fees: f64,
+    /// Symbol-hours whose resting orders were matched on 1m candles.
+    pub minute_hours: u64,
+    /// Symbol-hours that needed 1m candles the source lacks (matched on the 1h bar).
+    pub missing_minutes: Vec<(String, Ms)>,
     pub fills: Vec<Fill>,
     /// Hourly closing equity.
     pub equity: Vec<(Ms, f64)>,
@@ -89,6 +101,8 @@ pub enum BacktestError {
     NoBalance,
     #[error("bars for {0} are not sorted by ts")]
     Unsorted(String),
+    #[error("1m data: {0}")]
+    Minutes(String),
 }
 
 struct Sim<'a> {
@@ -97,12 +111,28 @@ struct Sim<'a> {
     report: Report,
     /// Realized PnL of the position currently open per symbol.
     open_pnl: BTreeMap<String, f64>,
+    min_qty: BTreeMap<String, f64>,
 }
 
+/// A symbol's plan for its own resting and reduce-only market orders after a
+/// fill at `price`.
+type Replan<'a> = dyn Fn(&Account, &str, f64) -> Plan + 'a;
+
+/// Matches resting orders on the 1h bars.
 pub fn run(
     cfg: &StrategyConfig,
     data: &BacktestData,
     p: &SimParams,
+) -> Result<Report, BacktestError> {
+    run_with(cfg, data, p, None)
+}
+
+/// [`run`], matching held symbols' resting orders on `intrabar`'s 1m candles.
+pub fn run_with(
+    cfg: &StrategyConfig,
+    data: &BacktestData,
+    p: &SimParams,
+    intrabar: Option<&dyn IntrabarSource>,
 ) -> Result<Report, BacktestError> {
     if p.start_ms >= p.end_ms {
         return Err(BacktestError::EmptyRange);
@@ -142,6 +172,11 @@ pub fn run(
             ..Report::default()
         },
         open_pnl: BTreeMap::new(),
+        min_qty: data
+            .instruments
+            .iter()
+            .map(|i| (i.symbol.clone(), i.min_qty))
+            .collect(),
     };
     let mut peak = p.starting_balance;
     let mut t = start;
@@ -200,7 +235,21 @@ pub fn run(
             sim.execute_market(&replan, t, &open_of, &has_bar);
             replan
         };
-        sim.match_resting(&plan, t, &bar_at);
+        let replan = |acct: &Account, symbol: &str, px: f64| {
+            let mut prices = live.clone();
+            prices.insert(symbol.to_string(), px);
+            decide(
+                cfg,
+                &DecisionInput {
+                    now: t,
+                    instruments: &data.instruments,
+                    prices: &prices,
+                    features: &features,
+                    account: acct,
+                },
+            )
+        };
+        sim.match_resting(&plan, t, &bar_at, intrabar, &replan)?;
 
         // Worst case inside the bar, then the bar closes.
         let mut worst = sim.acct.balance;
@@ -305,7 +354,9 @@ impl Sim<'_> {
     }
 
     fn opening_too_small(&self, o: &Order, price: f64) -> bool {
-        !o.reduce_only && o.qty * price < self.p.min_notional
+        !o.reduce_only
+            && (o.qty * price < self.p.min_notional
+                || o.qty < self.min_qty.get(&o.symbol).copied().unwrap_or(0.0))
     }
 
     fn execute_market(
@@ -346,7 +397,14 @@ impl Sim<'_> {
         }
     }
 
-    fn match_resting(&mut self, plan: &Plan, t: Ms, bar_at: &dyn Fn(&str) -> Option<Candle>) {
+    fn match_resting(
+        &mut self,
+        plan: &Plan,
+        t: Ms,
+        bar_at: &dyn Fn(&str) -> Option<Candle>,
+        intrabar: Option<&dyn IntrabarSource>,
+        replan: &Replan,
+    ) -> Result<(), BacktestError> {
         let mut by_symbol: BTreeMap<&str, Vec<Order>> = BTreeMap::new();
         for o in &plan.resting {
             by_symbol
@@ -356,20 +414,86 @@ impl Sim<'_> {
         }
         for (symbol, orders) in by_symbol {
             let Some(bar) = bar_at(symbol) else { continue };
-            let fills = match_bar(
-                &orders,
-                self.acct.positions.get(symbol),
-                &bar,
-                self.p.min_notional,
-            );
-            for f in fills {
-                let o = &orders[f.order];
-                let (px, rate) = match f.liquidity {
-                    Liquidity::Taker => (self.slipped(o.order_side, f.price), self.p.taker_fee),
-                    Liquidity::Maker => (f.price, self.p.maker_fee),
-                };
-                self.fill(o, f.qty, px, rate, t);
+            // Resting orders only manage an open position.
+            if !self.acct.positions.contains_key(symbol) {
+                continue;
             }
+            let minutes = match intrabar {
+                Some(src) => src
+                    .minutes(symbol, t)
+                    .map_err(|e| BacktestError::Minutes(format!("{symbol}@{t}: {e}")))?
+                    .filter(|m| !m.is_empty()),
+                None => None,
+            };
+            match minutes {
+                Some(m) => {
+                    self.report.minute_hours += 1;
+                    self.match_minutes(symbol, orders, &m, replan);
+                }
+                None => {
+                    if intrabar.is_some() {
+                        self.report.missing_minutes.push((symbol.to_string(), t));
+                    }
+                    self.match_candle(&orders, symbol, &bar, t);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fills `orders` against one candle; returns whether anything filled.
+    fn match_candle(&mut self, orders: &[Order], symbol: &str, bar: &Candle, ts: Ms) -> bool {
+        let fills = match_bar(
+            orders,
+            self.acct.positions.get(symbol),
+            bar,
+            self.p.min_notional,
+        );
+        for f in &fills {
+            let o = &orders[f.order];
+            let (px, rate) = match f.liquidity {
+                Liquidity::Taker => (self.slipped(o.order_side, f.price), self.p.taker_fee),
+                Liquidity::Maker => (f.price, self.p.maker_fee),
+            };
+            self.fill(o, f.qty, px, rate, ts);
+        }
+        !fills.is_empty()
+    }
+
+    /// Walks the hour minute by minute. After a fill the symbol is re-planned
+    /// at that minute's close: reduce-only market orders execute there and
+    /// the new resting orders replace the old ones.
+    fn match_minutes(
+        &mut self,
+        symbol: &str,
+        mut orders: Vec<Order>,
+        minutes: &[Candle],
+        replan: &Replan,
+    ) {
+        for m in minutes {
+            if !self.acct.positions.contains_key(symbol) {
+                break;
+            }
+            if !self.match_candle(&orders, symbol, m, m.ts) {
+                continue;
+            }
+            let plan = replan(&self.acct, symbol, m.close);
+            for o in plan
+                .market
+                .iter()
+                .filter(|o| o.symbol == symbol && o.reduce_only)
+            {
+                let qty = self.order_qty(o);
+                if qty > 0.0 {
+                    let px = self.slipped(o.order_side, m.close);
+                    self.fill(o, qty, px, self.p.taker_fee, m.ts);
+                }
+            }
+            orders = plan
+                .resting
+                .into_iter()
+                .filter(|o| o.symbol == symbol)
+                .collect();
         }
     }
 

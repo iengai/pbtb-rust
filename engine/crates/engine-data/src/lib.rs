@@ -1,15 +1,17 @@
 //! Historical market data for the engine: the engine's own 1h store, a
-//! read-only view of passivbot's 1m caches, layering by priority, and a
+//! 1m store for intrabar matching, a read-only view of passivbot's 1m caches, layering by priority, and a
 //! downloader that fetches only what no source holds. The infrastructure
 //! layer: it implements `engine_core::ports` and does the I/O; `engine-core`
 //! never depends on it.
 
 pub mod fetch;
+pub mod minutes;
 pub mod npy;
 pub mod passivbot;
 pub mod source;
 
-pub use fetch::{BybitHourly, Fetcher, fill_missing};
+pub use fetch::{BybitKlines, Fetcher, fill_missing};
+pub use minutes::{MinuteFill, MinuteStore, fill_minutes};
 pub use passivbot::{PassivbotCache, passivbot_coin};
 pub use source::{InstrumentMeta, Layered, MinuteToHourly, NpyDir, missing_hours, resample_hourly};
 

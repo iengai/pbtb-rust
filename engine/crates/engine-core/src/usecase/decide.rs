@@ -351,6 +351,7 @@ mod tests {
             inst.push(Instrument {
                 symbol: s,
                 listed_ms: 0,
+                min_qty: 0.0,
             });
         }
         (inst, prices, store)

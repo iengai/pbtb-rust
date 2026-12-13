@@ -11,10 +11,10 @@ The platform's layers: domain, usecase and ports (the interfaces) inside
 
 | Crate / package | Holds | Depends on |
 |---|---|---|
-| `engine-core` | `domain/` (market types; streaming indicators behind `Indicator`; `StrategyConfig`: universe, score, entry, ladder, exit, risk; `Account`; orders and `Plan`), `usecase/` (`decide()`; `match_bar()`, the one matching model for every candle size), `ports` (`MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `PortError`) | serde, serde_json, thiserror |
-| `engine-backtest` | hour-by-hour simulator (a `Broker` in all but name), report | `engine-core` |
-| `engine-data` | historical bars behind `HourlySource`/`MinuteSource`: the engine's own 1h store (`NpyDir`), passivbot's 1m caches (`PassivbotCache`, v9 and v8 layouts, mapped from the exchange's instrument list), `Layered` (first source per hour wins), `fill_missing` (downloads only hours no source has, never the open hour) | `engine-core`, ureq |
-| `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv, fills.csv) and `fill` | all of the above |
+| `engine-core` | `domain/` (market types; streaming indicators behind `Indicator`; `StrategyConfig`: universe, score, entry, ladder, exit, risk; `Account`; orders and `Plan`), `usecase/` (`decide()`; `match_bar()`, the one matching model for every candle size), `ports` (`MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `IntrabarSource`, `PortError`) | serde, serde_json, thiserror |
+| `engine-backtest` | hour-by-hour simulator (a `Broker` in all but name), report; with an `IntrabarSource`, held symbols are matched minute by minute | `engine-core` |
+| `engine-data` | historical bars behind `HourlySource`/`MinuteSource`: the engine's own 1h store (`NpyDir`), passivbot's 1m caches (`PassivbotCache`, v9 and v8 layouts, mapped from the exchange's instrument list), `Layered` (first source per hour wins), `fill_missing` (downloads only hours no source has, never the open hour); `MinuteStore` (1m blocks of the symbol-hours a backtest needed) and `fill_minutes` (passivbot first, then Bybit) | `engine-core`, ureq |
+| `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv, fills.csv, missing_1m.csv), `fill` and `fill-1m` | all of the above |
 
 Boundaries carry data, not types: configs are JSON, results are JSON and
 CSV. Replacing a data source or an exchange means a new implementation of
@@ -53,8 +53,12 @@ liquidation (equity <= 0 ends the run). A held symbol with no bar for
 
 ## Known limits
 
-- 1h bars only (passivbot's 1m caches are read but resampled to 1h): a ladder leg reached after a fill in the same bar waits for
-  the next hour, and trailing exits act at hourly resolution.
+- Without `--minutes`, resting orders match on 1h bars: a ladder leg
+  reached after a fill in the same bar waits for the next hour. With it,
+  held symbols match on 1m candles and re-plan after each fill; entries
+  and the risk checks in `decide` still run hourly. A result counts only
+  when its `missing_minutes` is 0.
 - Funding payments are not modeled.
-- Exchange quantity steps and minimum order sizes are not applied beyond
-  `min_notional`.
+- Each instrument's `minOrderQty` applies to opening orders; quantity steps
+  are not rounded. Bybit's 5 USDT minimum notional is not applied to our
+  broker-tagged orders (seen live), so `min_notional` defaults to 0.

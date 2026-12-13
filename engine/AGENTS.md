@@ -23,7 +23,7 @@ decision), then the check.
 |---|---|---|
 | domain | `engine-core/src/domain/`: market types, indicators, strategy config, account, orders | nothing else in the engine |
 | usecase | `engine-core/src/usecase/`: `decide()`, `match_bar()` and future steps | domain |
-| ports | `engine-core/src/ports.rs`: `MarketData`, `Broker`, `HourlySource`, `MinuteSource` | domain |
+| ports | `engine-core/src/ports.rs`: `MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `IntrabarSource` | domain |
 | infra | `engine-backtest`, `engine-data`, future live/paper crates: implement ports, do I/O | `engine-core` only |
 | interface | `engine-cli` (`pbtb-bt`), future live binaries: parse input, wire infra into usecases | any of the above |
 
@@ -51,6 +51,9 @@ decision), then the check.
   refinement and paper trading; only the bar size differs. Paper fills on
   live 1m data or better, never on the 1h bars the backtest uses, so paper
   can audit the backtest.
+- **Results come from 1m matching** (owner, 2026-12-13). A 1h-only run is a
+  screen; a result reported as a result is a `--minutes` run with
+  `missing_minutes` 0.
 - **No look-ahead.** A decision at `t` sees only bars closed by `t`; data
   stores never keep a candle that was still open when fetched.
 - **Config schema is versioned** (`CONFIG_VERSION`). Adding an optional field
@@ -86,6 +89,10 @@ cargo build --release -p engine-cli            # binary target/release/pbtb-bt
 pbtb-bt backtest --config configs/passive_income.json --store <1h store> --instruments <instruments.json> \
     [--passivbot-root <passivbot>] --start 2026-08-16 --end 2026-12-13 --balance 300 --balance 1000 \
     --warmup-days 32 --params '{"slippage": 0.0005}' --out <out>
+# Minute-level matching: alternate until summary.json shows missing_minutes 0
+pbtb-bt backtest ... --minutes <1m store> --out <out>
+pbtb-bt fill-1m --minutes <1m store> --passivbot-root <passivbot> --instruments <instruments.json> \
+    --need <out>/1000/missing_1m.csv
 # Top up the 1h store; hours passivbot's caches already hold are not downloaded:
 pbtb-bt fill --store <1h store> --instruments <instruments.json> --passivbot-root <passivbot> --start 2021-11-01
 ```
