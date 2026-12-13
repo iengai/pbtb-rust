@@ -280,3 +280,72 @@ fn opening_orders_below_min_qty_are_skipped() {
     let r = run(&ladder_cfg(), &d, &params(1, 1000.0)).unwrap();
     assert!(r.fills.is_empty());
 }
+
+/// 1m candles for symbol "A" in hour 3; "B" has none and falls back to its bar.
+struct OnlyA(Vec<(f64, f64, f64, f64)>);
+
+impl IntrabarSource for OnlyA {
+    fn minutes(&self, symbol: &str, hour: Ms) -> Result<Option<Vec<Candle>>, PortError> {
+        Minutes(if symbol == "A" {
+            self.0.clone()
+        } else {
+            Vec::new()
+        })
+        .minutes("A", hour)
+        .map(|m| m.filter(|m| !m.is_empty()))
+    }
+}
+
+#[test]
+fn minute_re_plans_do_not_see_whole_hour_fills_of_other_symbols() {
+    let v = json!({
+        "version": 1, "name": "t", "side": "short",
+        "features": { "rise": { "kind": "rise_from_low", "hours": 2 } },
+        "universe": {},
+        "score": { "terms": [ { "feature": "rise", "weight": 1.0 } ] },
+        "entry": { "top_n": 2 },
+        "ladder": { "initial": { "quote": 100.0 }, "legs": [ { "distance": 0.05, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 },
+        "exit": { "take_profit": 0.5 },
+        "risk": { "max_positions": 2, "max_symbol_loss": 0.0049 }
+    });
+    let c = StrategyConfig::from_json(&v.to_string()).unwrap();
+    let mut d = data(&[(100.0, 105.0, 100.0, 105.0)]);
+    let b: Vec<Candle> = (0..3)
+        .map(|h| bar(h, 100.0, 100.0, 100.0, 100.0))
+        .chain([bar(3, 100.0, 100.0, 40.0, 60.0)])
+        .collect();
+    d.bars.insert("B".into(), b);
+    d.instruments.push(Instrument {
+        symbol: "B".into(),
+        listed_ms: 0,
+        min_qty: 0.0,
+    });
+    // A adds at 105 in minute 0 and closes there: a loss of 5. Against
+    // equity 995 (B still at its open) that breaches 0.49%; against B's
+    // whole-hour take-profit at 50 (+50) it would not.
+    let m = OnlyA(vec![
+        (100.0, 105.0, 100.0, 105.0),
+        (105.0, 105.0, 105.0, 105.0),
+    ]);
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&m)).unwrap();
+    let a: Vec<(Reason, f64, i64)> = r
+        .fills
+        .iter()
+        .filter(|f| f.symbol == "A")
+        .map(|f| (f.reason, f.price, f.ts))
+        .collect();
+    assert_eq!(
+        a,
+        vec![
+            (Reason::Entry, 100.0, 3 * HOUR_MS),
+            (Reason::Add, 105.0, 3 * HOUR_MS),
+            (Reason::RiskClose, 105.0, 3 * HOUR_MS + MINUTE_MS)
+        ]
+    );
+    assert!(
+        r.fills
+            .iter()
+            .any(|f| f.symbol == "B" && f.reason == Reason::TakeProfit)
+    );
+    assert_eq!(r.missing_minutes, vec![("B".to_string(), 3 * HOUR_MS)]);
+}
