@@ -26,6 +26,8 @@ pub struct PaperBroker<'a> {
     pub state: &'a mut PaperState,
     pub params: &'a PaperParams,
     pub prices: &'a BTreeMap<String, f64>,
+    /// Smallest order quantity per symbol; absent reads as no minimum.
+    pub min_qty: &'a BTreeMap<String, f64>,
 }
 
 impl PaperBroker<'_> {
@@ -61,9 +63,14 @@ impl PaperBroker<'_> {
         }
     }
 
-    /// An opening order below the minimum notional is not placed.
+    /// An opening order below the minimum notional or the symbol's minimum
+    /// quantity is not placed.
     fn opening_too_small(&self, o: &Order, price: f64) -> bool {
-        !o.reduce_only && o.qty * price < self.params.min_notional
+        !o.reduce_only && (o.qty * price < self.params.min_notional || self.below_min_qty(o))
+    }
+
+    fn below_min_qty(&self, o: &Order) -> bool {
+        o.qty < self.min_qty.get(&o.symbol).copied().unwrap_or(0.0)
     }
 
     /// A reduce never exceeds the position it reduces.
@@ -101,11 +108,13 @@ impl Broker for PaperBroker<'_> {
             let price = self.slipped(o.order_side, px);
             fills.push(self.execute(o, qty, price, self.params.taker_fee, now));
         }
-        // The matcher skips an opening order too small at its fill price.
+        // The matcher skips an opening order too small at its fill price; an
+        // add below the symbol's minimum quantity the exchange would reject.
         self.state.resting = plan
             .resting
             .iter()
             .filter(|o| !matches!(o.kind, OrderKind::Market))
+            .filter(|o| o.reduce_only || !self.below_min_qty(o))
             .cloned()
             .collect();
         self.state.resting_since_ms = now;
@@ -118,7 +127,8 @@ pub struct PaperTrader {
     pub cfg: StrategyConfig,
     pub params: PaperParams,
     pub features: FeatureStore,
-    pub instruments: Vec<Instrument>,
+    instruments: Vec<Instrument>,
+    min_qty: BTreeMap<String, f64>,
     /// Latest price per symbol: the last close fed, or a fresher ticker.
     pub prices: BTreeMap<String, f64>,
     /// Open time of the last 1h bar fed per symbol.
@@ -133,9 +143,22 @@ impl PaperTrader {
             params,
             features,
             instruments: Vec::new(),
+            min_qty: BTreeMap::new(),
             prices: BTreeMap::new(),
             last_bar: BTreeMap::new(),
         }
+    }
+
+    pub fn instruments(&self) -> &[Instrument] {
+        &self.instruments
+    }
+
+    pub fn set_instruments(&mut self, instruments: Vec<Instrument>) {
+        self.min_qty = instruments
+            .iter()
+            .map(|i| (i.symbol.clone(), i.min_qty))
+            .collect();
+        self.instruments = instruments;
     }
 
     /// Feeds one completed 1h bar. Bars of one symbol must arrive in order.
@@ -182,6 +205,7 @@ impl PaperTrader {
             state,
             params: &self.params,
             prices: &live,
+            min_qty: &self.min_qty,
         };
         fills.extend(broker.submit(&plan, t).unwrap_or_default());
         if !plan.market.is_empty() {
@@ -202,12 +226,47 @@ impl PaperTrader {
     ) -> Vec<Fill> {
         let mut plan = self.plan(state, now, prices);
         plan.market.retain(|o| o.reduce_only);
+        self.submit_plan(state, &plan, now, prices)
+    }
+
+    /// Re-decide `symbols` only, as the backtester re-plans a symbol after
+    /// its own 1m fill: its reduce-only market orders execute now and its
+    /// resting orders are replaced; every other symbol keeps its orders.
+    fn replan_symbols(
+        &mut self,
+        state: &mut PaperState,
+        now: Ms,
+        prices: &BTreeMap<String, f64>,
+        symbols: &BTreeSet<String>,
+    ) -> Vec<Fill> {
+        let mut plan = self.plan(state, now, prices);
+        plan.market
+            .retain(|o| o.reduce_only && symbols.contains(&o.symbol));
+        plan.resting.retain(|o| symbols.contains(&o.symbol));
+        plan.resting.extend(
+            state
+                .resting
+                .iter()
+                .filter(|o| !symbols.contains(&o.symbol))
+                .cloned(),
+        );
+        self.submit_plan(state, &plan, now, prices)
+    }
+
+    fn submit_plan(
+        &mut self,
+        state: &mut PaperState,
+        plan: &Plan,
+        now: Ms,
+        prices: &BTreeMap<String, f64>,
+    ) -> Vec<Fill> {
         let mut broker = PaperBroker {
             state,
             params: &self.params,
             prices,
+            min_qty: &self.min_qty,
         };
-        broker.submit(&plan, now).unwrap_or_default()
+        broker.submit(plan, now).unwrap_or_default()
     }
 
     fn plan(&self, state: &PaperState, now: Ms, prices: &BTreeMap<String, f64>) -> Plan {
@@ -265,6 +324,7 @@ impl PaperTrader {
             state,
             params: &self.params,
             prices: &prices,
+            min_qty: &self.min_qty,
         };
         // At the last price, unslipped, as the backtester closes them.
         let fills: Vec<Fill> = stale
@@ -280,11 +340,11 @@ impl PaperTrader {
     }
 
     /// 1m bars per watched symbol, each oldest first, matched minute by
-    /// minute across symbols as the backtester matches an hour: every
-    /// symbol's bar of one minute meets the resting set as it stood when
-    /// that minute opened (orders placed before it), all hits are applied,
-    /// then one re-plan at the minute's close gives the next minute the new
-    /// take-profits and ladder legs.
+    /// minute as the backtester matches an hour on 1m candles: a held
+    /// symbol's bar meets its resting orders as they stood when that minute
+    /// opened, a fill is stamped with the candle's open time, and each symbol
+    /// that filled is re-planned at the minute's close, its reduce-only
+    /// market orders executing at the next minute's open.
     pub fn on_minute_bars(
         &mut self,
         state: &mut PaperState,
@@ -297,15 +357,17 @@ impl PaperTrader {
                 continue;
             }
             let resting = state.resting.clone();
-            let ts = minute + MINUTE_MS;
-            let mut filled = false;
+            let close = minute + MINUTE_MS;
+            let mut filled = BTreeSet::new();
             for (symbol, symbol_bars) in bars {
                 let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
                     continue;
                 };
-                if let Some(p) = state.account.positions.get_mut(symbol) {
-                    p.observe(bar.high, bar.low);
-                }
+                let Some(p) = state.account.positions.get_mut(symbol) else {
+                    // Resting orders only manage an open position.
+                    continue;
+                };
+                p.observe(bar.high, bar.low);
                 let mine: Vec<Order> = resting
                     .iter()
                     .filter(|o| &o.symbol == symbol)
@@ -323,11 +385,12 @@ impl PaperTrader {
                 if hits.is_empty() {
                     continue;
                 }
-                filled = true;
+                filled.insert(symbol.clone());
                 let mut broker = PaperBroker {
                     state: &mut *state,
                     params: &self.params,
                     prices: &self.prices,
+                    min_qty: &self.min_qty,
                 };
                 for hit in &hits {
                     let o = &mine[hit.order];
@@ -338,13 +401,13 @@ impl PaperTrader {
                             broker.params.taker_fee,
                         ),
                     };
-                    fills.push(broker.execute(o, hit.qty, price, fee_rate, ts));
+                    fills.push(broker.execute(o, hit.qty, price, fee_rate, minute));
                 }
                 self.prices.insert(symbol.clone(), bar.close);
             }
-            if filled {
+            if !filled.is_empty() {
                 let prices = self.prices.clone();
-                fills.extend(self.replan(state, ts, &prices));
+                fills.extend(self.replan_symbols(state, close, &prices, &filled));
             }
         }
         fills
@@ -395,6 +458,7 @@ mod tests {
             state: &mut state,
             params: &p,
             prices: &prices,
+            min_qty: &BTreeMap::new(),
         };
         let plan = Plan {
             market: vec![
@@ -448,6 +512,7 @@ mod tests {
             state: &mut state,
             params: &p,
             prices: &prices,
+            min_qty: &BTreeMap::new(),
         };
         let plan = Plan {
             market: vec![order("A", OrderSide::Buy, 1.0, OrderKind::Market, true)],
@@ -469,6 +534,7 @@ mod tests {
                 state: &mut state,
                 params: &trader.params,
                 prices: &trader.prices,
+                min_qty: &BTreeMap::new(),
             };
             broker
                 .submit(
@@ -504,6 +570,7 @@ mod tests {
             state: &mut state,
             params: &p,
             prices: &prices,
+            min_qty: &BTreeMap::new(),
         };
         broker
             .submit(
@@ -535,6 +602,45 @@ mod tests {
     }
 
     #[test]
+    fn opening_orders_and_adds_below_the_min_qty_are_not_placed() {
+        let p = params();
+        let mut state = PaperState::new(1000.0, 0);
+        let prices = BTreeMap::from([("A".to_string(), 100.0)]);
+        let min_qty = BTreeMap::from([("A".to_string(), 1.0)]);
+        let mut broker = PaperBroker {
+            state: &mut state,
+            params: &p,
+            prices: &prices,
+            min_qty: &min_qty,
+        };
+        let add = order(
+            "A",
+            OrderSide::Sell,
+            0.5,
+            OrderKind::Limit { price: 110.0 },
+            false,
+        );
+        let tp = order(
+            "A",
+            OrderSide::Buy,
+            0.5,
+            OrderKind::Limit { price: 90.0 },
+            true,
+        );
+        let plan = Plan {
+            market: vec![order("A", OrderSide::Sell, 0.5, OrderKind::Market, false)],
+            resting: vec![add, tp],
+        };
+        let fills = broker.submit(&plan, 0).unwrap();
+        assert!(fills.is_empty(), "{fills:?}");
+        assert_eq!(state.resting.len(), 1);
+        assert!(
+            state.resting[0].reduce_only,
+            "a reduce is kept whatever its size"
+        );
+    }
+
+    #[test]
     fn a_take_profit_fills_as_maker_on_the_first_bar_through_it_then_replans() {
         let cfg: StrategyConfig =
             serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
@@ -555,7 +661,10 @@ mod tests {
         assert_eq!(f.reason, Reason::TakeProfit);
         assert_eq!(f.price, 96.0);
         assert!((f.fee - 96.0 * PaperParams::default().maker_fee).abs() < 1e-12);
-        assert_eq!(f.ts, 2 * MINUTE_MS, "stamped at the bar's close");
+        assert_eq!(
+            f.ts, MINUTE_MS,
+            "stamped with the candle's open time, as the backtest"
+        );
         assert!(state.account.positions.is_empty());
         // The re-plan at that close left nothing for the flat symbol.
         assert!(state.resting.iter().all(|o| o.symbol != "A"));
@@ -607,6 +716,7 @@ mod tests {
             state: &mut state,
             params: &p,
             prices: &prices,
+            min_qty: &BTreeMap::new(),
         };
         let tp = |s: &str| {
             order(
