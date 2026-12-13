@@ -2,6 +2,16 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-13 -- trailing restarts at each add
+
+**Changed.** `Account::apply_fill` resets `best_price` to the add's price.
+The trailing run is measured against the new average, so a best price kept
+from before the add made every add exit at a loss one minute later: 182 of
+182 adds in the leader-window run of the trailing variant.
+
+**Verified.** New account test. Trailing variant, 1h screen, 09-01..12-08:
+762 trailing exits, 629 winning closes and 140 losing.
+
 ## 2026-12-13 -- exits checked every minute
 
 **Changed.** In the 1m walk, `decide` now runs at every minute's close,
