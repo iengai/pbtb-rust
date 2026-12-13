@@ -438,6 +438,142 @@ async fn running_settles_a_claim_stamped_ahead_of_the_event() {
     );
 }
 
+/// A launcher whose clock runs behind stamps its claim before the ECS event
+/// time of a late RUNNING of another task (the one the claim replaced): that
+/// RUNNING must not take the claim, attached or not.
+#[tokio::test]
+async fn running_of_another_task_newer_than_a_claim_leaves_it_starting() {
+    let Some(db) = common::dynamo::start().await else {
+        return; // Docker unavailable: skip gracefully.
+    };
+    let repo = DynamoBotRepository::new(db.client.clone(), db.table.clone());
+    let u = "user-1";
+
+    let b = "behind-attached";
+    repo.try_acquire_start(u, b, 2000, 600).await.unwrap();
+    repo.attach_started_task(u, b, "task-new").await.unwrap();
+    BotRuntimeRepository::record(
+        &repo,
+        &BotRuntime::running(u.into(), b.into(), "task-old".into(), 1, 2010),
+    )
+    .await
+    .unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (rt.phase, rt.task_id),
+        (RuntimePhase::Starting, Some("task-new".to_string()))
+    );
+
+    let b = "behind-unattached";
+    repo.try_acquire_start(u, b, 2000, 600).await.unwrap();
+    BotRuntimeRepository::record(
+        &repo,
+        &BotRuntime::running(u.into(), b.into(), "task-old".into(), 1, 2010),
+    )
+    .await
+    .unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((rt.phase, rt.task_id), (RuntimePhase::Starting, None));
+
+    // The attached task's own RUNNING, newer than the claim, still lands; a
+    // STOPPED of it kept before the attach still refuses it.
+    let b = "behind-own";
+    repo.try_acquire_start(u, b, 2000, 600).await.unwrap();
+    repo.attach_started_task(u, b, "task-new").await.unwrap();
+    BotRuntimeRepository::record(
+        &repo,
+        &BotRuntime::running(u.into(), b.into(), "task-new".into(), 1, 2010),
+    )
+    .await
+    .unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rt.phase, RuntimePhase::Running);
+
+    let b = "behind-own-stopped";
+    repo.try_acquire_start(u, b, 2000, 600).await.unwrap();
+    BotRuntimeRepository::settle_stopped(&repo, u, b, "task-new", 1, 2005)
+        .await
+        .unwrap();
+    repo.attach_started_task(u, b, "task-new").await.unwrap();
+    BotRuntimeRepository::record(
+        &repo,
+        &BotRuntime::running(u.into(), b.into(), "task-new".into(), 1, 2010),
+    )
+    .await
+    .unwrap();
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rt.phase, RuntimePhase::Starting);
+}
+
+/// A stale claim the launcher never attached to reads back the RUNNINGs kept
+/// on it, and adopting one of them settles the claim it was read as, only.
+#[tokio::test]
+async fn a_stale_claim_adopts_a_kept_task() {
+    let Some(db) = common::dynamo::start().await else {
+        return; // Docker unavailable: skip gracefully.
+    };
+    let repo = DynamoBotRepository::new(db.client.clone(), db.table.clone());
+    let (u, b) = ("user-1", "adopt");
+
+    repo.try_acquire_start(u, b, 2000, 600).await.unwrap();
+    repo.note_running_on_claim(u, b, "task-live").await.unwrap();
+    let rt = BotRuntimeRepository::find_consistent(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rt.pending_task_ids, vec!["task-live".to_string()]);
+
+    // Not a kept task, or not the claim read: nothing settles.
+    assert!(
+        !repo
+            .adopt_pending_task(u, b, "task-other", 2000)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .adopt_pending_task(u, b, "task-live", 1999)
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo.adopt_pending_task(u, b, "task-live", 2000)
+            .await
+            .unwrap()
+    );
+    let rt = BotRuntimeRepository::find(&repo, u, b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (rt.phase, rt.task_id.as_deref()),
+        (RuntimePhase::Running, Some("task-live"))
+    );
+    assert!(rt.pending_task_ids.is_empty());
+    assert_eq!(rt.version, 1);
+
+    // A kept task whose STOPPED also reached the claim is not adopted.
+    let b = "adopt-stopped";
+    repo.try_acquire_start(u, b, 2000, 600).await.unwrap();
+    repo.note_running_on_claim(u, b, "task-x").await.unwrap();
+    BotRuntimeRepository::settle_stopped(&repo, u, b, "task-x", 1, 2001)
+        .await
+        .unwrap();
+    assert!(!repo.adopt_pending_task(u, b, "task-x", 2000).await.unwrap());
+}
+
 /// A launch whose task stops before the launcher attaches its id: the id-less
 /// claim refuses the STOPPED, and whatever order the RUNNING, the STOPPED and
 /// the attach arrive in, the row is left `starting(X)` for the liveness-gated

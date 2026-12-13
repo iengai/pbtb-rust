@@ -323,6 +323,7 @@ mod tests {
             phase: RuntimePhase::Starting,
             version: 1,
             observed_at: 1_699_999_000,
+            pending_task_ids: Vec::new(),
         }
     }
 

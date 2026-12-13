@@ -48,6 +48,10 @@ pub struct BotRuntime {
     pub phase: RuntimePhase,
     pub version: i64, // restart counter / task generation
     pub observed_at: i64,
+    /// On a `starting` claim, the tasks whose RUNNING reached it before a
+    /// task id was attached (`BotRuntimeRepository::note_running_on_claim`).
+    /// Empty on every other row.
+    pub pending_task_ids: Vec<String>,
 }
 
 impl BotRuntime {
@@ -65,6 +69,7 @@ impl BotRuntime {
             phase: RuntimePhase::Running,
             version,
             observed_at: now,
+            pending_task_ids: Vec::new(),
         }
     }
     pub fn stopped(user_id: String, bot_id: String, version: i64, now: i64) -> Self {
@@ -75,6 +80,7 @@ impl BotRuntime {
             phase: RuntimePhase::Stopped,
             version,
             observed_at: now,
+            pending_task_ids: Vec::new(),
         }
     }
     /// Observed `Stopping`: a task that has been asked to stop but whose terminal
@@ -94,29 +100,40 @@ impl BotRuntime {
             phase: RuntimePhase::Stopping,
             version,
             observed_at: now,
+            pending_task_ids: Vec::new(),
         }
     }
     /// Whether a RUNNING for `task_id`, at ECS event time `observed_at`, may
     /// record over this row. A `starting` row's stamp is the launcher's wall
-    /// clock, not an ECS event time, so the RUNNING of the task the claim
-    /// attached records whatever either stamp says. Any other row, a claim with
-    /// no id attached included, is time-ordered: a strictly newer event wins,
-    /// and at an equal second a `stopped` or `stopping` row wins, since RUNNING
-    /// precedes STOPPED for a task and a same-second RUNNING is the reordered one.
+    /// clock, not an ECS event time, so it orders nothing: the claim admits only
+    /// the RUNNING of the task attached to it, whatever either stamp says. A
+    /// launcher clock running behind would otherwise let a late RUNNING of the
+    /// task the claim replaced take the row. Any other row is time-ordered: a
+    /// strictly newer event wins, and at an equal second a `stopped` or
+    /// `stopping` row wins, since RUNNING precedes STOPPED for a task and a
+    /// same-second RUNNING is the reordered one.
     ///
     /// The DynamoDB repository can still refuse the RUNNING of the attached
     /// task when the claim kept that task's STOPPED (`settle_stopped`), which
     /// this row does not carry.
     pub fn admits_running_of(&self, task_id: &str, observed_at: i64) -> bool {
-        if self.phase == RuntimePhase::Starting
-            && !task_id.is_empty()
-            && self.task_id.as_deref() == Some(task_id)
-        {
-            return true;
+        if self.phase == RuntimePhase::Starting {
+            return !task_id.is_empty() && self.task_id.as_deref() == Some(task_id);
         }
         self.observed_at < observed_at
             || (self.observed_at == observed_at
                 && !matches!(self.phase, RuntimePhase::Stopped | RuntimePhase::Stopping))
+    }
+
+    /// Every task this row may stand for: the attached id, then on a claim
+    /// the ids of RUNNINGs kept on it. A stale claim is reclaimed only once
+    /// all of them are gone, since a launcher that died before its attach
+    /// leaves its live task only among the kept ones.
+    pub fn tracked_task_ids(&self) -> impl Iterator<Item = &str> {
+        self.task_id
+            .as_deref()
+            .into_iter()
+            .chain(self.pending_task_ids.iter().map(String::as_str))
     }
 
     /// Whether a RUNNING this row does not admit is kept on it as a pending
@@ -267,6 +284,20 @@ pub trait StartLockRepository: Send + Sync {
         bot_id: &str,
         task_id: &str,
     ) -> Result<(), DomainError>;
+    /// Settle a stale claim with no task id attached to `running(task_id)`,
+    /// where `task_id` is a RUNNING kept on it (`pending_task_ids`) that ECS
+    /// reports alive: the launcher died between its RunTask and its attach,
+    /// and the live task is the one it launched or one the bot still runs.
+    /// Only while the row is still the claim stamped `claimed_at` with no id
+    /// attached and no STOPPED of `task_id` kept on it; returns whether it
+    /// settled.
+    async fn adopt_pending_task(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        task_id: &str,
+        claimed_at: i64,
+    ) -> Result<bool, DomainError>;
     /// Release a held `starting` lock back to `stopped` after a failed launch. A
     /// no-op if the row has already advanced past `starting`.
     async fn release_start(&self, user_id: &str, bot_id: &str, now: i64)

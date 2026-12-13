@@ -207,8 +207,9 @@ impl BotItem {
 /// Item shape: pk = user_id#<user_id>, sk = ecs_task_metadata#<bot_id>,
 /// attributes: status (String), task_id (String), task_updated_at (Number),
 /// task_current_version (Number), and on a `starting` claim only the string
-/// sets pending_task_ids and stopped_task_ids. The struct does not carry the
-/// sets, so every whole-row put built from it drops them; only a claim needs them.
+/// sets pending_task_ids and stopped_task_ids. The struct reads
+/// pending_task_ids but writes neither set, so every whole-row put built from
+/// it drops them; only a claim needs them.
 struct BotECSTaskMetadata {
     pk: String, // user_id#<user_id>
     sk: String, // ecs_task_metadata#<bot_id>
@@ -216,6 +217,7 @@ struct BotECSTaskMetadata {
     task_id: String,
     updated_at: i64,
     task_current_version: i64,
+    pending_task_ids: Vec<String>,
 }
 
 /// Sort-key prefix that marks a row as a bot's observed ECS runtime / start-lock
@@ -262,6 +264,11 @@ impl BotECSTaskMetadata {
                 .and_then(|v| v.as_n().ok())
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0),
+            pending_task_ids: item
+                .get("pending_task_ids")
+                .and_then(|v| v.as_ss().ok())
+                .cloned()
+                .unwrap_or_default(),
         })
     }
 
@@ -293,6 +300,7 @@ impl BotECSTaskMetadata {
             task_id: runtime.task_id.clone().unwrap_or_default(),
             updated_at: runtime.observed_at,
             task_current_version: runtime.version,
+            pending_task_ids: Vec::new(),
         }
     }
 
@@ -312,6 +320,7 @@ impl BotECSTaskMetadata {
             phase,
             version: self.task_current_version,
             observed_at: self.updated_at,
+            pending_task_ids: self.pending_task_ids.clone(),
         }
     }
 }
@@ -528,9 +537,10 @@ impl BotRuntimeRepository for DynamoBotRepository {
         //   - at an equal second a RUNNING loses to a stopped or stopping row
         //     (RUNNING always precedes STOPPED for a task, so it is the
         //     reordered/stale one);
-        //   - a RUNNING of the task a `starting` claim carries wins at any
-        //     stamp, since the claim's stamp is a launcher's wall clock rather
-        //     than an event time (`BotRuntime::admits_running_of`).
+        //   - over a `starting` claim a RUNNING is ordered by identity alone:
+        //     the claim's stamp is a launcher's wall clock rather than an event
+        //     time, so only the task the claim carries wins, at any stamp
+        //     (`BotRuntime::admits_running_of`).
         // `:observed_at` is added per-arm (only the timestamp-ordered arms use it);
         // DynamoDB rejects a request whose ExpressionAttributeValues are not all
         // referenced, so the identity-guarded Stopping arm must NOT define it.
@@ -553,9 +563,10 @@ impl BotRuntimeRepository for DynamoBotRepository {
             // A same-second RUNNING must not resurrect a terminal Stopped NOR a
             // just-written Stopping (the task is on its way down), so the tie-break
             // excludes both. A strictly-newer RUNNING still wins (a real relaunch).
-            // A `starting` claim admits the RUNNING of the task attached to it at
-            // any stamp, unless a STOPPED of that task reached the claim before
-            // the attach (`stopped_task_ids`).
+            // A `starting` claim is left out of the time order: it admits only
+            // the RUNNING of the task attached to it, at any stamp, and not even
+            // that once a STOPPED of the task reached the claim before the
+            // attach (`stopped_task_ids`).
             RuntimePhase::Running => {
                 let claimed = if metadata.task_id.is_empty() {
                     ""
@@ -564,17 +575,17 @@ impl BotRuntimeRepository for DynamoBotRepository {
                 };
                 let put = put
                     .condition_expression(format!(
-                        "attribute_not_exists(task_updated_at) OR task_updated_at < :observed_at OR (task_updated_at = :observed_at AND #st <> :stopped AND #st <> :stopping){claimed}"
+                        "attribute_not_exists(task_updated_at) OR (#st <> :starting AND (task_updated_at < :observed_at OR (task_updated_at = :observed_at AND #st <> :stopped AND #st <> :stopping))){claimed}"
                     ))
                     .expression_attribute_names("#st", "status")
                     .expression_attribute_values(":observed_at", observed_at)
+                    .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
                     .expression_attribute_values(":stopped", AttributeValue::S("stopped".to_string()))
                     .expression_attribute_values(":stopping", AttributeValue::S("stopping".to_string()));
                 if metadata.task_id.is_empty() {
                     put
                 } else {
-                    put.expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
-                        .expression_attribute_values(":tid", AttributeValue::S(metadata.task_id.clone()))
+                    put.expression_attribute_values(":tid", AttributeValue::S(metadata.task_id.clone()))
                 }
             }
             // Stopping is stamped synchronously by StopBot the instant StopTask is
@@ -925,6 +936,41 @@ impl StartLockRepository for DynamoBotRepository {
                 }
             }
         }
+    }
+
+    async fn adopt_pending_task(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        task_id: &str,
+        claimed_at: i64,
+    ) -> Result<bool, DomainError> {
+        if task_id.is_empty() {
+            return Ok(false);
+        }
+        // `task_updated_at = :claimed_at` pins the claim the caller read: a
+        // reclaim restamps the row, so a newer claim is never adopted into.
+        let res = self
+            .client
+            .update_item()
+            .table_name(&self.table_name)
+            .key("pk", AttributeValue::S(BotItem::construct_pk(user_id)))
+            .key(
+                "sk",
+                AttributeValue::S(BotECSTaskMetadata::construct_sk(bot_id)),
+            )
+            .update_expression("SET #st = :running, task_id = :tid, task_current_version = if_not_exists(task_current_version, :one) REMOVE pending_task_ids, stopped_task_ids")
+            .condition_expression("#st = :starting AND task_id = :empty AND task_updated_at = :claimed_at AND contains(pending_task_ids, :tid) AND NOT contains(stopped_task_ids, :tid)")
+            .expression_attribute_names("#st", "status")
+            .expression_attribute_values(":starting", AttributeValue::S("starting".to_string()))
+            .expression_attribute_values(":running", AttributeValue::S("running".to_string()))
+            .expression_attribute_values(":one", AttributeValue::N("1".to_string()))
+            .expression_attribute_values(":empty", AttributeValue::S(String::new()))
+            .expression_attribute_values(":claimed_at", AttributeValue::N(claimed_at.to_string()))
+            .expression_attribute_values(":tid", AttributeValue::S(task_id.to_string()))
+            .send()
+            .await;
+        cas_result(res, true, false)
     }
 
     async fn release_start(

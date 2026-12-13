@@ -240,6 +240,7 @@ mod tests {
             phase: RuntimePhase::Starting,
             version: 4,
             observed_at: stamp,
+            pending_task_ids: Vec::new(),
         }
     }
 
@@ -298,5 +299,38 @@ mod tests {
         let rt = runtimes.find("u", "b").await.unwrap().unwrap();
         assert_eq!(rt.phase, RuntimePhase::Starting);
         assert_eq!(rt.task_id.as_deref(), Some("task-new"));
+    }
+
+    #[tokio::test]
+    async fn skips_running_of_another_task_newer_than_the_claim() {
+        let runtimes = Arc::new(InMemoryRuntimes::default());
+        // A launcher whose clock runs behind stamped the claim at t=2000; a
+        // redelivered RUNNING of the task it replaced carries t=2010.
+        runtimes
+            .record(&claim(Some("task-new"), 2000))
+            .await
+            .unwrap();
+        let uc = RecordRunningTaskUseCase::new(runtimes.clone());
+
+        let outcome = uc.execute("u", "b", "task-old", 2010).await.unwrap();
+        assert_eq!(outcome, RecordRunningOutcome::SkippedStale);
+        let rt = runtimes.find("u", "b").await.unwrap().unwrap();
+        assert_eq!(rt.phase, RuntimePhase::Starting);
+        assert_eq!(rt.task_id.as_deref(), Some("task-new"));
+    }
+
+    #[tokio::test]
+    async fn keeps_running_newer_than_an_unattached_claim_on_the_claim() {
+        let runtimes = Arc::new(InMemoryRuntimes::default());
+        runtimes.record(&claim(None, 2000)).await.unwrap();
+        let uc = RecordRunningTaskUseCase::new(runtimes.clone());
+
+        let outcome = uc.execute("u", "b", "task-old", 2010).await.unwrap();
+        assert_eq!(outcome, RecordRunningOutcome::NotedOnClaim);
+        assert_eq!(
+            runtimes.find("u", "b").await.unwrap().unwrap().phase,
+            RuntimePhase::Starting,
+            "a claim's stamp orders nothing; only the attach may settle it"
+        );
     }
 }

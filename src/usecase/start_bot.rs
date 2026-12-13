@@ -137,30 +137,43 @@ impl StartBotUseCase {
 
         // Guard the lock's time-based stale reclaim: a `starting` lock older than
         // the stale window whose task is actually alive (its RUNNING event was
-        // lost) must NOT be reclaimed — relaunching would double-run. Confirm with
-        // ECS that the carried task is gone before allowing the reclaim below.
+        // lost, or the launcher died before attaching the id its RUNNING was kept
+        // under) must NOT be reclaimed — relaunching would double-run. Confirm
+        // with ECS that every task the row may stand for is gone before allowing
+        // the reclaim below.
         let runtime = self.runtimes.find_consistent(user_id, bot_id).await?;
         if let Some(rt) = &runtime {
             let stale = matches!(rt.phase, RuntimePhase::Starting | RuntimePhase::Stopping)
                 && rt.observed_at <= now - START_LOCK_STALE_AFTER_SECS;
-            // With no task id recorded (a crash before it could be attached)
-            // there is nothing to verify, so the time-based reclaim below is the
-            // accepted residual edge.
-            if stale && let Some(task_id) = rt.task_id.as_deref() {
-                match self.controller.liveness(&self.cluster_arn, task_id).await {
-                    Ok(TaskLiveness::Alive) => return Ok(StartOutcome::AlreadyRunning),
-                    Ok(TaskLiveness::Gone) => {}
-                    Err(e) => {
-                        let context =
-                            format!("could not verify the in-flight task is stopped: {e:#}");
-                        return Err(DomainError::Repository {
-                            context,
-                            // The adapter hands this back as an anyhow chain, so the
-                            // SDK's error code is gone and retryability cannot be read
-                            // off it; the conservative class never over-promises.
-                            retry: Retryability::Permanent,
-                            source: e.into(),
-                        });
+            // With no task id recorded or kept (a crash before RunTask returned,
+            // or a RUNNING that never arrived) there is nothing to verify, so the
+            // time-based reclaim below is the accepted residual edge.
+            if stale {
+                for task_id in rt.tracked_task_ids() {
+                    match self.controller.liveness(&self.cluster_arn, task_id).await {
+                        Ok(TaskLiveness::Alive) => {
+                            // A claim the launcher never attached to: track the live
+                            // task, so Stop can reach it.
+                            if rt.phase == RuntimePhase::Starting && rt.task_id.is_none() {
+                                self.locks
+                                    .adopt_pending_task(user_id, bot_id, task_id, rt.observed_at)
+                                    .await?;
+                            }
+                            return Ok(StartOutcome::AlreadyRunning);
+                        }
+                        Ok(TaskLiveness::Gone) => {}
+                        Err(e) => {
+                            let context =
+                                format!("could not verify the in-flight task is stopped: {e:#}");
+                            return Err(DomainError::Repository {
+                                context,
+                                // The adapter hands this back as an anyhow chain, so the
+                                // SDK's error code is gone and retryability cannot be read
+                                // off it; the conservative class never over-promises.
+                                retry: Retryability::Permanent,
+                                source: e.into(),
+                            });
+                        }
                     }
                 }
             }
@@ -348,6 +361,7 @@ mod tests {
         claim: StartClaim,
         acquire_calls: Mutex<usize>,
         attached: Mutex<Option<String>>,
+        adopted: Mutex<Vec<(String, i64)>>,
         released: Mutex<usize>,
     }
     impl MockLock {
@@ -356,6 +370,7 @@ mod tests {
                 claim,
                 acquire_calls: Mutex::new(0),
                 attached: Mutex::new(None),
+                adopted: Mutex::new(Vec::new()),
                 released: Mutex::new(0),
             }
         }
@@ -389,6 +404,19 @@ mod tests {
         ) -> Result<(), DomainError> {
             *self.attached.lock().unwrap() = Some(task_id.to_string());
             Ok(())
+        }
+        async fn adopt_pending_task(
+            &self,
+            _u: &str,
+            _b: &str,
+            task_id: &str,
+            claimed_at: i64,
+        ) -> Result<bool, DomainError> {
+            self.adopted
+                .lock()
+                .unwrap()
+                .push((task_id.to_string(), claimed_at));
+            Ok(true)
         }
         async fn release_start(&self, _u: &str, _b: &str, _now: i64) -> Result<(), DomainError> {
             *self.released.lock().unwrap() += 1;
@@ -429,12 +457,22 @@ mod tests {
     /// Mock TaskController whose liveness answer is preset; records call count.
     struct MockController {
         liveness: TaskLiveness,
+        alive: Vec<&'static str>,
         liveness_calls: Mutex<usize>,
     }
     impl MockController {
         fn new(liveness: TaskLiveness) -> Self {
             Self {
                 liveness,
+                alive: Vec::new(),
+                liveness_calls: Mutex::new(0),
+            }
+        }
+        /// Reports only the named tasks alive.
+        fn alive(tasks: &[&'static str]) -> Self {
+            Self {
+                liveness: TaskLiveness::Gone,
+                alive: tasks.to_vec(),
                 liveness_calls: Mutex::new(0),
             }
         }
@@ -444,8 +482,11 @@ mod tests {
         async fn stop(&self, _c: &str, _t: &str, _r: &str) -> Result<()> {
             Ok(())
         }
-        async fn liveness(&self, _c: &str, _t: &str) -> Result<TaskLiveness> {
+        async fn liveness(&self, _c: &str, t: &str) -> Result<TaskLiveness> {
             *self.liveness_calls.lock().unwrap() += 1;
+            if self.alive.contains(&t) {
+                return Ok(TaskLiveness::Alive);
+            }
             Ok(self.liveness)
         }
     }
@@ -495,6 +536,7 @@ mod tests {
             phase: RuntimePhase::Starting,
             version: 1,
             observed_at: NOW - START_LOCK_STALE_AFTER_SECS - 1,
+            pending_task_ids: Vec::new(),
         }
     }
 
@@ -822,5 +864,94 @@ mod tests {
         );
         assert_eq!(*locks.acquire_calls.lock().unwrap(), 0, "no lock attempt");
         assert_eq!(runner.call_count(), 0, "no launch");
+    }
+
+    fn stale_claim_keeping(task_id: Option<&str>, pending: &[&str]) -> BotRuntime {
+        BotRuntime {
+            pending_task_ids: pending.iter().map(|t| t.to_string()).collect(),
+            ..stale_starting(task_id.map(str::to_string))
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_unattached_claim_with_a_live_kept_task_adopts_it() {
+        // The launcher died between RunTask and the attach; its task's RUNNING
+        // was kept on the claim and the task is still up.
+        let bots = Arc::new(InMemoryBots::with(bot(true)));
+        let runtimes = Arc::new(InMemoryRuntimes::with(stale_claim_keeping(
+            None,
+            &["task-gone", "task-live"],
+        )));
+        let locks = Arc::new(MockLock::new(StartClaim::Acquired));
+        let runner = Arc::new(MockRunner::ok("task-new"));
+        let controller = Arc::new(MockController::alive(&["task-live"]));
+        let uc = use_case(
+            bots,
+            runtimes,
+            locks.clone(),
+            runner.clone(),
+            controller.clone(),
+        );
+
+        let out = uc.execute("user-1", TOP, "bot-1").await.unwrap();
+        assert_eq!(out, StartOutcome::AlreadyRunning);
+        assert_eq!(runner.call_count(), 0, "no launch beside the live task");
+        assert_eq!(*locks.acquire_calls.lock().unwrap(), 0, "no reclaim");
+        assert_eq!(*controller.liveness_calls.lock().unwrap(), 2);
+        assert_eq!(
+            *locks.adopted.lock().unwrap(),
+            vec![(
+                "task-live".to_string(),
+                NOW - START_LOCK_STALE_AFTER_SECS - 1
+            )],
+            "the claim the row was read as is pinned"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_attached_claim_with_a_live_kept_task_refuses_without_adopting() {
+        let bots = Arc::new(InMemoryBots::with(bot(true)));
+        let runtimes = Arc::new(InMemoryRuntimes::with(stale_claim_keeping(
+            Some("task-x"),
+            &["task-old"],
+        )));
+        let locks = Arc::new(MockLock::new(StartClaim::Acquired));
+        let runner = Arc::new(MockRunner::ok("task-new"));
+        let controller = Arc::new(MockController::alive(&["task-old"]));
+        let uc = use_case(bots, runtimes, locks.clone(), runner.clone(), controller);
+
+        let out = uc.execute("user-1", TOP, "bot-1").await.unwrap();
+        assert_eq!(out, StartOutcome::AlreadyRunning);
+        assert_eq!(runner.call_count(), 0);
+        assert!(locks.adopted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stale_claim_whose_kept_tasks_are_all_gone_reclaims() {
+        let bots = Arc::new(InMemoryBots::with(bot(true)));
+        let runtimes = Arc::new(InMemoryRuntimes::with(stale_claim_keeping(
+            None,
+            &["task-a", "task-b"],
+        )));
+        let locks = Arc::new(MockLock::new(StartClaim::Acquired));
+        let runner = Arc::new(MockRunner::ok("task-new"));
+        let controller = Arc::new(MockController::new(TaskLiveness::Gone));
+        let uc = use_case(
+            bots,
+            runtimes,
+            locks.clone(),
+            runner.clone(),
+            controller.clone(),
+        );
+
+        let out = uc.execute("user-1", TOP, "bot-1").await.unwrap();
+        assert_eq!(
+            out,
+            StartOutcome::Started {
+                task_id: "task-new".to_string()
+            }
+        );
+        assert_eq!(*controller.liveness_calls.lock().unwrap(), 2);
+        assert!(locks.adopted.lock().unwrap().is_empty());
     }
 }
