@@ -106,6 +106,9 @@ class EngineLineTest(unittest.TestCase):
     def test_an_unstamped_config_is_read_by_its_shape(self):
         self.assertEqual(backtest_templates.detect_engine({"bot": {"long": {"risk": {}}}}), "v8")
         self.assertEqual(backtest_templates.detect_engine({"bot": {"long": {}}}), "v7")
+        self.assertEqual(
+            backtest_templates.detect_engine({"engine": {"name": "pbtb", "major": 1}}), "pbtb1")
+        self.assertIsNone(backtest_templates.detect_engine({"engine": {"name": "pbtb", "major": 0}}))
 
 
 if __name__ == "__main__":
