@@ -1,0 +1,121 @@
+//! Fills the engine's own 1h store only where no source has the hours.
+
+use std::thread::sleep;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use engine_core::market::{HOUR_MS, Ms};
+use serde_json::Value;
+
+use crate::source::{HourlySource, NpyDir, STORE_COLS, missing_hours};
+
+/// Rows `[ts, o, h, l, c, volume, turnover]` with `start <= ts < end`, oldest first.
+pub trait Fetcher {
+    fn hourly(&self, symbol: &str, start: Ms, end: Ms) -> Result<Vec<[f64; STORE_COLS]>>;
+}
+
+/// Bybit v5 public klines (linear), 1000 per request.
+pub struct BybitHourly {
+    pub base_url: String,
+    pub pause: Duration,
+    pub retries: u32,
+    agent: ureq::Agent,
+}
+
+impl Default for BybitHourly {
+    fn default() -> Self {
+        Self {
+            base_url: "https://api.bybit.com".into(),
+            pause: Duration::from_millis(100),
+            retries: 5,
+            agent: ureq::Agent::new_with_defaults(),
+        }
+    }
+}
+
+impl BybitHourly {
+    fn page(&self, symbol: &str, lo: Ms, hi: Ms) -> Result<Value> {
+        let url = format!(
+            "{}/v5/market/kline?category=linear&symbol={symbol}&interval=60&start={lo}&end={hi}&limit=1000",
+            self.base_url
+        );
+        let mut last = None;
+        for attempt in 0..self.retries {
+            let got = self
+                .agent
+                .get(&url)
+                .call()
+                .map_err(anyhow::Error::from)
+                .and_then(|mut r| {
+                    r.body_mut()
+                        .read_json::<Value>()
+                        .map_err(anyhow::Error::from)
+                });
+            match got {
+                Ok(v) if v.get("retCode").and_then(Value::as_i64) == Some(0) => return Ok(v),
+                Ok(v) => last = Some(anyhow::anyhow!("retCode {}: {}", v["retCode"], v["retMsg"])),
+                Err(e) => last = Some(e),
+            }
+            sleep(self.pause * 4 * 2u32.pow(attempt));
+        }
+        Err(last.unwrap_or_else(|| anyhow::anyhow!("no attempt")))
+    }
+}
+
+impl Fetcher for BybitHourly {
+    fn hourly(&self, symbol: &str, start: Ms, end: Ms) -> Result<Vec<[f64; STORE_COLS]>> {
+        let mut rows = Vec::new();
+        let mut lo = start;
+        while lo < end {
+            let hi = (lo + 1000 * HOUR_MS).min(end) - 1;
+            let v = self.page(symbol, lo, hi)?;
+            let Some(list) = v["result"]["list"].as_array() else {
+                bail!("{symbol}: no result.list");
+            };
+            for k in list {
+                let f: Vec<f64> = k
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(STORE_COLS)
+                    .filter_map(|x| x.as_str()?.parse().ok())
+                    .collect();
+                if let Ok(r) = <[f64; STORE_COLS]>::try_from(f)
+                    && (start..end).contains(&(r[0] as Ms))
+                {
+                    rows.push(r);
+                }
+            }
+            lo = hi + 1;
+            sleep(self.pause);
+        }
+        rows.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        Ok(rows)
+    }
+}
+
+/// Fetches the hours of `[max(start, listed), end)` that `have` lacks into
+/// `store`; returns the number of rows added. The hour still open at `now`
+/// and later ones are never fetched, so a partial candle is never stored.
+/// Hours the exchange has no candle for stay missing and are asked for again
+/// on the next call.
+pub fn fill_missing(
+    store: &NpyDir,
+    have: &dyn HourlySource,
+    fetch: &dyn Fetcher,
+    symbol: &str,
+    (start, end): (Ms, Ms),
+    listed: Ms,
+    now: Ms,
+) -> Result<usize> {
+    let end = end.min(now.div_euclid(HOUR_MS) * HOUR_MS);
+    let have_ts: Vec<Ms> = have.bars(symbol)?.iter().map(|c| c.ts).collect();
+    let mut new = Vec::new();
+    for (lo, hi) in missing_hours(&have_ts, start.max(listed), end) {
+        new.extend(fetch.hourly(symbol, lo, hi)?);
+    }
+    if new.is_empty() {
+        return Ok(0);
+    }
+    store.merge(symbol, &new)
+}

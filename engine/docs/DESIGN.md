@@ -9,13 +9,19 @@ doc (https://claude.ai/artifact/Ug5xepdsB4i2PwRzajXgrb).
 |---|---|---|
 | `engine-core` | market types; streaming indicators behind `Indicator`; the strategy config (`StrategyConfig`: universe, score, entry, ladder, exit, risk); `Account`; `decide()`; ports `MarketData`, `Broker` | serde only |
 | `engine-backtest` | hour-by-hour simulator (a `Broker` in all but name), report | `engine-core` |
-| `engine-py` | Python module `pbtb_engine_rs`: `run_backtest`, `validate_config` | the two above |
-| `python/pbtb_engine` | data sources behind `HourlySource`/`MinuteSource` (own 1h store, passivbot's 1m caches, layered by priority; `fill_missing` downloads only gaps), `run_backtest` wrapper, CLI | `pbtb_engine_rs`, numpy, pandas |
+| `engine-data` | historical bars behind `HourlySource`/`MinuteSource`: the engine's own 1h store (`NpyDir`), passivbot's 1m caches (`PassivbotCache`, v9 and v8 layouts, mapped from the exchange's instrument list), `Layered` (first source per hour wins), `fill_missing` (downloads only hours no source has, never the open hour) | `engine-core`, ureq |
+| `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv, fills.csv) and `fill` | all of the above |
 
-Boundaries carry data, not types: configs and reports are JSON, bars are f64
-rows (`[ts, open, high, low, close, turnover]`, numpy `tobytes()`). Replacing a
-Python part with Rust, or a data source or exchange, means a new
-implementation of one interface.
+Boundaries carry data, not types: configs are JSON, results are JSON and
+CSV. Replacing a data source or an exchange means a new implementation of
+one interface.
+
+## Language
+
+Rust by default, chosen by overall efficiency (owner, 2026-12-13): the live
+core, the simulator, data loading and downloading, and the command line are
+Rust. Python is used only where it alone does the job well, such as ad-hoc
+pandas analysis of `pbtb-bt` outputs, and lives outside this workspace.
 
 ## Decision step
 
@@ -42,7 +48,7 @@ liquidation (equity <= 0 ends the run). A held symbol with no bar for
 
 ## Known limits
 
-- 1h bars only: a ladder leg reached after a fill in the same bar waits for
+- 1h bars only (passivbot's 1m caches are read but resampled to 1h): a ladder leg reached after a fill in the same bar waits for
   the next hour, and trailing exits act at hourly resolution.
 - Funding payments are not modeled.
 - Exchange quantity steps and minimum order sizes are not applied beyond

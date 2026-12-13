@@ -1,0 +1,19 @@
+[package]
+name = "engine-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command line for backtests and data top-ups (binary pbtb-bt)."
+
+[[bin]]
+name = "pbtb-bt"
+path = "src/main.rs"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-backtest = { path = "../engine-backtest" }
+engine-data = { path = "../engine-data" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }

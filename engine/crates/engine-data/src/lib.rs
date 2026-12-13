@@ -1,0 +1,44 @@
+//! Historical market data for the engine: the engine's own 1h store, a
+//! read-only view of passivbot's 1m caches, layering by priority, and a
+//! downloader that fetches only what no source holds. This crate does I/O;
+//! `engine-core` never depends on it.
+
+pub mod fetch;
+pub mod npy;
+pub mod passivbot;
+pub mod source;
+
+pub use fetch::{BybitHourly, Fetcher, fill_missing};
+pub use passivbot::{PassivbotCache, passivbot_coin};
+pub use source::{
+    HourlySource, InstrumentMeta, Layered, Minute, MinuteSource, MinuteToHourly, NpyDir,
+    missing_hours, resample_hourly,
+};
+
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::Result;
+
+/// The engine's store, with passivbot's caches layered under it when `passivbot_root` is set.
+/// The store is shared with the layered view, so rows merged into it are
+/// seen by the view at once.
+pub fn open(
+    store_dir: &Path,
+    instruments: &Path,
+    passivbot_root: Option<&Path>,
+) -> Result<(Arc<NpyDir>, Layered)> {
+    let meta = InstrumentMeta::load(instruments)?;
+    let store = Arc::new(NpyDir::new(store_dir, meta.clone()));
+    let mut sources: Vec<Box<dyn HourlySource>> = vec![Box::new(Arc::clone(&store))];
+    if let Some(root) = passivbot_root {
+        let mut known: Vec<String> = meta.symbols().map(str::to_string).collect();
+        known.extend(store.stored()?);
+        known.sort();
+        known.dedup();
+        sources.push(Box::new(MinuteToHourly::new(PassivbotCache::new(
+            root, "bybit", known,
+        ))));
+    }
+    Ok((store, Layered { sources }))
+}
