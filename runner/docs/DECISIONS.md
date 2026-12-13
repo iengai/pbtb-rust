@@ -1757,7 +1757,7 @@ fill-confirmation state D32 lists is still not ported.
   This is the path Python takes for a scope dormant past its horizon: the
   next capture creates a new owner that the engine bootstraps from the
   retained fills and prices, as after a restart. A held, panicking or
-  halted scope keeps its owner until it is idle again.
+  halted scope keeps its owner until it is idle again (held scopes: D43).
 - Evidence: unit test of the idle rule; `pb-mockrun9 --hsl-recycle-ms` on
   `fakev9/hsl3` (coin RED with panic closes) gives the same inputs and plans
   as without rebuilds (see STATUS 2026-12-11).
@@ -1780,4 +1780,3 @@ fill-confirmation state D32 lists is still not ported.
   and plans (205/209), with the same mismatch lines, as no rebuild.
 - The line-9 task memory is 384 MiB: one day of paper runs peaked at 227
   and 234 MB with steps after native replays.
-
