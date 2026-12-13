@@ -128,6 +128,8 @@ A change to an input that a bootstrap script, a terraform comment or an ops scri
 
 A change to a sizing value in `terraform.tfvars` (memory, cpu, instance type, or a line's `environment` that changes RSS) greps `terraform/envs/dev/RUNBOOK.md`, `docs/` and `.claude/skills/` for the old number, and for any check those files name to measure it, in the same PR.
 
+A change to any other tuned constant (a rate, gap, timeout or limit) greps `docs/`, `engine/docs/`, `runner/docs/` and `.claude/skills/` for the old value and edits each mention in the same PR.
+
 Budgets, checked by the verify gate: `AGENTS.md` ≤ 6 KB, `.claude/CLAUDE.md` ≤ 1.5 KB, `REVIEW.md` ≤ 4 KB, each skill `description` ≤ 300 bytes. A budget is met by demoting a fact to the next layer, never by raising the budget.
 
 - A skill `description` says *when* to use the skill, not what it knows; the body's first paragraph says what the skill knows that the reader does not.

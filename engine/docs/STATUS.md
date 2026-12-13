@@ -15,7 +15,7 @@ another symbol's later minutes (look-ahead on exposure caps and
 
 Platform thread (PR 284): `engine-live` follows the backtest's rules for
 min qty, fill timestamps and re-plans. It also throttles Bybit requests to
-one per 50 ms, with a 2 s global pause on 10006/429/403, because the
+one per 100 ms, with a 2 s global pause on 10006/429/403, because the
 trading NAT is shared. Paper `pi-paper` ($1000, `passive_income.json`)
 has run on the platform since 2026-12-13 14:52Z, for fill-by-fill
 reconciliation against a same-period 1m backtest.

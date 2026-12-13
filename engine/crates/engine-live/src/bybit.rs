@@ -17,8 +17,9 @@ pub const BASE_URL: &str = "https://api.bybit.com";
 const KLINE_LIMIT: usize = 1000;
 /// The gap between two requests: 10 a second, a twelfth of Bybit's 600 per
 /// 5 s per IP. The IP is the NAT every live bot trades through, and the live
-/// bots fetch at the top of the hour too; at 20 a second the hourly round
-/// still met the limit about 50 times.
+/// bots fetch at the top of the hour too: 20 a second met the limit then.
+/// The cost is time: the hourly round over ~840 symbols takes about 85 s,
+/// so each hour's plan rests from about two minutes past.
 const REQUEST_GAP: Duration = Duration::from_millis(100);
 /// How long every request waits after Bybit answers one with its rate limit.
 const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(2);
