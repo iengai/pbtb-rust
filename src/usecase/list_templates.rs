@@ -1,5 +1,5 @@
 use crate::domain::configtemplate::ConfigTemplateRepository;
-use crate::domain::engine::EngineVersion;
+use crate::domain::engine::EngineLine;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::Exchange;
 use crate::domain::templateaudience::PublishedTemplate;
@@ -18,7 +18,7 @@ pub struct TemplateListing {
     pub title: Option<String>,
     pub title_zh: Option<String>,
     pub exchange: Exchange,
-    pub engine: Option<EngineVersion>,
+    pub engine: Option<EngineLine>,
     pub min_vip_level: u8,
     pub operator_only: bool,
 }
@@ -71,7 +71,7 @@ async fn listings(
             title: template.title().map(str::to_owned),
             title_zh: template.title_zh().map(str::to_owned),
             exchange,
-            engine: template.engine_version().ok(),
+            engine: template.engine_line().ok(),
             min_vip_level: template.min_vip_level(),
             operator_only,
             name,
@@ -104,6 +104,7 @@ pub(crate) async fn published_templates(
 mod tests {
     use super::*;
     use crate::domain::configtemplate::ConfigTemplate;
+    use crate::domain::engine::EngineVersion;
     use async_trait::async_trait;
     use serde_json::json;
 
@@ -157,7 +158,7 @@ mod tests {
             title: None,
             title_zh: None,
             exchange: Exchange::Bybit,
-            engine: Some(EngineVersion::new(7)),
+            engine: Some(EngineLine::Passivbot(EngineVersion::new(7))),
             min_vip_level: 0,
             operator_only: false,
         }
@@ -169,7 +170,7 @@ mod tests {
             title: Some("Gated".to_string()),
             title_zh: None,
             exchange: Exchange::Bybit,
-            engine: Some(EngineVersion::new(7)),
+            engine: Some(EngineLine::Passivbot(EngineVersion::new(7))),
             min_vip_level: 5,
             operator_only: false,
         }
@@ -181,7 +182,7 @@ mod tests {
             title: Some("Internal".to_string()),
             title_zh: None,
             exchange: Exchange::Bybit,
-            engine: Some(EngineVersion::new(7)),
+            engine: Some(EngineLine::Passivbot(EngineVersion::new(7))),
             min_vip_level: 0,
             operator_only: true,
         }
@@ -249,8 +250,16 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                ("v9", Some(EngineVersion::new(9)), Some("九")),
-                ("v8", Some(EngineVersion::new(8)), None),
+                (
+                    "v9",
+                    Some(EngineLine::Passivbot(EngineVersion::new(9))),
+                    Some("九")
+                ),
+                (
+                    "v8",
+                    Some(EngineLine::Passivbot(EngineVersion::new(8))),
+                    None
+                ),
                 ("bad", None, None),
             ]
         );

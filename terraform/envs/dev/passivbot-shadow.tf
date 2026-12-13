@@ -30,7 +30,7 @@
 # and stop it with `aws ecs stop-task`.
 #
 # Deliberately NOT part of var.passivbot_engines: that map is the engine table
-# handed to telebot and the lambda, whose parser accepts only `<major>[rs]`
+# handed to telebot and the lambda, whose parser accepts only `<major>[rs]` and `pbtb<major>`
 # keys. A shadow is not an engine line, and adding it there would reshape a
 # table that a running lambda binary must be able to parse.
 # ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 use crate::domain::ConfigTemplate;
-use crate::domain::engine::EngineVersion;
+use crate::domain::engine::{EngineLine, EngineVersion};
 use crate::domain::error::DomainError;
 use crate::domain::exchange::{Exchange, declared_exchange};
 use async_trait::async_trait;
@@ -302,6 +302,7 @@ impl BotConfig {
     /// Get risk level from config data: the wallet-exposure limit of each side,
     /// read from whichever schema the config uses (see `ExposurePaths`).
     pub fn risk_level(&self) -> Result<RiskLevel, DomainError> {
+        self.ensure_passivbot("risk level")?;
         if is_v9_schema(&self.config_data) {
             return RiskLevel::new(
                 self.v9_side_exposure(&V9_LONG)?,
@@ -352,6 +353,7 @@ impl BotConfig {
     /// Get leverage from config data: `live.leverage`, or
     /// `live.account.leverage` on v9. Uses the same value for both sides.
     pub fn leverage(&self) -> Result<Leverage, DomainError> {
+        self.ensure_passivbot("leverage")?;
         if is_v9_schema(&self.config_data) {
             let value = at(&self.config_data, &["live", "account", "leverage"])
                 .and_then(Value::as_f64)
@@ -372,6 +374,7 @@ impl BotConfig {
     /// Extracts from config["live"]["approved_coins"]["long"] and
     /// config["live"]["approved_coins"]["short"]
     pub fn coins(&self) -> Result<Coins, DomainError> {
+        self.ensure_passivbot("the coin list")?;
         if is_v9_schema(&self.config_data) {
             return Ok(Coins::new(
                 self.v9_side_coins(&V9_LONG)?,
@@ -432,6 +435,7 @@ impl BotConfig {
     /// side gets its own `bot.<side>.risk` ratio, which overrides the shared
     /// one for that side only.
     pub fn set_risk_level(&mut self, risk_level: &RiskLevel) -> Result<(), DomainError> {
+        self.ensure_passivbot("risk level")?;
         if is_v9_schema(&self.config_data) {
             for (side, value) in [(&V9_LONG, risk_level.long), (&V9_SHORT, risk_level.short)] {
                 object_at(&mut self.config_data, &["bot", side.side, "risk"])?
@@ -476,6 +480,7 @@ impl BotConfig {
 
     /// Update leverage in config data
     pub fn set_leverage(&mut self, leverage: &Leverage) -> Result<(), DomainError> {
+        self.ensure_passivbot("leverage")?;
         if is_v9_schema(&self.config_data) {
             // v9 types leverage as an integer and rejects a float; round up so
             // the exchange never caps a position below the exposure limit.
@@ -502,6 +507,7 @@ impl BotConfig {
     /// lives. It sets the risk level, derives a uniform leverage, sets it, and
     /// bumps `updated_at`.
     pub fn apply_risk_level(&mut self, risk: &RiskLevel, now: i64) -> Result<(), DomainError> {
+        self.ensure_passivbot("risk level")?;
         self.set_risk_level(risk)?;
         // Derived leverage = max(long, short) + 1.0. For any valid RiskLevel
         // (both in [0.0, 10.0]) this lands in [1.0, 11.0], which is inside
@@ -630,10 +636,18 @@ impl BotConfig {
                 return refs;
             }
         }
+        // A self-built engine strategy names its one side; passivbot's
+        // legacy single-strategy configs were long-only.
+        let side = match self.engine_line() {
+            Ok(EngineLine::Pbtb(_)) => at(&self.config_data, &["strategy", "side"])
+                .and_then(Value::as_str)
+                .unwrap_or("long"),
+            _ => "long",
+        };
         match self.strategy_name() {
             Some(name) => vec![StrategyRef {
                 name: name.to_string(),
-                side: "long".to_string(),
+                side: side.to_string(),
             }],
             None => Vec::new(),
         }
@@ -644,8 +658,13 @@ impl BotConfig {
     /// any other mode (e.g. `"graceful_stop"`) means the side is turned off.
     ///
     /// On v9 a side trades only when `bot.<side>.enabled` is true and
-    /// `live.modes.<side>` is unset or `normal`.
+    /// `live.modes.<side>` is unset or `normal`. A self-built engine strategy
+    /// trades the one side named by `strategy.side`.
     pub fn side_enabled(&self, side: &str) -> bool {
+        if let Ok(EngineLine::Pbtb(_)) = self.engine_line() {
+            return at(&self.config_data, &["strategy", "side"]).and_then(Value::as_str)
+                == Some(side);
+        }
         if is_v9_schema(&self.config_data) {
             let permitted = at(&self.config_data, &["bot", side, "enabled"])
                 .and_then(Value::as_bool)
@@ -675,6 +694,7 @@ impl BotConfig {
         if side != "long" && side != "short" {
             return Err(DomainError::InvalidConfig(format!("invalid side: {side}")));
         }
+        self.ensure_passivbot("the side switch")?;
         if is_v9_schema(&self.config_data) {
             return self.v9_set_side_enabled(v9_side(side)?, enabled, now);
         }
@@ -772,10 +792,22 @@ pub trait BotConfigRepository: Send + Sync {
 }
 
 impl BotConfig {
-    /// The passivbot engine line this config must run on (see
-    /// [`EngineVersion::of_config`]).
-    pub fn engine_version(&self) -> Result<EngineVersion, DomainError> {
-        EngineVersion::of_config(&self.config_data)
+    /// The engine line this config must run on (see
+    /// [`EngineLine::of_config`]).
+    pub fn engine_line(&self) -> Result<EngineLine, DomainError> {
+        EngineLine::of_config(&self.config_data)
+    }
+
+    /// Refuse an edit that only means something in a passivbot config:
+    /// exposure, leverage, coin lists and side modes are passivbot paths, and
+    /// the self-built engine's strategy is edited as a whole.
+    fn ensure_passivbot(&self, what: &str) -> Result<(), DomainError> {
+        match self.engine_line()? {
+            EngineLine::Passivbot(_) => Ok(()),
+            line => Err(DomainError::InvalidConfig(format!(
+                "{what} is a passivbot setting; this bot runs on engine {line}"
+            ))),
+        }
     }
 }
 
@@ -1171,11 +1203,53 @@ mod tests {
     }
 
     #[test]
-    fn engine_version_reads_the_config_stamp() {
+    fn self_built_engine_config_refuses_passivbot_edits() {
         let mut config = sample_config(0);
-        assert_eq!(config.engine_version().unwrap(), EngineVersion::new(7));
+        config.config_data = json!({
+            "engine": { "name": "pbtb", "major": 1 },
+            "pbtb": { "name": "passive_income_v1", "exchange": "bybit" },
+            "live": {},
+            "strategy": { "side": "short" }
+        });
+        assert_eq!(config.engine_line().unwrap(), EngineLine::Pbtb(1));
+        config.set_live_user("b").unwrap();
+        assert_eq!(config.config_data["live"]["user"], "b");
+        assert!(config.side_enabled("short"));
+        assert!(!config.side_enabled("long"));
+        let refs = config.strategies();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(
+            (refs[0].name.as_str(), refs[0].side.as_str()),
+            ("passive_income_v1", "short")
+        );
+
+        let before = config.config_data.clone();
+        let risk = RiskLevel::new(1.0, 1.0).unwrap();
+        for err in [
+            config.risk_level().map(|_| ()).unwrap_err(),
+            config.leverage().map(|_| ()).unwrap_err(),
+            config.coins().map(|_| ()).unwrap_err(),
+            config.set_risk_level(&risk).unwrap_err(),
+            config.apply_risk_level(&risk, 1).unwrap_err(),
+            config.set_side_enabled("short", false, 1).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("engine pbtb1"), "{err}");
+        }
+        assert_eq!(config.config_data, before, "nothing written");
+    }
+
+    #[test]
+    fn engine_line_reads_the_config_stamp() {
+        let mut config = sample_config(0);
+        assert_eq!(
+            config.engine_line().unwrap(),
+            EngineLine::Passivbot(EngineVersion::new(7))
+        );
         config.config_data["config_version"] = json!("v8.1.0");
-        assert_eq!(config.engine_version().unwrap(), EngineVersion::new(8));
+        assert_eq!(
+            config.engine_line().unwrap(),
+            EngineLine::Passivbot(EngineVersion::new(8))
+        );
     }
 
     fn v9_config() -> BotConfig {

@@ -150,7 +150,7 @@ impl RestartBotUseCase {
 mod tests {
     use super::*;
     use crate::domain::bot::Bot;
-    use crate::domain::engine::{EngineVersion, Runtime};
+    use crate::domain::engine::{EngineLine, EngineVersion, Runtime};
     use crate::domain::exchange::Exchange;
     use crate::domain::runtime::{BotRuntime, StartClaim, StartLockRepository};
     use crate::usecase::engine_routing::{LaunchTarget, LaunchTargetResolver};
@@ -355,7 +355,7 @@ mod tests {
         async fn resolve(&self, bot: &Bot) -> Result<LaunchTarget, DomainError> {
             if self.ok {
                 Ok(LaunchTarget {
-                    engine: EngineVersion::new(7),
+                    engine: EngineLine::Passivbot(EngineVersion::new(7)),
                     runtime: bot.runtime,
                     td_arn: "td".to_string(),
                 })

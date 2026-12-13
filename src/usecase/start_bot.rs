@@ -227,7 +227,7 @@ impl StartBotUseCase {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::engine::{EngineVersion, Runtime};
+    use crate::domain::engine::{EngineLine, EngineVersion, Runtime};
     use crate::domain::error::DomainError;
     use crate::domain::exchange::Exchange;
     use crate::domain::runtime::BotRuntime;
@@ -457,7 +457,7 @@ mod tests {
         async fn resolve(&self, bot: &Bot) -> Result<LaunchTarget, DomainError> {
             match self.0 {
                 Some(arn) => Ok(LaunchTarget {
-                    engine: EngineVersion::new(7),
+                    engine: EngineLine::Passivbot(EngineVersion::new(7)),
                     runtime: bot.runtime,
                     td_arn: arn.to_string(),
                 }),

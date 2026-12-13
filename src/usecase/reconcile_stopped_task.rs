@@ -278,7 +278,7 @@ impl ReconcileStoppedTaskUseCase {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::engine::{EngineVersion, Runtime};
+    use crate::domain::engine::{EngineLine, EngineVersion, Runtime};
     use crate::domain::runtime::BotRuntime;
     use crate::usecase::engine_routing::LaunchTarget;
     use crate::usecase::run_task::RunTaskUseCase;
@@ -289,7 +289,7 @@ mod tests {
     impl LaunchTargetResolver for FixedTarget {
         async fn resolve(&self, bot: &Bot) -> Result<LaunchTarget, DomainError> {
             Ok(LaunchTarget {
-                engine: EngineVersion::new(7),
+                engine: EngineLine::Passivbot(EngineVersion::new(7)),
                 runtime: bot.runtime,
                 td_arn: "td".to_string(),
             })

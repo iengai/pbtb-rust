@@ -126,6 +126,110 @@ impl fmt::Display for Runtime {
     }
 }
 
+/// Name of the self-built strategy engine (the `engine/` workspace) in a
+/// config's `engine.name`.
+pub const PBTB_ENGINE: &str = "pbtb";
+
+/// The engine a config runs on: a passivbot major line, or a major line of
+/// the self-built engine.
+///
+/// A self-built engine config declares itself in a top-level `engine` object,
+/// `{"name": "pbtb", "major": 1}`, beside the platform's `pbtb` metadata block
+/// and `live.user`; the strategy itself sits under `strategy` and belongs to
+/// the engine. passivbot never writes an `engine` key, so its absence means a
+/// passivbot config, classified by [`EngineVersion::of_config`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EngineLine {
+    Passivbot(EngineVersion),
+    Pbtb(u32),
+}
+
+impl EngineLine {
+    pub fn of_config(config: &Value) -> Result<Self, DomainError> {
+        let Some(engine) = config.get("engine") else {
+            return EngineVersion::of_config(config).map(Self::Passivbot);
+        };
+        let name = engine.get("name").and_then(Value::as_str);
+        if name != Some(PBTB_ENGINE) {
+            return Err(DomainError::InvalidConfig(format!(
+                "engine.name must be {PBTB_ENGINE:?}, got {}",
+                engine.get("name").unwrap_or(&Value::Null)
+            )));
+        }
+        engine
+            .get("major")
+            .and_then(Value::as_u64)
+            .and_then(|m| u32::try_from(m).ok())
+            .filter(|m| *m > 0)
+            .map(Self::Pbtb)
+            .ok_or_else(|| {
+                DomainError::InvalidConfig(format!(
+                    "engine.major must be a positive integer, got {}",
+                    engine.get("major").unwrap_or(&Value::Null)
+                ))
+            })
+    }
+
+    /// The passivbot line, `None` for the self-built engine.
+    pub fn passivbot(self) -> Option<EngineVersion> {
+        match self {
+            Self::Passivbot(v) => Some(v),
+            Self::Pbtb(_) => None,
+        }
+    }
+
+    /// Whether the bot's [`Runtime`] picks the image. The self-built engine
+    /// has one image per line, so the attribute does not apply to it.
+    pub fn has_runtimes(self) -> bool {
+        matches!(self, Self::Passivbot(_))
+    }
+
+    /// Refuse a runtime switch on a line whose image the runtime does not
+    /// pick: the attribute would read as a choice that changes nothing.
+    pub fn ensure_runtime_selectable(self) -> Result<(), DomainError> {
+        if self.has_runtimes() {
+            return Ok(());
+        }
+        Err(DomainError::InvalidConfig(format!(
+            "this bot runs on engine {self}, which has one image ({}); \
+             the runtime switch is for passivbot bots",
+            self.image_label(Runtime::default())
+        )))
+    }
+
+    /// The image label for user-facing copy.
+    pub fn image_label(self, runtime: Runtime) -> &'static str {
+        match self {
+            Self::Passivbot(_) => runtime.image_label(),
+            Self::Pbtb(_) => "pbtb engine (Rust)",
+        }
+    }
+
+    /// Refuse an exchange the line's image has no client for. The self-built
+    /// engine trades on Bybit alone.
+    pub fn ensure_trades_on(self, runtime: Runtime, exchange: Exchange) -> Result<(), DomainError> {
+        match (self, exchange) {
+            (Self::Passivbot(_), _) => runtime.ensure_trades_on(exchange),
+            (Self::Pbtb(_), Exchange::Bybit) => Ok(()),
+            (Self::Pbtb(_), other) => Err(DomainError::InvalidConfig(format!(
+                "{} trades on Bybit only, not {}",
+                self.image_label(runtime),
+                other.label()
+            ))),
+        }
+    }
+}
+
+/// `v8` for a passivbot line, `pbtb1` for the self-built engine.
+impl fmt::Display for EngineLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Passivbot(v) => v.fmt(f),
+            Self::Pbtb(m) => write!(f, "{PBTB_ENGINE}{m}"),
+        }
+    }
+}
+
 /// True when either side carries the v8 `risk` object.
 fn has_v8_risk_block(config: &Value) -> bool {
     ["long", "short"]
@@ -210,6 +314,47 @@ mod tests {
             .ensure_trades_on(Exchange::Hyperliquid)
             .unwrap_err();
         assert!(err.to_string().contains("Bybit only"), "{err}");
+    }
+
+    #[test]
+    fn engine_object_selects_the_self_built_engine() {
+        let cfg = json!({"engine": {"name": "pbtb", "major": 1}, "strategy": {}});
+        let line = EngineLine::of_config(&cfg).unwrap();
+        assert_eq!(line, EngineLine::Pbtb(1));
+        assert_eq!(line.to_string(), "pbtb1");
+        assert!(line.passivbot().is_none());
+        assert!(!line.has_runtimes());
+
+        let pb = EngineLine::of_config(&json!({"config_version": "v9.0.0"})).unwrap();
+        assert_eq!(pb, EngineLine::Passivbot(EngineVersion::new(9)));
+        assert_eq!(pb.to_string(), "v9");
+        assert!(pb.has_runtimes());
+    }
+
+    #[test]
+    fn malformed_engine_object_is_refused_not_read_as_passivbot() {
+        for cfg in [
+            json!({"engine": "pbtb"}),
+            json!({"engine": {"name": "other", "major": 1}}),
+            json!({"engine": {"name": "pbtb"}}),
+            json!({"engine": {"name": "pbtb", "major": 0}}),
+            json!({"engine": {"name": "pbtb", "major": "1"}}),
+        ] {
+            let err = EngineLine::of_config(&cfg).unwrap_err();
+            assert!(matches!(err, DomainError::InvalidConfig(_)), "{cfg}: {err}");
+        }
+    }
+
+    #[test]
+    fn self_built_engine_trades_on_bybit_only_whatever_the_runtime() {
+        let line = EngineLine::Pbtb(1);
+        for rt in Runtime::ALL {
+            assert!(line.ensure_trades_on(rt, Exchange::Bybit).is_ok());
+            let err = line
+                .ensure_trades_on(rt, Exchange::Hyperliquid)
+                .unwrap_err();
+            assert!(err.to_string().contains("Bybit only"), "{err}");
+        }
     }
 
     #[test]

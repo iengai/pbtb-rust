@@ -1,4 +1,4 @@
-use crate::domain::engine::EngineVersion;
+use crate::domain::engine::EngineLine;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::{Exchange, declared_exchange};
 use async_trait::async_trait;
@@ -139,9 +139,9 @@ impl ConfigTemplate {
             .filter(|s| !s.is_empty())
     }
 
-    /// The engine line the template runs on; see [`EngineVersion::of_config`].
-    pub fn engine_version(&self) -> Result<EngineVersion, DomainError> {
-        EngineVersion::of_config(&self.config_data)
+    /// The engine line the template runs on; see [`EngineLine::of_config`].
+    pub fn engine_line(&self) -> Result<EngineLine, DomainError> {
+        EngineLine::of_config(&self.config_data)
     }
 }
 
