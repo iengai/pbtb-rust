@@ -1,0 +1,186 @@
+//! Where a paper bot keeps what must outlive its task: the account, the
+//! resting orders and the fill log.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use engine_core::domain::account::Account;
+use engine_core::domain::market::Ms;
+use engine_core::domain::order::Order;
+use serde::{Deserialize, Serialize};
+
+/// The paper account between tasks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PaperState {
+    pub starting_balance: f64,
+    pub started_ms: Ms,
+    pub account: Account,
+    /// The working orders the last plan left.
+    pub resting: Vec<Order>,
+    /// When `resting` was placed: a 1m bar that opened before this cannot
+    /// fill it.
+    pub resting_since_ms: Ms,
+    /// Open time of the last 1m bar matched against `resting`.
+    pub matched_through_ms: Ms,
+    /// Open time of the last 1h bar the strategy decided on.
+    pub decided_through_ms: Ms,
+}
+
+impl PaperState {
+    pub fn new(balance: f64, now: Ms) -> Self {
+        Self {
+            starting_balance: balance,
+            started_ms: now,
+            account: Account::new(balance),
+            resting: Vec::new(),
+            resting_since_ms: now,
+            matched_through_ms: now,
+            decided_through_ms: 0,
+        }
+    }
+}
+
+/// Raw objects by name. A missing object is `Ok(None)`; any other failure is
+/// an error, so an unreadable account is never replaced by a new one.
+#[async_trait]
+pub trait ObjectStore: Send + Sync {
+    async fn get(&self, name: &str) -> anyhow::Result<Option<String>>;
+    async fn put(&self, name: &str, body: String) -> anyhow::Result<()>;
+}
+
+/// `s3://<bucket>/<prefix><name>`.
+pub struct S3Store {
+    client: aws_sdk_s3::Client,
+    bucket: String,
+    prefix: String,
+}
+
+impl S3Store {
+    pub fn new(client: aws_sdk_s3::Client, bucket: String, prefix: String) -> Self {
+        Self {
+            client,
+            bucket,
+            prefix,
+        }
+    }
+}
+
+#[async_trait]
+impl ObjectStore for S3Store {
+    async fn get(&self, name: &str) -> anyhow::Result<Option<String>> {
+        let key = format!("{}{name}", self.prefix);
+        match self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(&key)
+            .send()
+            .await
+        {
+            Ok(out) => {
+                let bytes = out.body.collect().await?.into_bytes();
+                Ok(Some(String::from_utf8(bytes.to_vec())?))
+            }
+            Err(e) if e.as_service_error().is_some_and(|s| s.is_no_such_key()) => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("s3://{}/{key}: {e:?}", self.bucket)),
+        }
+    }
+
+    async fn put(&self, name: &str, body: String) -> anyhow::Result<()> {
+        let key = format!("{}{name}", self.prefix);
+        self.client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(&key)
+            .content_type("application/json")
+            .body(body.into_bytes().into())
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("s3://{}/{key}: {e:?}", self.bucket))?;
+        Ok(())
+    }
+}
+
+/// For a run with no bucket (local testing): nothing outlives the process.
+#[derive(Default)]
+pub struct MemoryStore(Mutex<BTreeMap<String, String>>);
+
+#[async_trait]
+impl ObjectStore for MemoryStore {
+    async fn get(&self, name: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.0.lock().expect("poisoned").get(name).cloned())
+    }
+
+    async fn put(&self, name: &str, body: String) -> anyhow::Result<()> {
+        self.0
+            .lock()
+            .expect("poisoned")
+            .insert(name.to_string(), body);
+        Ok(())
+    }
+}
+
+pub const STATE_OBJECT: &str = "engine_state.json";
+
+/// The day's fill log: one JSON fill per line, the backtest report's `Fill`
+/// shape, rewritten whole on each new fill of that UTC day.
+pub fn fills_object(day: &str) -> String {
+    format!("engine_fills/{day}.jsonl")
+}
+
+/// `YYYY-MM-DD` of a UTC millisecond timestamp.
+pub fn utc_day(ms: Ms) -> String {
+    let days = ms.div_euclid(engine_core::domain::market::DAY_MS);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub async fn load_state(store: &dyn ObjectStore) -> anyhow::Result<Option<PaperState>> {
+    match store.get(STATE_OBJECT).await? {
+        None => Ok(None),
+        Some(text) => Ok(Some(serde_json::from_str(&text)?)),
+    }
+}
+
+pub async fn save_state(store: &dyn ObjectStore, state: &PaperState) -> anyhow::Result<()> {
+    store.put(STATE_OBJECT, serde_json::to_string(state)?).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_days() {
+        assert_eq!(utc_day(0), "1970-01-01");
+        assert_eq!(utc_day(951_782_400_000), "2000-02-29");
+        assert_eq!(utc_day(1_797_206_399_999), "2026-12-13");
+        assert_eq!(utc_day(1_797_206_400_000), "2026-12-14");
+    }
+
+    #[tokio::test]
+    async fn state_round_trips_and_absent_is_none() {
+        let store = MemoryStore::default();
+        assert!(load_state(&store).await.unwrap().is_none());
+        let s = PaperState::new(300.0, 42);
+        save_state(&store, &s).await.unwrap();
+        assert_eq!(load_state(&store).await.unwrap(), Some(s));
+    }
+
+    #[tokio::test]
+    async fn unreadable_state_is_an_error_not_a_fresh_account() {
+        let store = MemoryStore::default();
+        store.put(STATE_OBJECT, "{".into()).await.unwrap();
+        assert!(load_state(&store).await.is_err());
+    }
+}
