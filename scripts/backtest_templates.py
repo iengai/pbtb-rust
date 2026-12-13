@@ -311,7 +311,15 @@ def detect_engine(config: dict) -> str | None:
     """The engine line a config runs on: its ``config_version``'s major, or — on
     one carrying none — its shape, since v8 nests each side's exposure under
     ``risk``. ``None`` for a stamp with no major to read, which the launcher
-    refuses. The launcher routes a bot by the same rule (``EngineVersion::of_config``)."""
+    refuses. A self-built engine config (top-level ``engine`` object) is
+    ``pbtb<major>``, a line this script has no backtester for. The launcher
+    routes a bot by the same rule (``EngineLine::of_config``)."""
+    engine = config.get("engine")
+    if engine is not None:
+        major = engine.get("major") if isinstance(engine, dict) else None
+        ok = isinstance(engine, dict) and engine.get("name") == "pbtb" \
+            and isinstance(major, int) and not isinstance(major, bool) and major > 0
+        return f"pbtb{major}" if ok else None
     version = str(config.get("config_version") or "")
     if version:
         major = re.match(r"\s*[vV]?(\d+)", version)
@@ -356,7 +364,7 @@ def position_class(config: dict) -> str | None:
 def is_v9_shape(config: dict) -> bool:
     """Whether the config is on the v9 schema or later, by its stamp."""
     engine = detect_engine(config)
-    return engine is not None and int(engine[1:]) >= 9
+    return engine is not None and engine.startswith("v") and int(engine[1:]) >= 9
 
 
 def v9_side(config: dict, side: str) -> dict:
