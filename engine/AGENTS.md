@@ -40,4 +40,6 @@ cargo test --locked --workspace --exclude engine-py
 maturin develop --release -m crates/engine-py/Cargo.toml && (cd python && python -m pytest -q tests)
 python -m pbtb_engine backtest --config configs/passive_income.json --npy-dir <dir> --instruments <instruments.json> \
     --start 2026-08-16 --end 2026-12-13 --balance 3000 --warmup-days 32 --out <out>   # run from python/
+# Top up the 1h store; hours passivbot's caches already hold are not downloaded:
+python -m pbtb_engine fill --npy-dir <dir> --instruments <instruments.json> --passivbot-root <passivbot> --start 2021-11-01 --end <now>
 ```
