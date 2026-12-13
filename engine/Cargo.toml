@@ -4,6 +4,7 @@ members = [
     "crates/engine-core",
     "crates/engine-backtest",
     "crates/engine-py",
+    "crates/engine-live",
 ]
 
 [workspace.package]

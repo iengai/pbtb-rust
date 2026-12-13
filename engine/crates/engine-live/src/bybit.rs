@@ -1,0 +1,260 @@
+//! Bybit v5 public market data for USDT linear perpetuals: instruments,
+//! klines and last prices. No key, no account.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use engine_core::market::{Candle, Instrument, Ms};
+use engine_core::ports::PortError;
+use serde::Deserialize;
+use serde_json::Value;
+
+pub const BASE_URL: &str = "https://api.bybit.com";
+/// The most klines one request returns.
+const KLINE_LIMIT: usize = 1000;
+
+pub struct BybitPublic {
+    http: reqwest::Client,
+    base: String,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    #[serde(rename = "retCode")]
+    ret_code: i64,
+    #[serde(rename = "retMsg", default)]
+    ret_msg: String,
+    #[serde(default)]
+    result: Value,
+}
+
+/// Kline interval as Bybit spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interval {
+    Minute,
+    Hour,
+}
+
+impl Interval {
+    fn code(self) -> &'static str {
+        match self {
+            Interval::Minute => "1",
+            Interval::Hour => "60",
+        }
+    }
+
+    pub fn ms(self) -> Ms {
+        match self {
+            Interval::Minute => engine_core::market::MINUTE_MS,
+            Interval::Hour => engine_core::market::HOUR_MS,
+        }
+    }
+}
+
+impl BybitPublic {
+    pub fn new(base: &str) -> Result<Self, PortError> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| PortError::Permanent(format!("http client: {e}")))?;
+        Ok(Self {
+            http,
+            base: base.trim_end_matches('/').to_string(),
+        })
+    }
+
+    async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, PortError> {
+        let resp = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .query(query)
+            .send()
+            .await
+            .map_err(|e| PortError::Transient(format!("{path}: {e}")))?;
+        let status = resp.status();
+        if status.as_u16() == 429 || status.is_server_error() {
+            return Err(PortError::Transient(format!("{path}: http {status}")));
+        }
+        if !status.is_success() {
+            return Err(PortError::Permanent(format!("{path}: http {status}")));
+        }
+        let env: Envelope = resp
+            .json()
+            .await
+            .map_err(|e| PortError::Transient(format!("{path}: body: {e}")))?;
+        match env.ret_code {
+            0 => Ok(env.result),
+            // 10006: rate limit; 10016: service busy.
+            10006 | 10016 => Err(PortError::Transient(format!("{path}: {}", env.ret_msg))),
+            code => Err(PortError::Permanent(format!("{path}: {code} {}", env.ret_msg))),
+        }
+    }
+
+    /// Every trading USDT-settled linear perpetual.
+    pub async fn instruments(&self) -> Result<Vec<Instrument>, PortError> {
+        let mut out = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut q = vec![
+                ("category", "linear".to_string()),
+                ("status", "Trading".to_string()),
+                ("limit", "1000".to_string()),
+            ];
+            if !cursor.is_empty() {
+                q.push(("cursor", cursor.clone()));
+            }
+            let result = self.get("/v5/market/instruments-info", &q).await?;
+            out.extend(parse_instruments(&result));
+            cursor = result["nextPageCursor"].as_str().unwrap_or_default().to_string();
+            if cursor.is_empty() {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// Completed bars with `from <= ts < to`, oldest first. A bar is complete
+    /// when it opened at least one interval before `to`; `to` is never later
+    /// than the caller's clock, so the still-forming bar is left out.
+    pub async fn klines(
+        &self,
+        symbol: &str,
+        interval: Interval,
+        from: Ms,
+        to: Ms,
+    ) -> Result<Vec<Candle>, PortError> {
+        let step = interval.ms();
+        let last_open = to - step;
+        let mut out: Vec<Candle> = Vec::new();
+        let mut start = from;
+        while start <= last_open {
+            let end = (start + step * (KLINE_LIMIT as Ms - 1)).min(last_open);
+            let q = [
+                ("category", "linear".to_string()),
+                ("symbol", symbol.to_string()),
+                ("interval", interval.code().to_string()),
+                ("start", start.to_string()),
+                ("end", end.to_string()),
+                ("limit", KLINE_LIMIT.to_string()),
+            ];
+            let result = self.get("/v5/market/kline", &q).await?;
+            let mut page = parse_klines(&result);
+            page.retain(|c| c.ts >= start && c.ts <= end);
+            out.extend(page);
+            start = end + step;
+        }
+        out.sort_by_key(|c| c.ts);
+        out.dedup_by_key(|c| c.ts);
+        Ok(out)
+    }
+
+    /// Last traded price of every linear contract.
+    pub async fn prices(&self) -> Result<BTreeMap<String, f64>, PortError> {
+        let result = self
+            .get("/v5/market/tickers", &[("category", "linear".to_string())])
+            .await?;
+        Ok(parse_tickers(&result))
+    }
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_str()?.parse::<f64>().ok().filter(|x| x.is_finite())
+}
+
+fn parse_instruments(result: &Value) -> Vec<Instrument> {
+    result["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| {
+            i["contractType"] == "LinearPerpetual"
+                && i["settleCoin"] == "USDT"
+                && i["status"] == "Trading"
+        })
+        .filter_map(|i| {
+            Some(Instrument {
+                symbol: i["symbol"].as_str()?.to_string(),
+                listed_ms: i["launchTime"].as_str()?.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// Bybit returns `[start, open, high, low, close, volume, turnover]` as
+/// strings, newest first.
+fn parse_klines(result: &Value) -> Vec<Candle> {
+    let mut bars: Vec<Candle> = result["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let r = row.as_array()?;
+            Some(Candle {
+                ts: r.first()?.as_str()?.parse().ok()?,
+                open: num(r.get(1)?)?,
+                high: num(r.get(2)?)?,
+                low: num(r.get(3)?)?,
+                close: num(r.get(4)?)?,
+                turnover: num(r.get(6)?)?,
+            })
+        })
+        .collect();
+    bars.sort_by_key(|c| c.ts);
+    bars
+}
+
+fn parse_tickers(result: &Value) -> BTreeMap<String, f64> {
+    result["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| Some((t["symbol"].as_str()?.to_string(), num(&t["lastPrice"])?)))
+        .filter(|(_, p)| *p > 0.0)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn instruments_keep_usdt_perpetuals_only() {
+        let r = json!({"list": [
+            {"symbol": "BTCUSDT", "contractType": "LinearPerpetual", "settleCoin": "USDT",
+             "status": "Trading", "launchTime": "1585526400000"},
+            {"symbol": "BTCPERP", "contractType": "LinearPerpetual", "settleCoin": "USDC",
+             "status": "Trading", "launchTime": "1"},
+            {"symbol": "BTC-26DEC25", "contractType": "LinearFutures", "settleCoin": "USDT",
+             "status": "Trading", "launchTime": "1"}
+        ]});
+        let got = parse_instruments(&r);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].symbol, "BTCUSDT");
+        assert_eq!(got[0].listed_ms, 1_585_526_400_000);
+    }
+
+    #[test]
+    fn klines_are_sorted_oldest_first() {
+        let r = json!({"list": [
+            ["7200000", "2", "3", "1", "2.5", "10", "25"],
+            ["3600000", "1", "2", "0.5", "2", "10", "20"],
+            ["bad"]
+        ]});
+        let got = parse_klines(&r);
+        assert_eq!(got.iter().map(|c| c.ts).collect::<Vec<_>>(), [3_600_000, 7_200_000]);
+        assert_eq!(got[1].turnover, 25.0);
+        assert_eq!(got[1].close, 2.5);
+    }
+
+    #[test]
+    fn tickers_drop_unpriced() {
+        let r = json!({"list": [
+            {"symbol": "A", "lastPrice": "1.5"},
+            {"symbol": "B", "lastPrice": ""},
+            {"symbol": "C", "lastPrice": "0"}
+        ]});
+        let got = parse_tickers(&r);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got["A"], 1.5);
+    }
+}

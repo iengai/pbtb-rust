@@ -19,7 +19,16 @@ class FamilyKindTest(unittest.TestCase):
         self.assertEqual(pbtb_ops.family_engine(PREFIX, PREFIX), "7")
         self.assertEqual(pbtb_ops.family_engine(f"{PREFIX}-v8", PREFIX), "8")
         self.assertEqual(pbtb_ops.family_engine(f"{PREFIX}-v8-rs", PREFIX), "8rs")
+        self.assertEqual(pbtb_ops.family_engine(f"{PREFIX}-pbtb1", PREFIX), "pbtb1")
+        self.assertEqual(pbtb_ops.engine_key_line("pbtb1"), "pbtb1")
+        self.assertEqual(pbtb_ops.engine_key_line("8rs"), 8)
         self.assertFalse(pbtb_ops.is_shadow_family(f"{PREFIX}-v8-rs", PREFIX))
+
+    def test_config_line_mirrors_the_domain(self):
+        self.assertEqual(pbtb_ops.engine_line({"engine": {"name": "pbtb", "major": 1}}), "pbtb1")
+        self.assertIsNone(pbtb_ops.engine_line({"engine": {"name": "pbtb", "major": 0}}))
+        self.assertIsNone(pbtb_ops.engine_line({"engine": "pbtb"}))
+        self.assertEqual(pbtb_ops.engine_line({"config_version": "v9.0.0"}), 9)
 
     def test_a_shadow_is_known_and_is_not_an_engine_line(self):
         family = f"{PREFIX}-v8-rs-shadow-paper2"

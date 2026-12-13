@@ -1,0 +1,192 @@
+//! The platform's bot config envelope and API-key file, as the pbtb-rust
+//! control plane writes them to S3 (`docs/data-model.md` there).
+//!
+//! The envelope is the platform's: `engine` names the line, `pbtb` holds the
+//! platform's metadata, `live.user` names the entry in `api-keys.json`, and
+//! `paper` tunes the simulated account. `strategy` is the engine's own
+//! [`StrategyConfig`], read as is.
+
+use engine_core::strategy::StrategyConfig;
+use serde::Deserialize;
+use serde_json::Value;
+
+/// The line this build runs.
+pub const ENGINE_NAME: &str = "pbtb";
+pub const ENGINE_MAJOR: u64 = 1;
+
+/// The API key that marks a paper account; its secret is the start balance.
+pub const PAPER_API_KEY: &str = "paper";
+pub const DEFAULT_PAPER_BALANCE: f64 = 1000.0;
+
+#[derive(Debug, thiserror::Error)]
+pub enum EnvelopeError {
+    #[error("config: {0}")]
+    Config(String),
+    #[error("api keys: {0}")]
+    Keys(String),
+}
+
+/// Simulated-account parameters. The defaults are the backtester's, so a
+/// paper run and a backtest of the same period price fills alike.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PaperParams {
+    pub maker_fee: f64,
+    pub taker_fee: f64,
+    /// Adverse price impact on market and stop fills, as a fraction.
+    pub slippage: f64,
+    /// Opening orders below this notional are skipped.
+    pub min_notional: f64,
+    /// A held symbol with no 1h bar for this long is closed at its last price.
+    pub stale_close_hours: f64,
+    /// Completed 1h bars fed to the indicators before the first decision.
+    pub warmup_hours: u32,
+}
+
+impl Default for PaperParams {
+    fn default() -> Self {
+        Self {
+            maker_fee: 0.0002,
+            taker_fee: 0.00055,
+            slippage: 0.0,
+            min_notional: 0.0,
+            stale_close_hours: 24.0,
+            warmup_hours: 2000,
+        }
+    }
+}
+
+/// What the runner reads out of the bot's config.
+#[derive(Clone, Debug)]
+pub struct BotConfig {
+    pub user: String,
+    pub strategy: StrategyConfig,
+    pub paper: PaperParams,
+}
+
+/// How the bot trades, from its API-key entry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mode {
+    Paper { balance: f64 },
+    /// A real exchange key. This build has no live broker and refuses it.
+    Live,
+}
+
+pub fn parse_config(text: &str) -> Result<BotConfig, EnvelopeError> {
+    let doc: Value =
+        serde_json::from_str(text).map_err(|e| EnvelopeError::Config(format!("not JSON: {e}")))?;
+    let engine = doc
+        .get("engine")
+        .ok_or_else(|| EnvelopeError::Config("no `engine` object: not a pbtb engine config".into()))?;
+    let name = engine.get("name").and_then(Value::as_str);
+    let major = engine.get("major").and_then(Value::as_u64);
+    if name != Some(ENGINE_NAME) || major != Some(ENGINE_MAJOR) {
+        return Err(EnvelopeError::Config(format!(
+            "engine {engine} is not {ENGINE_NAME} line {ENGINE_MAJOR}, the line this build runs"
+        )));
+    }
+    let user = doc
+        .pointer("/live/user")
+        .and_then(Value::as_str)
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| EnvelopeError::Config("live.user is missing".into()))?
+        .to_string();
+    let strategy_doc = doc
+        .get("strategy")
+        .ok_or_else(|| EnvelopeError::Config("no `strategy` object".into()))?;
+    let strategy: StrategyConfig = serde_json::from_value(strategy_doc.clone())
+        .map_err(|e| EnvelopeError::Config(format!("strategy: {e}")))?;
+    strategy
+        .validate()
+        .map_err(|e| EnvelopeError::Config(format!("strategy: {}", e.0)))?;
+    let paper = match doc.get("paper") {
+        None | Some(Value::Null) => PaperParams::default(),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|e| EnvelopeError::Config(format!("paper: {e}")))?,
+    };
+    Ok(BotConfig {
+        user,
+        strategy,
+        paper,
+    })
+}
+
+/// The mode the `user` entry of `api-keys.json` stands for. A key typed
+/// `Paper` is still one; a secret that is not a positive number starts the
+/// account at [`DEFAULT_PAPER_BALANCE`], as the rs runner does.
+pub fn parse_mode(keys_text: &str, user: &str) -> Result<Mode, EnvelopeError> {
+    let doc: Value =
+        serde_json::from_str(keys_text).map_err(|e| EnvelopeError::Keys(format!("not JSON: {e}")))?;
+    let entry = doc
+        .get(user)
+        .ok_or_else(|| EnvelopeError::Keys(format!("no entry for {user:?}")))?;
+    let key = entry.get("key").and_then(Value::as_str).unwrap_or_default();
+    if !key.trim().eq_ignore_ascii_case(PAPER_API_KEY) {
+        return Ok(Mode::Live);
+    }
+    let balance = entry
+        .get("secret")
+        .and_then(Value::as_str)
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(DEFAULT_PAPER_BALANCE);
+    Ok(Mode::Paper { balance })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strategy() -> Value {
+        serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap()
+    }
+
+    fn envelope(strategy: Value) -> String {
+        serde_json::json!({
+            "engine": {"name": "pbtb", "major": 1},
+            "pbtb": {"name": "passive_income_v1", "exchange": "bybit"},
+            "live": {"user": "bot1"},
+            "strategy": strategy,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn reads_the_envelope_with_backtest_defaults() {
+        let cfg = parse_config(&envelope(strategy())).unwrap();
+        assert_eq!(cfg.user, "bot1");
+        assert_eq!(cfg.strategy.name, "passive_income_v1");
+        assert_eq!(cfg.paper, PaperParams::default());
+    }
+
+    #[test]
+    fn refuses_another_line_or_a_passivbot_config() {
+        let other = envelope(strategy()).replace("\"major\":1", "\"major\":2");
+        assert!(parse_config(&other).is_err());
+        assert!(parse_config(r#"{"config_version":"v9.0.0","live":{"user":"b"}}"#).is_err());
+    }
+
+    #[test]
+    fn refuses_an_invalid_strategy() {
+        let mut s = strategy();
+        s["version"] = 99.into();
+        let err = parse_config(&envelope(s)).unwrap_err();
+        assert!(err.to_string().contains("strategy"), "{err}");
+    }
+
+    #[test]
+    fn paper_key_and_balance() {
+        let keys = r#"{"bot1": {"exchange": "bybit", "key": " Paper ", "secret": "300"}}"#;
+        assert_eq!(parse_mode(keys, "bot1").unwrap(), Mode::Paper { balance: 300.0 });
+        let keys = r#"{"bot1": {"key": "paper", "secret": "x"}}"#;
+        assert_eq!(
+            parse_mode(keys, "bot1").unwrap(),
+            Mode::Paper {
+                balance: DEFAULT_PAPER_BALANCE
+            }
+        );
+        let keys = r#"{"bot1": {"key": "abc", "secret": "def"}}"#;
+        assert_eq!(parse_mode(keys, "bot1").unwrap(), Mode::Live);
+        assert!(parse_mode(keys, "other").is_err());
+    }
+}

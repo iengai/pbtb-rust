@@ -1,0 +1,25 @@
+[package]
+name = "engine-live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Paper trading runner for the pbtb engine: Bybit public market data, simulated fills, state in S3. The pbtb1 engine line's container."
+
+[[bin]]
+name = "pbtb-engine"
+path = "src/main.rs"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+aws-config = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-s3 = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+futures = "0.3"

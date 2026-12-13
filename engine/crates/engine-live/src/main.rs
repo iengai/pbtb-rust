@@ -1,0 +1,343 @@
+//! `pbtb-engine`: the pbtb1 engine line's container.
+//!
+//! Container contract (pbtb-rust `runner/docs/CONTRACT.md` §2, shared with
+//! the passivbot images): ECS sets `BUCKET`, `USER_ID` and `BOT_ID`; the bot's
+//! config is `s3://$BUCKET/$USER_ID/$BOT_ID/$BOT_ID.json` and its keys
+//! `.../api-keys.json`. Exit codes: 10 env incomplete, 20 / 21 config / keys
+//! download failed, 22 an empty file, 23 a config this build cannot run,
+//! 24 a real exchange key (this build trades paper accounts only), 30 the
+//! paper account is wiped out. The platform relaunches a task only on an
+//! out-of-memory stop, so every other exit leaves the bot stopped.
+//!
+//! Without the three variables it runs locally:
+//! `pbtb-engine <config.json> <api-keys.json>`, keeping nothing.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use engine_core::domain::market::{HOUR_MS, MINUTE_MS, Ms};
+use engine_core::ports::{Fill, PortError};
+use engine_live::bybit::{BASE_URL, BybitPublic, Interval};
+use engine_live::envelope::{self, Mode};
+use engine_live::paper::PaperTrader;
+use engine_live::store::{self, MemoryStore, ObjectStore, PaperState, S3Store};
+use futures::{StreamExt, stream};
+
+const EXIT_MISSING_ENV: i32 = 10;
+const EXIT_CONFIG_DOWNLOAD_FAILED: i32 = 20;
+const EXIT_KEYS_DOWNLOAD_FAILED: i32 = 21;
+const EXIT_EMPTY_FILE: i32 = 22;
+const EXIT_BAD_CONFIG: i32 = 23;
+const EXIT_LIVE_KEY: i32 = 24;
+const EXIT_WIPED_OUT: i32 = 30;
+
+/// Concurrent public requests: well under Bybit's per-IP limit, which the
+/// NAT's one address shares with every other bot.
+const FETCH_CONCURRENCY: usize = 6;
+/// A bar is fetched this long after it closes, so the exchange has it.
+const SETTLE_MS: Ms = 5_000;
+
+fn now_ms() -> Ms {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as Ms)
+        .unwrap_or_default()
+}
+
+fn fail(code: i32, msg: impl std::fmt::Display) -> ! {
+    tracing::error!(exit = code, "{msg}");
+    std::process::exit(code)
+}
+
+struct Inputs {
+    config: String,
+    keys: String,
+    store: Arc<dyn ObjectStore>,
+}
+
+async fn inputs() -> Inputs {
+    let env: Vec<Option<String>> = ["BUCKET", "USER_ID", "BOT_ID"]
+        .iter()
+        .map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .collect();
+    match env.as_slice() {
+        [Some(bucket), Some(user), Some(bot)] => {
+            let aws = aws_config::load_from_env().await;
+            let s3 = S3Store::new(
+                aws_sdk_s3::Client::new(&aws),
+                bucket.clone(),
+                format!("{user}/{bot}/"),
+            );
+            let config = match s3.get(&format!("{bot}.json")).await {
+                Ok(Some(t)) if !t.trim().is_empty() => t,
+                Ok(Some(_)) => fail(EXIT_EMPTY_FILE, "the config file is empty"),
+                Ok(None) => fail(EXIT_CONFIG_DOWNLOAD_FAILED, "the config file is missing"),
+                Err(e) => fail(EXIT_CONFIG_DOWNLOAD_FAILED, format!("config download: {e}")),
+            };
+            let keys = match s3.get("api-keys.json").await {
+                Ok(Some(t)) if !t.trim().is_empty() => t,
+                Ok(Some(_)) => fail(EXIT_EMPTY_FILE, "api-keys.json is empty"),
+                Ok(None) => fail(EXIT_KEYS_DOWNLOAD_FAILED, "api-keys.json is missing"),
+                Err(e) => fail(EXIT_KEYS_DOWNLOAD_FAILED, format!("keys download: {e}")),
+            };
+            tracing::info!(%bucket, %user, %bot, "inputs from S3");
+            Inputs {
+                config,
+                keys,
+                store: Arc::new(s3),
+            }
+        }
+        [None, None, None] => {
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            let [config, keys] = args.as_slice() else {
+                fail(
+                    EXIT_MISSING_ENV,
+                    "set BUCKET, USER_ID and BOT_ID, or pass <config.json> <api-keys.json>",
+                )
+            };
+            let read = |p: &str| {
+                std::fs::read_to_string(p).unwrap_or_else(|e| fail(EXIT_MISSING_ENV, format!("{p}: {e}")))
+            };
+            tracing::warn!("no BUCKET/USER_ID/BOT_ID: local run, the account is not saved");
+            Inputs {
+                config: read(config),
+                keys: read(keys),
+                store: Arc::new(MemoryStore::default()),
+            }
+        }
+        _ => fail(EXIT_MISSING_ENV, "BUCKET, USER_ID and BOT_ID must be set together"),
+    }
+}
+
+/// Retries a transient failure with backoff; a permanent one returns at once.
+async fn retry<T, F, Fut>(what: &str, mut f: F) -> Result<T, PortError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, PortError>>,
+{
+    let mut delay = Duration::from_secs(1);
+    for attempt in 1..=5 {
+        match f().await {
+            Ok(v) => return Ok(v),
+            Err(PortError::Transient(e)) if attempt < 5 => {
+                tracing::warn!(attempt, "{what}: {e}; retrying");
+                tokio::time::sleep(delay).await;
+                delay *= 2;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("the last attempt returns")
+}
+
+/// Fetches `[from, to)` 1h bars of every instrument and feeds them in time
+/// order per symbol. Symbols whose fetch fails are skipped this hour and
+/// caught up the next.
+async fn feed_hours(market: &BybitPublic, trader: &mut PaperTrader, from: Ms, to: Ms) {
+    let symbols: Vec<String> = trader.instruments.iter().map(|i| i.symbol.clone()).collect();
+    let since: BTreeMap<String, Ms> = symbols
+        .iter()
+        .map(|s| {
+            let next = trader.last_bar.get(s).map_or(from, |&ts| ts + HOUR_MS);
+            (s.clone(), next.max(from))
+        })
+        .collect();
+    let mut fetches = stream::iter(symbols)
+        .map(|s| {
+            let start = since[&s];
+            async move {
+                let bars = retry(&s, || market.klines(&s, Interval::Hour, start, to)).await;
+                (s, bars)
+            }
+        })
+        .buffer_unordered(FETCH_CONCURRENCY);
+    let mut failed = 0usize;
+    while let Some((s, bars)) = fetches.next().await {
+        match bars {
+            Ok(bars) => bars.iter().for_each(|b| trader.on_hour_bar(&s, b)),
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(symbol = %s, "1h bars: {e}");
+            }
+        }
+    }
+    if failed > 0 {
+        tracing::warn!(failed, "symbols without 1h bars this round");
+    }
+}
+
+/// One fill per line, the backtest report's `Fill` shape, on stdout and in
+/// the day's object in the store.
+async fn record(store: &dyn ObjectStore, fills: &[Fill]) {
+    for f in fills {
+        tracing::info!(fill = %serde_json::to_string(f).unwrap_or_default(), "[fill]");
+    }
+    let mut by_day: BTreeMap<String, Vec<&Fill>> = BTreeMap::new();
+    for f in fills {
+        by_day.entry(utc_day(f.ts)).or_default().push(f);
+    }
+    for (day, day_fills) in by_day {
+        let name = store::fills_object(&day);
+        let mut text = match store.get(&name).await {
+            Ok(t) => t.unwrap_or_default(),
+            Err(e) => {
+                tracing::error!("fill log {name}: {e}; the fills are only in this log");
+                continue;
+            }
+        };
+        for f in day_fills {
+            text.push_str(&serde_json::to_string(f).unwrap_or_default());
+            text.push('\n');
+        }
+        if let Err(e) = store.put(&name, text).await {
+            tracing::error!("fill log {name}: {e}; the fills are only in this log");
+        }
+    }
+}
+
+/// `YYYY-MM-DD` of a UTC millisecond timestamp.
+fn utc_day(ms: Ms) -> String {
+    let days = ms.div_euclid(engine_core::domain::market::DAY_MS);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+async fn save(store: &dyn ObjectStore, state: &PaperState) {
+    if let Err(e) = store::save_state(store, state).await {
+        tracing::error!("saving the paper account: {e}");
+    }
+}
+
+async fn sleep_until(t: Ms) {
+    let wait = t - now_ms();
+    if wait > 0 {
+        tokio::time::sleep(Duration::from_millis(wait as u64)).await;
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        engine = format!("{}{}", envelope::ENGINE_NAME, envelope::ENGINE_MAJOR),
+        build = std::env::var("PBTB_ENGINE_BUILD").as_deref().unwrap_or("unknown"),
+        "pbtb-engine starting"
+    );
+
+    let inputs = inputs().await;
+    let cfg = envelope::parse_config(&inputs.config).unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
+    let balance = match envelope::parse_mode(&inputs.keys, &cfg.user) {
+        Ok(Mode::Paper { balance }) => balance,
+        Ok(Mode::Live) => fail(
+            EXIT_LIVE_KEY,
+            "a real exchange key: this build trades paper accounts only (API key `paper`)",
+        ),
+        Err(e) => fail(EXIT_KEYS_DOWNLOAD_FAILED, e),
+    };
+    let store = inputs.store.as_ref();
+    let mut state = match store::load_state(store).await {
+        Ok(Some(s)) => {
+            tracing::info!(balance = s.account.balance, positions = s.account.positions.len(), "resuming the paper account");
+            s
+        }
+        Ok(None) => {
+            tracing::info!(balance, "new paper account");
+            PaperState::new(balance, now_ms())
+        }
+        Err(e) => fail(EXIT_BAD_CONFIG, format!("the saved paper account is unreadable: {e}")),
+    };
+
+    let market = BybitPublic::new(BASE_URL).unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
+    let warmup = i64::from(cfg.paper.warmup_hours) * HOUR_MS;
+    let mut trader = PaperTrader::new(cfg.strategy, cfg.paper);
+
+    // Warm up on every 1h bar closed by the current hour.
+    let mut hour = now_ms().div_euclid(HOUR_MS) * HOUR_MS;
+    trader.instruments = retry("instruments", || market.instruments())
+        .await
+        .unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
+    feed_hours(&market, &mut trader, hour - warmup, hour).await;
+    tracing::info!(symbols = trader.instruments.len(), "warmed up");
+    // A restart inside an hour already decided waits for the next one.
+    if state.decided_through_ms >= hour - HOUR_MS {
+        hour += HOUR_MS;
+    }
+
+    let mut matched_to = state.matched_through_ms.div_euclid(MINUTE_MS) * MINUTE_MS + MINUTE_MS;
+    loop {
+        // Decide at each whole hour once its bars have settled.
+        if now_ms() >= hour + SETTLE_MS {
+            if let Ok(list) = retry("instruments", || market.instruments()).await {
+                trader.instruments = list;
+            }
+            feed_hours(&market, &mut trader, hour - warmup, hour).await;
+            let tickers = retry("tickers", || market.prices()).await.unwrap_or_default();
+            let fills = trader.on_hour(&mut state, hour, &tickers);
+            record(store, &fills).await;
+            save(store, &state).await;
+            let equity = state
+                .account
+                .equity(|s| trader.prices.get(s).copied());
+            tracing::info!(
+                hour,
+                equity,
+                balance = state.account.balance,
+                positions = state.account.positions.len(),
+                resting = state.resting.len(),
+                "[heartbeat]"
+            );
+            if equity <= 0.0 {
+                fail(EXIT_WIPED_OUT, "the paper account is wiped out");
+            }
+            hour += HOUR_MS;
+        }
+
+        // Match resting orders on every 1m bar closed since the last pass.
+        let to = (now_ms() - SETTLE_MS).div_euclid(MINUTE_MS) * MINUTE_MS;
+        if to > matched_to {
+            let watched = PaperTrader::watched(&state);
+            let mut all = Vec::new();
+            let mut complete = true;
+            for s in watched {
+                match retry(&s, || market.klines(&s, Interval::Minute, matched_to, to)).await {
+                    Ok(bars) => all.extend(trader.on_minute_bars(&mut state, &s, &bars)),
+                    Err(e) => {
+                        complete = false;
+                        tracing::warn!(symbol = %s, "1m bars: {e}");
+                    }
+                }
+            }
+            // Matching a bar again is harmless: an order it filled has been
+            // replaced, and one it did not fill misses again. So the window
+            // only advances once every watched symbol got its bars.
+            if complete {
+                matched_to = to;
+                state.matched_through_ms = to - MINUTE_MS;
+            }
+            if !all.is_empty() {
+                record(store, &all).await;
+            }
+            save(store, &state).await;
+        }
+
+        let next_minute = (now_ms().div_euclid(MINUTE_MS) + 1) * MINUTE_MS + SETTLE_MS;
+        sleep_until(next_minute.min(hour + SETTLE_MS)).await;
+    }
+}

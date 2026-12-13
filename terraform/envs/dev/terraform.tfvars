@@ -104,6 +104,13 @@ passivbot_engines = {
   # account regardless (runner D35). 384 MiB from paper runs with 17 coins:
   # 160-235 MB RSS over a day, with steps after native HSL replays (D42).
   "9rs" = { image_tag = "v900", memory = 384, family_suffix = "-v9-rs", image_repo = "pb_runner" }
+  # The self-built engine's line 1 (engine/crates/engine-live, built by the
+  # engine-image workflow into the pb-runner repo under the moving tag
+  # `pbtb1`). Launched for a config with `engine: {name: "pbtb", major: 1}`,
+  # whatever the bot's runtime. It trades paper accounts only (API key
+  # `paper`) and exits 24 on a real key. 128 MiB is a first guess for ~500
+  # symbols' indicators; size it from the heartbeat once paper bots run.
+  "pbtb1" = { image_tag = "pbtb1", memory = 128, family_suffix = "-pbtb1", image_repo = "pb_runner" }
 }
 
 # pb-runner shadow runs (P5.2): dry-run tasks watching a live bot's account,
