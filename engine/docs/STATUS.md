@@ -20,8 +20,13 @@ trading NAT is shared. Paper `pi-paper` ($1000, `passive_income.json`)
 has run on the platform since 2026-12-13 14:52Z, for fill-by-fill
 reconciliation against a same-period 1m backtest.
 
-**Verified.** Engine tests pass, excluding `engine-live`, which fails to
-build on main until PR 284 lands.
+Whole-hour fallback fills (symbols without complete minutes) are applied
+after the minute walk, so no minute's re-plan sees them.
+
+**Verified.** Engine workspace tests pass, including `engine-live`. A new
+two-symbol test fails when the fallback fills are applied before the walk:
+a re-plan then sees another symbol's whole-hour take-profit and skips a
+`max_symbol_loss` close.
 
 ## 2026-12-13 -- 1m matching, per-instrument min qty
 
