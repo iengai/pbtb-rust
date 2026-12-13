@@ -122,7 +122,9 @@ impl ApplyTemplateUseCase {
             ensure_same_exchange(template.exchange()?, bot.exchange)?;
         }
         let runtime = bot.map(|b| b.runtime).unwrap_or_default();
-        self.engines.resolve(config.engine_version()?, runtime)?;
+        let line = config.engine_line()?;
+        line.ensure_trades_on(runtime, template.exchange()?)?;
+        self.engines.resolve(line, runtime)?;
         Ok(config)
     }
 }

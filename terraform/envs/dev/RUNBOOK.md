@@ -297,7 +297,9 @@ definition registered for the **engine line its config targets**: the major of
 the config's `config_version` (`v7.12.0` -> 7, `v8.1.0` -> 8). A legacy config
 with no stamp is classified by shape (only the v8 schema nests
 `bot.<side>.risk`); a stamp that is present but unparseable is refused, never
-guessed. Rationale: a strategy is only proven on the engine it was validated on
+guessed. A config with a top-level `engine: {"name": "pbtb", "major": N}`
+object is a line of the self-built engine (`engine/`) instead and launches on
+the `pbtbN` entry whatever the bot's runtime. Rationale: a strategy is only proven on the engine it was validated on
 -- v8 broke the v7 schema, and a migrated config is not the same strategy.
 
 Both launchers route this way, so they can never disagree:
@@ -439,7 +441,7 @@ gets a user-facing refusal (at `/runtime`, at "Choose config", and at Run)
 rather than silently launching the Python image.
 
 Table key syntax: `<major>[rs]` -- `8` is the Python image of line 8, `8rs`
-the pb-runner image of line 8. `var.passivbot_engines` keys are the table keys.
+the pb-runner image of line 8; `pbtb<major>` -- the self-built engine's line. `var.passivbot_engines` keys are the table keys.
 
 1. Build + push the image: add the line to the `runner-image` workflow's
    `line` choice and its resolve step, then run it from `main` (`gh workflow

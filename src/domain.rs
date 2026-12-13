@@ -21,7 +21,7 @@ pub use botconfig::RiskLevel;
 pub use clock::SystemClock;
 pub use configswitch::ConfigSwitchRepository;
 pub use configtemplate::ConfigTemplate;
-pub use engine::{EngineVersion, Runtime};
+pub use engine::{EngineLine, EngineVersion, Runtime};
 pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };

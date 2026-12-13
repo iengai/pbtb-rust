@@ -171,7 +171,15 @@ Bucket: {project}-{env}-bot-configs
   chooser, the API and the site while its content and version history stay
   intact. `scripts/archive_templates.py` moves an id either way and refuses to
   archive one a bot's stored config still names.
-- `{user_id}/{bot_id}/{bot_id}.json` — the bot's configuration.
+- `{user_id}/{bot_id}/{bot_id}.json` — the bot's configuration. A passivbot
+  config is passivbot's own document plus the `pbtb` block; its line is the
+  `config_version` major. A config for the self-built engine (`engine/`)
+  carries a top-level `engine` object instead, `{"name": "pbtb", "major": 1}`,
+  beside the same `pbtb` block and `live.user` (the `api-keys.json` entry);
+  the strategy, in the engine's own schema, is under `strategy` and the
+  platform never edits inside it. Its line is `pbtb<major>`; passivbot edits
+  (risk level, leverage, coins, side switches, the runtime switch) are refused
+  on it (`BotConfig::engine_line`).
 - `{user_id}/{bot_id}/api-keys.json` — the bot's exchange API credentials, in
   the shape passivbot reads: `{"<bot_id>": {"exchange": "bybit", "key", "secret"}}`,
   or on Hyperliquid `{"<bot_id>": {"exchange": "hyperliquid", "wallet_address",

@@ -74,7 +74,7 @@ client rather than starting at the server.
    against the family's limit (rs tasks only; a Python task has no memory
    figure, so judge it by the exit code and the stop reason alone).
 4. Run was refused with a `⚠️` message naming an engine line: that is the
-   routing gate working — the config's `config_version` targets a line with no
+   routing gate working — the config's `engine` object or `config_version` targets a line with no
    registered image. Either the template is wrong or `passivbot_engines` needs the
    line (see pbtb-deploy "Adding an engine line").
 
@@ -162,4 +162,4 @@ scoped `terraform apply`. Before reading code:
 2. `deploy-audit` — the engine table in each launcher lambda (task-state, mcp-http)
    and on the telebot host must all match the latest revisions; a stale table launches an old revision.
 3. Confirm the config itself: `aws s3 cp s3://scalable-cluster-dev-bot-configs/<uid>/<bot>/<bot>.json - | head -c 400`
-   → `config_version`. No stamp is legal (legacy) and routes by shape.
+   → a top-level `engine` object routes to `pbtb<major>`; else `config_version`. No stamp is legal (legacy) and routes by shape.

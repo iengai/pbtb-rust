@@ -1,6 +1,6 @@
 // Rust
 use crate::domain::botconfig::{BotConfig, StrategyRef};
-use crate::domain::engine::Runtime;
+use crate::domain::engine::{EngineLine, Runtime};
 use crate::domain::runtime::RuntimePhase;
 
 pub fn welcome_text() -> String {
@@ -115,12 +115,13 @@ pub fn format_template_confirm(template_name: &str, preview: &BotConfig) -> Stri
         .data_exchange()
         .map(|e| format!("🏦 Backtested on: {e} data\n"))
         .unwrap_or_default();
-    // The passivbot engine line this config will run on (config_version major).
-    // The launch is routed by it, so it is worth seeing before confirming.
-    let engine = preview
-        .engine_version()
-        .map(|e| format!("🧠 Engine: passivbot {e} line\n"))
-        .unwrap_or_default();
+    // The engine line this config will run on. The launch is routed by it, so
+    // it is worth seeing before confirming.
+    let engine = match preview.engine_line() {
+        Ok(EngineLine::Passivbot(v)) => format!("🧠 Engine: passivbot {v} line\n"),
+        Ok(line @ EngineLine::Pbtb(_)) => format!("🧠 Engine: self-built engine, {line} line\n"),
+        Err(_) => String::new(),
+    };
     // How the template's orders are parametrised and the lab iteration that
     // produced the tuning; a template published without either reads without
     // the line.

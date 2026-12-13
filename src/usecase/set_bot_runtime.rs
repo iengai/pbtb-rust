@@ -62,7 +62,9 @@ impl SetBotRuntimeUseCase {
         // silent lie. A bot with no config yet has no line to check against.
         if self.configs.exists(user_id, bot_id).await? {
             let config = self.configs.get(user_id, bot_id).await?;
-            self.engines.resolve(config.engine_version()?, runtime)?;
+            let line = config.engine_line()?;
+            line.ensure_runtime_selectable()?;
+            self.engines.resolve(line, runtime)?;
         }
 
         let previous = bot.runtime;
@@ -220,6 +222,34 @@ mod tests {
             bots.find("u", "b").await.unwrap().unwrap().updated_at,
             1,
             "no write: updated_at keeps its original stamp"
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_the_switch_on_a_self_built_engine_bot() {
+        let bots = bots_with(Bot::create(
+            "u".into(),
+            Exchange::Bybit,
+            "b".into(),
+            "ak".into(),
+            "sk".into(),
+            1,
+        ))
+        .await;
+        let mut cfg = config("v8.1.0");
+        cfg.config_data = json!({ "engine": { "name": "pbtb", "major": 1 } });
+        let uc = SetBotRuntimeUseCase::new(
+            bots.clone(),
+            Arc::new(InMemoryConfig(Some(cfg))),
+            EngineTaskDefinitions::parse("8=arn:v8,pbtb1=arn:pbtb1").unwrap(),
+            Arc::new(FixedClock),
+        );
+        let err = uc.execute("u", "b", Runtime::Rs).await.unwrap_err();
+        assert!(err.to_string().contains("engine pbtb1"), "{err}");
+        assert_eq!(
+            bots.find("u", "b").await.unwrap().unwrap().updated_at,
+            1,
+            "no write"
         );
     }
 

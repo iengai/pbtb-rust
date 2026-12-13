@@ -152,7 +152,7 @@ module "passivbot_task" {
 
 locals {
   # "7=<arn>,8=<arn>,8rs=<arn>" -- what APP__ECS__TD_PASSIVBOT_BY_ENGINE carries;
-  # the map key IS the table key (`<major>[rs]`). HCL iterates a map in key
+  # the map key IS the table key (`<major>[rs]` or `pbtb<major>`). HCL iterates a map in key
   # order, so the string is stable across applies.
   td_passivbot_by_engine = join(",", [
     for key, td in module.passivbot_task : "${key}=${td.task_definition_arn}"

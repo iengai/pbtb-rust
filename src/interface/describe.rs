@@ -54,6 +54,7 @@ pub(crate) fn config(config: &BotConfig) -> Value {
         "description": config.description(),
         "tuned_on": config.data_exchange(),
         "config_version": config.config_data.get("config_version"),
+        "engine": config.engine_line().ok().map(|e| e.to_string()),
         "strategies": config
             .strategies()
             .iter()

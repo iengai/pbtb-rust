@@ -138,6 +138,7 @@ Budgets, checked by the verify gate: `AGENTS.md` â‰¤ 6 KB, `.claude/CLAUDE.md` â
 - A change to a module constant, or to which one a code path reads, edits every script docstring and argparse help that names the constant in the same commit; a change that narrows or widens a code-owned or held path set greps the docstrings, messages and docs leaves for the phrase naming the old set.
 - A move of a file greps for its basename and for every partial path ending in it, not only its old full path, and rewords each layout or description that places it.
 - A change to the window or cross-cycle state a runner module keeps rewords the module doc's state list and the doc comment of every function that computes or injects it, in the same commit.
+- A change to how a config's engine line is classified, or to the engine table's key syntax, greps the RUNBOOK, `docs/deployment/`, the triage references and the terraform variable descriptions, validations and error messages for the old rule.
 - A change to what a stored or published field means, or to the set of values it takes, greps for the phrase stating the old meaning or value list and rewords every docstring, comment, facet table and user-facing label that carries it in the same PR.
 - A leaf row that says where a property comes from covers every class of template that carries the property, the ones that predate the rule included.
 - A leaf or docstring that describes a script's data table names the table's role, not a list of the kinds it holds today, unless it lists every kind.
