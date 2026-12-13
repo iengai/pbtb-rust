@@ -3,7 +3,7 @@
 //!
 //! The account changes only through `Account::apply_fill`; decisions only
 //! through `decide()`; resting orders are matched by engine-core's bar
-//! matcher against live 1m bars. What this module adds is the environment:
+//! matcher against live 1m bars. This module supplies the environment:
 //! which prices market orders get, fees and slippage, and when to decide.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -263,15 +263,11 @@ impl PaperTrader {
             params: &self.params,
             prices: &prices,
         };
-        let fills = broker
-            .submit(
-                &Plan {
-                    market: stale,
-                    resting: Vec::new(),
-                },
-                t,
-            )
-            .unwrap_or_default();
+        // At the last price, unslipped, as the backtester closes them.
+        let fills: Vec<Fill> = stale
+            .iter()
+            .map(|o| broker.execute(o, o.qty, prices[&o.symbol], broker.params.taker_fee, t))
+            .collect();
         let closed: BTreeSet<&str> = fills.iter().map(|f| f.symbol.as_str()).collect();
         state.resting = resting
             .into_iter()
@@ -280,63 +276,73 @@ impl PaperTrader {
         fills
     }
 
-    /// The 1m bars of one symbol, oldest first, that closed after the last
-    /// match. Each bar is matched against the resting orders placed before
-    /// it opened; a fill re-plans at the bar's close so the next bar sees the
-    /// new take-profit and ladder leg.
+    /// 1m bars per watched symbol, each oldest first, matched minute by
+    /// minute across symbols as the backtester matches an hour: every
+    /// symbol's bar of one minute meets the resting set as it stood when
+    /// that minute opened (orders placed before it), all hits are applied,
+    /// then one re-plan at the minute's close gives the next minute the new
+    /// take-profits and ladder legs.
     pub fn on_minute_bars(
         &mut self,
         state: &mut PaperState,
-        symbol: &str,
-        bars: &[Candle],
+        bars: &BTreeMap<String, Vec<Candle>>,
     ) -> Vec<Fill> {
+        let minutes: BTreeSet<Ms> = bars.values().flatten().map(|b| b.ts).collect();
         let mut fills = Vec::new();
-        for bar in bars {
-            if bar.ts < state.resting_since_ms {
+        for minute in minutes {
+            if minute < state.resting_since_ms {
                 continue;
             }
-            if let Some(p) = state.account.positions.get_mut(symbol) {
-                p.observe(bar.high, bar.low);
-            }
-            let orders: Vec<(usize, &Order)> = state
-                .resting
-                .iter()
-                .enumerate()
-                .filter(|(_, o)| o.symbol == symbol)
-                .collect();
-            if orders.is_empty() {
-                continue;
-            }
-            let mine: Vec<Order> = orders.iter().map(|(_, o)| (*o).clone()).collect();
-            let hits = match_bar(
-                &mine,
-                state.account.positions.get(symbol),
-                bar,
-                self.params.min_notional,
-            );
-            if hits.is_empty() {
-                continue;
-            }
-            let ts = bar.ts + MINUTE_MS;
-            let mut broker = PaperBroker {
-                state,
-                params: &self.params,
-                prices: &self.prices,
-            };
-            for hit in &hits {
-                let o = &mine[hit.order];
-                let (price, fee_rate) = match hit.liquidity {
-                    Liquidity::Maker => (hit.price, broker.params.maker_fee),
-                    Liquidity::Taker => (
-                        broker.slipped(o.order_side, hit.price),
-                        broker.params.taker_fee,
-                    ),
+            let resting = state.resting.clone();
+            let ts = minute + MINUTE_MS;
+            let mut filled = false;
+            for (symbol, symbol_bars) in bars {
+                let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
+                    continue;
                 };
-                fills.push(broker.execute(o, hit.qty, price, fee_rate, ts));
+                if let Some(p) = state.account.positions.get_mut(symbol) {
+                    p.observe(bar.high, bar.low);
+                }
+                let mine: Vec<Order> = resting
+                    .iter()
+                    .filter(|o| &o.symbol == symbol)
+                    .cloned()
+                    .collect();
+                if mine.is_empty() {
+                    continue;
+                }
+                let hits = match_bar(
+                    &mine,
+                    state.account.positions.get(symbol),
+                    bar,
+                    self.params.min_notional,
+                );
+                if hits.is_empty() {
+                    continue;
+                }
+                filled = true;
+                let mut broker = PaperBroker {
+                    state: &mut *state,
+                    params: &self.params,
+                    prices: &self.prices,
+                };
+                for hit in &hits {
+                    let o = &mine[hit.order];
+                    let (price, fee_rate) = match hit.liquidity {
+                        Liquidity::Maker => (hit.price, broker.params.maker_fee),
+                        Liquidity::Taker => (
+                            broker.slipped(o.order_side, hit.price),
+                            broker.params.taker_fee,
+                        ),
+                    };
+                    fills.push(broker.execute(o, hit.qty, price, fee_rate, ts));
+                }
+                self.prices.insert(symbol.clone(), bar.close);
             }
-            self.prices.insert(symbol.to_string(), bar.close);
-            let prices = self.prices.clone();
-            fills.extend(self.replan(state, ts, &prices));
+            if filled {
+                let prices = self.prices.clone();
+                fills.extend(self.replan(state, ts, &prices));
+            }
         }
         fills
     }
@@ -532,15 +538,15 @@ mod tests {
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         trader.prices.insert("A".into(), 100.0);
         let mut state = short_with_take_profit();
-        let fills = trader.on_minute_bars(
-            &mut state,
-            "A",
-            &[
+        let bars = BTreeMap::from([(
+            "A".to_string(),
+            vec![
                 bar(0, 101.0, 97.0),
                 bar(MINUTE_MS, 100.0, 95.0),
                 bar(2 * MINUTE_MS, 99.0, 90.0),
             ],
-        );
+        )]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
         assert_eq!(fills.len(), 1, "{fills:?}");
         let f = &fills[0];
         assert_eq!(f.reason, Reason::TakeProfit);
@@ -551,6 +557,52 @@ mod tests {
         // The re-plan at that close left nothing for the flat symbol.
         assert!(state.resting.iter().all(|o| o.symbol != "A"));
         assert_eq!(state.resting_since_ms, 2 * MINUTE_MS);
+    }
+
+    #[test]
+    fn a_fill_on_one_symbol_does_not_hide_that_minute_from_another() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let mut trader = PaperTrader::new(cfg, PaperParams::default());
+        let mut state = PaperState::new(1000.0, 0);
+        let prices = BTreeMap::from([("A".to_string(), 100.0), ("B".to_string(), 100.0)]);
+        trader.prices = prices.clone();
+        let p = PaperParams::default();
+        let mut broker = PaperBroker {
+            state: &mut state,
+            params: &p,
+            prices: &prices,
+        };
+        let tp = |s: &str| {
+            order(
+                s,
+                OrderSide::Buy,
+                1.0,
+                OrderKind::Limit { price: 96.0 },
+                true,
+            )
+        };
+        broker
+            .submit(
+                &Plan {
+                    market: vec![
+                        order("A", OrderSide::Sell, 1.0, OrderKind::Market, false),
+                        order("B", OrderSide::Sell, 1.0, OrderKind::Market, false),
+                    ],
+                    resting: vec![tp("A"), tp("B")],
+                },
+                0,
+            )
+            .unwrap();
+        let bars = BTreeMap::from([
+            ("A".to_string(), vec![bar(0, 100.0, 95.0)]),
+            ("B".to_string(), vec![bar(0, 100.0, 95.0)]),
+        ]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
+        let mut symbols: Vec<&str> = fills.iter().map(|f| f.symbol.as_str()).collect();
+        symbols.sort();
+        assert_eq!(symbols, ["A", "B"], "{fills:?}");
+        assert!(state.account.positions.is_empty());
     }
 
     #[test]
@@ -577,7 +629,8 @@ mod tests {
         };
         // No position, so nothing can fill whatever the matcher says; the
         // early bar must not even reach it.
-        let fills = trader.on_minute_bars(&mut state, "A", &[bar(9 * MINUTE_MS)]);
+        let bars = BTreeMap::from([("A".to_string(), vec![bar(9 * MINUTE_MS)])]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
         assert!(fills.is_empty());
         assert_eq!(state.resting.len(), 1);
     }

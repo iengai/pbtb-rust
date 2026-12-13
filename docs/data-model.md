@@ -143,7 +143,9 @@ Bucket: {project}-{env}-bot-configs
         ├── {bot_id}.json   # Bot configuration
         ├── api-keys.json   # API credentials
         ├── paper_state.json # Paper bot's simulated account (v9 image)
-        └── paper_state_rs.json # Paper bot's simulated account (rs runner, 9rs)
+        ├── paper_state_rs.json # Paper bot's simulated account (rs runner, 9rs)
+        ├── engine_state.json   # Paper account of a self-built engine bot (pbtb1)
+        └── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
 ```
 
 - `predefined/` — reusable configuration templates. The key is the template's
@@ -197,6 +199,15 @@ Bucket: {project}-{env}-bot-configs
   The two runtimes keep separate accounts and neither reads the other's, so a
   bot moved between them starts a new paper account; deleting the bot leaves
   both behind.
+- `{user_id}/{bot_id}/engine_state.json` — a self-built engine bot's paper
+  account (`engine/crates/engine-live`): the engine's `Account`, the resting
+  orders, and how far the 1h decisions and 1m matching have got, saved after
+  every pass and read back when the task restarts. Deleting the bot leaves it
+  behind; delete it to start the account over.
+- `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
+  one UTC day, one JSON object per line in the backtest report's `Fill`
+  shape (`ts, symbol, side, order_side, qty, price, fee, reason`), for
+  reconciling paper against a backtest of the same period.
 
 ## S3 (market data)
 

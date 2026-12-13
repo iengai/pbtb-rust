@@ -25,7 +25,8 @@ name: runner-image
 # Manual only. Every job runs in the `pb-runner-image` environment, whose
 # deployment branches are limited to main and which holds the role secret; the
 # role's trust policy (pb-runner-ci.tf) accepts only that environment's token,
-# so no other workflow in this repository, and no pull request, can assume it.
+# so only the workflows naming it (this one and engine-image), and no pull
+# request, can assume it.
 on:
   workflow_dispatch:
     inputs:

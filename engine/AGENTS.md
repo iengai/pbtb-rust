@@ -76,6 +76,8 @@ decision), then the check.
   the exchange's instrument list, never from a directory listing.
 - Never trade from here without an explicit instruction in the current
   session; there is no live `Broker`.
+- Every S3 object an engine runtime writes gets its entry in pbtb-rust's
+  `docs/data-model.md` in the same PR.
 
 ## Commands
 

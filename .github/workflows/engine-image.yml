@@ -8,7 +8,7 @@ name: engine-image
 #   pbtb1             MOVING: what the `pbtb1` task definition points at;
 #                     moved only by `promote`
 #
-# Same guards as runner-image: manual only, main only, the `pb-runner-image`
+# Guards: manual only, main only, the `pb-runner-image`
 # environment holds the role secret, and `promote` refuses to move the tag
 # onto a different binary unless `accept_binary_change` says so. The binary
 # logs `build=<git sha>` on its first line (GIT_SHA -> PBTB_ENGINE_BUILD).

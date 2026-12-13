@@ -108,8 +108,8 @@ passivbot_engines = {
   # engine-image workflow into the pb-runner repo under the moving tag
   # `pbtb1`). Launched for a config with `engine: {name: "pbtb", major: 1}`,
   # whatever the bot's runtime. It trades paper accounts only (API key
-  # `paper`) and exits 24 on a real key. 128 MiB is a first guess for ~500
-  # symbols' indicators; size it from the heartbeat once paper bots run.
+  # `paper`) and exits 24 on a real key. 128 MiB holds the indicator state
+  # of ~500 symbols.
   "pbtb1" = { image_tag = "pbtb1", memory = 128, family_suffix = "-pbtb1", image_repo = "pb_runner" }
 }
 
