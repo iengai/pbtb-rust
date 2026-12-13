@@ -150,29 +150,41 @@ pub fn run(
         };
 
         sim.close_stale(t, &prices, &last_bar_ts);
+        // A symbol without the bar that closed at `t` (delisted or gapped)
+        // cannot be entered this hour; held ones stay so they keep exits.
+        let live: BTreeMap<String, f64> = prices
+            .iter()
+            .filter(|(s, _)| {
+                last_bar_ts.get(s.as_str()) == Some(&(t - HOUR_MS))
+                    || sim.acct.positions.contains_key(s.as_str())
+            })
+            .map(|(s, &px)| (s.clone(), px))
+            .collect();
         let plan = decide(
             cfg,
             &DecisionInput {
                 now: t,
                 instruments: &data.instruments,
-                prices: &prices,
+                prices: &live,
                 features: &features,
                 account: &sim.acct,
             },
         );
         let open_of = |s: &str| bar_at(s).map(|b| b.open).or_else(|| prices.get(s).copied());
-        sim.execute_market(&plan, t, &open_of);
+        let has_bar = |s: &str| bar_at(s).is_some();
+        sim.execute_market(&plan, t, &open_of, &has_bar);
         // A live runner re-plans as soon as market orders fill, so positions
         // opened this hour get their take-profit and next add for this bar.
-        // Only the resting set is taken; new market orders wait for the next hour.
+        // Forced closes from the re-plan execute at the open; new entries wait
+        // for the next hour.
         let plan = if plan.market.is_empty() {
             plan
         } else {
-            let opens: BTreeMap<String, f64> = prices
+            let opens: BTreeMap<String, f64> = live
                 .keys()
                 .filter_map(|s| open_of(s).map(|o| (s.clone(), o)))
                 .collect();
-            decide(
+            let mut replan = decide(
                 cfg,
                 &DecisionInput {
                     now: t,
@@ -181,7 +193,10 @@ pub fn run(
                     features: &features,
                     account: &sim.acct,
                 },
-            )
+            );
+            replan.market.retain(|o| o.reduce_only);
+            sim.execute_market(&replan, t, &open_of, &has_bar);
+            replan
         };
         sim.match_resting(&plan, t, &bar_at);
 
@@ -291,11 +306,20 @@ impl Sim<'_> {
         !o.reduce_only && o.qty * price < self.p.min_notional
     }
 
-    fn execute_market(&mut self, plan: &Plan, t: Ms, open_of: &dyn Fn(&str) -> Option<f64>) {
+    fn execute_market(
+        &mut self,
+        plan: &Plan,
+        t: Ms,
+        open_of: &dyn Fn(&str) -> Option<f64>,
+        has_bar: &dyn Fn(&str) -> bool,
+    ) {
         for o in &plan.market {
             let Some(open) = open_of(&o.symbol) else {
                 continue;
             };
+            if !o.reduce_only && !has_bar(&o.symbol) {
+                continue;
+            }
             if self.opening_too_small(o, open) {
                 continue;
             }
@@ -361,7 +385,7 @@ impl Sim<'_> {
                 let at = if gapped { bar.open } else { level };
                 match o.kind {
                     OrderKind::Stop { .. } => {
-                        let qty = self.order_qty(o);
+                        let qty = self.acct.positions.get(symbol).map_or(0.0, |p| p.qty);
                         let px = self.slipped(o.order_side, at);
                         self.fill(o, qty, px, self.p.taker_fee, t);
                     }

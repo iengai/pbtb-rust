@@ -370,7 +370,7 @@ mod tests {
         StrategyConfig::from_json(&v.to_string()).unwrap()
     }
 
-    /// Symbols S0..Sn with 1h returns 0%, 10%, 20%, ...
+    /// Symbols S0..Sn priced 0%, 10%, 20%, ... above the close one hour back.
     fn world(
         n: usize,
         cfg: &StrategyConfig,
@@ -380,17 +380,19 @@ mod tests {
         let mut inst = Vec::new();
         for i in 0..n {
             let s = format!("S{i}");
-            store.on_bar(
-                &s,
-                &Candle {
-                    ts: 0,
-                    open: 100.0,
-                    high: 100.0,
-                    low: 100.0,
-                    close: 100.0,
-                    turnover: 1.0,
-                },
-            );
+            for (ts, close) in [(0, 100.0), (HOUR_MS, 105.0)] {
+                store.on_bar(
+                    &s,
+                    &Candle {
+                        ts,
+                        open: close,
+                        high: close,
+                        low: close,
+                        close,
+                        turnover: 1.0,
+                    },
+                );
+            }
             prices.insert(s.clone(), 100.0 * (1.0 + 0.1 * i as f64));
             inst.push(Instrument {
                 symbol: s,

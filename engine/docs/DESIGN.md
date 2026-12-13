@@ -44,6 +44,6 @@ liquidation (equity <= 0 ends the run). A held symbol with no bar for
 
 - 1h bars only: a ladder leg reached after a fill in the same bar waits for
   the next hour, and trailing exits act at hourly resolution.
-- No funding payments yet.
+- Funding payments are not modeled.
 - Exchange quantity steps and minimum order sizes are not applied beyond
   `min_notional`.

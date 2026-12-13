@@ -253,6 +253,7 @@ struct EmaDeviation {
     bucket_ms: Ms,
     current_bucket: Option<Ms>,
     current_close: f64,
+    current_full: bool,
     ema: Option<f64>,
     completed: u64,
 }
@@ -265,6 +266,7 @@ impl EmaDeviation {
             bucket_ms: bar_hours as Ms * HOUR_MS,
             current_bucket: None,
             current_close: f64::NAN,
+            current_full: false,
             ema: None,
             completed: 0,
         }
@@ -285,13 +287,22 @@ impl Indicator for EmaDeviation {
         if let Some(cur) = self.current_bucket
             && cur != bucket
         {
-            self.complete(self.current_close);
+            if self.current_full {
+                self.complete(self.current_close);
+            }
+            self.current_bucket = None;
+        }
+        if self.current_bucket.is_none() {
+            // A bucket first seen mid-way (data starts late) is not a full close.
+            self.current_full = bar.ts.rem_euclid(self.bucket_ms) == 0;
         }
         self.current_bucket = Some(bucket);
         self.current_close = bar.close;
         // The bar that ends exactly on a bucket boundary closes that bucket.
         if (bar.ts + HOUR_MS).rem_euclid(self.bucket_ms) == 0 {
-            self.complete(bar.close);
+            if self.current_full {
+                self.complete(bar.close);
+            }
             self.current_bucket = None;
         }
     }
@@ -322,13 +333,13 @@ impl Return {
 impl Indicator for Return {
     fn update(&mut self, bar: &Candle) {
         self.closes.push_back(bar.close);
-        if self.closes.len() > self.hours {
+        if self.closes.len() > self.hours + 1 {
             self.closes.pop_front();
         }
     }
 
     fn value(&self, price: f64) -> Option<f64> {
-        if self.closes.len() < self.hours {
+        if self.closes.len() < self.hours + 1 {
             return None;
         }
         let base = *self.closes.front()?;
@@ -509,11 +520,37 @@ mod tests {
     }
 
     #[test]
+    fn return_compares_with_close_hours_back() {
+        let mut r = IndicatorSpec::Return { hours: 2 }.build();
+        r.update(&bar(0, 1.0, 1.0, 1.0, 1.0));
+        r.update(&bar(1, 1.0, 1.0, 1.0, 2.0));
+        assert_eq!(r.value(4.0), None);
+        r.update(&bar(2, 1.0, 1.0, 1.0, 4.0));
+        assert!((r.value(4.0).unwrap() - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ema_deviation_skips_partial_first_bucket() {
+        let mut e = IndicatorSpec::EmaDeviation {
+            span: 1.0,
+            bar_hours: 2,
+        }
+        .build();
+        // Hour 1 is the second half of bucket [0h, 2h): data starts mid-bucket.
+        e.update(&bar(1, 1.0, 1.0, 1.0, 50.0));
+        assert_eq!(e.value(110.0), None);
+        e.update(&bar(2, 1.0, 1.0, 1.0, 90.0));
+        e.update(&bar(3, 1.0, 1.0, 1.0, 100.0));
+        assert!((e.value(110.0).unwrap() - 0.1).abs() < 1e-12);
+    }
+
+    #[test]
     fn store_ignores_stale_bars() {
         let mut specs = BTreeMap::new();
         specs.insert("ret".to_string(), IndicatorSpec::Return { hours: 1 });
         let mut store = FeatureStore::new(&specs);
-        store.on_bar("A", &bar(1, 1.0, 1.0, 1.0, 2.0));
+        store.on_bar("A", &bar(0, 1.0, 1.0, 1.0, 2.0));
+        store.on_bar("A", &bar(1, 1.0, 1.0, 1.0, 4.0));
         store.on_bar("A", &bar(0, 1.0, 1.0, 1.0, 100.0));
         assert!((store.value("A", "ret", 3.0).unwrap() - 0.5).abs() < 1e-12);
         assert_eq!(store.value("A", "nope", 3.0), None);
