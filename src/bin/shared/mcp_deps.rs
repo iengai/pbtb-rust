@@ -138,6 +138,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     ));
 
     let mcp = mcp::Deps {
+        add_bot_usecase: add_bot_usecase.clone(),
         list_bots_usecase: Arc::new(ListBotsUseCase::new(bots.clone())),
         delete_bot_usecase: Arc::new(DeleteBotUseCase::new(bots.clone(), api_keys)),
         list_templates_usecase: Arc::new(ListTemplatesUseCase::new(templates.clone())),

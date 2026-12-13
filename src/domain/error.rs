@@ -49,6 +49,9 @@ pub enum DomainError {
     /// uses. The message says what was expected and never carries the value.
     #[error("invalid credentials: {0}")]
     InvalidCredentials(String),
+    /// A paper bot's starting balance is outside what one is created with.
+    #[error("a paper bot's starting balance must be above 0 and at most {max} USDT")]
+    InvalidPaperBalance { max: f64 },
     /// The action belongs to the operator's account (`Role::Operator`).
     #[error("this command is for the operator's account")]
     OperatorOnly,

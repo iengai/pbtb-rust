@@ -17,7 +17,9 @@ use crate::domain::error::DomainError;
 use crate::domain::identity::{LINK_TICKET_TTL, PROVIDER_TELEGRAM};
 use crate::interface::describe;
 use crate::interface::redaction::redact;
-use crate::usecase::{DeleteOutcome, RestartOutcome, SetRuntimeOutcome, StartOutcome, StopOutcome};
+use crate::usecase::{
+    AddOutcome, DeleteOutcome, RestartOutcome, SetRuntimeOutcome, StartOutcome, StopOutcome,
+};
 use std::str::FromStr;
 
 /// Identifies one bot. No tool takes a `user_id`: the tenant comes from the
@@ -59,6 +61,14 @@ pub struct RuntimeArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct AddPaperBotArgs {
+    /// The new bot's name, which becomes its id.
+    pub name: String,
+    /// The simulated account's starting balance in USDT.
+    pub starting_balance_usdt: f64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DeleteArgs {
     pub bot_id: String,
     /// Must equal `bot_id`. Deleting a bot drops its config and its exchange
@@ -73,8 +83,9 @@ pub struct DeleteArgs {
 const INSTRUCTIONS: &str = concat!(
     "Manage passivbot trading bots. Every tool acts on the authenticated caller's own ",
     "bots; there is no way to name another tenant. Exchange API keys are never accepted ",
-    "or returned here - add a bot and enter its keys in the Telegram bot or the web ",
-    "console. Config changes apply on a bot's next start or restart.",
+    "or returned here - add a real bot and enter its keys in the Telegram bot or the web ",
+    "console; a paper bot, which has no keys, can be added here. Config changes apply on ",
+    "a bot's next start or restart.",
 );
 
 #[derive(Clone)]
@@ -622,6 +633,48 @@ impl BotTools {
             body["status"].as_str().unwrap_or("unknown"),
         );
         Self::ok(body)
+    }
+
+    /// Add a Bybit paper bot: simulated fills on public market data, no
+    /// exchange account. It starts stopped and with no config; apply a
+    /// template, then start it.
+    #[tool(annotations(idempotent_hint = true))]
+    pub async fn add_paper_bot(
+        &self,
+        Parameters(args): Parameters<AddPaperBotArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let principal = self.principal(SCOPE_WRITE)?;
+        let outcome = self
+            .deps
+            .add_bot_usecase
+            .add_paper(
+                &principal.user_id,
+                args.name.clone(),
+                args.starting_balance_usdt,
+            )
+            .await
+            .map_err(|e| {
+                Self::audit(&principal, "add_paper_bot", &args.name, "error");
+                match e {
+                    DomainError::InvalidPaperBalance { .. } | DomainError::InvalidBotName(_) => {
+                        McpError::invalid_params(e.to_string(), None)
+                    }
+                    other => failed("adding the paper bot", other),
+                }
+            })?;
+        // A name already taken may be a bot with real keys; `paper` says so,
+        // so a caller does not go on to start it as if it were the paper bot.
+        let (status, bot) = match outcome {
+            AddOutcome::Added(bot) => ("added", bot),
+            AddOutcome::AlreadyExists(bot) => ("already_exists", bot),
+        };
+        Self::audit(&principal, "add_paper_bot", &bot.id, status);
+        Self::ok(json!({
+            "status": status,
+            "bot_id": bot.id,
+            "exchange": bot.exchange.as_str(),
+            "paper": bot.is_paper(),
+        }))
     }
 
     /// Delete a bot, its config and its stored exchange keys. Not reversible.

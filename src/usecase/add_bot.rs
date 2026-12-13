@@ -1,4 +1,4 @@
-use crate::domain::bot::{ApiKeyRepository, Bot, BotRepository};
+use crate::domain::bot::{ApiKeyRepository, Bot, BotRepository, PAPER_API_KEY};
 use crate::domain::clock::Clock;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::Exchange;
@@ -68,6 +68,26 @@ impl AddBotUseCase {
         );
         self.persist(&bot).await?;
         Ok(AddOutcome::Added(bot))
+    }
+
+    /// Add a Bybit paper bot starting at `balance` USDT. It carries no
+    /// exchange credential, so a surface that never takes keys may offer it.
+    /// A bot of that name that already exists is left as it is.
+    pub async fn add_paper(
+        &self,
+        user_id: &str,
+        name: String,
+        balance: f64,
+    ) -> Result<AddOutcome, DomainError> {
+        let secret = Bot::paper_secret(balance)?;
+        self.execute(
+            user_id,
+            Exchange::Bybit,
+            name,
+            PAPER_API_KEY.to_string(),
+            secret,
+        )
+        .await
     }
 
     /// Force-save after the user confirmed overwriting an existing bot. Reuses
@@ -244,6 +264,73 @@ mod tests {
         async fn delete(&self, _user_id: &str, _bot_id: &str) -> Result<(), DomainError> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn a_paper_bot_is_keyed_paper_with_its_balance_as_the_secret() {
+        let bots = Arc::new(InMemoryBots::default());
+        let api_keys = Arc::new(MockApiKeyRepository::default());
+        let uc = AddBotUseCase::new(bots.clone(), api_keys.clone(), Arc::new(FixedClock));
+
+        let outcome = uc
+            .add_paper("user-1", "pi-paper".to_string(), 1000.0)
+            .await
+            .expect("add_paper");
+        assert!(matches!(outcome, AddOutcome::Added(_)));
+        let saved = bots.get("user-1", "pi-paper").expect("bot saved");
+        assert_eq!(saved.exchange, Exchange::Bybit);
+        assert_eq!(saved.api_key, PAPER_API_KEY);
+        assert_eq!(saved.secret_key, "1000");
+        assert!(!saved.enabled);
+    }
+
+    #[tokio::test]
+    async fn a_paper_balance_outside_the_range_is_refused_before_any_write() {
+        let bots = Arc::new(InMemoryBots::default());
+        let api_keys = Arc::new(MockApiKeyRepository::default());
+        let uc = AddBotUseCase::new(bots.clone(), api_keys.clone(), Arc::new(FixedClock));
+
+        for balance in [
+            0.0,
+            -5.0,
+            f64::NAN,
+            f64::INFINITY,
+            crate::domain::bot::MAX_PAPER_BALANCE + 1.0,
+        ] {
+            let err = uc
+                .add_paper("user-1", "p".to_string(), balance)
+                .await
+                .expect_err("out-of-range balance");
+            assert!(
+                matches!(err, DomainError::InvalidPaperBalance { .. }),
+                "{err:?}"
+            );
+        }
+        assert!(bots.get("user-1", "p").is_none());
+        assert!(api_keys.saved.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_paper_add_leaves_an_existing_bot_of_that_name_alone() {
+        let bots = Arc::new(InMemoryBots::default());
+        let api_keys = Arc::new(MockApiKeyRepository::default());
+        let uc = AddBotUseCase::new(bots.clone(), api_keys.clone(), Arc::new(FixedClock));
+        uc.execute(
+            "user-1",
+            Exchange::Bybit,
+            "live".to_string(),
+            "ak".to_string(),
+            "sk".to_string(),
+        )
+        .await
+        .expect("seed");
+
+        let outcome = uc
+            .add_paper("user-1", "live".to_string(), 1000.0)
+            .await
+            .expect("add_paper");
+        assert!(matches!(outcome, AddOutcome::AlreadyExists(_)));
+        assert_eq!(bots.get("user-1", "live").unwrap().api_key, "ak");
     }
 
     #[tokio::test]

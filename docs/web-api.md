@@ -13,10 +13,11 @@ turned away.
 
 Three things the web needs that the MCP surface must not, or need not, offer:
 
-- **Key entry.** Adding a bot means entering exchange keys. A tool argument lands
-  in a model's context and a transcript, so `add_bot` is absent from MCP by
-  design; a browser posting over TLS has no such audience. `POST /bots` is the
-  one route on any surface that accepts a secret. The body is handed to the use
+- **Key entry.** Adding a bot with real keys means entering exchange keys. A
+  tool argument lands in a model's context and a transcript, so `add_bot` is
+  absent from MCP by design (its `add_paper_bot` takes a name and a balance, no
+  credential); a browser posting over TLS has no such audience. `POST /bots` is
+  the one route on any surface that accepts a secret. The body is handed to the use
   case and nothing of it is logged or echoed.
 - **Signing up.** `POST /signup` creates the account a principal is resolved
   from, so it is the one route that answers a subject with no account. A tool
