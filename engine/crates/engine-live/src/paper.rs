@@ -237,19 +237,21 @@ impl PaperTrader {
         self.submit_plan(state, &plan, now, prices)
     }
 
-    /// Re-decide `symbols` only, as the backtester re-plans the symbols that
-    /// filled in a minute: their reduce-only market orders execute now and
-    /// their resting orders are replaced; every other symbol keeps its orders.
+    /// One decision at a minute's close, as the backtester makes it: the
+    /// reduce-only market orders of `checked` symbols execute now, and only
+    /// `symbols` (those that filled) have their resting orders replaced;
+    /// every other symbol keeps its orders.
     fn replan_symbols(
         &mut self,
         state: &mut PaperState,
         now: Ms,
         prices: &BTreeMap<String, f64>,
+        checked: &BTreeSet<String>,
         symbols: &BTreeSet<String>,
     ) -> Vec<Fill> {
         let mut plan = self.plan(state, now, prices);
         plan.market
-            .retain(|o| o.reduce_only && symbols.contains(&o.symbol));
+            .retain(|o| o.reduce_only && checked.contains(&o.symbol));
         plan.resting.retain(|o| symbols.contains(&o.symbol));
         plan.resting.extend(
             state
@@ -352,9 +354,10 @@ impl PaperTrader {
     /// Each held symbol's bar meets its resting orders as they stood when the
     /// minute opened (a fill is stamped with the candle's open time), then
     /// the bar is observed and its close recorded. Once every symbol is done,
-    /// one decision at the minute's close, on the latest closes, re-plans the
-    /// symbols that filled: their reduce-only market orders execute at that
-    /// close and their resting orders replace the old ones.
+    /// one decision at the minute's close, on the latest closes: every held
+    /// symbol with a bar this minute has its reduce-only market orders
+    /// (stops, risk closes, trailing, max hold) executed at that close, and
+    /// the symbols that filled have their resting orders replaced.
     pub fn on_minute_bars(
         &mut self,
         state: &mut PaperState,
@@ -369,12 +372,14 @@ impl PaperTrader {
             let resting = state.resting.clone();
             let close = minute + MINUTE_MS;
             let mut filled = BTreeSet::new();
+            let mut checked = BTreeSet::new();
             for (symbol, symbol_bars) in bars {
                 let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
                     continue;
                 };
                 // Resting orders only manage an open position.
                 if state.account.positions.contains_key(symbol) {
+                    checked.insert(symbol.clone());
                     let mine: Vec<Order> = resting
                         .iter()
                         .filter(|o| &o.symbol == symbol)
@@ -413,9 +418,9 @@ impl PaperTrader {
                 }
                 self.prices.insert(symbol.clone(), bar.close);
             }
-            if !filled.is_empty() {
+            if !checked.is_empty() {
                 let prices = self.prices.clone();
-                fills.extend(self.replan_symbols(state, close, &prices, &filled));
+                fills.extend(self.replan_symbols(state, close, &prices, &checked, &filled));
             }
         }
         fills
@@ -666,6 +671,23 @@ mod tests {
             state.resting[0].reduce_only,
             "a reduce is kept whatever its size"
         );
+    }
+
+    #[test]
+    fn risk_closes_are_checked_at_every_minute_close_without_a_fill() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let mut trader = PaperTrader::new(cfg, PaperParams::default());
+        trader.prices.insert("A".into(), 100.0);
+        let mut state = short_with_take_profit();
+        // Closes at 160: a 60 loss on the 1-unit short breaches the 5% cap;
+        // the take-profit at 96 is not reached.
+        let bars = BTreeMap::from([("A".to_string(), vec![bar(0, 170.0, 150.0)])]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
+        assert_eq!(fills.len(), 1, "{fills:?}");
+        assert_eq!(fills[0].reason, Reason::RiskClose);
+        assert_eq!(fills[0].ts, MINUTE_MS, "stamped with the minute's close");
+        assert!(state.account.positions.is_empty());
     }
 
     #[test]

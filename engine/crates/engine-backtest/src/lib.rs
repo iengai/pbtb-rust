@@ -7,10 +7,11 @@
 //! filled an adverse order in a bar does not also take profit in it.
 //!
 //! With an [`IntrabarSource`], held symbols' resting orders are matched on
-//! the hour's 1m candles instead, all symbols minute by minute together, and
-//! a fill re-plans its symbol at that minute's close the way a live runner
-//! does, so a take-profit follows the new average at once. Decisions on
-//! entries stay hourly. Hours the source lacks fall back to the
+//! the hour's 1m candles instead, all symbols minute by minute together.
+//! Forced exits (stops, risk closes, trailing, max hold) are checked at every
+//! minute's close, and a fill re-plans its symbol's resting orders there the
+//! way a live runner does, so a take-profit follows the new average at once.
+//! Decisions on entries stay hourly. Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
 
 use std::collections::BTreeMap;
@@ -122,8 +123,9 @@ struct Sim<'a> {
     min_qty: BTreeMap<String, f64>,
 }
 
-/// The plan at `now` with the given latest prices; after a 1m fill, a
-/// symbol keeps its own resting and reduce-only market orders from it.
+/// The plan at `now` with the given latest prices; every walked symbol takes
+/// its reduce-only market orders from it, and a symbol that filled also
+/// takes its resting orders.
 type Replan<'a> = dyn Fn(&Account, &BTreeMap<String, f64>, Ms) -> Plan + 'a;
 
 /// Matches resting orders on the 1h bars.

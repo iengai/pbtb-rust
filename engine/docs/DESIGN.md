@@ -55,8 +55,9 @@ liquidation (equity <= 0 ends the run). A held symbol with no bar for
 
 - Without `--minutes`, resting orders match on 1h bars: a ladder leg
   reached after a fill in the same bar waits for the next hour. With it,
-  held symbols match on 1m candles and re-plan after each fill; entries
-  and the risk checks in `decide` still run hourly. A result counts only
+  held symbols match on 1m candles, forced exits and risk checks run at
+  every 1m close, and resting orders are replaced after a fill; entries
+  stay hourly. A result counts only
   when its `missing_minutes` is 0.
 - Funding payments are not modeled.
 - Each instrument's `minOrderQty` applies to opening orders; quantity steps
