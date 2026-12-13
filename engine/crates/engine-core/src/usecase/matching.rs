@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(q.len(), 4);
         assert!((q.iter().sum::<f64>() - 1.0).abs() < 1e-12 && q[3] > 0.09);
         let f = match_bar(
-            &resting[..2],
+            &resting[..3],
             Some(&pos(Side::Long, 0.6 + 1e-13, 100.0)),
             &bar(100.0, 105.0, 100.0),
             0.0,
