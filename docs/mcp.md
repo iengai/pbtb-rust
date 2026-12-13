@@ -20,7 +20,10 @@ their absence against the tool registry rather than trusting review:
   a thing the surface cannot express, not a check that has to catch it.
 - **No tool takes exchange credentials.** A tool argument lands in the model's
   context and in the transcript. That is why there is no `add_bot`: adding a bot
-  means entering keys, which stays on the Telegram bot and the web console.
+  means entering keys, which stays on the Telegram bot and the web console. A
+  paper bot has no keys (its key is the fixed `paper` and its secret the starting
+  balance, [data-model.md](data-model.md)), so `add_paper_bot` adds one from a
+  name and a balance alone.
 - **No whole-config overwrite.** `update_bot_config` replaces a live bot's
   position parameters in one call. Only named, validated fields are exposed
   (`set_strategy_side`, `apply_template`, `set_bot_runtime`). The risk level is
@@ -55,6 +58,7 @@ is key entry and signup; what this has and the web does not is `get_bot_config`.
 | `apply_template` | `bots:write` | applies on the bot's next start or restart; refused for a template above the caller's level, and for an operator-only one unless the account is the operator's |
 | `set_strategy_side` | `bots:write` | enable/disable one side |
 | `set_bot_runtime` | `bots:write` | `py` (passivbot) or `rs` (pb-runner) |
+| `add_paper_bot` | `bots:write` | a Bybit paper bot from `{name, starting_balance_usdt}` (above 0, at most 1,000,000): `added` / `already_exists` (an existing bot of that name is left as it is), with the bot's `exchange` and `paper` (false when the name belongs to a bot with real keys); stopped, no config until a template is applied |
 | `delete_bot` | `bots:write` | destructive; `confirm` must equal `bot_id` |
 
 Config changes take effect on a bot's next start or restart. A running task

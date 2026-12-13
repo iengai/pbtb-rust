@@ -8,7 +8,8 @@
 //!
 //! 1. **No exchange credentials in a tool signature.** A tool argument lands in
 //!    the model's context and in the transcript. Key entry stays on the Telegram
-//!    path, so `add_bot` is absent rather than key-taking.
+//!    path, so `add_bot` is absent rather than key-taking; `add_paper_bot`
+//!    adds a paper bot, which has no credential, from a name and a balance.
 //! 2. **No whole-config overwrite.** `update_bot_config` replaces a live bot's
 //!    position parameters wholesale; only named, validated fields are exposed.
 //! 3. **Every write is audited** with principal, tool, bot and outcome.
@@ -44,6 +45,9 @@ pub use server::BotTools;
 #[derive(Clone)]
 pub struct Deps {
     pub list_bots_usecase: Arc<ListBotsUseCase>,
+    /// Reached only through `add_paper_bot`: this surface adds no bot that
+    /// carries exchange credentials.
+    pub add_bot_usecase: Arc<AddBotUseCase>,
     pub delete_bot_usecase: Arc<DeleteBotUseCase>,
     pub list_templates_usecase: Arc<ListTemplatesUseCase>,
     pub apply_template_usecase: Arc<ApplyTemplateUseCase>,

@@ -503,6 +503,81 @@ async fn binding_and_releasing_telegram_go_through_the_same_use_cases() {
     );
 }
 
+#[tokio::test]
+async fn a_paper_bot_is_added_without_any_credential_crossing_the_tool() {
+    let h = harness!();
+    let tools = h.mcp_tools(operator());
+    let out = payload(
+        tools
+            .add_paper_bot(params(
+                json!({"name": "pi-paper", "starting_balance_usdt": 1000}),
+            ))
+            .await
+            .expect("add_paper_bot"),
+    );
+    assert_eq!(out["status"], "added");
+    assert_eq!(out["bot_id"], "pi-paper");
+    assert_eq!(
+        h.api_keys.get(&USER_ID.to_string(), "pi-paper"),
+        Some(("paper".to_string(), "1000".to_string())),
+        "a paper bot is keyed `paper` with its balance as the secret"
+    );
+
+    let again = payload(
+        tools
+            .add_paper_bot(params(
+                json!({"name": "pi-paper", "starting_balance_usdt": 50}),
+            ))
+            .await
+            .expect("add_paper_bot again"),
+    );
+    assert_eq!(again["status"], "already_exists");
+    assert_eq!(again["paper"], true);
+    assert_eq!(
+        h.api_keys.get(&USER_ID.to_string(), "pi-paper"),
+        Some(("paper".to_string(), "1000".to_string())),
+        "an existing bot is left as it is"
+    );
+}
+
+#[tokio::test]
+async fn a_name_taken_by_a_bot_with_real_keys_is_reported_as_not_paper() {
+    let h = harness!();
+    h.given_bot(a_bot(&USER_ID.to_string(), BOT_ID)).await;
+    let tools = h.mcp_tools(operator());
+    let out = payload(
+        tools
+            .add_paper_bot(params(
+                json!({"name": BOT_ID, "starting_balance_usdt": 1000}),
+            ))
+            .await
+            .expect("add_paper_bot"),
+    );
+    assert_eq!(out["status"], "already_exists");
+    assert_eq!(out["paper"], false, "{out}");
+    assert!(!out.to_string().contains("DO-NOT-LEAK"), "{out}");
+}
+
+#[tokio::test]
+async fn a_paper_bot_needs_a_positive_balance_and_the_write_scope() {
+    let h = harness!();
+    let tools = h.mcp_tools(operator());
+    let err = tools
+        .add_paper_bot(params(json!({"name": "p", "starting_balance_usdt": 0})))
+        .await
+        .expect_err("zero balance");
+    assert!(err.message.contains("balance"), "{err:?}");
+
+    let read_only = h.mcp_tools(Arc::new(ReadOnly));
+    assert!(
+        read_only
+            .add_paper_bot(params(json!({"name": "p", "starting_balance_usdt": 10})))
+            .await
+            .is_err()
+    );
+    assert!(h.api_keys.get(&USER_ID.to_string(), "p").is_none());
+}
+
 // --- The registry's own boundaries -----------------------------------------
 
 /// Every tool's declared input schema.
@@ -554,7 +629,8 @@ async fn the_registry_exposes_no_whole_config_overwrite() {
     );
     assert!(
         !names.iter().any(|n| n == "add_bot"),
-        "add_bot would have to take exchange credentials to be useful: {names:?}"
+        "add_bot would have to take exchange credentials to be useful; only \
+         add_paper_bot, which takes none, adds a bot here: {names:?}"
     );
     assert!(
         !names.iter().any(|n| n == "set_risk_level"),
@@ -578,6 +654,7 @@ async fn the_registry_exposes_no_whole_config_overwrite() {
         "apply_template",
         "set_strategy_side",
         "set_bot_runtime",
+        "add_paper_bot",
         "delete_bot",
     ] {
         assert!(

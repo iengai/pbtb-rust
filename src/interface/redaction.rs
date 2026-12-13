@@ -38,7 +38,8 @@ pub fn redact(action: &str, err: &DomainError) -> String {
         | DomainError::InvalidConfig(_)
         | DomainError::InvalidBotName(_)
         | DomainError::InvalidPublicUrl { .. }
-        | DomainError::InvalidCredentials(_) => format!("⚠️ {err}"),
+        | DomainError::InvalidCredentials(_)
+        | DomainError::InvalidPaperBalance { .. } => format!("⚠️ {err}"),
         DomainError::QuotaExceeded { .. }
         | DomainError::InsufficientLevel { .. }
         | DomainError::OperatorOnly => format!("🔒 {err}"),

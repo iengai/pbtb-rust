@@ -31,6 +31,13 @@ pub struct Bot {
     pub updated_at: i64, // Unix timestamp in seconds
 }
 
+/// The API key that marks a Bybit bot as paper; its secret is then the
+/// simulated account's starting balance in USDT.
+pub const PAPER_API_KEY: &str = "paper";
+
+/// The largest starting balance a paper bot is created with.
+pub const MAX_PAPER_BALANCE: f64 = 1_000_000.0;
+
 impl Bot {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -65,6 +72,24 @@ impl Bot {
     /// marks the `<kind>#` rows kept beside bots; a name carrying it would be
     /// stored as something no reader recognises as a bot and vanish from every
     /// listing.
+    /// Whether this bot is paper: a Bybit bot keyed [`PAPER_API_KEY`], with
+    /// no exchange account behind it. Matched trimmed and case-insensitive, as
+    /// the runners read it.
+    pub fn is_paper(&self) -> bool {
+        self.exchange == Exchange::Bybit && self.api_key.trim().eq_ignore_ascii_case(PAPER_API_KEY)
+    }
+
+    /// A paper bot's starting balance, as the secret it is stored as.
+    pub fn paper_secret(balance_usdt: f64) -> Result<String, DomainError> {
+        if balance_usdt.is_finite() && balance_usdt > 0.0 && balance_usdt <= MAX_PAPER_BALANCE {
+            Ok(balance_usdt.to_string())
+        } else {
+            Err(DomainError::InvalidPaperBalance {
+                max: MAX_PAPER_BALANCE,
+            })
+        }
+    }
+
     pub fn validate_name(name: &str) -> Result<(), DomainError> {
         if name.is_empty() || name.contains('#') {
             return Err(DomainError::InvalidBotName(name.to_string()));

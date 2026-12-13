@@ -380,6 +380,11 @@ impl Harness {
             CLUSTER_ARN.to_string(),
         ));
         mcp::Deps {
+            add_bot_usecase: Arc::new(AddBotUseCase::new(
+                bots_dyn.clone(),
+                self.api_keys.clone(),
+                clock.clone(),
+            )),
             list_bots_usecase: Arc::new(ListBotsUseCase::new(bots_dyn.clone())),
             delete_bot_usecase: Arc::new(DeleteBotUseCase::new(
                 bots_dyn.clone(),
