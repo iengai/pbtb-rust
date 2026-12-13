@@ -18,8 +18,9 @@ keeps only the symbol-hours a run asked for (30-day npy blocks);
 
 **Verified.** 4 new backtest tests (dip-first minutes take profit before the
 add the 1h bar would assume; add then re-planned take-profit in the same
-hour; fallback lists missing hours and equals the 1h run; min qty), 3 store
-tests (only requested hours, not-yet-closed hour skipped, ranges).
+hour; fallback lists missing hours and equals the 1h run; min qty), 4 store
+tests (only requested hours, not-yet-closed hour skipped, ranges, partial
+hours from cache or exchange never count as held).
 
 **Next.** Fill the 1m store on the lab machine (cloud cannot reach Bybit) for
 Passive-Income variants over 2022, 2026-03..12 and the leader's window, then

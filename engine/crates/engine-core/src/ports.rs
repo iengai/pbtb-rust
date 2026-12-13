@@ -78,8 +78,8 @@ pub trait MinuteSource: Send + Sync {
 
 /// 1m candles inside one hour, for matching resting orders minute by minute.
 pub trait IntrabarSource: Send + Sync {
-    /// The 1m candles with `hour <= ts < hour + 1h`, oldest first, or `None`
-    /// when the source does not hold that hour.
+    /// All 60 1m candles with `hour <= ts < hour + 1h`, oldest first, or
+    /// `None` when the source does not hold the whole hour.
     fn minutes(&self, symbol: &str, hour: Ms) -> Result<Option<Vec<Candle>>, PortError>;
 }
 
