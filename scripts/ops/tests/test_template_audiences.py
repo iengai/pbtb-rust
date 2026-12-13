@@ -109,6 +109,8 @@ class EngineLineTest(unittest.TestCase):
         self.assertEqual(
             backtest_templates.detect_engine({"engine": {"name": "pbtb", "major": 1}}), "pbtb1")
         self.assertIsNone(backtest_templates.detect_engine({"engine": {"name": "pbtb", "major": 0}}))
+        self.assertIsNone(backtest_templates.detect_engine({"engine": None, "bot": {"long": {}}}),
+                          "a null engine is refused, as the launcher refuses it")
 
 
 if __name__ == "__main__":
