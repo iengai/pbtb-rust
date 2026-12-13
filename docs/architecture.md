@@ -138,7 +138,7 @@ The flow inside `execute` is ordered for safety:
 2. If the bot is missing, settle stopped (unless the row has moved past the stopped task) and return `BotNotFound`.
 3. If the row has moved past the stopped task (the rule is in [Stale-lock reclaim and liveness](#stale-lock-reclaim-and-liveness)), return `SkippedSuperseded` without writing. The claim in step 6 would refuse the event anyway; this step keeps steps 4–5 from writing.
 4. If `!enabled`, settle stopped and return `SkippedNotEnabled` — a bot the user manually disabled is never resurrected, even after an OOM.
-5. If the stop is not restartable (memory-related, a plan stall or a requested restart), settle stopped and return `SkippedNotRestartable`.
+5. If the stop is not restartable (not memory-related, a plan stall or a requested restart), settle stopped and return `SkippedNotRestartable`.
 6. Claim the restart via `try_acquire_restart`; anything other than `Acquired` returns `SkippedSuperseded`.
 7. Re-validate desired state inside the held lock with a strongly-consistent read; if the bot was disabled mid-claim, release the lock and return `SkippedNotEnabled`.
 8. Launch the task; on failure release the lock and propagate the error.

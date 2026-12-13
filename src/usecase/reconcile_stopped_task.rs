@@ -55,7 +55,7 @@ pub enum ReconcileOutcome {
         task_id: String,
     },
     SkippedNotEnabled, // user intent is OFF -> do NOT restart
-    /// Neither an OOM nor a restart's own stop: the bot stays down.
+    /// Not an OOM, a plan stall or a restart's own stop: the bot stays down.
     /// `newly_stopped` is false when the row already read stopped, i.e. a
     /// redelivered STOPPED for a stop that was already handled.
     SkippedNotRestartable {
