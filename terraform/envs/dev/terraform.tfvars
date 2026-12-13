@@ -64,15 +64,17 @@ passivbot_engines = {
   # enarjord/passivbot#2505). At the default 10 s the account refresh
   # here (11-16 s) outlives the planning quotes; with fallback EMAs the plan
   # cannot retry on fresh quotes, so the bot plans nothing, silently, until
-  # restarted.
+  # restarted. PASSIVBOT_PLAN_STALL_EXIT_S makes a bot with no accepted plan
+  # for that long exit 31, which the task-state lambda relaunches and reports.
   "9" = {
-    image_tag = "v9.0.0-pbtb1-arm64"
+    image_tag = "v9.0.0-pbtb2-arm64"
     memory    = 1536
     cpu       = 512
     environment = {
       MALLOC_MMAP_THRESHOLD_                    = "131072"
       MALLOC_TRIM_THRESHOLD_                    = "131072"
       PASSIVBOT_LIVE_MARKET_SNAPSHOT_MAX_AGE_MS = "30000"
+      PASSIVBOT_PLAN_STALL_EXIT_S               = "1800"
     }
   }
   # pb-runner (pure-Rust) image of line 8, used only by bots whose runtime is

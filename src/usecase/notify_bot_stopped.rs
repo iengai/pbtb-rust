@@ -6,12 +6,13 @@ use crate::usecase::reconcile_stopped_task::StopInfo;
 use std::sync::Arc;
 
 /// Tells the account behind a bot that its task stopped and nothing will
-/// relaunch it.
+/// relaunch it, or that it was relaunched after ending itself over a planning
+/// stall.
 ///
-/// The task-state lambda relaunches only an OOM or a restart's own stop; every
-/// other stop of an enabled bot (pb-runner's restart limit, a crash, a hand-run
-/// `stop-task`) leaves the bot down until someone runs it again, and the owner
-/// would otherwise learn of it only by looking.
+/// The task-state lambda relaunches only an OOM, a plan-stall exit or a
+/// restart's own stop; every other stop of an enabled bot (pb-runner's restart
+/// limit, a crash, a hand-run `stop-task`) leaves the bot down until someone
+/// runs it again, and the owner would otherwise learn of it only by looking.
 pub struct NotifyBotStoppedUseCase {
     bots: Arc<dyn BotRepository>,
     identities: Arc<dyn IdentityRepository>,
@@ -40,6 +41,28 @@ impl NotifyBotStoppedUseCase {
         bot_id: &str,
         stop: &StopInfo,
     ) -> Result<usize, DomainError> {
+        self.deliver(user_id, bot_id, |name| stopped_text(name, stop))
+            .await
+    }
+
+    /// The same delivery for a bot the lambda relaunched after it ended itself
+    /// over a planning stall: it trades again, but the owner should know.
+    pub async fn execute_stall_restarted(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        task_id: &str,
+    ) -> Result<usize, DomainError> {
+        self.deliver(user_id, bot_id, |name| stall_restarted_text(name, task_id))
+            .await
+    }
+
+    async fn deliver(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        text_for: impl FnOnce(&str) -> String,
+    ) -> Result<usize, DomainError> {
         let chats: Vec<i64> = self
             .identities
             .links_of(user_id)
@@ -58,7 +81,7 @@ impl NotifyBotStoppedUseCase {
             Ok(Some(bot)) => bot.name,
             _ => bot_id.to_string(),
         };
-        let text = stopped_text(&name, stop);
+        let text = text_for(&name);
 
         let mut delivered = 0;
         let mut last_err = None;
@@ -76,6 +99,12 @@ impl NotifyBotStoppedUseCase {
             _ => Ok(delivered),
         }
     }
+}
+
+fn stall_restarted_text(name: &str, task_id: &str) -> String {
+    format!(
+        "⚠️ Bot \"{name}\" accepted no new order plan for too long and ended itself; it was restarted (task {task_id}).\nIf this repeats, check its logs for \"ordinary planning\"."
+    )
 }
 
 fn stopped_text(name: &str, stop: &StopInfo) -> String {
@@ -222,6 +251,22 @@ mod tests {
         });
         let uc = usecase(vec![(PROVIDER_TELEGRAM, "1")], outbox);
         assert!(uc.execute("u", "b", &stop(1)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_stall_restart_names_the_bot_and_the_new_task() {
+        let outbox = Arc::new(Outbox::default());
+        let uc = usecase(vec![(PROVIDER_TELEGRAM, "5351347639")], outbox.clone());
+        assert_eq!(
+            uc.execute_stall_restarted("u", "b", "task-new")
+                .await
+                .unwrap(),
+            1
+        );
+        let sent = outbox.sent.lock().unwrap();
+        assert!(sent[0].1.contains("\"b\""));
+        assert!(sent[0].1.contains("task-new"));
+        assert!(sent[0].1.contains("restarted"));
     }
 
     #[test]
