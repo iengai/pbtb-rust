@@ -4,10 +4,12 @@
 //! On Bybit a page is tried up to 9 times. A rate limit opens a global
 //! backoff of 5 s that every later page waits out before it is sent, and the
 //! retry sleeps the larger of that backoff and its own doubling delay (1 s,
-//! capped at 20 s). Other errors are retried on the doubling delay alone. The
-//! caller's fetch budget bounds the whole attempt; once it is spent the last
-//! error is returned and the caller handles it as before (a candle refresh
-//! plans on cached candles, the HSL window fails the cycle).
+//! capped at 20 s). Other errors are retried on the doubling delay alone.
+//! Pages share their caller's remote-fetch deadline (passivbot's
+//! `remote_fetch_budget(10.0)` around a candle phase): no page is sent once
+//! it has passed, and a retry that cannot sleep within it returns the last
+//! error to the caller (a candle refresh plans on cached candles; the HSL
+//! window fails the cycle).
 
 use pb_exchange_bybit::ExchangeError;
 use std::future::Future;
@@ -21,19 +23,24 @@ pub struct Policy {
     pub backoff: Duration,
     pub backoff_cap: Duration,
     pub rate_limit_backoff: Duration,
-    pub budget: Duration,
 }
 
-/// Bybit's values in `_ccxt_fetch_ohlcv_once`. Passivbot's hot-path candle
-/// bundle shares one 10 s remote-fetch deadline across its symbols; here
-/// each page gets 10 s, and the shared backoff overlaps their waits.
+/// Bybit's values in `_ccxt_fetch_ohlcv_once`.
 pub const BYBIT: Policy = Policy {
     attempts: 9,
     backoff: Duration::from_secs(1),
     backoff_cap: Duration::from_secs(20),
     rate_limit_backoff: Duration::from_secs(5),
-    budget: Duration::from_secs(10),
 };
+
+/// The remote-fetch budget of one live candle phase
+/// (`remote_fetch_budget(10.0)`, passivbot.py).
+pub const PHASE_BUDGET: Duration = Duration::from_secs(10);
+
+/// The deadline of a candle phase that starts now.
+pub fn phase_deadline() -> Instant {
+    Instant::now() + PHASE_BUDGET
+}
 
 /// The global rate-limit backoff shared by every page fetch of one runner.
 #[derive(Debug, Default)]
@@ -58,10 +65,11 @@ impl Gate {
         }
     }
 
-    /// Fetch one page under `policy`.
+    /// Fetch one page under `policy`, sending nothing after `deadline`.
     pub async fn fetch<T, F, Fut>(
         &self,
         policy: Policy,
+        deadline: Instant,
         what: &str,
         mut fetch: F,
     ) -> Result<T, ExchangeError>
@@ -69,11 +77,15 @@ impl Gate {
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<T, ExchangeError>>,
     {
-        let deadline = Instant::now() + policy.budget;
         let mut backoff = policy.backoff;
         let mut attempt = 1;
         loop {
             self.wait(deadline).await;
+            if Instant::now() >= deadline {
+                return Err(ExchangeError::Other(format!(
+                    "{what}: remote fetch budget expired"
+                )));
+            }
             let err = match fetch().await {
                 Ok(v) => return Ok(v),
                 Err(e) => e,
@@ -112,26 +124,23 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    const FAST: Policy = Policy {
-        attempts: 9,
-        backoff: Duration::from_millis(1),
-        backoff_cap: Duration::from_millis(4),
-        rate_limit_backoff: Duration::from_millis(5),
-        budget: Duration::from_millis(500),
-    };
-
     fn limited() -> ExchangeError {
         ExchangeError::RateLimited {
             retry_after_ms: 1000,
         }
     }
 
-    #[tokio::test]
-    async fn retries_rate_limits_until_a_page_arrives() {
+    fn later(secs: u64) -> Instant {
+        Instant::now() + Duration::from_secs(secs)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_rate_limits_behind_the_shared_backoff() {
         let gate = Gate::default();
         let calls = AtomicU32::new(0);
+        let start = Instant::now();
         let out = gate
-            .fetch(FAST, "t", || async {
+            .fetch(BYBIT, later(60), "t", || async {
                 if calls.fetch_add(1, Ordering::SeqCst) < 2 {
                     Err(limited())
                 } else {
@@ -141,65 +150,53 @@ mod tests {
             .await;
         assert_eq!(out.unwrap(), 7);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+        // Two rate-limit sleeps of max(backoff, 5 s).
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
     }
 
-    #[tokio::test]
-    async fn stops_after_the_last_attempt() {
+    #[tokio::test(start_paused = true)]
+    async fn other_errors_double_their_delay_up_to_the_cap() {
         let gate = Gate::default();
         let calls = AtomicU32::new(0);
-        let policy = Policy {
-            attempts: 3,
-            ..FAST
-        };
+        let start = Instant::now();
         let out: Result<(), _> = gate
-            .fetch(policy, "t", || async {
+            .fetch(BYBIT, later(600), "t", || async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Err(ExchangeError::Network("down".into()))
             })
             .await;
         assert!(matches!(out, Err(ExchangeError::Network(_))));
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
+        // 1 + 2 + 4 + 8 + 16 + 20 + 20 + 20 s between nine attempts.
+        assert_eq!(start.elapsed(), Duration::from_secs(91));
+        // A network error opens no shared backoff.
+        let next = Instant::now();
+        gate.fetch(BYBIT, later(60), "t", || async {
+            Ok::<_, ExchangeError>(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(next.elapsed(), Duration::ZERO);
     }
 
-    #[tokio::test]
-    async fn stops_when_the_budget_cannot_cover_the_next_sleep() {
+    #[tokio::test(start_paused = true)]
+    async fn a_phase_deadline_bounds_every_page_of_the_phase() {
         let gate = Gate::default();
         let calls = AtomicU32::new(0);
-        let policy = Policy {
-            budget: Duration::from_millis(2),
-            ..FAST
-        };
-        let out: Result<(), _> = gate
-            .fetch(policy, "t", || async {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Err(limited())
-            })
-            .await;
-        assert!(out.unwrap_err().is_rate_limit_like());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn a_rate_limit_holds_back_the_next_fetch() {
-        let gate = Gate::default();
-        let policy = Policy {
-            rate_limit_backoff: Duration::from_millis(50),
-            ..FAST
-        };
-        let _ = gate
-            .fetch(
-                Policy {
-                    attempts: 1,
-                    ..policy
-                },
-                "t",
-                || async { Err::<(), _>(limited()) },
-            )
-            .await;
+        let deadline = later(10);
         let start = Instant::now();
-        gate.fetch(policy, "t", || async { Ok::<_, ExchangeError>(()) })
-            .await
-            .unwrap();
-        assert!(start.elapsed() >= Duration::from_millis(40));
+        for _ in 0..5 {
+            let out: Result<(), _> = gate
+                .fetch(BYBIT, deadline, "t", || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Err(limited())
+                })
+                .await;
+            assert!(out.is_err());
+        }
+        // The first page is sent at 0 s and 5 s; at 10 s the deadline stops
+        // its third attempt and every later page of the phase.
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
     }
 }

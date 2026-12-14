@@ -1789,16 +1789,21 @@ fill-confirmation state D32 lists is still not ported.
   45 % of them at minutes :00-:01 when every bot behind the NAT fetches the
   closed 1h/15m/5m candles. Python v9 on the same IP logged the same limits
   as `ccxt_fetch_ohlcv_failed ... action=retry` and no error.
-- Each OHLCV page now goes through `v9::ohlcv_retry::Gate` with Bybit's
-  values of `CandlestickManager._ccxt_fetch_ohlcv_once`: up to 9 attempts;
-  a rate limit opens a 5 s backoff shared by every later page of the
-  runner, and the retry sleeps the larger of that and a doubling delay
-  (1 s, cap 20 s); a 10 s budget per page (passivbot's hot-path bundle
-  shares one 10 s deadline across symbols) bounds the attempt.
-  A page that still fails is handled as before.
+- Each OHLCV page goes through `v9::ohlcv_retry::Gate` with Bybit's values
+  of `CandlestickManager._ccxt_fetch_ohlcv_once`: up to 9 attempts; a rate
+  limit opens a 5 s backoff shared by every later page of the runner, and
+  the retry sleeps the larger of that and a doubling delay (1 s, cap 20 s).
+- Each candle phase of a cycle (the candle refresh, the trailing
+  backfills, the HSL 1m window) has one 10 s deadline, as passivbot wraps
+  each in `remote_fetch_budget(10.0)`; no page is sent after it, so a
+  sustained limit delays the HSL step by at most the two earlier phases.
+  A page that still fails returns its last error (candle refresh: plan on
+  cached candles; HSL window: the cycle fails).
+- A retry repeats the client's whole `fetch_ohlcv` call (up to 5 requests
+  when it pages); passivbot retries a single request. Accepted: a 1m/1h
+  refresh is one request.
 - Tickers and account reads are not retried (passivbot lets them fail the
-  cycle); the loop error now names the failing read (`fetch_tickers`,
+  cycle); the loop error names the failing read (`fetch_tickers`,
   `fetch_balance`, `HSL 1m window`, ...).
-- Evidence: unit tests of the gate; `pb-mockrun9` on `fakev9/hsl3`
-  unchanged (inputs 166/173, plans 205/209).
-
+- Evidence: unit tests of the gate on a paused clock; `pb-mockrun9` on
+  `fakev9/hsl3` unchanged (inputs 166/173, plans 205/209).

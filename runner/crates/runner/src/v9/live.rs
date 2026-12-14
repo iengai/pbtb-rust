@@ -10,7 +10,8 @@
 //! closed pnl since the fill-history start (`fill_history_start`), the EMA
 //! cache, the symbols the process has tracked, the hysteresis balance, the
 //! trailing bundles and anchors, the entry-cooldown position-delta guard,
-//! the realized-loss memory origin and the coin HSL replays.
+//! the realized-loss memory origin, the coin HSL replays and the shared
+//! OHLCV rate-limit backoff.
 //!
 //! Known differences from passivbot v9.0.0, each a degraded path the
 //! runner does not take:
@@ -38,6 +39,10 @@
 //!   every resting order stays.
 //! - Orders are sorted by market distance at the planning quotes, not at a
 //!   quote fetched for the sort.
+//! - OHLCV pages of a candle phase are fetched one after another, not
+//!   concurrently, within the phase's 10 s remote-fetch deadline, and a page
+//!   that exhausts its retries starts no REST-failure cooldown
+//!   (`_defer_rest_failure`).
 
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::Candle;
@@ -71,6 +76,7 @@ use pb_exchange_bybit::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use tokio::time::Instant;
 
 /// `init_markets` cadence: once an hour.
 pub const MARKETS_RELOAD_INTERVAL_MS: u64 = 60 * 60 * 1000;
@@ -411,7 +417,7 @@ impl LiveRunner9 {
     }
 
     /// Fetch the finalized 1m and 1h candles a symbol is missing.
-    async fn refresh_candles(&mut self, symbol: &str, now: u64) -> Result<()> {
+    async fn refresh_candles(&mut self, symbol: &str, now: u64, deadline: Instant) -> Result<()> {
         let (m1_need, h1_span) = candle_needs(&self.cfg, symbol)?;
         let m1_rows = m1_need as u64 + CANDLE_MARGIN_ROWS;
         // A bias-corrected 1h value folds the last `ceil(2 * span)` rows.
@@ -435,7 +441,7 @@ impl LiveRunner9 {
         };
         if let Some(since) = m1_since {
             let rows = self
-                .fetch_range(symbol, "1m", since, end_m1, ONE_MIN_MS)
+                .fetch_range(symbol, "1m", since, end_m1, ONE_MIN_MS, deadline)
                 .await?;
             let cap = self.m1_cap();
             let buf = self.candles.get_mut(symbol).expect("buffer");
@@ -449,7 +455,7 @@ impl LiveRunner9 {
         }
         if let Some(since) = h1_since {
             let rows = self
-                .fetch_range(symbol, "1h", since, end_h1, ONE_HOUR_MS)
+                .fetch_range(symbol, "1h", since, end_h1, ONE_HOUR_MS, deadline)
                 .await?;
             let buf = self.candles.get_mut(symbol).expect("buffer");
             merge(
@@ -470,12 +476,13 @@ impl LiveRunner9 {
         mut since: u64,
         end: u64,
         period: u64,
+        deadline: Instant,
     ) -> Result<Vec<[f64; 6]>> {
         let mut out = Vec::new();
         for _ in 0..100 {
             let page = self
                 .ohlcv_gate
-                .fetch(ohlcv_retry::BYBIT, symbol, || {
+                .fetch(ohlcv_retry::BYBIT, deadline, symbol, || {
                     self.client
                         .fetch_ohlcv(symbol, timeframe, Some(since), 1000)
                 })
@@ -508,7 +515,7 @@ impl LiveRunner9 {
     /// first row are taken: the buffer already holds finalized rows from
     /// there on, and a page reaching the present would carry the still-open
     /// minute.
-    async fn backfill_m1(&mut self, symbol: &str, anchor_ms: u64) -> Result<()> {
+    async fn backfill_m1(&mut self, symbol: &str, anchor_ms: u64, deadline: Instant) -> Result<()> {
         let cap = self.m1_cap();
         let first = (anchor_ms / ONE_MIN_MS + 1) * ONE_MIN_MS;
         let Some(buf) = self.candles.get_mut(symbol) else {
@@ -528,7 +535,7 @@ impl LiveRunner9 {
         for _ in 0..cap / 1000 + 2 {
             let page = self
                 .ohlcv_gate
-                .fetch(ohlcv_retry::BYBIT, symbol, || {
+                .fetch(ohlcv_retry::BYBIT, deadline, symbol, || {
                     self.client.fetch_ohlcv(symbol, "1m", Some(since), 1000)
                 })
                 .await?;
@@ -698,8 +705,9 @@ impl LiveRunner9 {
         let has_exposure = |s: &str| {
             positions.iter().any(|p| p.symbol == s) || open_orders.iter().any(|o| o.symbol == s)
         };
+        let candle_deadline = ohlcv_retry::phase_deadline();
         for s in &symbols {
-            if let Err(e) = self.refresh_candles(s, now).await {
+            if let Err(e) = self.refresh_candles(s, now, candle_deadline).await {
                 if has_exposure(s) && self.candles.get(s).is_none_or(|b| b.m1.is_empty()) {
                     return Err(e.context(format!(
                         "{s}: candles unavailable for a symbol with exposure"
@@ -752,6 +760,7 @@ impl LiveRunner9 {
         }
         let fill_anchors = self.fill_anchors();
         let mono = (self.mono)();
+        let backfill_deadline = ohlcv_retry::phase_deadline();
         for p in &positions {
             let pside = pside_name(p.pside);
             if !trailing::is_trailing(&self.cfg, &p.symbol, pside)? {
@@ -780,7 +789,7 @@ impl LiveRunner9 {
                 unavailable.insert(key);
                 continue;
             };
-            if let Err(e) = self.backfill_m1(&p.symbol, anchor).await {
+            if let Err(e) = self.backfill_m1(&p.symbol, anchor, backfill_deadline).await {
                 tracing::warn!(symbol = %p.symbol, error = %e, "[trailing] anchor backfill failed");
             }
             let m1 = self
@@ -1349,6 +1358,7 @@ impl LiveRunner9 {
     /// start, each with its 1m rows from the minute before that start (the
     /// left edge's close) through the last finalized minute.
     async fn refresh_hsl_sources(&mut self, now: u64, positions: &[Position]) -> Result<()> {
+        let deadline = ohlcv_retry::phase_deadline();
         let start = hsl::history_start_ms(&self.cfg, now as i64)?.max(0) as u64;
         let floor = start.saturating_sub(ONE_MIN_MS) / ONE_MIN_MS * ONE_MIN_MS;
         let end = now / ONE_MIN_MS * ONE_MIN_MS - ONE_MIN_MS;
@@ -1367,7 +1377,7 @@ impl LiveRunner9 {
                 None => floor,
             };
             let rows = self
-                .fetch_range(&symbol, "1m", since, end, ONE_MIN_MS)
+                .fetch_range(&symbol, "1m", since, end, ONE_MIN_MS, deadline)
                 .await?;
             let buf = self.hsl_m1.entry(symbol).or_default();
             let keep = ((end.saturating_sub(floor)) / ONE_MIN_MS + 1) as usize;
