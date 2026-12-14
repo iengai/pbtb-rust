@@ -5,6 +5,7 @@ pub mod bot_params;
 pub mod emas;
 pub mod hsl;
 pub mod live;
+pub mod ohlcv_retry;
 pub mod realized;
 pub mod replay;
 pub mod snapshot;

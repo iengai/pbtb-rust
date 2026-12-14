@@ -42,6 +42,7 @@
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::Candle;
 use super::hsl::{self, CaptureInput, HslState, LedgerFill, Quote, Wave};
+use super::ohlcv_retry;
 use super::realized::{self, FactSide, RealizedFill, RealizedMemory};
 use super::snapshot::{
     candle_needs, AccountState, ExchangeSpec, InputBuilder, SideState, SymbolState, ONE_HOUR_MS,
@@ -151,6 +152,8 @@ pub struct LiveRunner9 {
     /// HSL candle sources: 1m rows over the HSL history window of every
     /// symbol held or filled in it.
     hsl_m1: BTreeMap<String, Vec<hsl::MinuteClose>>,
+    /// Shared rate-limit backoff of every OHLCV page fetch.
+    ohlcv_gate: ohlcv_retry::Gate,
     /// Per-symbol start of the 1h window (`pin_h1_start`).
     h1_start: BTreeMap<String, u64>,
     churn: ChurnGate,
@@ -224,6 +227,7 @@ impl LiveRunner9 {
             realized: RealizedMemory::new(),
             hsl: HslState::default(),
             hsl_m1: BTreeMap::new(),
+            ohlcv_gate: ohlcv_retry::Gate::default(),
             h1_start: BTreeMap::new(),
             churn,
             market_filter,
@@ -470,8 +474,11 @@ impl LiveRunner9 {
         let mut out = Vec::new();
         for _ in 0..100 {
             let page = self
-                .client
-                .fetch_ohlcv(symbol, timeframe, Some(since), 1000)
+                .ohlcv_gate
+                .fetch(ohlcv_retry::BYBIT, symbol, || {
+                    self.client
+                        .fetch_ohlcv(symbol, timeframe, Some(since), 1000)
+                })
                 .await?;
             let Some(last) = page.last().map(|c| c[0] as u64) else {
                 break;
@@ -520,8 +527,10 @@ impl LiveRunner9 {
         let mut rows = Vec::new();
         for _ in 0..cap / 1000 + 2 {
             let page = self
-                .client
-                .fetch_ohlcv(symbol, "1m", Some(since), 1000)
+                .ohlcv_gate
+                .fetch(ohlcv_retry::BYBIT, symbol, || {
+                    self.client.fetch_ohlcv(symbol, "1m", Some(since), 1000)
+                })
                 .await?;
             let Some(last) = page.last().map(|c| c[0] as u64) else {
                 break;
@@ -616,16 +625,21 @@ impl LiveRunner9 {
             }
         }
         let account_ms = (self.wall)();
-        let balance = self.client.fetch_balance().await?;
+        let balance = self.client.fetch_balance().await.context("fetch_balance")?;
         let positions: Vec<Position> = self
             .client
             .fetch_positions()
-            .await?
+            .await
+            .context("fetch_positions")?
             .into_iter()
             .filter(|p| p.size != 0.0)
             .collect();
-        let open_orders = self.client.fetch_open_orders().await?;
-        self.refresh_fills(now).await?;
+        let open_orders = self
+            .client
+            .fetch_open_orders()
+            .await
+            .context("fetch_open_orders")?;
+        self.refresh_fills(now).await.context("refresh_fills")?;
         let raw = balance.total_usdt;
         if !raw.is_finite() {
             bail!("exchange balance is not finite");
@@ -699,7 +713,8 @@ impl LiveRunner9 {
         let tickers: BTreeMap<String, Ticker> = self
             .client
             .fetch_tickers()
-            .await?
+            .await
+            .context("fetch_tickers")?
             .into_iter()
             .map(|t| (t.symbol.clone(), t))
             .collect();
@@ -792,7 +807,9 @@ impl LiveRunner9 {
 
         // HSL wave -> mode overrides.
         if hsl::enabled(&self.cfg)? {
-            self.refresh_hsl_sources(now, &positions).await?;
+            self.refresh_hsl_sources(now, &positions)
+                .await
+                .context("HSL 1m window")?;
         }
         let ledger = self.ledger();
         let captured_ms = (self.wall)().max(quoted_ms).max(account_ms);
