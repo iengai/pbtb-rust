@@ -4,8 +4,9 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 
 ## 2026-12-14 -- line-9 OHLCV rate-limit retry
 
-**Changed.** OHLCV pages retry rate limits with passivbot's Bybit policy
-and a shared 5 s backoff (D44); loop errors name the failing read.
+**Changed.** OHLCV pages retry rate limits with passivbot's Bybit policy,
+a shared 5 s backoff and a 10 s deadline per candle phase (D44); loop
+errors name the failing read.
 
 **Verified.** Unit tests; `fakev9/hsl3` unchanged (inputs 166/173, plans
 205/209).
