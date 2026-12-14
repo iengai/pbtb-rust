@@ -39,11 +39,11 @@
 //!   every resting order stays.
 //! - Orders are sorted by market distance at the planning quotes, not at a
 //!   quote fetched for the sort.
-//! - OHLCV pages of a candle phase are fetched one after another, not
-//!   concurrently. A candle phase shares one 10 s deadline and each HSL
-//!   symbol has its own 15 s deadline. A page
-//!   that exhausts its retries starts no REST-failure cooldown
+//! - OHLCV pages are fetched one after another, not concurrently.
+//! - A page that exhausts its retries starts no REST-failure cooldown
 //!   (`_defer_rest_failure`).
+//! - A failed HSL source read whose held rows end over an hour before now
+//!   makes the symbol's open pairs unavailable instead of forward-filling.
 
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::Candle;
@@ -86,8 +86,10 @@ pub const FILLS_REFETCH_OVERLAP_MS: u64 = 60 * 60 * 1000;
 /// Rows kept beyond the longest EMA window.
 const CANDLE_MARGIN_ROWS: u64 = 120;
 /// How far before the last finalized minute the held rows of a failed HSL
-/// source read may end and still be projected (forward-filled), as
-/// passivbot projects a cache that lags by a few cycles.
+/// source read may end and still be projected (forward-filled) for an open
+/// position. The runner's own bound (passivbot forward-fills any lag): the
+/// candle phase normally keeps the tail current, and a longer gap is a cold
+/// window filled oldest-first.
 const HSL_STALE_TAIL_MS: u64 = 60 * ONE_MIN_MS;
 
 fn pside_name(p: PositionSide) -> &'static str {

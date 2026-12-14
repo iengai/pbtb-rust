@@ -1797,18 +1797,20 @@ fill-confirmation state D32 lists is still not ported.
   deadline per cycle, as passivbot wraps each in `remote_fetch_budget(10.0)`;
   no page is sent after it. A page that still fails returns its last error,
   and the refresh plans on cached candles.
-- The HSL 1m window is not under that budget: passivbot reads it in
-  `_read_sources` with 15 s per symbol. Each symbol gets its own 15 s
-  deadline here. A failed read does not fail the cycle: it logs
+- The HSL 1m window has its own deadline: 15 s per symbol, as passivbot's
+  `_read_sources`. A failed read does not fail the cycle: it logs
   `[hsl] 1m source read failed`, keeps the pages that arrived, and takes
   the tail from the 1m candle buffer when that reaches back to the held
   rows, as passivbot falls back to a candle cache that holds the candle
   phase's rows (`hsl_candles.acquire`). The source carries
   `candle_fetch_unavailable:1m`. A cold window (~130 requests, 129600 min)
   fills oldest-first across cycles; while its held rows end more than 1 h
-  before now its pairs are unavailable (`candle_source_incomplete`, so
-  `tp_only_with_active_entry_cancellation`), since projecting it would
-  forward-fill a close days old into a false drawdown.
+  before now its open pairs are unavailable (`candle_source_incomplete`),
+  since projecting them would forward-fill a close days old into a false
+  drawdown. An unavailable pair puts its whole scope (in portfolio mode the
+  whole side) in `tp_only_with_active_entry_cancellation`. The 1 h bound is
+  the runner's own; passivbot forward-fills any lag. Flat pairs are
+  projected as passivbot does: their PnL stops at the last fill.
 - The candle refresh fetches symbols with exposure first, so the shared
   10 s deadline serves them before candidates.
 - A retry repeats the client's whole `fetch_ohlcv` call (up to 5 requests
@@ -1819,4 +1821,4 @@ fill-confirmation state D32 lists is still not ported.
   cycle); the loop error names the failing read (`fetch_tickers`,
   `fetch_balance`, ...).
 - Evidence: unit tests of the gate on a paused clock; `pb-mockrun9` on
-  `fakev9/hsl3` unchanged (inputs 166/173, plans 205/209).
+  `fakev9/hsl3`: inputs 166/173, plans 205/209.

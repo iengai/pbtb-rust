@@ -598,8 +598,8 @@ pub type Projection = (HslPriceGrid, Option<(f64, i64)>, Vec<String>);
 pub struct CandleSources<'a> {
     pub has_candles: bool,
     pub reasons: BTreeSet<String>,
-    /// The rows end too long before now to project: the symbol's pairs are
-    /// unavailable (`candle_source_incomplete`).
+    /// The rows end too long before now to project: the symbol's open
+    /// pairs are unavailable (`candle_source_incomplete`).
     pub incomplete: bool,
     rows: SourceRows<'a>,
 }
@@ -1352,7 +1352,9 @@ impl HslState {
                     pair_problems.insert(key.clone(), "current_contract_metadata_unavailable");
                     continue;
                 };
-                if source.is_some_and(|s| s.incomplete) {
+                // A flat pair's PnL stops at its last fill, so only an open
+                // position turns a forward-filled stale close into drawdown.
+                if size != 0.0 && source.is_some_and(|s| s.incomplete) {
                     pair_problems.insert(key.clone(), "candle_source_incomplete");
                     continue;
                 }
@@ -2116,7 +2118,8 @@ mod tests {
         let c = cfg("tm_hslcoin.json", |_| {});
         let now = 1_765_000_000_000i64;
         let a = "A/USDT:USDT".to_string();
-        let positions = BTreeMap::from([((a.clone(), "long"), (10.0, 1.0))]);
+        let held = BTreeMap::from([((a.clone(), "long"), (10.0, 1.0))]);
+        let flat = BTreeMap::new();
         let eligible = [BTreeSet::from([a.clone()]), BTreeSet::new()];
         let quotes = BTreeMap::from([(
             a.clone(),
@@ -2133,7 +2136,11 @@ mod tests {
         let c_mults = BTreeMap::from([(a.clone(), 1.0)]);
         let qty_steps = BTreeMap::from([(a.clone(), 1.0)]);
         let (orders, fills) = (BTreeSet::new(), Vec::new());
-        for (current, problem) in [(false, true), (true, false)] {
+        for (positions, current, problem) in [
+            (&held, false, true),
+            (&held, true, false),
+            (&flat, false, false),
+        ] {
             let sources =
                 BTreeMap::from([(a.clone(), CandleSources::minutes_failed(&rows, current))]);
             let input = CaptureInput {
@@ -2142,7 +2149,7 @@ mod tests {
                 balance: 1000.0,
                 balance_observed_ms: now,
                 balance_invalidated: false,
-                positions: &positions,
+                positions,
                 positions_observed_ms: now,
                 positions_revision: 1,
                 positions_invalidated: false,
@@ -2161,7 +2168,8 @@ mod tests {
             assert_eq!(
                 reasons.contains(&"candle_source_incomplete"),
                 problem,
-                "current={current}: {reasons:?}"
+                "held={} current={current}: {reasons:?}",
+                !positions.is_empty()
             );
         }
     }
