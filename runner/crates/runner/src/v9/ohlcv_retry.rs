@@ -24,14 +24,15 @@ pub struct Policy {
     pub budget: Duration,
 }
 
-/// Bybit's values in `_ccxt_fetch_ohlcv_once`; the budget is the 15 s
-/// remote-fetch budget of a live candle refresh.
+/// Bybit's values in `_ccxt_fetch_ohlcv_once`. Passivbot's hot-path candle
+/// bundle shares one 10 s remote-fetch deadline across its symbols; here
+/// each page gets 10 s, and the shared backoff overlaps their waits.
 pub const BYBIT: Policy = Policy {
     attempts: 9,
     backoff: Duration::from_secs(1),
     backoff_cap: Duration::from_secs(20),
     rate_limit_backoff: Duration::from_secs(5),
-    budget: Duration::from_secs(15),
+    budget: Duration::from_secs(10),
 };
 
 /// The global rate-limit backoff shared by every page fetch of one runner.
