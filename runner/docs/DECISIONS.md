@@ -1793,7 +1793,8 @@ fill-confirmation state D32 lists is still not ported.
   values of `CandlestickManager._ccxt_fetch_ohlcv_once`: up to 9 attempts;
   a rate limit opens a 5 s backoff shared by every later page of the
   runner, and the retry sleeps the larger of that and a doubling delay
-  (1 s, cap 20 s); the 15 s live remote-fetch budget bounds the attempt.
+  (1 s, cap 20 s); a 10 s budget per page (passivbot's hot-path bundle
+  shares one 10 s deadline across symbols) bounds the attempt.
   A page that still fails is handled as before.
 - Tickers and account reads are not retried (passivbot lets them fail the
   cycle); the loop error now names the failing read (`fetch_tickers`,
