@@ -6,7 +6,8 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 
 **Changed.** OHLCV pages retry rate limits with passivbot's Bybit policy,
 a shared 5 s backoff, a 10 s deadline per candle phase and 15 s per HSL
-symbol; a cold HSL window keeps partial pages across cycles (D44). Loop
+symbol; a failed HSL read uses the rows held and fills across cycles
+(D44). Loop
 errors name the failing read.
 
 **Verified.** Unit tests; `fakev9/hsl3` unchanged (inputs 166/173, plans

@@ -40,8 +40,8 @@
 //! - Orders are sorted by market distance at the planning quotes, not at a
 //!   quote fetched for the sort.
 //! - OHLCV pages of a candle phase are fetched one after another, not
-//!   concurrently, within the phase's deadline (10 s for a candle phase,
-//!   15 s per symbol for the HSL window), and a page
+//!   concurrently. A candle phase shares one 10 s deadline and each HSL
+//!   symbol has its own 15 s deadline. A page
 //!   that exhausts its retries starts no REST-failure cooldown
 //!   (`_defer_rest_failure`).
 
@@ -837,7 +837,7 @@ impl LiveRunner9 {
         if hsl::enabled(&self.cfg)? {
             self.refresh_hsl_sources(now, &positions)
                 .await
-                .context("HSL 1m window")?;
+                .context("HSL sources")?;
         }
         let ledger = self.ledger();
         let captured_ms = (self.wall)().max(quoted_ms).max(account_ms);
@@ -1376,9 +1376,11 @@ impl LiveRunner9 {
     /// `schedule_sources`: the symbols held or filled since the HSL history
     /// start, each with its 1m rows from the minute before that start (the
     /// left edge's close) through the last finalized minute. Each symbol has
-    /// its own deadline (`_read_sources`). The rows that arrived before a
-    /// failure are kept, so a cold window of up to 100 pages fills across
-    /// cycles instead of restarting.
+    /// its own deadline (`_read_sources`). A read that fails is logged and
+    /// the symbol's source is the rows held so far, including the pages that
+    /// arrived before the failure, as passivbot falls back to its candle
+    /// cache (`hsl_candles.acquire`); a cold window (~130 requests) fills
+    /// across cycles.
     async fn refresh_hsl_sources(&mut self, now: u64, positions: &[Position]) -> Result<()> {
         let start = hsl::history_start_ms(&self.cfg, now as i64)?.max(0) as u64;
         let floor = start.saturating_sub(ONE_MIN_MS) / ONE_MIN_MS * ONE_MIN_MS;
@@ -1402,7 +1404,7 @@ impl LiveRunner9 {
             let fetched = self
                 .fetch_range_into(&mut rows, &symbol, "1m", since, end, ONE_MIN_MS, deadline)
                 .await;
-            let buf = self.hsl_m1.entry(symbol).or_default();
+            let buf = self.hsl_m1.entry(symbol.clone()).or_default();
             let keep = ((end.saturating_sub(floor)) / ONE_MIN_MS + 1) as usize;
             let fresh = finalized(rows, end)
                 .iter()
@@ -1410,7 +1412,9 @@ impl LiveRunner9 {
                 .collect();
             merge_rows(buf, fresh, |c| c.ts, keep);
             buf.retain(|c| c.ts >= floor);
-            fetched?;
+            if let Err(e) = fetched {
+                tracing::warn!(%symbol, error = %e, rows = buf.len(), "[hsl] 1m source read failed; using held rows");
+            }
         }
         Ok(())
     }
