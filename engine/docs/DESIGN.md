@@ -45,7 +45,8 @@ and the hour, so backtest and paper agree for one seed and a Monte Carlo over
 seeds (`pbtb-bt backtest --seeds`) shows how much a result depends on when
 the scans happened. A scan add is a market order when price is at or past
 the leg's trigger; a resting add is a limit at the trigger. Adds stop once
-the position's cost reaches `ladder.max_cost_to_add`, and every
+the position's cost reaches `ladder.max_cost_to_add` or price is more than
+`ladder.max_add_distance` against the average, and every
 `ladder.add_conditions` entry must hold on the symbol.
 
 ## Backtester

@@ -165,6 +165,11 @@ fn next_add(
         }
         trigger = price;
     }
+    if let Some(d) = ladder.max_add_distance
+        && pos.side.sign() * (trigger / pos.avg_price - 1.0) < -d
+    {
+        return None;
+    }
     let conditions_hold = ladder.add_conditions.iter().all(|c| {
         input
             .features
@@ -668,6 +673,47 @@ mod tests {
         let cond = |min: f64| serde_json::json!({ "add_conditions": [ { "feature": "ret", "min": min } ] });
         assert_eq!(run(&scan_cfg(ladder(cond(-0.01)), entry.clone())), 1);
         assert_eq!(run(&scan_cfg(ladder(cond(0.01)), entry)), 0);
+    }
+
+    #[test]
+    fn max_add_distance_stops_adds_far_from_the_average() {
+        let ladder = |mode: &str, max: f64| {
+            serde_json::json!({
+                "initial": { "quote": 10.0 }, "max_legs": 5, "add_mode": mode,
+                "max_add_distance": max,
+                "legs": [ { "distance": 0.1, "from": "avg_price", "qty_mult": 1.0 } ]
+            })
+        };
+        let entry = serde_json::json!({ "top_n": 1 });
+        let (inst, mut prices, store) = world(1, &scan_cfg(ladder("scan", 1.0), entry.clone()));
+        let mut acct = Account::new(1000.0);
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Sell, 1.0, 100.0, 0.0, 0));
+        let mut run = |c: &StrategyConfig, px: f64| {
+            prices.insert("S0".into(), px);
+            adds(&decide(
+                c,
+                &DecisionInput {
+                    now: HOUR_MS,
+                    instruments: &inst,
+                    prices: &prices,
+                    features: &store,
+                    account: &acct,
+                },
+            ))
+            .len()
+        };
+        // Short at 100: a scan at 150 is 50% against the average.
+        assert_eq!(run(&scan_cfg(ladder("scan", 0.5), entry.clone()), 150.0), 1);
+        assert_eq!(
+            run(&scan_cfg(ladder("scan", 0.49), entry.clone()), 150.0),
+            0
+        );
+        // A resting add's trigger (110) is 10% away.
+        assert_eq!(
+            run(&scan_cfg(ladder("resting", 0.11), entry.clone()), 100.0),
+            1
+        );
+        assert_eq!(run(&scan_cfg(ladder("resting", 0.09), entry), 100.0), 0);
     }
 
     #[test]
