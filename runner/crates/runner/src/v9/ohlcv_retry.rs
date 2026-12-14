@@ -10,7 +10,7 @@
 //! `_read_sources` gives one symbol's HSL window (hsl_live.py). No page is
 //! sent once it has passed, and a retry that cannot sleep within it returns
 //! the last error to the caller (a candle refresh plans on cached candles;
-//! the HSL window keeps the rows it got and fails the cycle).
+//! the HSL window uses the rows it holds).
 
 use pb_exchange_bybit::ExchangeError;
 use std::future::Future;

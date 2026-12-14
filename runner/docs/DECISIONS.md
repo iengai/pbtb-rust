@@ -1799,16 +1799,18 @@ fill-confirmation state D32 lists is still not ported.
   and the refresh plans on cached candles.
 - The HSL 1m window is not under that budget: passivbot reads it in
   `_read_sources` with 15 s per symbol. Each symbol gets its own 15 s
-  deadline here. A cold window is up to 100 pages (129600 min), so the rows
-  that arrived before a failure are kept and the next cycle resumes after
-  them; the failing cycle still errors, and HSL never plans on a partial
-  window.
+  deadline here. A failed read does not fail the cycle: it logs
+  `[hsl] 1m source read failed` and the symbol's source is the rows held,
+  including the pages that arrived before the failure, as passivbot falls
+  back to its candle cache (`hsl_candles.acquire`). A cold window is up to
+  ~130 requests (129600 min), so it fills across cycles, and the next
+  cycle resumes after the last held row.
 - A retry repeats the client's whole `fetch_ohlcv` call (up to 5 requests
   when it pages); passivbot retries a single request. Accepted: a
   steady-state 1m/1h refresh is one request; only a gap of more than 1000
   rows pages.
 - Tickers and account reads are not retried (passivbot lets them fail the
   cycle); the loop error names the failing read (`fetch_tickers`,
-  `fetch_balance`, `HSL 1m window`, ...).
+  `fetch_balance`, ...).
 - Evidence: unit tests of the gate on a paused clock; `pb-mockrun9` on
   `fakev9/hsl3` unchanged (inputs 166/173, plans 205/209).
