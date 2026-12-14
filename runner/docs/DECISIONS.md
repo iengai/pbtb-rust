@@ -1800,11 +1800,17 @@ fill-confirmation state D32 lists is still not ported.
 - The HSL 1m window is not under that budget: passivbot reads it in
   `_read_sources` with 15 s per symbol. Each symbol gets its own 15 s
   deadline here. A failed read does not fail the cycle: it logs
-  `[hsl] 1m source read failed` and the symbol's source is the rows held,
-  including the pages that arrived before the failure, as passivbot falls
-  back to its candle cache (`hsl_candles.acquire`). A cold window is up to
-  ~130 requests (129600 min), so it fills across cycles, and the next
-  cycle resumes after the last held row.
+  `[hsl] 1m source read failed`, keeps the pages that arrived, and takes
+  the tail from the 1m candle buffer when that reaches back to the held
+  rows, as passivbot falls back to a candle cache that holds the candle
+  phase's rows (`hsl_candles.acquire`). The source carries
+  `candle_fetch_unavailable:1m`. A cold window (~130 requests, 129600 min)
+  fills oldest-first across cycles; while its held rows end more than 1 h
+  before now its pairs are unavailable (`candle_source_incomplete`, so
+  `tp_only_with_active_entry_cancellation`), since projecting it would
+  forward-fill a close days old into a false drawdown.
+- The candle refresh fetches symbols with exposure first, so the shared
+  10 s deadline serves them before candidates.
 - A retry repeats the client's whole `fetch_ohlcv` call (up to 5 requests
   when it pages); passivbot retries a single request. Accepted: a
   steady-state 1m/1h refresh is one request; only a gap of more than 1000
