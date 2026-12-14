@@ -107,6 +107,23 @@ fn gap_through_add_fills_at_open() {
 }
 
 #[test]
+fn scan_adds_wait_for_the_next_scan_and_fill_at_its_open() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "add_mode": "scan", "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 }),
+        json!({}),
+    );
+    // The bar after the entry trades through the 110 trigger, but adds happen
+    // only at a scan: the next one sees the 112 close and adds at the
+    // following bar's open (113).
+    let d = data(&[(100.0, 115.0, 100.0, 112.0), (113.0, 113.0, 113.0, 113.0)]);
+    let r = run(&c, &d, &params(2, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 100.0), (Reason::Add, 113.0)]
+    );
+}
+
+#[test]
 fn stop_loss_fills_at_trigger_with_slippage() {
     let c = cfg(
         json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),

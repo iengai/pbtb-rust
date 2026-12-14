@@ -15,6 +15,10 @@
 //! store and lists the symbol-hours it lacked in `missing_1m.csv`; `fill-1m`
 //! fetches exactly those (passivbot's caches first). Alternate the two until
 //! nothing is missing: a refined run can trade hours the previous one did not.
+//!
+//! `backtest --seeds 1-200` reruns a config with `entry.sessions` once per
+//! seed; each run writes to `<out>/<balance>/seed<k>`, so `fill-1m` takes
+//! every seed's `missing_1m.csv` as its own `--need`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -84,6 +88,10 @@ enum Cmd {
         /// The engine's 1m store; held symbols are then matched minute by minute.
         #[arg(long)]
         minutes: Option<PathBuf>,
+        /// Session seeds to run, e.g. `1-200` or `3,7`; each replaces
+        /// `entry.sessions.seed`. Outputs go to `<out>/<balance>/seed<k>`.
+        #[arg(long)]
+        seeds: Option<String>,
     },
     /// Put the symbol-hours listed in `missing_1m.csv` files into the 1m store.
     #[command(name = "fill-1m")]
@@ -123,6 +131,7 @@ fn main() -> Result<()> {
             params,
             out,
             minutes,
+            seeds,
         } => backtest(
             &config,
             &data,
@@ -132,6 +141,7 @@ fn main() -> Result<()> {
             &params,
             out.as_deref(),
             minutes.as_deref(),
+            seeds.as_deref().map(parse_seeds).transpose()?,
         ),
         Cmd::Fill { data, start, end } => fill(&data, parse_time(&start)?, parse_time(&end)?),
         Cmd::FillMinutes {
@@ -191,6 +201,27 @@ fn parse_time(s: &str) -> Result<Ms> {
     Ok(days_from_civil(y, m, d) * DAY_MS)
 }
 
+/// `a-b` ranges and single seeds, comma-separated.
+fn parse_seeds(s: &str) -> Result<Vec<u64>> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('-') {
+            Some((a, b)) => {
+                let (a, b): (u64, u64) = (a.parse()?, b.parse()?);
+                if a > b {
+                    bail!("bad seed range {part}");
+                }
+                out.extend(a..=b);
+            }
+            None => out.push(part.parse()?),
+        }
+    }
+    if out.is_empty() {
+        bail!("--seeds is empty");
+    }
+    Ok(out)
+}
+
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -219,9 +250,13 @@ fn backtest(
     params: &str,
     out: Option<&Path>,
     minutes: Option<&Path>,
+    seeds: Option<Vec<u64>>,
 ) -> Result<()> {
     let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
     let cfg = StrategyConfig::from_json(&text)?;
+    if seeds.is_some() && cfg.entry.sessions.is_none() {
+        bail!("--seeds needs entry.sessions in the config");
+    }
     let extra: Value = serde_json::from_str(params).context("--params")?;
     let Some(extra_obj) = extra.as_object() else {
         bail!("--params must be a JSON object")
@@ -245,35 +280,54 @@ fn backtest(
     let bars = load_bars(&src, &instruments, lo, end)?;
     instruments.retain(|i| bars.contains_key(&i.symbol));
     let bt = BacktestData { instruments, bars };
-    let results: Vec<Result<(f64, Report)>> = thread::scope(|s| {
-        let handles: Vec<_> = balances
-            .iter()
-            .map(|&b| {
-                let (cfg, bt, extra) = (&cfg, &bt, &extra);
-                s.spawn(move || -> Result<(f64, Report)> {
-                    let mut p = json!({"start_ms": start, "end_ms": end, "starting_balance": b});
-                    if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
-                        p.extend(e.clone());
-                    }
-                    let params: SimParams = serde_json::from_value(p).context("--params")?;
-                    Ok((b, run_with(cfg, bt, &params, intrabar)?))
+    let jobs: Vec<(f64, Option<u64>)> = balances
+        .iter()
+        .flat_map(|&b| match &seeds {
+            Some(ss) => ss.iter().map(|&k| (b, Some(k))).collect::<Vec<_>>(),
+            None => vec![(b, None)],
+        })
+        .collect();
+    let workers = thread::available_parallelism().map_or(4, |n| n.get());
+    for batch in jobs.chunks(workers) {
+        let results: Vec<Result<(f64, Option<u64>, Report)>> = thread::scope(|s| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|&(b, seed)| {
+                    let (cfg, bt, extra) = (&cfg, &bt, &extra);
+                    s.spawn(move || -> Result<(f64, Option<u64>, Report)> {
+                        let mut p =
+                            json!({"start_ms": start, "end_ms": end, "starting_balance": b});
+                        if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+                            p.extend(e.clone());
+                        }
+                        let params: SimParams = serde_json::from_value(p).context("--params")?;
+                        let mut cfg = cfg.clone();
+                        if let (Some(k), Some(sess)) = (seed, cfg.entry.sessions.as_mut()) {
+                            sess.seed = k;
+                        }
+                        Ok((b, seed, run_with(&cfg, bt, &params, intrabar)?))
+                    })
                 })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("backtest thread"))
-            .collect()
-    });
-    for r in results {
-        let (b, report) = r?;
-        let summary = summary(&report, start, end);
-        println!(
-            "{}",
-            serde_json::to_string(&json!({"balance": b, "summary": summary}))?
-        );
-        if let Some(out) = out {
-            write_outputs(&out.join(format!("{b}")), &report, &summary)?;
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("backtest thread"))
+                .collect()
+        });
+        for r in results {
+            let (b, seed, report) = r?;
+            let summary = summary(&report, start, end);
+            println!(
+                "{}",
+                serde_json::to_string(&json!({"balance": b, "seed": seed, "summary": summary}))?
+            );
+            if let Some(out) = out {
+                let mut dir = out.join(format!("{b}"));
+                if let Some(k) = seed {
+                    dir = dir.join(format!("seed{k}"));
+                }
+                write_outputs(&dir, &report, &summary)?;
+            }
         }
     }
     Ok(())
@@ -491,6 +545,14 @@ fn fill(data: &DataArgs, start: Ms, end: Ms) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_seed_lists_and_ranges() {
+        assert_eq!(parse_seeds("1-3,7").unwrap(), vec![1, 2, 3, 7]);
+        assert!(parse_seeds("3-1").is_err());
+        assert!(parse_seeds("").is_err());
+        assert!(parse_seeds("x").is_err());
+    }
 
     #[test]
     fn parses_dates_and_ms() {

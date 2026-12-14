@@ -38,6 +38,16 @@ those passing every entry condition, and opens them by market order within the
 position, daily and exposure limits. `Plan.resting` is the full desired set of
 working orders.
 
+Entries, and adds in `add_mode: scan`, happen only in scan hours: hours in
+`entry.hours_utc` (all when empty) that are also drawn sessions when
+`entry.sessions` is set. A session is a per-hour draw from a hash of the seed
+and the hour, so backtest and paper agree for one seed and a Monte Carlo over
+seeds (`pbtb-bt backtest --seeds`) shows how much a result depends on when
+the scans happened. A scan add is a market order when price is at or past
+the leg's trigger; a resting add is a limit at the trigger. Adds stop once
+the position's cost reaches `ladder.max_cost_to_add`, and every
+`ladder.add_conditions` entry must hold on the symbol.
+
 ## Backtester
 
 Each hour `t`: decide on bars closed by `t`; market orders fill at bar `t`'s

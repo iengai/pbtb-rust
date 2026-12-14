@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::features::IndicatorSpec;
-use crate::domain::market::Side;
+use crate::domain::market::{DAY_MS, HOUR_MS, Ms, Side};
 
 /// The config schema version this build reads.
 pub const CONFIG_VERSION: u32 = 1;
@@ -74,6 +74,58 @@ pub struct EntrySpec {
     /// Hours after a symbol's position closes before it may reopen.
     #[serde(default)]
     pub reentry_cooldown_hours: f64,
+    /// Scans happen only in randomly drawn hours; absent = every allowed hour.
+    #[serde(default)]
+    pub sessions: Option<Sessions>,
+}
+
+/// Scan sessions drawn per UTC hour: hour `h` is a session with probability
+/// `min(1, per_day * w_h / sum(w))`, where `w` is `hour_weights` (all 1 when
+/// empty) zeroed outside `entry.hours_utc`. The draw is a hash of `seed` and
+/// the hour, so a backtest and a paper run with the same seed agree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sessions {
+    /// Expected sessions per day.
+    pub per_day: f64,
+    /// 24 relative weights, one per UTC hour.
+    #[serde(default)]
+    pub hour_weights: Vec<f64>,
+    #[serde(default)]
+    pub seed: u64,
+}
+
+impl Sessions {
+    fn weight(&self, hour: usize, hours_utc: &[u8]) -> f64 {
+        if !hours_utc.is_empty() && !hours_utc.iter().any(|&h| h as usize == hour) {
+            return 0.0;
+        }
+        self.hour_weights.get(hour).copied().unwrap_or(1.0)
+    }
+
+    pub fn probability(&self, hour: usize, hours_utc: &[u8]) -> f64 {
+        let total: f64 = (0..24).map(|h| self.weight(h, hours_utc)).sum();
+        if total <= 0.0 {
+            return 0.0;
+        }
+        (self.per_day * self.weight(hour, hours_utc) / total).min(1.0)
+    }
+
+    /// Whether the UTC hour containing `now` is a session.
+    pub fn is_session(&self, now: Ms, hours_utc: &[u8]) -> bool {
+        let hour_index = now.div_euclid(HOUR_MS);
+        let hour = (now.rem_euclid(DAY_MS) / HOUR_MS) as usize;
+        unit_hash(self.seed, hour_index as u64) < self.probability(hour, hours_utc)
+    }
+}
+
+/// A uniform draw in [0, 1) from `seed` and `key` (SplitMix64 finalizer).
+fn unit_hash(seed: u64, key: u64) -> f64 {
+    let mut z = seed ^ key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,6 +156,25 @@ pub struct LadderSpec {
     pub repeat: Option<Leg>,
     /// Total fills including the initial one.
     pub max_legs: u32,
+    #[serde(default)]
+    pub add_mode: AddMode,
+    /// Every condition must hold on the symbol for an add to be placed.
+    #[serde(default)]
+    pub add_conditions: Vec<Condition>,
+    /// No add once the position's cost (qty x average price) reaches this,
+    /// in quote currency; the add that crosses it is still placed.
+    #[serde(default)]
+    pub max_cost_to_add: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddMode {
+    /// A limit order rests at the trigger price.
+    #[default]
+    Resting,
+    /// At each scan, a market add if price is at or past the trigger.
+    Scan,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -217,6 +288,29 @@ impl StrategyConfig {
         if self.entry.hours_utc.iter().any(|&h| h > 23) {
             return err("entry.hours_utc must be 0-23".into());
         }
+        if let Some(s) = &self.entry.sessions {
+            if !(s.per_day.is_finite() && s.per_day >= 0.0) {
+                return err("entry.sessions.per_day must be finite and >= 0".into());
+            }
+            if !s.hour_weights.is_empty()
+                && (s.hour_weights.len() != 24
+                    || s.hour_weights.iter().any(|w| !(w.is_finite() && *w >= 0.0)))
+            {
+                return err("entry.sessions.hour_weights must be 24 finite values >= 0".into());
+            }
+        }
+        for c in &self.ladder.add_conditions {
+            if !known(&c.feature) {
+                return err(format!("add condition names unknown feature {}", c.feature));
+            }
+        }
+        if self
+            .ladder
+            .max_cost_to_add
+            .is_some_and(|c| !(c.is_finite() && c > 0.0))
+        {
+            return err("ladder.max_cost_to_add must be > 0".into());
+        }
         match self.ladder.initial {
             Sizing::EquityFraction(f) | Sizing::Quote(f) if !(f.is_finite() && f > 0.0) => {
                 return err("ladder.initial must be > 0".into());
@@ -259,3 +353,64 @@ impl StrategyConfig {
 #[derive(Debug, thiserror::Error, PartialEq)]
 #[error("invalid strategy config: {0}")]
 pub struct ConfigError(pub String);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sessions(per_day: f64, hour_weights: Vec<f64>) -> Sessions {
+        Sessions {
+            per_day,
+            hour_weights,
+            seed: 7,
+        }
+    }
+
+    fn count(s: &Sessions, days: i64, hours_utc: &[u8]) -> [u32; 24] {
+        let mut n = [0; 24];
+        for h in 0..days * 24 {
+            if s.is_session(h * HOUR_MS + 5 * 60_000, hours_utc) {
+                n[(h % 24) as usize] += 1;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn sessions_average_per_day_and_follow_weights() {
+        let mut w = vec![0.0; 24];
+        w[8] = 3.0;
+        w[14] = 1.0;
+        let days = 4000;
+        let n = count(&sessions(0.8, w), days, &[]);
+        assert_eq!(n.iter().sum::<u32>(), n[8] + n[14]);
+        // p(8) = 0.6, p(14) = 0.2.
+        assert!((n[8] as f64 / days as f64 - 0.6).abs() < 0.03, "{}", n[8]);
+        assert!((n[14] as f64 / days as f64 - 0.2).abs() < 0.03, "{}", n[14]);
+    }
+
+    #[test]
+    fn sessions_respect_allowed_hours_and_saturate() {
+        let n = count(&sessions(100.0, vec![]), 30, &[3, 9]);
+        let expected: [u32; 24] = std::array::from_fn(|h| if h == 3 || h == 9 { 30 } else { 0 });
+        assert_eq!(n, expected);
+        assert_eq!(count(&sessions(0.0, vec![]), 30, &[]), [0; 24]);
+    }
+
+    #[test]
+    fn sessions_are_a_function_of_seed_and_hour() {
+        let a = sessions(2.0, vec![]);
+        let b = Sessions {
+            seed: 8,
+            ..a.clone()
+        };
+        let draws = |s: &Sessions| count(s, 200, &[]);
+        assert_eq!(draws(&a), draws(&a));
+        assert_ne!(draws(&a), draws(&b));
+        // Minutes inside one hour share its draw.
+        for h in 0..500 {
+            let t = h * HOUR_MS;
+            assert_eq!(a.is_session(t, &[]), a.is_session(t + 59 * 60_000, &[]));
+        }
+    }
+}

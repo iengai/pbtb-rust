@@ -95,6 +95,8 @@ pbtb-bt backtest --config configs/passive_income.json --store <1h store> --instr
 pbtb-bt backtest ... --minutes <1m store> --out <out>
 pbtb-bt fill-1m --minutes <1m store> --passivbot-root <passivbot> --instruments <instruments.json> \
     --need <out>/1000/missing_1m.csv
+# Session Monte Carlo: outputs and missing_1m.csv go to <out>/<balance>/seed<k>; pass each as --need
+pbtb-bt backtest ... --minutes <1m store> --seeds 1-200 --out <out>
 # Top up the 1h store; hours passivbot's caches already hold are not downloaded:
 pbtb-bt fill --store <1h store> --instruments <instruments.json> --passivbot-root <passivbot> --start 2021-11-01
 ```

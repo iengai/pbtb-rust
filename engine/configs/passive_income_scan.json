@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "name": "passive_income_scan_v1",
+  "side": "short",
+  "features": {
+    "ret_24h": { "kind": "return", "hours": 24 },
+    "turnover_24h": { "kind": "turnover", "hours": 24 }
+  },
+  "universe": { "min_age_days": 30.0, "exclude": [] },
+  "score": {
+    "terms": [ { "feature": "ret_24h", "weight": 1.0 } ]
+  },
+  "entry": {
+    "top_n": 3,
+    "conditions": [ { "feature": "ret_24h", "min": 0.10 } ],
+    "sessions": {
+      "per_day": 1.5,
+      "hour_weights": [0, 0, 0, 0, 0, 0, 0, 1, 4, 2, 2, 3, 1, 1, 4, 3, 2, 2, 1, 1, 0, 0, 0, 0],
+      "seed": 1
+    }
+  },
+  "ladder": {
+    "initial": { "quote": 30.0 },
+    "legs": [
+      { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 },
+      { "distance": 0.15, "from": "avg_price", "qty_mult": 2.0 }
+    ],
+    "repeat": { "distance": 0.22, "from": "avg_price", "qty_mult": 0.8 },
+    "max_legs": 9,
+    "add_mode": "scan",
+    "max_cost_to_add": 250.0
+  },
+  "exit": { "take_profit": 0.039 },
+  "risk": { "max_positions": 25 }
+}
