@@ -1793,15 +1793,20 @@ fill-confirmation state D32 lists is still not ported.
   of `CandlestickManager._ccxt_fetch_ohlcv_once`: up to 9 attempts; a rate
   limit opens a 5 s backoff shared by every later page of the runner, and
   the retry sleeps the larger of that and a doubling delay (1 s, cap 20 s).
-- Each candle phase of a cycle (the candle refresh, the trailing
-  backfills, the HSL 1m window) has one 10 s deadline, as passivbot wraps
-  each in `remote_fetch_budget(10.0)`; no page is sent after it, so a
-  sustained limit delays the HSL step by at most the two earlier phases.
-  A page that still fails returns its last error (candle refresh: plan on
-  cached candles; HSL window: the cycle fails).
+- The candle refresh and the trailing backfills each have one 10 s
+  deadline per cycle, as passivbot wraps each in `remote_fetch_budget(10.0)`;
+  no page is sent after it. A page that still fails returns its last error,
+  and the refresh plans on cached candles.
+- The HSL 1m window is not under that budget: passivbot reads it in
+  `_read_sources` with 15 s per symbol. Each symbol gets its own 15 s
+  deadline here. A cold window is up to 100 pages (129600 min), so the rows
+  that arrived before a failure are kept and the next cycle resumes after
+  them; the failing cycle still errors, and HSL never plans on a partial
+  window.
 - A retry repeats the client's whole `fetch_ohlcv` call (up to 5 requests
-  when it pages); passivbot retries a single request. Accepted: a 1m/1h
-  refresh is one request.
+  when it pages); passivbot retries a single request. Accepted: a
+  steady-state 1m/1h refresh is one request; only a gap of more than 1000
+  rows pages.
 - Tickers and account reads are not retried (passivbot lets them fail the
   cycle); the loop error names the failing read (`fetch_tickers`,
   `fetch_balance`, `HSL 1m window`, ...).

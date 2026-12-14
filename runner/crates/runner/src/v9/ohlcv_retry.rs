@@ -5,11 +5,12 @@
 //! backoff of 5 s that every later page waits out before it is sent, and the
 //! retry sleeps the larger of that backoff and its own doubling delay (1 s,
 //! capped at 20 s). Other errors are retried on the doubling delay alone.
-//! Pages share their caller's remote-fetch deadline (passivbot's
-//! `remote_fetch_budget(10.0)` around a candle phase): no page is sent once
-//! it has passed, and a retry that cannot sleep within it returns the last
-//! error to the caller (a candle refresh plans on cached candles; the HSL
-//! window fails the cycle).
+//! Pages share their caller's deadline: passivbot's
+//! `remote_fetch_budget(10.0)` around a candle phase, or the 15 s
+//! `_read_sources` gives one symbol's HSL window (hsl_live.py). No page is
+//! sent once it has passed, and a retry that cannot sleep within it returns
+//! the last error to the caller (a candle refresh plans on cached candles;
+//! the HSL window keeps the rows it got and fails the cycle).
 
 use pb_exchange_bybit::ExchangeError;
 use std::future::Future;
@@ -36,6 +37,10 @@ pub const BYBIT: Policy = Policy {
 /// The remote-fetch budget of one live candle phase
 /// (`remote_fetch_budget(10.0)`, passivbot.py).
 pub const PHASE_BUDGET: Duration = Duration::from_secs(10);
+
+/// One symbol's HSL source read (`_read_sources(timeout_seconds=15.0)`,
+/// hsl_live.py).
+pub const HSL_SOURCE_BUDGET: Duration = Duration::from_secs(15);
 
 /// The deadline of a candle phase that starts now.
 pub fn phase_deadline() -> Instant {

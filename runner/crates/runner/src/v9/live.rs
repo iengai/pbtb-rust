@@ -40,7 +40,8 @@
 //! - Orders are sorted by market distance at the planning quotes, not at a
 //!   quote fetched for the sort.
 //! - OHLCV pages of a candle phase are fetched one after another, not
-//!   concurrently, within the phase's 10 s remote-fetch deadline, and a page
+//!   concurrently, within the phase's deadline (10 s for a candle phase,
+//!   15 s per symbol for the HSL window), and a page
 //!   that exhausts its retries starts no REST-failure cooldown
 //!   (`_defer_rest_failure`).
 
@@ -473,12 +474,30 @@ impl LiveRunner9 {
         &self,
         symbol: &str,
         timeframe: &str,
-        mut since: u64,
+        since: u64,
         end: u64,
         period: u64,
         deadline: Instant,
     ) -> Result<Vec<[f64; 6]>> {
         let mut out = Vec::new();
+        self.fetch_range_into(&mut out, symbol, timeframe, since, end, period, deadline)
+            .await?;
+        Ok(out)
+    }
+
+    /// `fetch_range` into `out`, which keeps the pages that arrived before
+    /// an error.
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_range_into(
+        &self,
+        out: &mut Vec<[f64; 6]>,
+        symbol: &str,
+        timeframe: &str,
+        mut since: u64,
+        end: u64,
+        period: u64,
+        deadline: Instant,
+    ) -> Result<()> {
         for _ in 0..100 {
             let page = self
                 .ohlcv_gate
@@ -496,7 +515,7 @@ impl LiveRunner9 {
             }
             since = last + period;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Most 1m rows a symbol's buffer keeps
@@ -1356,9 +1375,11 @@ impl LiveRunner9 {
 
     /// `schedule_sources`: the symbols held or filled since the HSL history
     /// start, each with its 1m rows from the minute before that start (the
-    /// left edge's close) through the last finalized minute.
+    /// left edge's close) through the last finalized minute. Each symbol has
+    /// its own deadline (`_read_sources`). The rows that arrived before a
+    /// failure are kept, so a cold window of up to 100 pages fills across
+    /// cycles instead of restarting.
     async fn refresh_hsl_sources(&mut self, now: u64, positions: &[Position]) -> Result<()> {
-        let deadline = ohlcv_retry::phase_deadline();
         let start = hsl::history_start_ms(&self.cfg, now as i64)?.max(0) as u64;
         let floor = start.saturating_sub(ONE_MIN_MS) / ONE_MIN_MS * ONE_MIN_MS;
         let end = now / ONE_MIN_MS * ONE_MIN_MS - ONE_MIN_MS;
@@ -1376,9 +1397,11 @@ impl LiveRunner9 {
                 Some(c) => c.ts + ONE_MIN_MS,
                 None => floor,
             };
-            let rows = self
-                .fetch_range(&symbol, "1m", since, end, ONE_MIN_MS, deadline)
-                .await?;
+            let deadline = Instant::now() + ohlcv_retry::HSL_SOURCE_BUDGET;
+            let mut rows = Vec::new();
+            let fetched = self
+                .fetch_range_into(&mut rows, &symbol, "1m", since, end, ONE_MIN_MS, deadline)
+                .await;
             let buf = self.hsl_m1.entry(symbol).or_default();
             let keep = ((end.saturating_sub(floor)) / ONE_MIN_MS + 1) as usize;
             let fresh = finalized(rows, end)
@@ -1387,6 +1410,7 @@ impl LiveRunner9 {
                 .collect();
             merge_rows(buf, fresh, |c| c.ts, keep);
             buf.retain(|c| c.ts >= floor);
+            fetched?;
         }
         Ok(())
     }
