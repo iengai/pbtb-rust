@@ -6,7 +6,7 @@ use crate::domain::account::{Account, Position};
 use crate::domain::features::FeatureStore;
 use crate::domain::market::{DAY_MS, HOUR_MS, Instrument, Ms};
 use crate::domain::order::{Order, OrderKind, Plan, Reason};
-use crate::domain::strategy::{LegAnchor, Sizing, StrategyConfig};
+use crate::domain::strategy::{AddMode, LegAnchor, Sizing, StrategyConfig};
 
 pub struct DecisionInput<'a> {
     pub now: Ms,
@@ -31,6 +31,7 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
         return plan;
     }
     let mut total_notional = acct.total_notional(|s| input.price(s));
+    let scanning = scanning(cfg, input.now);
 
     let mut kept = 0usize;
     for (symbol, pos) in &acct.positions {
@@ -64,13 +65,33 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
                 Reason::StopLoss,
             ));
         }
-        if let Some(add) = next_add(cfg, symbol, pos, equity, total_notional, price) {
-            plan.resting.push(add);
+        if let Some(add) = next_add(cfg, input, symbol, pos, equity, total_notional, price) {
+            match add.kind {
+                OrderKind::Market if scanning => {
+                    total_notional += add.qty * price;
+                    plan.market.push(add);
+                }
+                OrderKind::Market => {}
+                _ => plan.resting.push(add),
+            }
         }
     }
 
-    plan_entries(cfg, input, equity, total_notional, kept, &mut plan);
+    if scanning {
+        plan_entries(cfg, input, equity, total_notional, kept, &mut plan);
+    }
     plan
+}
+
+/// Whether `now` falls in an hour where the strategy scans: one of
+/// `entry.hours_utc` (any when empty) and, with sessions, a drawn session.
+pub fn scanning(cfg: &StrategyConfig, now: Ms) -> bool {
+    let e = &cfg.entry;
+    let hour = now.rem_euclid(DAY_MS) / HOUR_MS;
+    (e.hours_utc.is_empty() || e.hours_utc.iter().any(|&h| h as i64 == hour))
+        && e.sessions
+            .as_ref()
+            .is_none_or(|s| s.is_session(now, &e.hours_utc))
 }
 
 fn close_order(symbol: &str, pos: &Position, kind: OrderKind, reason: Reason) -> Order {
@@ -112,15 +133,23 @@ fn forced_exit(
     None
 }
 
+/// The next add: a resting limit at the trigger, or in scan mode a market
+/// order when price is already at or past it.
 fn next_add(
     cfg: &StrategyConfig,
+    input: &DecisionInput,
     symbol: &str,
     pos: &Position,
     equity: f64,
     total_notional: f64,
     price: f64,
 ) -> Option<Order> {
-    if pos.legs >= cfg.ladder.max_legs {
+    let ladder = &cfg.ladder;
+    if pos.legs >= ladder.max_legs
+        || ladder
+            .max_cost_to_add
+            .is_some_and(|cap| pos.qty * pos.avg_price >= cap)
+    {
         return None;
     }
     let leg = cfg.leg(pos.legs as usize - 1)?;
@@ -128,7 +157,23 @@ fn next_add(
         LegAnchor::AvgPrice => pos.avg_price,
         LegAnchor::LastFill => pos.last_fill_price,
     };
-    let trigger = pos.side.adverse(anchor, leg.distance);
+    let mut trigger = pos.side.adverse(anchor, leg.distance);
+    if ladder.add_mode == AddMode::Scan {
+        // Short: add once price >= trigger; long: once price <= trigger.
+        if pos.side.sign() * (price - trigger) > 0.0 {
+            return None;
+        }
+        trigger = price;
+    }
+    let conditions_hold = ladder.add_conditions.iter().all(|c| {
+        input
+            .features
+            .value(symbol, &c.feature, price)
+            .is_some_and(|v| c.holds(v))
+    });
+    if !conditions_hold {
+        return None;
+    }
     let qty = pos.last_fill_qty * leg.qty_mult;
     let added = qty * trigger;
     if let Some(cap) = cfg.risk.max_symbol_exposure
@@ -147,7 +192,10 @@ fn next_add(
         side: pos.side,
         order_side: pos.side.opening(),
         qty,
-        kind: OrderKind::Limit { price: trigger },
+        kind: match ladder.add_mode {
+            AddMode::Resting => OrderKind::Limit { price: trigger },
+            AddMode::Scan => OrderKind::Market,
+        },
         reduce_only: false,
         reason: Reason::Add,
     })
@@ -164,10 +212,6 @@ fn plan_entries(
     plan: &mut Plan,
 ) {
     let entry = &cfg.entry;
-    let hour = input.now.rem_euclid(DAY_MS) / HOUR_MS;
-    if !entry.hours_utc.is_empty() && !entry.hours_utc.iter().any(|&h| h as i64 == hour) {
-        return;
-    }
     let mut slots = cfg.risk.max_positions.saturating_sub(held);
     if let Some(cap) = entry.max_per_day {
         let today = input
@@ -518,6 +562,159 @@ mod tests {
         );
         assert_eq!(plan.market[0].reason, Reason::RiskClose);
         assert!(plan.resting.is_empty());
+    }
+
+    fn scan_cfg(ladder: serde_json::Value, entry: serde_json::Value) -> StrategyConfig {
+        let mut c = cfg(entry, serde_json::json!({ "max_positions": 1 }));
+        let mut v = serde_json::to_value(&c).unwrap();
+        v["ladder"] = ladder;
+        c = StrategyConfig::from_json(&v.to_string()).unwrap();
+        c
+    }
+
+    fn adds(plan: &Plan) -> Vec<&Order> {
+        plan.market
+            .iter()
+            .chain(&plan.resting)
+            .filter(|o| o.reason == Reason::Add)
+            .collect()
+    }
+
+    #[test]
+    fn scan_adds_are_market_orders_once_price_is_past_the_trigger() {
+        let c = scan_cfg(
+            serde_json::json!({
+                "initial": { "quote": 10.0 }, "max_legs": 3, "add_mode": "scan",
+                "legs": [ { "distance": 0.1, "from": "avg_price", "qty_mult": 2.0 } ]
+            }),
+            serde_json::json!({ "top_n": 1, "hours_utc": [1] }),
+        );
+        let (inst, mut prices, store) = world(1, &c);
+        let mut acct = Account::new(1000.0);
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Sell, 1.0, 100.0, 0.0, 0));
+        let mut at = |px: f64, h: i64| {
+            prices.insert("S0".into(), px);
+            decide(
+                &c,
+                &DecisionInput {
+                    now: h * HOUR_MS,
+                    instruments: &inst,
+                    prices: &prices,
+                    features: &store,
+                    account: &acct,
+                },
+            )
+        };
+        assert!(adds(&at(109.0, 1)).is_empty());
+        let plan = at(112.0, 1);
+        let a = adds(&plan);
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].kind, a[0].qty), (OrderKind::Market, 2.0));
+        // Outside a scan hour nothing is added, at market or resting.
+        assert!(adds(&at(112.0, 2)).is_empty());
+    }
+
+    #[test]
+    fn cost_cap_and_add_conditions_stop_adds() {
+        let ladder = |extra: serde_json::Value| {
+            let mut l = serde_json::json!({
+                "initial": { "quote": 10.0 }, "max_legs": 5,
+                "legs": [ { "distance": 0.1, "from": "avg_price", "qty_mult": 1.0 } ]
+            });
+            l.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            l
+        };
+        let (inst, prices, store) = world(
+            1,
+            &cfg(
+                serde_json::json!({ "top_n": 1 }),
+                serde_json::json!({ "max_positions": 1 }),
+            ),
+        );
+        let mut acct = Account::new(1000.0);
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Sell, 1.0, 100.0, 0.0, 0));
+        let run = |c: &StrategyConfig| {
+            adds(&decide(
+                c,
+                &DecisionInput {
+                    now: HOUR_MS,
+                    instruments: &inst,
+                    prices: &prices,
+                    features: &store,
+                    account: &acct,
+                },
+            ))
+            .len()
+        };
+        let entry = serde_json::json!({ "top_n": 1 });
+        // Cost is 1 x 100 = 100.
+        assert_eq!(
+            run(&scan_cfg(
+                ladder(serde_json::json!({ "max_cost_to_add": 100.01 })),
+                entry.clone()
+            )),
+            1
+        );
+        assert_eq!(
+            run(&scan_cfg(
+                ladder(serde_json::json!({ "max_cost_to_add": 100.0 })),
+                entry.clone()
+            )),
+            0
+        );
+        // S0 trades at the close an hour back: its return is 0.
+        let cond = |min: f64| serde_json::json!({ "add_conditions": [ { "feature": "ret", "min": min } ] });
+        assert_eq!(run(&scan_cfg(ladder(cond(-0.01)), entry.clone())), 1);
+        assert_eq!(run(&scan_cfg(ladder(cond(0.01)), entry)), 0);
+    }
+
+    #[test]
+    fn sessions_gate_entries() {
+        let with = |per_day: f64| {
+            cfg(
+                serde_json::json!({ "top_n": 1, "sessions": { "per_day": per_day, "seed": 3 } }),
+                serde_json::json!({ "max_positions": 1 }),
+            )
+        };
+        let (inst, prices, store) = world(2, &with(0.0));
+        let acct = Account::new(1000.0);
+        let opened = |c: &StrategyConfig| {
+            (0..48)
+                .filter(|h| {
+                    !entries(&decide(
+                        c,
+                        &DecisionInput {
+                            now: h * HOUR_MS,
+                            instruments: &inst,
+                            prices: &prices,
+                            features: &store,
+                            account: &acct,
+                        },
+                    ))
+                    .is_empty()
+                })
+                .count()
+        };
+        assert_eq!(opened(&with(0.0)), 0);
+        assert_eq!(opened(&with(24.0)), 48);
+        let some = opened(&with(3.0));
+        assert!((1..48).contains(&some), "{some}");
+        assert_eq!(
+            some,
+            (0..48)
+                .filter(|h| scanning(&with(3.0), h * HOUR_MS))
+                .count()
+        );
+    }
+
+    #[test]
+    fn passive_income_scan_config_loads() {
+        let s = include_str!("../../../../configs/passive_income_scan.json");
+        let c = StrategyConfig::from_json(s).unwrap();
+        assert_eq!(c.ladder.add_mode, AddMode::Scan);
+        assert!(c.entry.sessions.is_some());
     }
 
     #[test]

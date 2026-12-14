@@ -2,6 +2,33 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-14 -- scan sessions, scan adds, add cost cap
+
+**Changed.** Optional config blocks, all off by default:
+`entry.sessions` (`per_day`, 24 `hour_weights`, `seed`) draws the scan
+hours; `ladder.add_mode: scan` places adds as market orders at a scan when
+price is past the trigger instead of resting limits;
+`ladder.max_cost_to_add` stops adds once qty x average reaches a quote
+amount; `ladder.add_conditions` gates adds on features. `pbtb-bt backtest
+--seeds 1-200` runs every balance per seed into `<out>/<balance>/seed<k>`.
+`configs/passive_income_scan.json` is the leader model from the
+2026-12-14 lab study (`tmp_engine_stage/pi_1m/`): $30 first leg, 24h-return
+rank with a +10% floor, adds at +10/+15/+22% only while cost < $250, no
+stop. Why: his entry times are not explained by any of 746 tested features
+(`timing_search/REPORT.md`), so timing is a swept nuisance parameter, and
+his adds are scan-time market orders (113 of 117 came after price passed
+the add price, median 204 min after the +10% cross).
+
+**Verified.** New tests: session frequency and hour weights over 4000 days,
+allowed hours, seed determinism; scan add only past the trigger and only in
+scan hours; cost cap and add conditions; sessions gate entries; backtest
+scan add fills at the next scan's open.
+
+**Next.** Lab: 1m runs of `passive_income_scan` over his window, 2026-03..12
+and 2022 at $3000, sweeping `per_day`, the floor, `max_cost_to_add` and
+total exposure, 200 seeds each; report median and p5/p95 of multiple and
+worst intrabar drawdown, and liquidations.
+
 ## 2026-12-13 -- trailing restarts at each add
 
 **Changed.** `Account::apply_fill` resets `best_price` to the add's price.
