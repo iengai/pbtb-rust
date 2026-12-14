@@ -2,6 +2,21 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-14 -- line-9 OHLCV rate-limit retry
+
+**Changed.** OHLCV pages retry rate limits with passivbot's Bybit policy
+and a shared 5 s backoff (D44); loop errors name the failing read.
+
+**Verified.** Unit tests; `fakev9/hsl3` unchanged (inputs 166/173, plans
+205/209).
+
+**Why.** Both paper bots hit the hourly error budget twice a day on Bybit
+rate limits (top of the hour, shared NAT IP); Python retries the same
+limits without an error.
+
+**Next.** v900 rebuild; check a day for loop errors by read and for the
+first daily rebuild of held coins.
+
 ## 2026-12-13 -- rebuild held HSL scopes too; line 9 at 384 MiB
 
 **Changed.** Held coin-HSL scopes are rebuilt daily while `normal` with

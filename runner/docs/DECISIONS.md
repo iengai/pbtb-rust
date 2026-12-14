@@ -1780,3 +1780,24 @@ fill-confirmation state D32 lists is still not ported.
   and plans (205/209), with the same mismatch lines, as no rebuild.
 - The line-9 task memory is 384 MiB: one day of paper runs peaked at 227
   and 234 MB with steps after native replays.
+
+## D44 (2026-12-14) Line-9 OHLCV pages retry rate limits as passivbot does
+
+- Over 24 h both line-9 paper bots logged 113-122 `run_execution_loop`
+  errors, every one `rate limited`, and twice a day the hourly error budget
+  restarted the bot in-process. Candle refreshes hit the limit ~500 times,
+  45 % of them at minutes :00-:01 when every bot behind the NAT fetches the
+  closed 1h/15m/5m candles. Python v9 on the same IP logged the same limits
+  as `ccxt_fetch_ohlcv_failed ... action=retry` and no error.
+- Each OHLCV page now goes through `v9::ohlcv_retry::Gate` with Bybit's
+  values of `CandlestickManager._ccxt_fetch_ohlcv_once`: up to 9 attempts;
+  a rate limit opens a 5 s backoff shared by every later page of the
+  runner, and the retry sleeps the larger of that and a doubling delay
+  (1 s, cap 20 s); the 15 s live remote-fetch budget bounds the attempt.
+  A page that still fails is handled as before.
+- Tickers and account reads are not retried (passivbot lets them fail the
+  cycle); the loop error now names the failing read (`fetch_tickers`,
+  `fetch_balance`, `HSL 1m window`, ...).
+- Evidence: unit tests of the gate; `pb-mockrun9` on `fakev9/hsl3`
+  unchanged (inputs 166/173, plans 205/209).
+
