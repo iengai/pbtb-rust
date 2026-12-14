@@ -2,6 +2,22 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-14 -- add distance cap
+
+**Changed.** `ladder.max_add_distance`: no add once price is that fraction
+against the average (scan adds stop chasing; resting adds are not placed
+beyond it). Why: the lab Monte Carlo of `passive_income_scan` ($3000, 50
+seeds, `pi_1m/mc/RESULTS.md`) liquidated 22% of seeds at 1.5 scans/day in
+the leader's window and 58% over 2026-03..12, almost all from one coin
+squeezing 30-90x (IRYS 10-21..23, RAVE 04-09..18) after scan adds at
++154% and +275% from the average; the pre-add cost cap let them through.
+
+**Verified.** New decide test for scan and resting adds.
+
+**Next.** Lab Monte Carlo with `max_add_distance` and `risk.max_symbol_loss`
+swept, to see whether the liquidation tail can be removed at an acceptable
+return.
+
 ## 2026-12-14 -- scan sessions, scan adds, add cost cap
 
 **Changed.** Optional config blocks, all off by default:

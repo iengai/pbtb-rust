@@ -165,6 +165,11 @@ pub struct LadderSpec {
     /// in quote currency; the add that crosses it is still placed.
     #[serde(default)]
     pub max_cost_to_add: Option<f64>,
+    /// No add once price is more than this fraction against the average: a
+    /// scan add stops chasing a runaway move, a resting add is not placed
+    /// beyond it. A long is only capped when this is below 1.
+    #[serde(default)]
+    pub max_add_distance: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +315,13 @@ impl StrategyConfig {
             .is_some_and(|c| !(c.is_finite() && c > 0.0))
         {
             return err("ladder.max_cost_to_add must be > 0".into());
+        }
+        if self
+            .ladder
+            .max_add_distance
+            .is_some_and(|d| !(d.is_finite() && d > 0.0))
+        {
+            return err("ladder.max_add_distance must be > 0".into());
         }
         match self.ladder.initial {
             Sizing::EquityFraction(f) | Sizing::Quote(f) if !(f.is_finite() && f > 0.0) => {
