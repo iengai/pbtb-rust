@@ -598,6 +598,9 @@ pub type Projection = (HslPriceGrid, Option<(f64, i64)>, Vec<String>);
 pub struct CandleSources<'a> {
     pub has_candles: bool,
     pub reasons: BTreeSet<String>,
+    /// The rows end too long before now to project: the symbol's pairs are
+    /// unavailable (`candle_source_incomplete`).
+    pub incomplete: bool,
     rows: SourceRows<'a>,
 }
 
@@ -632,6 +635,7 @@ impl<'a> CandleSources<'a> {
         Self {
             has_candles: !rows.is_empty(),
             reasons,
+            incomplete: false,
             rows: SourceRows::Native(HslCandleSource::new(rows)),
         }
     }
@@ -641,7 +645,19 @@ impl<'a> CandleSources<'a> {
         Self {
             has_candles: !rows.is_empty(),
             reasons: BTreeSet::new(),
+            incomplete: false,
             rows: SourceRows::Minutes(rows),
+        }
+    }
+
+    /// The held 1m rows of a symbol whose fetch failed
+    /// (`candle_fetch_unavailable:1m`); `current` when they reach close
+    /// enough to now to be projected.
+    pub fn minutes_failed(rows: &'a [MinuteClose], current: bool) -> Self {
+        Self {
+            reasons: BTreeSet::from(["candle_fetch_unavailable:1m".to_string()]),
+            incomplete: !current,
+            ..Self::minutes(rows)
         }
     }
 
@@ -1336,6 +1352,10 @@ impl HslState {
                     pair_problems.insert(key.clone(), "current_contract_metadata_unavailable");
                     continue;
                 };
+                if source.is_some_and(|s| s.incomplete) {
+                    pair_problems.insert(key.clone(), "candle_source_incomplete");
+                    continue;
+                }
                 if !projected.contains_key(symbol) {
                     let (grid, last, reasons) = match source {
                         Some(s) => s.project(start, now),
@@ -2089,6 +2109,61 @@ mod tests {
             "bootstrap_observed_ms": null, "retained_from_ms": null, "boundary_at_ms": null,
             "retention_horizon_ms": 60000, "reconstruction": "not_initialized"}});
         assert_eq!(continuity_status(&fresh, 10).unwrap(), (false, None));
+    }
+
+    #[test]
+    fn an_incomplete_source_makes_its_pairs_unavailable() {
+        let c = cfg("tm_hslcoin.json", |_| {});
+        let now = 1_765_000_000_000i64;
+        let a = "A/USDT:USDT".to_string();
+        let positions = BTreeMap::from([((a.clone(), "long"), (10.0, 1.0))]);
+        let eligible = [BTreeSet::from([a.clone()]), BTreeSet::new()];
+        let quotes = BTreeMap::from([(
+            a.clone(),
+            Quote {
+                last: 1.0,
+                fetched_ms: now,
+                valid: true,
+            },
+        )]);
+        let rows = [MinuteClose {
+            ts: (now - 30 * 86_400_000) as u64,
+            close: 1.0,
+        }];
+        let c_mults = BTreeMap::from([(a.clone(), 1.0)]);
+        let qty_steps = BTreeMap::from([(a.clone(), 1.0)]);
+        let (orders, fills) = (BTreeSet::new(), Vec::new());
+        for (current, problem) in [(false, true), (true, false)] {
+            let sources =
+                BTreeMap::from([(a.clone(), CandleSources::minutes_failed(&rows, current))]);
+            let input = CaptureInput {
+                now_ms: now,
+                max_current_age_ms: 10_000,
+                balance: 1000.0,
+                balance_observed_ms: now,
+                balance_invalidated: false,
+                positions: &positions,
+                positions_observed_ms: now,
+                positions_revision: 1,
+                positions_invalidated: false,
+                open_order_pairs: &orders,
+                eligible: &eligible,
+                fills: &fills,
+                fill_interval: Some((now - 1, now)),
+                quotes: &quotes,
+                sources: &sources,
+                c_mults: &c_mults,
+                qty_steps: &qty_steps,
+                target: None,
+            };
+            let (_, unavailable) = HslState::default().capture(&c, &input).unwrap();
+            let reasons: Vec<&str> = unavailable.iter().map(|u| u.reason.as_str()).collect();
+            assert_eq!(
+                reasons.contains(&"candle_source_incomplete"),
+                problem,
+                "current={current}: {reasons:?}"
+            );
+        }
     }
 
     #[test]

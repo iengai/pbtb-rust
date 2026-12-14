@@ -85,6 +85,10 @@ pub const MARKETS_RELOAD_INTERVAL_MS: u64 = 60 * 60 * 1000;
 pub const FILLS_REFETCH_OVERLAP_MS: u64 = 60 * 60 * 1000;
 /// Rows kept beyond the longest EMA window.
 const CANDLE_MARGIN_ROWS: u64 = 120;
+/// How far before the last finalized minute the held rows of a failed HSL
+/// source read may end and still be projected (forward-filled), as
+/// passivbot projects a cache that lags by a few cycles.
+const HSL_STALE_TAIL_MS: u64 = 60 * ONE_MIN_MS;
 
 fn pside_name(p: PositionSide) -> &'static str {
     match p {
@@ -159,6 +163,10 @@ pub struct LiveRunner9 {
     /// HSL candle sources: 1m rows over the HSL history window of every
     /// symbol held or filled in it.
     hsl_m1: BTreeMap<String, Vec<hsl::MinuteClose>>,
+    /// Symbols whose last HSL source read failed, and whether the rows held
+    /// for each still end within `HSL_STALE_TAIL_MS` of the last finalized
+    /// minute.
+    hsl_failed: BTreeMap<String, bool>,
     /// Shared rate-limit backoff of every OHLCV page fetch.
     ohlcv_gate: ohlcv_retry::Gate,
     /// Per-symbol start of the 1h window (`pin_h1_start`).
@@ -234,6 +242,7 @@ impl LiveRunner9 {
             realized: RealizedMemory::new(),
             hsl: HslState::default(),
             hsl_m1: BTreeMap::new(),
+            hsl_failed: BTreeMap::new(),
             ohlcv_gate: ohlcv_retry::Gate::default(),
             h1_start: BTreeMap::new(),
             churn,
@@ -724,8 +733,11 @@ impl LiveRunner9 {
         let has_exposure = |s: &str| {
             positions.iter().any(|p| p.symbol == s) || open_orders.iter().any(|o| o.symbol == s)
         };
+        // Symbols with exposure go first: the phase shares one deadline.
+        let mut refresh_order: Vec<&String> = symbols.iter().collect();
+        refresh_order.sort_by_key(|s| !has_exposure(s));
         let candle_deadline = ohlcv_retry::phase_deadline();
-        for s in &symbols {
+        for s in refresh_order {
             if let Err(e) = self.refresh_candles(s, now, candle_deadline).await {
                 if has_exposure(s) && self.candles.get(s).is_none_or(|b| b.m1.is_empty()) {
                     return Err(e.context(format!(
@@ -1343,7 +1355,13 @@ impl LiveRunner9 {
         let sources: BTreeMap<String, hsl::CandleSources> = self
             .hsl_m1
             .iter()
-            .map(|(s, rows)| (s.clone(), hsl::CandleSources::minutes(rows)))
+            .map(|(s, rows)| {
+                let source = match self.hsl_failed.get(s) {
+                    None => hsl::CandleSources::minutes(rows),
+                    Some(&current) => hsl::CandleSources::minutes_failed(rows, current),
+                };
+                (s.clone(), source)
+            })
             .collect();
         let input = CaptureInput {
             now_ms: now as i64,
@@ -1380,7 +1398,12 @@ impl LiveRunner9 {
     /// the symbol's source is the rows held so far, including the pages that
     /// arrived before the failure, as passivbot falls back to its candle
     /// cache (`hsl_candles.acquire`); a cold window (~130 requests) fills
-    /// across cycles.
+    /// across cycles. The failed read's tail is taken from the 1m candle
+    /// buffer when it reaches back to the held rows, as passivbot's cache
+    /// holds the candle phase's rows. Held rows that still end more than
+    /// `HSL_STALE_TAIL_MS` before the last finalized minute make the
+    /// symbol's pairs unavailable: a cold window filled oldest-first would
+    /// otherwise be forward-filled from a close days old.
     async fn refresh_hsl_sources(&mut self, now: u64, positions: &[Position]) -> Result<()> {
         let start = hsl::history_start_ms(&self.cfg, now as i64)?.max(0) as u64;
         let floor = start.saturating_sub(ONE_MIN_MS) / ONE_MIN_MS * ONE_MIN_MS;
@@ -1393,6 +1416,7 @@ impl LiveRunner9 {
                 .map(|f| f.symbol.clone()),
         );
         self.hsl_m1.retain(|s, _| symbols.contains(s));
+        self.hsl_failed.clear();
         for symbol in symbols {
             let since = match self.hsl_m1.get(&symbol).and_then(|r| r.last()) {
                 Some(c) if c.ts >= end => continue,
@@ -1413,7 +1437,19 @@ impl LiveRunner9 {
             merge_rows(buf, fresh, |c| c.ts, keep);
             buf.retain(|c| c.ts >= floor);
             if let Err(e) = fetched {
-                tracing::warn!(%symbol, error = %e, rows = buf.len(), "[hsl] 1m source read failed; using held rows");
+                let tail = buf.last().map_or(floor, |c| c.ts + ONE_MIN_MS);
+                let m1 = self.candles.get(&symbol).map_or(&[][..], |b| &b.m1[..]);
+                if m1.first().is_some_and(|c| c.ts <= tail) {
+                    let fresh = m1
+                        .iter()
+                        .filter(|c| (tail..=end).contains(&c.ts))
+                        .map(hsl::MinuteClose::from)
+                        .collect();
+                    merge_rows(buf, fresh, |c| c.ts, keep);
+                }
+                let current = buf.last().is_some_and(|c| c.ts + HSL_STALE_TAIL_MS >= end);
+                tracing::warn!(%symbol, error = %e, rows = buf.len(), current, "[hsl] 1m source read failed; using held rows");
+                self.hsl_failed.insert(symbol, current);
             }
         }
         Ok(())
