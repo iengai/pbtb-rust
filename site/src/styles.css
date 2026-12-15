@@ -145,6 +145,10 @@ h1.lg { font-size: 22px; }
 .table.profile .th, .table.profile .tr { grid-template-columns: 90px 90px 90px 1fr; }
 .table.reference .th, .table.reference .tr { grid-template-columns: minmax(0, 1fr) 90px 90px; }
 .table.showcase-manage .th, .table.showcase-manage .tr { grid-template-columns: 1.2fr 2fr 0.8fr 90px; gap: 12px; }
+.table.paper-fills .th, .table.paper-fills .tr {
+  grid-template-columns: 1.5fr 0.6fr 0.8fr 0.8fr 0.9fr 0.7fr 0.8fr minmax(0, 1.6fr); gap: 10px; padding: 8px 14px; font-size: 13px;
+}
+.table.paper-fills .num { text-align: right; }
 .metric-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 14px; }
 /* A metric can arrive as a long unbroken float; it wraps inside the row rather
    than widening the page. */
@@ -318,6 +322,8 @@ h1.lg { font-size: 22px; }
   .table.profile .th { display: grid; }
   .table.profile .th > :last-child { display: none; }
   .table.profile .tr > .chips { grid-column: 1 / -1; }
+  .table.paper-fills .tr { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 4px; }
+  .table.paper-fills .num { text-align: left; }
   .page-head { flex-direction: column; align-items: stretch; }
   .page-head .btn-row > .btn { flex: 1 1 auto; }
   .ranges { max-width: 100%; overflow-x: auto; }

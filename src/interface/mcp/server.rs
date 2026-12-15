@@ -18,7 +18,8 @@ use crate::domain::identity::{LINK_TICKET_TTL, PROVIDER_TELEGRAM};
 use crate::interface::describe;
 use crate::interface::redaction::redact;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, RestartOutcome, SetRuntimeOutcome, StartOutcome, StopOutcome,
+    AddOutcome, DeleteOutcome, PaperFillsOutcome, RestartOutcome, SetRuntimeOutcome, StartOutcome,
+    StopOutcome,
 };
 use std::str::FromStr;
 
@@ -294,6 +295,39 @@ impl BotTools {
                 )
             })?;
         Self::ok(series)
+    }
+
+    /// A paper bot's simulated trades (time, coin, side, qty, price, fee,
+    /// PnL, order type), the newest 1000 oldest first, with totals over all. Paper trades reach no
+    /// exchange, so this is the only record of them. Refused for a bot on a
+    /// real key, whose trades are on its exchange account.
+    #[tool(annotations(read_only_hint = true))]
+    pub async fn get_paper_fills(
+        &self,
+        Parameters(args): Parameters<BotRef>,
+    ) -> Result<CallToolResult, McpError> {
+        let principal = self.principal(SCOPE_READ)?;
+        let outcome = self
+            .deps
+            .get_paper_fills_usecase
+            .execute(&principal.user_id, &args.bot_id)
+            .await
+            .map_err(|e| failed("reading the paper fills", e))?;
+        match outcome {
+            PaperFillsOutcome::NotFound => Err(McpError::resource_not_found(
+                format!("no bot {:?}", args.bot_id),
+                None,
+            )),
+            PaperFillsOutcome::NotPaper => Err(McpError::invalid_params(
+                "this bot trades a real exchange account; its trades are on the exchange",
+                None,
+            )),
+            PaperFillsOutcome::Fills(fills) => Self::ok(describe::paper_fills(
+                &args.bot_id,
+                &fills,
+                describe::MCP_PAPER_FILLS,
+            )),
+        }
     }
 
     /// The observed runtime state of one bot: phase, task id and restart

@@ -10,6 +10,8 @@ export type BotSummary = {
   exchange: string;
   enabled: boolean;
   runtime: Runtime;
+  /** A paper bot: simulated fills on public market data, no exchange account behind it. */
+  paper?: boolean;
   phase: Phase | null;
   created_at: number;
   updated_at: number;
@@ -85,3 +87,31 @@ export type StartStatus = "started" | "already_running" | "already_starting";
 export type StopStatus = "stopped" | "not_running" | "already_stopping";
 /** `restarting`: the task stops and the reconcile Lambda relaunches it; `started`: nothing was running. */
 export type RestartStatus = "restarting" | "started";
+
+/** One simulated fill of a paper bot (`GET /bots/{id}/paper-fills`). */
+export type PaperFill = {
+  ts_ms: number;
+  symbol: string;
+  side: "buy" | "sell" | string;
+  position_side: "long" | "short" | string;
+  qty: number;
+  price: number;
+  fee: number;
+  /** Realized PnL of a closing fill before the fee; null where the runtime records none. */
+  pnl: number | null;
+  /** passivbot's order type (`entry_grid_normal_long`) or the engine's reason (`take_profit`). */
+  reason: string;
+  maker: boolean | null;
+  /** The runtime whose simulated account made it: `rs`, `py` or `pbtb1`. */
+  source: string;
+};
+
+/** The newest fills oldest first; `total`, `fees` and `realized_pnl` cover every recorded fill. */
+export type PaperFills = {
+  bot_id: string;
+  total: number;
+  truncated: boolean;
+  fees: number;
+  realized_pnl: number | null;
+  fills: PaperFill[];
+};

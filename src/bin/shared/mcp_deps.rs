@@ -12,8 +12,8 @@ use pbtb_rust::infra::client::{
     setup_dynamodb_with_configs, setup_ecs_with_configs, setup_s3_with_configs,
 };
 use pbtb_rust::infra::{
-    DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3ReturnCurveRepository,
-    S3ShowcaseStore, S3TemplateAudienceStore, S3TemplateRepository,
+    DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3PaperFillRepository,
+    S3ReturnCurveRepository, S3ShowcaseStore, S3TemplateAudienceStore, S3TemplateRepository,
 };
 use pbtb_rust::interface::{api, mcp};
 use pbtb_rust::usecase::*;
@@ -48,6 +48,10 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     let bot_configs: Arc<dyn domain::botconfig::BotConfigRepository> = Arc::new(
         S3BotConfigRepository::new(s3_client.clone(), bucket_name.clone()),
     );
+    let paper_fills: Arc<dyn domain::PaperFillRepository> = Arc::new(S3PaperFillRepository::new(
+        s3_client.clone(),
+        bucket_name.clone(),
+    ));
     let api_keys: Arc<dyn domain::ApiKeyRepository> =
         Arc::new(S3ApiKeyRepository::new(s3_client.clone(), bucket_name));
     // The chart bucket is in the same account and region as the config bucket,
@@ -167,6 +171,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         restart_bot_usecase,
         get_template_usecase,
         get_bot_returns_usecase,
+        get_paper_fills_usecase: Arc::new(GetPaperFillsUseCase::new(bots.clone(), paper_fills)),
         list_identities_usecase,
         issue_bind_ticket_usecase,
         unbind_telegram_usecase,
