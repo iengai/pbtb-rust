@@ -19,3 +19,132 @@ on:
         description: 'Build even if an image for this source already exists'
         type: boolean
         default: false
+
+permissions:
+  id-token: write # OIDC -> assume the AWS build role
+  contents: read
+
+# Two runs racing to move the same line tag would leave it on whichever
+# finished last.
+concurrency:
+  group: recorder-image
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-1
+  ECR_REPO: pb-runner
+
+jobs:
+  # Cheap gate on a standard runner: resolve the line, hash the build-relevant
+  # files and skip the arm build when ECR already has an image for exactly
+  # this source and line.
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: pb-runner-image
+    outputs:
+      line_tag: ${{ steps.line.outputs.line_tag }}
+      src_tag: ${{ steps.hash.outputs.src_tag }}
+      needs_build: ${{ steps.decide.outputs.needs_build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve the line
+        id: line
+        run: echo "line_tag=rec" >> "$GITHUB_OUTPUT"
+
+      - name: Compute source hash
+        id: hash
+        run: |
+          H='${{ hashFiles('engine/crates/engine-recorder/**', 'engine/Cargo.toml', 'engine/Cargo.lock') }}'
+          [ -n "$H" ] || { echo "hashFiles matched nothing - refusing to build a bogus tag" >&2; exit 1; }
+          echo "src_tag=src-${{ steps.line.outputs.line_tag }}-$H" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.PB_RUNNER_BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Decide whether to build
+        id: decide
+        run: |
+          set -uo pipefail
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            echo "Force rebuild requested."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TAG='${{ steps.hash.outputs.src_tag }}'
+          if OUT=$(aws ecr describe-images --repository-name "$ECR_REPO" --image-ids imageTag="$TAG" 2>&1); then
+            echo "Image for this source already exists ($TAG) -> skip build."
+            echo "needs_build=false" >> "$GITHUB_OUTPUT"
+          elif echo "$OUT" | grep -q ImageNotFoundException; then
+            echo "No image for this source ($TAG) -> build."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+          else
+            # AccessDenied or a missing repository would otherwise read as
+            # "no image" and fail only at push, after the whole arm build.
+            echo "$OUT" >&2
+            exit 1
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.needs_build == 'true'
+    # Native arm64 runner: the target is Graviton (t4g) and QEMU is 5-10x
+    # slower. Free for public repositories.
+    runs-on: ubuntu-24.04-arm
+    environment: pb-runner-image
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.PB_RUNNER_BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Persist the cargo registry + target dir across runs so only changed
+      # crates recompile. No BuildKit layer cache (type=gha): it would share
+      # the repository's 10 GB cache store with the verify gate's.
+      - name: Restore cargo build cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            cargo-registry-cache
+            cargo-target-cache
+          key: recorder-buildkit-${{ hashFiles('engine/Cargo.lock') }}
+          restore-keys: |
+            recorder-buildkit-
+
+      - name: Inject cargo cache into BuildKit
+        uses: reproducible-containers/buildkit-cache-dance@v3
+        with:
+          cache-map: |
+            {
+              "cargo-registry-cache": "/usr/local/cargo/registry",
+              "cargo-target-cache": "/src/target"
+            }
+          skip-extraction: ${{ steps.cache.outputs.cache-hit }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: engine
+          file: engine/crates/engine-recorder/Dockerfile
+          platforms: linux/arm64
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}:${{ needs.check.outputs.src_tag }}
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}:${{ needs.check.outputs.line_tag }}-${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}:${{ needs.check.outputs.line_tag }}

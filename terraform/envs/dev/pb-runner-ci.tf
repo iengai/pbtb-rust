@@ -4,8 +4,9 @@
 # The `runner-image` workflow builds pb-runner (runner/, the pure-Rust `rs`
 # runtime) and the `engine-image` workflow the self-built engine
 # (engine/crates/engine-live), each as a linux/arm64 image pushed to the
-# `pb-runner` ECR repo. What they push are trading images (a promote moves
-# the tag every `rs` or `pbtb` bot pulls on start), so it trusts the `pb-runner-image` GitHub
+# `pb-runner` ECR repo; `recorder-image` pushes the market recorder (the
+# non-trading `rec` tag) there too. The first two push trading images (a
+# promote moves the tag every `rs` or `pbtb` bot pulls on start), so it trusts the `pb-runner-image` GitHub
 # environment, not the main ref: a ref-scoped trust would admit every other
 # workflow that runs on main with `id-token: write`. The environment's
 # deployment branches are limited to main (a repository setting, not code),
@@ -67,6 +68,6 @@ resource "aws_iam_role_policy" "gh_pb_runner_build" {
 }
 
 output "pb_runner_gh_build_role_arn" {
-  description = "Set as the PB_RUNNER_BUILD_ROLE_ARN secret of the pb-runner-image environment (runner-image.yml, engine-image.yml)."
+  description = "Set as the PB_RUNNER_BUILD_ROLE_ARN secret of the pb-runner-image environment (runner-image.yml, engine-image.yml, recorder-image.yml)."
   value       = aws_iam_role.gh_pb_runner_build.arn
 }
