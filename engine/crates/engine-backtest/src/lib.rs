@@ -13,6 +13,11 @@
 //! way a live runner does, so a take-profit follows the new average at once.
 //! Decisions on entries stay hourly. Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
+//!
+//! With [`SimParams::replay`] set, another trader's recorded entries (and,
+//! optionally, adds) are injected at their own time and price, and the
+//! strategy's orders of those reasons are dropped, so the strategy's
+//! remaining rules can be compared with what the trader did next.
 
 use std::collections::BTreeMap;
 
@@ -55,6 +60,43 @@ pub struct SimParams {
     /// A held symbol with no bar for this long is closed at its last price.
     #[serde(default = "default_stale_hours")]
     pub stale_close_hours: f64,
+    #[serde(default)]
+    pub replay: Option<Replay>,
+}
+
+/// Recorded fills that stand in for the strategy's own entries (and adds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replay {
+    pub fills: Vec<ReplayFill>,
+    #[serde(default)]
+    pub blocks: ReplayBlocks,
+}
+
+/// Which of the strategy's own orders replay drops. In the report, a fill of
+/// a blocked reason is always an injected one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayBlocks {
+    /// The strategy keeps its adds and exits.
+    #[default]
+    Entries,
+    /// The strategy keeps only its exits.
+    EntriesAndAdds,
+}
+
+/// One recorded opening fill, applied as a taker fill at `price` with no
+/// slippage and no `min_qty` check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayFill {
+    pub ts: Ms,
+    pub symbol: String,
+    pub side: Side,
+    pub price: f64,
+    pub qty: f64,
+    /// `entry` or `add`.
+    pub reason: Reason,
 }
 
 fn default_maker_fee() -> f64 {
@@ -90,6 +132,11 @@ pub struct Report {
     pub minute_hours: u64,
     /// Symbol-hours that needed 1m candles the source lacks (matched on the 1h bar).
     pub missing_minutes: Vec<(String, Ms)>,
+    /// Replay fills applied.
+    pub replay_applied: u64,
+    /// Replay adds dropped because the strategy had already closed the
+    /// position they would add to.
+    pub replay_skipped: u64,
     pub fills: Vec<Fill>,
     /// Hourly closing equity.
     pub equity: Vec<(Ms, f64)>,
@@ -105,6 +152,8 @@ pub enum BacktestError {
     Unsorted(String),
     #[error("1m data: {0}")]
     Minutes(String),
+    #[error("replay fill {0}: {1}")]
+    Replay(usize, &'static str),
 }
 
 /// A held symbol's resting orders and the hour's 1m candles.
@@ -121,6 +170,9 @@ struct Sim<'a> {
     /// Realized PnL of the position currently open per symbol.
     open_pnl: BTreeMap<String, f64>,
     min_qty: BTreeMap<String, f64>,
+    /// Replay fills not yet applied, by `ts`.
+    replay: Vec<ReplayFill>,
+    blocks: Option<ReplayBlocks>,
 }
 
 /// The plan at `now` with the given latest prices; every walked symbol takes
@@ -155,6 +207,19 @@ pub fn run_with(
             return Err(BacktestError::Unsorted(s.clone()));
         }
     }
+    let mut replay = p.replay.as_ref().map_or_else(Vec::new, |r| r.fills.clone());
+    for (i, f) in replay.iter().enumerate() {
+        if f.ts < p.start_ms || f.ts >= p.end_ms {
+            return Err(BacktestError::Replay(i, "ts outside start_ms..end_ms"));
+        }
+        if !(f.price > 0.0 && f.qty > 0.0) {
+            return Err(BacktestError::Replay(i, "price and qty must be > 0"));
+        }
+        if !matches!(f.reason, Reason::Entry | Reason::Add) {
+            return Err(BacktestError::Replay(i, "reason must be entry or add"));
+        }
+    }
+    replay.sort_by_key(|f| f.ts);
     let mut features = FeatureStore::new(&cfg.features);
     let mut cursor: BTreeMap<&str, usize> = BTreeMap::new();
     let mut prices: BTreeMap<String, f64> = BTreeMap::new();
@@ -187,6 +252,8 @@ pub fn run_with(
             .iter()
             .map(|i| (i.symbol.clone(), i.min_qty))
             .collect(),
+        replay,
+        blocks: p.replay.as_ref().map(|r| r.blocks),
     };
     let mut peak = p.starting_balance;
     let mut t = start;
@@ -378,6 +445,9 @@ impl Sim<'_> {
         has_bar: &dyn Fn(&str) -> bool,
     ) {
         for o in &plan.market {
+            if !self.allowed(o) {
+                continue;
+            }
             let Some(open) = open_of(&o.symbol) else {
                 continue;
             };
@@ -429,7 +499,11 @@ impl Sim<'_> {
         // Every held symbol is walked, with or without resting orders, so
         // its extremes and closes reach the re-plans as they do in paper.
         // Resting orders of a symbol not held never fill.
-        let held: Vec<String> = self.acct.positions.keys().cloned().collect();
+        // Symbols a replay fill opens this hour are walked too.
+        let mut held: Vec<String> = self.acct.positions.keys().cloned().collect();
+        held.extend(self.replay_symbols(t + HOUR_MS));
+        held.sort();
+        held.dedup();
         for symbol in held.iter().map(String::as_str) {
             let Some(bar) = bar_at(symbol) else { continue };
             let orders = self.tradable(by_symbol.remove(symbol).unwrap_or_default());
@@ -461,18 +535,79 @@ impl Sim<'_> {
             self.match_minutes(t, live, walk, replan);
         }
         // Whole-hour fills come last, so no minute's re-plan sees them.
+        // Replay fills of such a symbol go first; a position they open has
+        // no resting orders until the next hour.
         for (symbol, orders, bar) in hourly {
+            self.apply_replay(t + HOUR_MS, Some(&symbol));
             self.match_candle(&orders, &symbol, &bar, t);
         }
+        // Replay fills of symbols without this hour's bar.
+        self.apply_replay(t + HOUR_MS, None);
         Ok(())
     }
 
-    /// Drops adds the exchange would reject for their size.
+    /// Drops adds the exchange would reject for their size, and orders
+    /// replay stands in for.
     fn tradable(&self, mut orders: Vec<Order>) -> Vec<Order> {
         orders.retain(|o| {
-            o.reduce_only || o.qty >= self.min_qty.get(&o.symbol).copied().unwrap_or(0.0)
+            self.allowed(o)
+                && (o.reduce_only || o.qty >= self.min_qty.get(&o.symbol).copied().unwrap_or(0.0))
         });
         orders
+    }
+
+    fn allowed(&self, o: &Order) -> bool {
+        match (self.blocks, o.reason) {
+            (None, _) => true,
+            (Some(_), Reason::Entry) => false,
+            (Some(ReplayBlocks::EntriesAndAdds), Reason::Add) => false,
+            _ => true,
+        }
+    }
+
+    /// Symbols with replay fills before `until`.
+    fn replay_symbols(&self, until: Ms) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .replay
+            .iter()
+            .take_while(|f| f.ts < until)
+            .map(|f| f.symbol.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Applies the replay fills before `until` (only `symbol`'s, if given);
+    /// returns whether any was applied.
+    fn apply_replay(&mut self, until: Ms, symbol: Option<&str>) -> bool {
+        let mut applied = false;
+        let mut i = 0;
+        while i < self.replay.len() && self.replay[i].ts < until {
+            if symbol.is_none_or(|s| s == self.replay[i].symbol) {
+                let f = self.replay.remove(i);
+                let held = self.acct.positions.contains_key(&f.symbol);
+                if f.reason == Reason::Add && !held {
+                    self.report.replay_skipped += 1;
+                } else {
+                    let o = Order {
+                        symbol: f.symbol,
+                        side: f.side,
+                        order_side: f.side.opening(),
+                        qty: f.qty,
+                        kind: OrderKind::Market,
+                        reduce_only: false,
+                        reason: f.reason,
+                    };
+                    self.fill(&o, f.qty, f.price, self.p.taker_fee, f.ts);
+                    self.report.replay_applied += 1;
+                    applied = true;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        applied
     }
 
     /// Fills `orders` against one candle; returns whether anything filled.
@@ -514,19 +649,23 @@ impl Sim<'_> {
             let close_ts = ts + MINUTE_MS;
             let mut filled = Vec::new();
             for (k, w) in walk.iter().enumerate() {
-                let Some(m) = w.minutes.iter().find(|m| m.ts == ts) else {
-                    continue;
-                };
-                if !self.acct.positions.contains_key(&w.symbol) {
-                    continue;
+                if let Some(m) = w.minutes.iter().find(|m| m.ts == ts) {
+                    if self.acct.positions.contains_key(&w.symbol) {
+                        if self.match_candle(&w.orders, &w.symbol, m, m.ts) {
+                            filled.push(k);
+                        }
+                        if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {
+                            pos.observe(m.high, m.low);
+                        }
+                    }
+                    prices.insert(w.symbol.clone(), m.close);
                 }
-                if self.match_candle(&w.orders, &w.symbol, m, m.ts) {
+                // A replay fill inside this minute lands after the minute's
+                // candle, which may hold prices from before it, and before
+                // the re-plan at the close.
+                if self.apply_replay(close_ts, Some(&w.symbol)) {
                     filled.push(k);
                 }
-                if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {
-                    pos.observe(m.high, m.low);
-                }
-                prices.insert(w.symbol.clone(), m.close);
             }
             // Exits and risk checks are evaluated at every minute's close,
             // like a live runner polling; only symbols that filled get new

@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
-use engine_backtest::{BacktestData, SimParams, run, run_with};
-use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
+use engine_backtest::{
+    BacktestData, BacktestError, Replay, ReplayBlocks, ReplayFill, SimParams, run, run_with,
+};
+use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide, Side};
 use engine_core::domain::order::Reason;
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{IntrabarSource, PortError};
@@ -57,6 +59,7 @@ fn params(hours: i64, balance: f64) -> SimParams {
         slippage: 0.0,
         min_notional: 0.0,
         stale_close_hours: 24.0,
+        replay: None,
     }
 }
 
@@ -395,4 +398,148 @@ fn risk_closes_are_checked_every_minute_without_a_fill() {
     );
     let hourly = run(&c, &d, &params(1, 1000.0)).unwrap();
     assert_eq!(hourly.fills.len(), 1);
+}
+
+fn his(ts: Ms, price: f64, qty: f64, reason: Reason) -> ReplayFill {
+    ReplayFill {
+        ts,
+        symbol: "A".into(),
+        side: Side::Short,
+        price,
+        qty,
+        reason,
+    }
+}
+
+fn replay(fills: Vec<ReplayFill>, blocks: ReplayBlocks) -> SimParams {
+    let mut p = params(1, 1000.0);
+    p.replay = Some(Replay { fills, blocks });
+    p
+}
+
+#[test]
+fn replayed_entry_is_followed_by_our_add_and_take_profit() {
+    let d = data(&[(100.0, 112.0, 95.0, 96.0)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 112.0, 100.0, 108.0),
+        (108.0, 108.0, 95.0, 96.0),
+    ]);
+    let entry_ts = 3 * HOUR_MS + 30_000;
+    let p = replay(
+        vec![his(entry_ts, 100.0, 1.0, Reason::Entry)],
+        ReplayBlocks::Entries,
+    );
+    let r = run_with(&ladder_cfg(), &d, &p, Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 110.0),
+            (Reason::TakeProfit, 99.75)
+        ]
+    );
+    assert_eq!(r.fills[0].ts, entry_ts);
+    assert_eq!(r.fills[2].ts, 3 * HOUR_MS + 2 * MINUTE_MS);
+    assert_eq!(r.replay_applied, 1);
+}
+
+#[test]
+fn replay_blocks_the_strategy_entries() {
+    let d = data(&[(100.0, 101.0, 99.0, 100.0)]);
+    let r = run(
+        &ladder_cfg(),
+        &d,
+        &replay(Vec::new(), ReplayBlocks::Entries),
+    )
+    .unwrap();
+    assert!(r.fills.is_empty());
+}
+
+#[test]
+fn replayed_adds_replace_ours_and_move_the_take_profit() {
+    let d = data(&[(100.0, 112.0, 95.0, 96.0)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 112.0, 100.0, 108.0),
+        (108.0, 108.0, 95.0, 96.0),
+    ]);
+    let p = replay(
+        vec![
+            his(3 * HOUR_MS, 100.0, 1.0, Reason::Entry),
+            his(3 * HOUR_MS + MINUTE_MS + 10_000, 111.0, 1.0, Reason::Add),
+        ],
+        ReplayBlocks::EntriesAndAdds,
+    );
+    let r = run_with(&ladder_cfg(), &d, &p, Some(&m)).unwrap();
+    // Our add at 110 is blocked; the take-profit follows avg 105.5.
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 111.0),
+            (Reason::TakeProfit, 100.225)
+        ]
+    );
+}
+
+#[test]
+fn replayed_add_after_our_exit_is_skipped() {
+    let d = data(&[(100.0, 112.0, 94.0, 110.0)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 100.0, 94.0, 96.0),
+        (96.0, 112.0, 96.0, 110.0),
+    ]);
+    let p = replay(
+        vec![
+            his(3 * HOUR_MS + 10_000, 100.0, 1.0, Reason::Entry),
+            his(
+                3 * HOUR_MS + 2 * MINUTE_MS + 30_000,
+                111.0,
+                1.0,
+                Reason::Add,
+            ),
+        ],
+        ReplayBlocks::EntriesAndAdds,
+    );
+    let r = run_with(&ladder_cfg(), &d, &p, Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 100.0), (Reason::TakeProfit, 95.0)]
+    );
+    assert_eq!((r.replay_applied, r.replay_skipped), (1, 1));
+}
+
+#[test]
+fn replayed_entry_on_the_hourly_fallback_fills_at_its_own_price() {
+    let d = data(&[(100.0, 101.0, 99.0, 100.0)]);
+    let p = replay(
+        vec![his(3 * HOUR_MS + 5 * MINUTE_MS, 100.5, 2.0, Reason::Entry)],
+        ReplayBlocks::Entries,
+    );
+    let r = run(&ladder_cfg(), &d, &p).unwrap();
+    assert_eq!(reasons(&r), vec![(Reason::Entry, 100.5)]);
+    assert_eq!(r.fills[0].qty, 2.0);
+}
+
+#[test]
+fn replay_fills_outside_the_run_are_rejected() {
+    let d = data(&[(100.0, 101.0, 99.0, 100.0)]);
+    let p = replay(
+        vec![his(HOUR_MS, 100.0, 1.0, Reason::Entry)],
+        ReplayBlocks::Entries,
+    );
+    assert!(matches!(
+        run(&ladder_cfg(), &d, &p),
+        Err(BacktestError::Replay(0, _))
+    ));
+    let p = replay(
+        vec![his(3 * HOUR_MS, 100.0, 1.0, Reason::TakeProfit)],
+        ReplayBlocks::Entries,
+    );
+    assert!(matches!(
+        run(&ladder_cfg(), &d, &p),
+        Err(BacktestError::Replay(0, _))
+    ));
 }
