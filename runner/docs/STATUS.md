@@ -2,6 +2,24 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-15 -- paper accounts on line 8
+
+**Changed.** A line-8 bot with API key `paper` trades the simulated account
+of D35; a paper position reports its newest fill as `updated_ms`, so one
+older than the fill lookback keeps its trailing anchor (D45).
+
+**Verified.** Unit test: the line-8 runner and executor over a paper
+account, including a 31-day-old position after a restart (fails without
+`updated_ms`). Local run on live Bybit data, 15-coin `trailing_grid_v7`,
+1000 USDT: entries filled, closes and the full grid rested, no errors.
+
+**Why.** v9 retired `trailing_grid_v7`, so a grid strategy has no paper
+account on line 9.
+
+**Next.** Give line 8 paper bots an image and a task definition apart from
+`v810`, which the live `8rs` bots re-pull on every start; then start the
+first one.
+
 ## 2026-12-14 -- line-9 OHLCV rate-limit retry
 
 **Changed.** OHLCV pages retry rate limits with passivbot's Bybit policy,
