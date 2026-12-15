@@ -120,3 +120,20 @@ pbtb-lab factors --set batch4 --store <1h store> --instruments <instruments.json
     --binance <dir> --binance-map <map.json> --labels <label panel> \
     --code-sha $(git rev-parse --short HEAD) --out <dir>
 ```
+
+### `--set batch5`
+
+Writes the coin's own past stuck rate of `prereg/batch5.md` on the batch-4
+row set (every day whose day `t - 1` lies in the coin's daily range).
+`--labels` is the 7-day label panel; rows with `valid` count whatever their
+pool status.
+
+- `own_stuck_28`: mean `L1_stuck` over start days `t - 34 ..= t - 7`, at
+  least 14 of them, else NaN.
+- `own_stuck_84`: the same over `t - 90 ..= t - 7`, at least 42.
+- `--labels` refuses a panel whose horizon exceeds 7 days.
+
+```
+pbtb-lab factors --set batch5 --store <1h store> --instruments <instruments.json> \
+    --labels <label panel> --code-sha $(git rev-parse --short HEAD) --out <dir>
+```
