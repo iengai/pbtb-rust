@@ -3,7 +3,8 @@
 //! `labels` writes the TM-lite label panel (spec: the factor lab's
 //! `specs/tm_lite_v1.md`) with the tradable-pool rank, the bear-day flag and
 //! the research split of every coin-day. `factors` writes the batch-1 coin
-//! factors (the factor lab's `prereg/batch1.md`) of every coin-day.
+//! factors (the factor lab's `prereg/batch1.md`) of every coin-day or, with
+//! `--set batch3`, the 40 Alpha158 features of `prereg/batch3.md` on daily bars.
 
 mod alpha;
 mod calendar;
