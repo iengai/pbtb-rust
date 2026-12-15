@@ -306,6 +306,7 @@ pub fn write(
     rows: &[Row],
     ranks: &[Option<u32>],
     bear: &BTreeMap<i64, bool>,
+    purge_days: i64,
 ) -> Result<BTreeMap<i32, usize>> {
     fs::create_dir_all(out)?;
     let mut by_year: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
@@ -335,7 +336,7 @@ pub fn write(
                 Some(&b) => is_bear.append_value(b),
                 None => is_bear.append_null(),
             }
-            split.append_value(match split_of(r.day) {
+            split.append_value(match split_of(r.day, purge_days) {
                 Split::Discovery => 0,
                 Split::Confirm => 1,
                 Split::QuasiVault => 2,

@@ -36,8 +36,9 @@ Writes the TM-lite label panel. The spec is `factor_lab/specs/tm_lite_v1.md`.
     30 days.
   - `bear`: BTC below its 200-day SMA and down over 90 days, in runs of at
     least 30 days. The flag looks ahead, so it is an evaluation stratum only.
-  - `split`: discovery, confirm, quasi-vault or vault, with a 7-day purge
-    before each boundary.
+  - `split`: discovery, confirm, quasi-vault or vault, with a purge one label
+    horizon long (7 days by default; `purge_days` in `meta.json`) before
+    each boundary.
 - **Validity.** A window that runs past the end of the data is `valid =
   false`. A window that runs past a delisting is closed at the last bar and
   flagged `truncated`.

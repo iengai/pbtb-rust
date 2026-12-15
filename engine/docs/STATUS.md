@@ -6,7 +6,9 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** `pbtb-lab labels --horizon-bars <n>` labels each start day over
 `n` 1h bars instead of the fixed 168; the TM-lite state machine is unchanged.
-The default `--end` keeps a full horizon after the last start day.
+The split purge before each boundary and the default `--end` are one
+horizon long (whole days, rounded up; `purge_days` in `meta.json`), so no
+label reads the next split.
 
 **Verified.** Discovery run at the default horizon equals the published
 `tm4101_v1` labels on all 184,611 rows (max L2 difference 0, same validity

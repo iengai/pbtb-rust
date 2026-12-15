@@ -374,19 +374,22 @@ fn labels(
         .max()
         .context("no data")?;
     let first_day = parse_day(start)?;
+    if horizon_bars == 0 {
+        bail!("--horizon-bars must be at least 1");
+    }
+    // Whole days the label window spans: the split purge and the default
+    // last start day both use it.
+    let purge_days = (horizon_bars as i64 * panel::HOUR_MS + DAY_MS - 1).div_euclid(DAY_MS);
     let last_day = match end {
         Some(e) => parse_day(e)?,
-        None => {
-            (last_ts + 3_600_000).div_euclid(DAY_MS) * DAY_MS
-                - (horizon_bars as i64 * panel::HOUR_MS).div_euclid(DAY_MS) * DAY_MS
-        }
+        None => (last_ts + 3_600_000).div_euclid(DAY_MS) * DAY_MS - purge_days * DAY_MS,
     };
 
     let bear = bear_calendar(&dir, btc_warmup.as_ref())?;
     let rows = panel::build(&series, &params, horizon_bars, first_day, last_day);
     let ranks = panel::pool_ranks(&rows);
     eprintln!("{} rows in {:.1}s", rows.len(), t0.elapsed().as_secs_f64());
-    let counts = panel::write(&out, &rows, &ranks, &bear)?;
+    let counts = panel::write(&out, &rows, &ranks, &bear, purge_days)?;
 
     let n_bear = bear.values().filter(|&&b| b).count();
     let meta_out = json!({
@@ -399,6 +402,7 @@ fn labels(
         "maker_fee": params.maker_fee,
         "taker_fee": params.taker_fee,
         "horizon_bars": horizon_bars,
+        "purge_days": purge_days,
         "pool_size": panel::POOL_SIZE,
         "first_day": start,
         "last_day_ms": last_day,
