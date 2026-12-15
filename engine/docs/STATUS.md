@@ -8,7 +8,8 @@ Newest entry first: what changed, what was verified, next action.
 bars only) and `ma_ratio {fast, slow, bar_hours, ma: ema|sma}` (fast/slow - 1,
 the 50/200 cross state; `fast: 1, ma: sma` is the last close against an SMA).
 Bucketed indicators share one bucketing helper, and buckets a whole number of
-weeks wide start on Monday 00:00 UTC. Why: round 9 of the Passive-Income
+weeks wide start on Monday 00:00 UTC (no shipped config uses a weekly
+width, so config version 1 keeps its meaning). Why: round 9 of the Passive-Income
 search checks gate neighbours (150/200/250 days, SMA vs EMA) and the owner
 asked whether RSI, crosses and weekly trend were tried.
 
