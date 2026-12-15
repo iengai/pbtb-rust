@@ -566,7 +566,8 @@ impl Sim<'_> {
             self.match_candle(&orders, &symbol, &bar, t);
             self.apply_replay(t + HOUR_MS, Some(&symbol));
         }
-        // Replay fills of symbols without this hour's bar.
+        // Every fill has a bar at its hour, so the paths above take them
+        // all; this keeps any left from carrying into a later hour.
         self.apply_replay(t + HOUR_MS, None);
         Ok(walked)
     }
