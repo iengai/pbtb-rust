@@ -27,7 +27,7 @@ decision), then the check.
 | infra | `engine-backtest`, `engine-data`, future live/paper crates: implement ports, do I/O | `engine-core` only |
 | interface | `engine-cli` (`pbtb-bt`), future live binaries: parse input, wire infra into usecases | any of the above |
 | interface (standalone) | `engine-opt` (`pbtb-opt`): parameter search over resident scorer processes (`docs/OPTIMIZER.md`) | no engine crate; it reaches strategies only through a scorer process |
-| interface (research) | `engine-lab` (`pbtb-lab`): factor-lab tools such as the TM-lite label panel (`docs/LAB.md`); never feeds `decide()` | `engine-core`, `engine-data` |
+| interface (research) | `engine-lab` (`pbtb-lab`): factor-lab tools such as the TM-lite label panel (`docs/LAB.md`); never feeds `decide()` | `engine-data` |
 
 - Dependencies point inward only. A crate depends on another workspace crate
   only as the `LAYERS` table allows; a new crate is added to that table on
@@ -50,7 +50,9 @@ decision), then the check.
 - **One matching model.** How resting orders fill against a candle (adverse
   path first, a gap fills at the open, no take-profit in a bar that filled an
   adverse order) lives in `usecase::matching::match_bar` and is shared by the 1h backtest, the 1m
-  refinement and paper trading; only the bar size differs. Paper fills on
+  refinement and paper trading; only the bar size differs. `engine-lab`'s
+  TM-lite models passivbot, not this engine: it labels research data only
+  and never produces engine results. Paper fills on
   live 1m data or better, never on the 1h bars the backtest uses, so paper
   can audit the backtest.
 - **Results come from 1m matching** (owner, 2026-12-13). A 1h-only run is a
