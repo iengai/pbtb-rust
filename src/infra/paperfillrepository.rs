@@ -1,0 +1,340 @@
+use crate::domain::error::DomainError;
+use crate::domain::paperfill::{PaperFill, PaperFillRepository};
+use crate::infra::aws_error::{repo_err, sdk_err};
+use async_trait::async_trait;
+use aws_sdk_s3::Client;
+use serde::Deserialize;
+use serde_json::Value;
+
+/// The rs runner's paper account, on engine lines 8 and 9
+/// (`runner/crates/runner/src/paper.rs`).
+const RS_STATE: &str = "paper_state_rs.json";
+/// The v9 Python image's paper account, `deploy/passivbot-image-v9/pbtb_paper.py`.
+const PY_STATE: &str = "paper_state.json";
+/// The self-built engine's day files, `engine/crates/engine-live/src/store.rs`.
+const ENGINE_FILLS_DIR: &str = "engine_fills/";
+
+/// passivbot's `OrderType` in id order (`passivbot-rust/src/types.rs`, the
+/// same table on v8.1.0 and v9.0.0). A client order id starts with `0x` and
+/// the id in four hex digits.
+const ORDER_TYPES: [&str; 30] = [
+    "entry_initial_normal_long",
+    "entry_initial_partial_long",
+    "entry_trailing_normal_long",
+    "entry_trailing_cropped_long",
+    "entry_grid_normal_long",
+    "entry_grid_cropped_long",
+    "entry_grid_inflated_long",
+    "close_grid_long",
+    "close_trailing_long",
+    "close_unstuck_long",
+    "close_auto_reduce_twel_long",
+    "entry_initial_normal_short",
+    "entry_initial_partial_short",
+    "entry_trailing_normal_short",
+    "entry_trailing_cropped_short",
+    "entry_grid_normal_short",
+    "entry_grid_cropped_short",
+    "entry_grid_inflated_short",
+    "close_grid_short",
+    "close_trailing_short",
+    "close_unstuck_short",
+    "close_auto_reduce_twel_short",
+    "close_panic_long",
+    "close_panic_short",
+    "close_auto_reduce_wel_long",
+    "close_auto_reduce_wel_short",
+    "entry_ema_anchor_long",
+    "close_ema_anchor_long",
+    "entry_ema_anchor_short",
+    "close_ema_anchor_short",
+];
+
+fn order_type(client_id: &str) -> String {
+    client_id
+        .find("0x")
+        .and_then(|pos| client_id.get(pos + 2..pos + 6))
+        .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+        .and_then(|id| ORDER_TYPES.get(usize::from(id)))
+        .map_or_else(|| "unknown".to_string(), |t| (*t).to_string())
+}
+
+#[derive(Deserialize)]
+struct RsState {
+    #[serde(default)]
+    fills: Vec<RsFill>,
+}
+
+#[derive(Deserialize)]
+struct RsFill {
+    #[serde(default)]
+    client_id: String,
+    symbol: String,
+    side: String,
+    pside: String,
+    qty: f64,
+    price: f64,
+    pnl: f64,
+    fee: f64,
+    is_maker: bool,
+    timestamp_ms: i64,
+}
+
+fn parse_rs(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
+    let state: RsState = serde_json::from_slice(text)?;
+    Ok(state
+        .fills
+        .into_iter()
+        .map(|f| PaperFill {
+            ts_ms: f.timestamp_ms,
+            reason: order_type(&f.client_id),
+            symbol: f.symbol,
+            side: f.side,
+            position_side: f.pside,
+            qty: f.qty,
+            price: f.price,
+            fee: f.fee,
+            pnl: Some(f.pnl),
+            maker: Some(f.is_maker),
+            source: "rs",
+        })
+        .collect())
+}
+
+/// passivbot's fake exchange fill (`FakeCCXTClient._fill_order`), a ccxt
+/// trade; read loosely so a field it drops costs that field, not the list.
+fn parse_py(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
+    let state: Value = serde_json::from_slice(text)?;
+    let fills = state["fills"].as_array().cloned().unwrap_or_default();
+    Ok(fills
+        .iter()
+        .filter_map(|f| {
+            Some(PaperFill {
+                ts_ms: f["timestamp"].as_i64()?,
+                symbol: f["symbol"].as_str()?.to_string(),
+                side: f["side"].as_str()?.to_lowercase(),
+                position_side: f["position_side"]
+                    .as_str()
+                    .or_else(|| f["info"]["positionSide"].as_str())
+                    .unwrap_or("")
+                    .to_lowercase(),
+                qty: f["amount"].as_f64()?.abs(),
+                price: f["price"].as_f64()?,
+                fee: f["fee"]["cost"].as_f64().unwrap_or(0.0),
+                pnl: f["pnl"].as_f64(),
+                reason: order_type(f["clientOrderId"].as_str().unwrap_or("")),
+                maker: f["info"]["liquidity"].as_str().map(|l| l == "maker"),
+                source: "py",
+            })
+        })
+        .collect())
+}
+
+/// The engine's backtest `Fill`: `side` is the position side, `order_side`
+/// the order's.
+#[derive(Deserialize)]
+struct EngineFill {
+    ts: i64,
+    symbol: String,
+    side: String,
+    order_side: String,
+    qty: f64,
+    price: f64,
+    fee: f64,
+    reason: String,
+}
+
+fn parse_engine_day(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
+    text.split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .map(|line| {
+            let f: EngineFill = serde_json::from_slice(line)?;
+            Ok(PaperFill {
+                ts_ms: f.ts,
+                symbol: f.symbol,
+                side: f.order_side,
+                position_side: f.side,
+                qty: f.qty.abs(),
+                price: f.price,
+                fee: f.fee,
+                pnl: None,
+                reason: f.reason,
+                maker: None,
+                source: "pbtb1",
+            })
+        })
+        .collect()
+}
+
+/// One object's bytes; `None` when it does not exist.
+async fn get_object(
+    client: &Client,
+    bucket: &str,
+    key: &str,
+) -> Result<Option<Vec<u8>>, DomainError> {
+    let output = match client.get_object().bucket(bucket).key(key).send().await {
+        Ok(o) => o,
+        Err(e) => {
+            if e.as_service_error().is_some_and(|se| se.is_no_such_key()) {
+                return Ok(None);
+            }
+            return Err(sdk_err("Failed to read a paper account from S3", e));
+        }
+    };
+    let bytes = output
+        .body
+        .collect()
+        .await
+        .map_err(|e| repo_err("Failed to read a paper account body", e))?
+        .into_bytes();
+    Ok(Some(bytes.to_vec()))
+}
+
+/// How many engine day files are read at once: one GET per traded day keeps
+/// an old bot's history inside the Lambda's timeout only when they overlap.
+const DAY_READS_IN_FLIGHT: usize = 16;
+
+/// Reads every paper account a bot has under `{user_id}/{bot_id}/` in the
+/// bot-configs bucket, where the tasks write them.
+pub struct S3PaperFillRepository {
+    client: Client,
+    bucket_name: String,
+}
+
+impl S3PaperFillRepository {
+    pub fn new(client: Client, bucket_name: String) -> Self {
+        Self {
+            client,
+            bucket_name,
+        }
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, DomainError> {
+        get_object(&self.client, &self.bucket_name, key).await
+    }
+
+    async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, DomainError> {
+        let mut keys = Vec::new();
+        let mut pages = self
+            .client
+            .list_objects_v2()
+            .bucket(&self.bucket_name)
+            .prefix(prefix)
+            .into_paginator()
+            .send();
+        while let Some(page) = pages.next().await {
+            let page = page.map_err(|e| sdk_err("Failed to list a bot's engine fills", e))?;
+            keys.extend(
+                page.contents()
+                    .iter()
+                    .filter_map(|o| o.key())
+                    .filter(|k| k.ends_with(".jsonl"))
+                    .map(str::to_string),
+            );
+        }
+        Ok(keys)
+    }
+}
+
+#[async_trait]
+impl PaperFillRepository for S3PaperFillRepository {
+    async fn list(&self, user_id: &str, bot_id: &str) -> Result<Vec<PaperFill>, DomainError> {
+        let base = format!("{user_id}/{bot_id}/");
+        let mut fills = Vec::new();
+        if let Some(text) = self.get(&format!("{base}{RS_STATE}")).await? {
+            fills.extend(
+                parse_rs(&text).map_err(|e| repo_err("Failed to parse paper_state_rs.json", e))?,
+            );
+        }
+        if let Some(text) = self.get(&format!("{base}{PY_STATE}")).await? {
+            fills.extend(
+                parse_py(&text).map_err(|e| repo_err("Failed to parse paper_state.json", e))?,
+            );
+        }
+        let days = self.list_keys(&format!("{base}{ENGINE_FILLS_DIR}")).await?;
+        for chunk in days.chunks(DAY_READS_IN_FLIGHT) {
+            let mut reads = tokio::task::JoinSet::new();
+            for key in chunk {
+                let (client, bucket, key) =
+                    (self.client.clone(), self.bucket_name.clone(), key.clone());
+                reads.spawn(async move { get_object(&client, &bucket, &key).await });
+            }
+            while let Some(read) = reads.join_next().await {
+                let read = read.map_err(|e| repo_err("An engine fills read failed", e))?;
+                if let Some(text) = read? {
+                    fills.extend(
+                        parse_engine_day(&text)
+                            .map_err(|e| repo_err("Failed to parse an engine fills day", e))?,
+                    );
+                }
+            }
+        }
+        fills.sort_by_key(|f| f.ts_ms);
+        Ok(fills)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_id_names_its_passivbot_order_type() {
+        assert_eq!(order_type("0x0004abcdef"), "entry_grid_normal_long");
+        assert_eq!(order_type("0x0014ff"), "close_unstuck_short");
+        assert_eq!(order_type("0x001d"), "close_ema_anchor_short");
+        assert_eq!(order_type("0x00ff"), "unknown");
+        assert_eq!(order_type("plain"), "unknown");
+        assert_eq!(order_type("0x"), "unknown");
+        assert_eq!(order_type(""), "unknown");
+    }
+
+    #[test]
+    fn rs_fills_read_from_the_runner_account() {
+        let text = br#"{"started_ms":1,"starting_balance":1000.0,"balance_total":1000.0,
+            "realized_pnl":0.0,"realized_fees":0.0,"positions":[],"open_orders":[],
+            "fills":[{"id":"1","order_id":"7","client_id":"0x0000aa","symbol":"BTC/USDT:USDT",
+            "side":"buy","pside":"long","qty":0.01,"price":100000.0,"pnl":0.0,"fee":0.2,
+            "is_maker":true,"timestamp_ms":1765800000000}],
+            "next_order_id":8,"next_trade_id":2,"swept_until":{}}"#;
+        let fills = parse_rs(text).unwrap();
+        assert_eq!(fills.len(), 1);
+        let f = &fills[0];
+        assert_eq!(f.ts_ms, 1_765_800_000_000);
+        assert_eq!(f.side, "buy");
+        assert_eq!(f.position_side, "long");
+        assert_eq!(f.reason, "entry_initial_normal_long");
+        assert_eq!(f.maker, Some(true));
+        assert_eq!(f.pnl, Some(0.0));
+        assert_eq!(f.source, "rs");
+    }
+
+    #[test]
+    fn py_fills_read_from_the_fake_exchange_trade() {
+        let text = br#"{"fills":[{"id":"3","order":"9","timestamp":1765800060000,
+            "symbol":"ETH/USDT:USDT","side":"sell","amount":0.5,"price":3000.0,"pnl":12.5,
+            "fee":{"currency":"USDT","cost":0.825},"clientOrderId":"0x0007bb",
+            "position_side":"long","reduceOnly":true,"info":{"liquidity":"taker"}},
+            {"id":"4","symbol":"broken"}]}"#;
+        let fills = parse_py(text).unwrap();
+        assert_eq!(fills.len(), 1, "a record without its numbers is skipped");
+        let f = &fills[0];
+        assert_eq!(f.reason, "close_grid_long");
+        assert_eq!(f.fee, 0.825);
+        assert_eq!(f.pnl, Some(12.5));
+        assert_eq!(f.maker, Some(false));
+        assert_eq!(f.source, "py");
+    }
+
+    #[test]
+    fn engine_fills_read_one_per_line() {
+        let text = b"{\"ts\":1765800000000,\"symbol\":\"SOLUSDT\",\"side\":\"short\",\"order_side\":\"sell\",\"qty\":2.0,\"price\":150.0,\"fee\":0.165,\"reason\":\"entry\"}\n\n{\"ts\":1765803600000,\"symbol\":\"SOLUSDT\",\"side\":\"short\",\"order_side\":\"buy\",\"qty\":2.0,\"price\":140.0,\"fee\":0.154,\"reason\":\"take_profit\"}\n";
+        let fills = parse_engine_day(text).unwrap();
+        assert_eq!(fills.len(), 2);
+        assert_eq!(fills[0].side, "sell");
+        assert_eq!(fills[0].position_side, "short");
+        assert_eq!(fills[1].reason, "take_profit");
+        assert_eq!(fills[1].pnl, None);
+        assert_eq!(fills[1].source, "pbtb1");
+    }
+}

@@ -28,7 +28,7 @@ use teloxide::prelude::*;
 use teloxide::types::Me;
 
 use fakes::{
-    FixedClock, InMemoryApiKeys, InMemoryBotConfigs, InMemoryReturnCurves,
+    FixedClock, InMemoryApiKeys, InMemoryBotConfigs, InMemoryPaperFills, InMemoryReturnCurves,
     InMemoryShowcasePublisher, InMemoryTemplateAudiencePublisher, InMemoryTemplates, RecordingEcs,
 };
 use telegram::FakeTelegram;
@@ -58,6 +58,7 @@ pub struct Harness {
     pub ecs: Arc<RecordingEcs>,
     pub templates: Arc<InMemoryTemplates>,
     pub curves: Arc<InMemoryReturnCurves>,
+    pub paper_fills: Arc<InMemoryPaperFills>,
     pub showcase: Arc<InMemoryShowcasePublisher>,
     pub template_audiences: Arc<InMemoryTemplateAudiencePublisher>,
     schema: teloxide::dispatching::UpdateHandler<DependencyMap>,
@@ -118,6 +119,7 @@ impl Harness {
             ecs,
             templates,
             curves: Arc::new(InMemoryReturnCurves::default()),
+            paper_fills: Arc::new(InMemoryPaperFills::default()),
             showcase: Arc::new(InMemoryShowcasePublisher::default()),
             template_audiences: Arc::new(InMemoryTemplateAudiencePublisher::default()),
             schema: router::schema(SITE_URL.to_string()),
@@ -422,6 +424,10 @@ impl Harness {
             )),
             get_template_usecase: Arc::new(GetTemplateUseCase::new(self.templates.clone())),
             get_bot_returns_usecase: Some(Arc::new(GetBotReturnsUseCase::new(self.curves.clone()))),
+            get_paper_fills_usecase: Arc::new(GetPaperFillsUseCase::new(
+                self.bots.clone(),
+                self.paper_fills.clone(),
+            )),
             list_identities_usecase: Arc::new(ListIdentitiesUseCase::new(identities.clone())),
             issue_bind_ticket_usecase: Arc::new(IssueTelegramBindTicketUseCase::new(
                 tickets,

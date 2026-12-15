@@ -18,8 +18,8 @@ use crate::domain::user::Role;
 use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, RestartOutcome, SetAudienceOutcome, SetRuntimeOutcome,
-    SetShowcaseOutcome, StartOutcome, StopOutcome,
+    AddOutcome, DeleteOutcome, PaperFillsOutcome, RestartOutcome, SetAudienceOutcome,
+    SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome, StopOutcome,
 };
 
 pub(super) struct Handlers<'a> {
@@ -565,6 +565,32 @@ impl Handlers<'_> {
             .map_err(|e| ApiError::from_domain("reading the return curve", e))?
             .ok_or(ApiError::NotFound)?;
         Self::ok(series)
+    }
+
+    /// A paper bot's simulated trades, oldest first. They reach no exchange,
+    /// so this is the only place they can be read. A bot on a real key
+    /// answers 409 `not_paper`: its trades are on its exchange account.
+    pub async fn paper_fills(&self, bot_id: &str) -> ApiResult {
+        require(self.principal, READ)?;
+        let outcome = self
+            .deps
+            .mcp
+            .get_paper_fills_usecase
+            .execute(self.user_id(), bot_id)
+            .await
+            .map_err(|e| ApiError::from_domain("reading the paper fills", e))?;
+        match outcome {
+            PaperFillsOutcome::NotFound => Err(ApiError::NotFound),
+            PaperFillsOutcome::NotPaper => Err(ApiError::Conflict(json!({
+                "error": "not_paper",
+                "message": "this bot trades a real exchange account; its trades are on the exchange",
+            }))),
+            PaperFillsOutcome::Fills(fills) => Self::ok(describe::paper_fills(
+                bot_id,
+                &fills,
+                describe::API_PAPER_FILLS,
+            )),
+        }
     }
 
     // ---------------------------------------------------------------- showcase

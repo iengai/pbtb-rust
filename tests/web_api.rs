@@ -22,6 +22,7 @@ use pbtb_rust::domain::bot::Bot;
 use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
+use pbtb_rust::domain::paperfill::PaperFill;
 use pbtb_rust::domain::user::Role;
 use pbtb_rust::interface::mcp::{AuthError, Principal, TokenVerifier};
 use pbtb_rust::usecase::{BindOutcome, BindTelegramUseCase};
@@ -580,6 +581,69 @@ async fn a_return_curve_is_read_under_the_callers_own_tenant() {
 
     let not_mine = api.handle(get("/bots/no-such/returns")).await;
     assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------- paper fills
+
+fn a_paper_bot(user_id: &str, name: &str) -> Bot {
+    Bot::create(
+        user_id.to_string(),
+        Exchange::Bybit,
+        name.to_string(),
+        "paper".to_string(),
+        "1000".to_string(),
+        NOW,
+    )
+}
+
+fn a_fill(ts_ms: i64, pnl: f64, fee: f64) -> PaperFill {
+    PaperFill {
+        ts_ms,
+        symbol: "BTC/USDT:USDT".into(),
+        side: "sell".into(),
+        position_side: "long".into(),
+        qty: 0.01,
+        price: 100_000.0,
+        fee,
+        pnl: Some(pnl),
+        reason: "close_grid_long".into(),
+        maker: Some(true),
+        source: "rs",
+    }
+}
+
+#[tokio::test]
+async fn paper_fills_are_read_for_the_callers_own_paper_bot_only() {
+    let h = harness!();
+    h.given_bot(a_paper_bot(USER, "pp")).await;
+    h.given_bot(a_bot(USER, "real")).await;
+    h.given_bot(a_paper_bot(SOMEONE_ELSE, "theirs")).await;
+    h.paper_fills
+        .put(USER, "pp", vec![a_fill(1, 0.0, 0.5), a_fill(2, 10.0, 0.5)]);
+    h.paper_fills
+        .put(SOMEONE_ELSE, "theirs", vec![a_fill(1, 99.0, 0.0)]);
+    let api = h.http_api(TOKEN);
+
+    let fills = api.handle(get("/bots/pp/paper-fills")).await;
+    assert_eq!(fills.status(), StatusCode::OK);
+    let fills = body(&fills);
+    assert_eq!(fills["total"], json!(2));
+    assert_eq!(fills["truncated"], json!(false));
+    assert_eq!(fills["fees"], json!(1.0));
+    assert_eq!(fills["realized_pnl"], json!(10.0));
+    assert_eq!(fills["fills"][1]["reason"], json!("close_grid_long"));
+    assert_eq!(fills["fills"][1]["ts_ms"], json!(2));
+
+    let real = api.handle(get("/bots/real/paper-fills")).await;
+    assert_eq!(real.status(), StatusCode::CONFLICT);
+    assert_eq!(body(&real)["error"], json!("not_paper"));
+
+    let not_mine = api.handle(get("/bots/theirs/paper-fills")).await;
+    assert_eq!(
+        not_mine.status(),
+        StatusCode::NOT_FOUND,
+        "another tenant's paper bot is indistinguishable from none"
+    );
 }
 
 // ---------------------------------------------------------------- templates

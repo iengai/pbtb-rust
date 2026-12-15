@@ -88,6 +88,31 @@ export const bots = {
       "the exchange account.",
   },
 
+  // --- BotDetail: a paper bot's simulated trades ---
+  paperFills: {
+    title: "Trade history (paper)",
+    badge: "Paper",
+    hint: "Simulated fills: they never reach the exchange, so this is the only record of them.",
+    loading: "trade history",
+    none: "No trades yet.",
+    trades: "Trades",
+    fees: "Fees",
+    realizedPnl: "Realized PnL",
+    time: "Time (local)",
+    coin: "Coin",
+    side: "Side",
+    qty: "Qty",
+    price: "Price",
+    fee: "Fee",
+    pnl: "PnL",
+    reason: "Order type",
+    buy: "Buy",
+    sell: "Sell",
+    exportCsv: "Export CSV",
+    showing: (shown: number, total: number) => `Newest ${shown} of ${total}.`,
+    truncated: (kept: number) => `Only the newest ${kept} are listed and exported.`,
+  },
+
   // --- BotDetail: stop confirmation ---
   stopModal: {
     title: "Stop this bot?",

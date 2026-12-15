@@ -15,6 +15,7 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
+use pbtb_rust::domain::paperfill::{PaperFill, PaperFillRepository};
 use pbtb_rust::domain::returncurve::ReturnCurveRepository;
 use pbtb_rust::domain::showcase::{Published, ShowcasePublisher};
 use pbtb_rust::domain::templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
@@ -135,6 +136,33 @@ impl ReturnCurveRepository for InMemoryReturnCurves {
             .unwrap()
             .get(&(user_id.to_string(), bot_id.to_string()))
             .cloned())
+    }
+}
+
+#[derive(Default)]
+pub struct InMemoryPaperFills {
+    fills: Mutex<HashMap<(String, String), Vec<PaperFill>>>,
+}
+
+impl InMemoryPaperFills {
+    pub fn put(&self, user_id: &str, bot_id: &str, fills: Vec<PaperFill>) {
+        self.fills
+            .lock()
+            .unwrap()
+            .insert((user_id.to_string(), bot_id.to_string()), fills);
+    }
+}
+
+#[async_trait]
+impl PaperFillRepository for InMemoryPaperFills {
+    async fn list(&self, user_id: &str, bot_id: &str) -> Result<Vec<PaperFill>, DomainError> {
+        Ok(self
+            .fills
+            .lock()
+            .unwrap()
+            .get(&(user_id.to_string(), bot_id.to_string()))
+            .cloned()
+            .unwrap_or_default())
     }
 }
 

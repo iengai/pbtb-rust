@@ -31,6 +31,7 @@ import {
   templateTitle,
 } from "../components/ui";
 import { loadReturns } from "./returnsApi";
+import { PaperFillsCard } from "./PaperFills";
 import { useLang, useT } from "../i18n/locale";
 
 const POLL_MS = 15_000;
@@ -121,6 +122,7 @@ export function BotDetail() {
                 <h1 className="lg">{d.name}</h1>
                 <PhasePill phase={d.phase} enabled={d.enabled} />
                 <Badge>{d.exchange.toUpperCase()}</Badge>
+                {d.paper && <Badge>{t.bots.paperFills.badge}</Badge>}
               </div>
               <div className="sub" style={{ marginTop: 4 }}>
                 {t.bots.detail.desiredRuntime(
@@ -298,6 +300,8 @@ export function BotDetail() {
               </div>
             </div>
           </div>
+
+          {d.paper && <PaperFillsCard botId={id} />}
 
           {dialog === "stop" && (
             <Modal title={t.bots.stopModal.title} onClose={close}>

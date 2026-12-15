@@ -81,6 +81,31 @@ export const bots: typeof en = {
     deleteHint: "删除时需要输入机器人 ID，这会移除已存储的 API Key 和配置，但不会改动交易所账户。",
   },
 
+  // --- BotDetail：虚拟盘成交记录 ---
+  paperFills: {
+    title: "交易记录（虚拟盘）",
+    badge: "虚拟盘",
+    hint: "模拟成交，不会发到交易所，所以交易所里查不到，只记录在这里。",
+    loading: "交易记录",
+    none: "还没有成交。",
+    trades: "成交笔数",
+    fees: "手续费",
+    realizedPnl: "已实现盈亏",
+    time: "时间（本地）",
+    coin: "币种",
+    side: "方向",
+    qty: "数量",
+    price: "价格",
+    fee: "手续费",
+    pnl: "盈亏",
+    reason: "订单类型",
+    buy: "买",
+    sell: "卖",
+    exportCsv: "导出 CSV",
+    showing: (shown, total) => `显示最新 ${shown} 笔，共 ${total} 笔。`,
+    truncated: (kept) => `只列出并导出最新的 ${kept} 笔。`,
+  },
+
   // --- BotDetail：停止确认 ---
   stopModal: {
     title: "停止这个机器人？",

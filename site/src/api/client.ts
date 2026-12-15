@@ -7,6 +7,7 @@ import type {
   BotDetail,
   BotSummary,
   Me,
+  PaperFills,
   RestartStatus,
   ShowcaseCandidate,
   StartStatus,
@@ -140,6 +141,8 @@ export const api = {
     request<{ status: "applied" }>("POST", `/bots/${encodeURIComponent(id)}/template`, { name }),
   /** The bot's return series; 404 until the daily collector has written one. */
   botReturns: (id: string) => request<BotReturnSeries>("GET", `/bots/${encodeURIComponent(id)}/returns`),
+  /** A paper bot's simulated trades; 409 `not_paper` for a bot on a real key. */
+  paperFills: (id: string) => request<PaperFills>("GET", `/bots/${encodeURIComponent(id)}/paper-fills`),
 
   /** The operator's own bots and whether each is on the public showcase page; 403 `operator_only` otherwise. */
   showcaseCandidates: () => request<{ bots: ShowcaseCandidate[] }>("GET", "/showcase"),

@@ -4,7 +4,7 @@
 
 import { saveSession } from "../auth/oauth";
 import { api, ApiError } from "./client";
-import type { BotDetail, BotSummary, ConfigDescription, Me, Phase, TemplateListing } from "./types";
+import type { BotDetail, BotSummary, ConfigDescription, Me, PaperFill, Phase, TemplateListing } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -113,6 +113,7 @@ let bots: BotDetail[] = [
     exchange: "bybit",
     enabled: false,
     runtime: "py",
+    paper: true,
     phase: "stopped",
     created_at: now() - 86400 * 400,
     updated_at: now() - 86400 * 40,
@@ -272,6 +273,38 @@ export function installMock(): void {
       const b = find(id);
       if (b.phase === null) return Promise.reject(new ApiError(404, { error: "not found" }, "not found"));
       return delay(fakeSeries(b));
+    },
+    paperFills: (id: string) => {
+      const b = find(id);
+      if (!b.paper) return Promise.reject(new ApiError(409, { error: "not_paper" }, "not_paper"));
+      const coins = ["BTC", "ETH", "SOL", "XRP"];
+      const fills: PaperFill[] = Array.from({ length: 60 }, (_, i) => {
+        const coin = coins[i % coins.length]!;
+        const closing = i % 3 === 2;
+        const price = 100 + ((i * 37) % 50);
+        const qty = 0.5 + (i % 4) * 0.25;
+        return {
+          ts_ms: (now() - 86400 * 5 + i * 7200) * 1000,
+          symbol: `${coin}/USDT:USDT`,
+          side: closing ? "sell" : "buy",
+          position_side: "long",
+          qty,
+          price,
+          fee: price * qty * 0.0002,
+          pnl: closing ? ((i % 5) - 1) * 1.7 : 0,
+          reason: closing ? "close_grid_long" : i % 3 === 0 ? "entry_initial_normal_long" : "entry_grid_normal_long",
+          maker: true,
+          source: "rs",
+        };
+      });
+      return delay({
+        bot_id: id,
+        total: fills.length,
+        truncated: false,
+        fees: fills.reduce((a, f) => a + f.fee, 0),
+        realized_pnl: fills.reduce((a, f) => a + (f.pnl ?? 0), 0),
+        fills,
+      });
     },
     showcaseCandidates: () =>
       delay({

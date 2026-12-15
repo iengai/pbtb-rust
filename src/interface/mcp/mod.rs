@@ -62,6 +62,7 @@ pub struct Deps {
     /// `None` where no chart bucket is configured; the surface then says so
     /// rather than failing.
     pub get_bot_returns_usecase: Option<Arc<GetBotReturnsUseCase>>,
+    pub get_paper_fills_usecase: Arc<GetPaperFillsUseCase>,
     pub list_identities_usecase: Arc<ListIdentitiesUseCase>,
     pub issue_bind_ticket_usecase: Arc<IssueTelegramBindTicketUseCase>,
     pub unbind_telegram_usecase: Arc<UnbindTelegramUseCase>,

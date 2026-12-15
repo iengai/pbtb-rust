@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::domain::bot::Bot;
 use crate::domain::botconfig::BotConfig;
 use crate::domain::configtemplate::Audience;
+use crate::domain::paperfill::PaperFill;
 use crate::usecase::{TemplateListing, TemplatePreview};
 
 /// A bot as every listing shows it. No `api_key` or `secret_key`: they are
@@ -22,6 +23,7 @@ pub(crate) fn bot(bot: &Bot, phase: Option<String>) -> Value {
         "exchange": bot.exchange.as_str(),
         "enabled": bot.enabled,
         "runtime": bot.runtime.as_str(),
+        "paper": bot.is_paper(),
         "phase": phase,
         "created_at": bot.created_at,
         "updated_at": bot.updated_at,
@@ -109,4 +111,73 @@ pub(crate) fn template(preview: &TemplatePreview) -> Value {
         }
     }
     body
+}
+
+/// The most fills a REST answer carries: the newest ones. Keeps a
+/// long-running grid bot's history inside one Lambda response (6 MB).
+pub(crate) const API_PAPER_FILLS: usize = 10_000;
+/// The most fills an MCP tool result carries, the newest ones; smaller
+/// because a tool result lands in a model's context.
+pub(crate) const MCP_PAPER_FILLS: usize = 1_000;
+
+/// A paper bot's simulated trades, the newest `cap` oldest first, with totals
+/// over every recorded fill. `realized_pnl` is `null` when any fill lacks
+/// its PnL (the self-built engine's do), so it is never a partial sum.
+pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Value {
+    let fees: f64 = fills.iter().map(|f| f.fee).sum();
+    let realized: Option<f64> = fills.iter().map(|f| f.pnl).sum();
+    let shown = &fills[fills.len().saturating_sub(cap)..];
+    json!({
+        "bot_id": bot_id,
+        "total": fills.len(),
+        "truncated": shown.len() < fills.len(),
+        "fees": fees,
+        "realized_pnl": realized,
+        "fills": shown,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fill(ts_ms: i64, pnl: Option<f64>) -> PaperFill {
+        PaperFill {
+            ts_ms,
+            symbol: "SOLUSDT".into(),
+            side: "buy".into(),
+            position_side: "long".into(),
+            qty: 1.0,
+            price: 1.0,
+            fee: 0.25,
+            pnl,
+            reason: "entry".into(),
+            maker: None,
+            source: "pbtb1",
+        }
+    }
+
+    #[test]
+    fn paper_fills_keep_the_newest_and_total_over_all() {
+        let fills: Vec<PaperFill> = (1..=5).map(|t| fill(t, Some(1.0))).collect();
+        let out = paper_fills("b", &fills, 2);
+        assert_eq!(out["total"], json!(5));
+        assert_eq!(out["truncated"], json!(true));
+        assert_eq!(out["fees"], json!(1.25));
+        assert_eq!(out["realized_pnl"], json!(5.0));
+        let ts: Vec<i64> = out["fills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["ts_ms"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ts, vec![4, 5]);
+    }
+
+    #[test]
+    fn paper_fills_without_pnl_report_none() {
+        let out = paper_fills("b", &[fill(1, None)], 10);
+        assert_eq!(out["realized_pnl"], Value::Null);
+        assert_eq!(out["truncated"], json!(false));
+    }
 }
