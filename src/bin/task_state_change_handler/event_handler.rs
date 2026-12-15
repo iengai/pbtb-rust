@@ -103,9 +103,9 @@ fn stop_info(detail: &EcsTaskStateChangeDetail) -> StopInfo {
     }
 }
 
-/// Tells the configured operator that a service task stopped. Bounded and
-/// logged like the bot notifications: a failed or retried invocation must not
-/// turn into a stream of messages.
+/// Tells the configured operator that a service task stopped. Bounded by
+/// `NOTIFY_BUDGET` and logged, never propagated: a failed or retried
+/// invocation must not turn into a stream of messages.
 async fn notify_service_stopped(
     state: &AppState,
     service: &str,
