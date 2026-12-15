@@ -9,7 +9,7 @@ the factor lab's pre-registration (`prereg/batch1.md`): volatility, path,
 trend, BTC-beta, liquidity and candle-shape factors on 1h bars, causal at
 `t` 00:00 UTC, with a 95% coverage rule over stored bars. `Series` now
 records which hours the store holds (`real`), so filled flat bars never
-count as data.
+count as returns or window coverage (the EMAs and the 720-bar history gate run on the dense series, as in the labeler).
 
 **Verified.** Unit tests (history gate, trend efficiency / drawdown /
 return, coverage gaps, BTC beta recovery and NaN for BTC itself). Full Bybit

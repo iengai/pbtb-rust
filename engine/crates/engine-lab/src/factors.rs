@@ -168,16 +168,20 @@ impl Ctx<'_> {
     }
 
     fn ret(&self, n: usize) -> f64 {
+        if self.t < n {
+            return NAN;
+        }
         match (self.c(self.t), self.c(self.t - n)) {
             (Some(a), Some(b)) => (a / b).ln(),
             _ => NAN,
         }
     }
 
-    /// Close of the 23:00 bar of the UTC day starting at `day_ms`.
+    /// Close of the last stored bar of the UTC day starting at `day_ms`.
     fn day_close(&self, day_ms: i64) -> Option<f64> {
-        let k = self.index_of(day_ms + 23 * HOUR_MS)?;
-        self.c(k)
+        (0..24)
+            .rev()
+            .find_map(|h| self.index_of(day_ms + h * HOUR_MS).and_then(|k| self.c(k)))
     }
 
     fn index_of(&self, ts: i64) -> Option<usize> {
@@ -229,7 +233,7 @@ pub fn compute(
 ) -> Option<[f64; 37]> {
     let probe = Ctx { s, t: 0 };
     let t = probe.index_of(day_ms - HOUR_MS)?;
-    if t < 720 || !s.real[t] {
+    if t + 1 < 720 {
         return None;
     }
     let cx = Ctx { s, t };
@@ -250,9 +254,9 @@ pub fn compute(
     if let (Some(a), Some(b)) = (&r24, &r168) {
         f[3] = finite(std1(a) / std1(b));
     }
-    // F05 vov_7d
+    // F05 vov_7d: 95% of the week's 168 bars, and every day has a bar.
     {
-        let mut d = Vec::new();
+        let (mut d, mut have) = (Vec::new(), 0usize);
         for j in 1..=7 {
             let start = day_ms - j * DAY_MS;
             let mut v = Vec::new();
@@ -264,11 +268,12 @@ pub fn compute(
                     v.push(x);
                 }
             }
-            if usable(v.len(), 24) {
+            have += v.len();
+            if !v.is_empty() {
                 d.push(mean(&v));
             }
         }
-        if d.len() == 7 {
+        if d.len() == 7 && usable(have, 168) {
             f[4] = finite(std1(&d) / mean(&d));
         }
     }
@@ -341,7 +346,7 @@ pub fn compute(
         }
     }
     // F13 vr24_720
-    if let Some(r) = &r720 {
+    if let Some(r) = r720.as_ref().filter(|_| t >= 720) {
         let mut rr = Vec::new();
         for k in (t - 696)..=t {
             if let (Some(a), Some(b)) = (cx.c(k), cx.c(k - 24)) {
@@ -401,7 +406,9 @@ pub fn compute(
             .iter()
             .map(|&k| s.bars[k].h)
             .fold(f64::NEG_INFINITY, f64::max);
-        f[20] = finite((s.bars[t].c / hi).ln());
+        if let Some(c) = cx.c(t) {
+            f[20] = finite((c / hi).ln());
+        }
         // F22 mdd_720
         let (mut peak, mut mdd) = (f64::NEG_INFINITY, 0.0f64);
         for &k in &ix {
@@ -424,7 +431,9 @@ pub fn compute(
         f[29] = finite(q.ln());
     }
     // F24 ema_gap
-    f[23] = finite(s.bars[t].c / ind.lower[t] - 1.0);
+    if let Some(c) = cx.c(t) {
+        f[23] = finite(c / ind.lower[t] - 1.0);
+    }
     // F25..F29 BTC regression
     if let Some(b) = btc
         && b.symbol != s.symbol
@@ -476,13 +485,21 @@ pub fn compute(
         };
         let mut x = Vec::new();
         for k in (t - 168)..t {
-            if s.real[k] && s.real[k + 1] && s.bars[k].l > 0.0 && s.bars[k + 1].l > 0.0 {
+            if s.real[k]
+                && s.real[k + 1]
+                && s.bars[k].l > 0.0
+                && s.bars[k + 1].l > 0.0
+                && s.bars[k].c > 0.0
+            {
                 let lc = s.bars[k].c.ln();
                 x.push((lc - mid(k)) * (lc - mid(k + 1)));
             }
         }
         if usable(x.len(), 168) {
-            f[33] = 2.0 * mean(&x).max(0.0).sqrt();
+            let m = mean(&x);
+            if m.is_finite() {
+                f[33] = 2.0 * m.max(0.0).sqrt();
+            }
         }
     }
     // F37 age
@@ -526,9 +543,10 @@ mod tests {
     #[test]
     fn needs_720_bars_of_history() {
         let s = series(720, |i| 100.0 + i as f64);
-        assert!(compute(&s, &ind(&s), None, 720 * HOUR_MS).is_none());
-        let s = series(722, |i| 100.0 + i as f64);
-        assert!(compute(&s, &ind(&s), None, 721 * HOUR_MS).is_some());
+        assert!(compute(&s, &ind(&s), None, 719 * HOUR_MS).is_none());
+        let f = compute(&s, &ind(&s), None, 720 * HOUR_MS).unwrap();
+        assert!(f[19].is_nan(), "ret_720 needs c_(T-720)");
+        assert!(f[18].is_finite());
     }
 
     #[test]

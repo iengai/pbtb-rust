@@ -61,8 +61,9 @@ panel in the analysis).
 - Only bars the store holds count. `r_k` exists only when bars `k` and
   `k-1` both do. A window with fewer than 95% of its items is NaN, and so is
   any division by zero or log of a non-positive number. NaN is never imputed.
-- One row per (day, coin) with at least 720 bars before `T` and a stored bar
-  at `T`; pool, validity and split come from the label panel by join.
+- One row per (day, coin) whose dense series has at least 720 bars up to
+  `T`; pool, validity and split come from the label panel by join. Factors
+  that need `c_T` are NaN when bar `T` is not stored.
 - BETA factors regress on BTCUSDT from the same store and are NaN for
   BTCUSDT itself. `ema_gap` uses the labeler's entry EMAs of `--config`.
 - Output: `year=YYYY.parquet` (date, symbol, one f64 column per factor) and
