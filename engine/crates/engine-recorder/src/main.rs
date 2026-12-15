@@ -38,7 +38,7 @@ const TRACK_MIN_VALUE: f64 = 10_000.0;
 /// below Hyperliquid's per-IP weight limit.
 const POSITION_GAP: Duration = Duration::from_millis(700);
 /// Buffered objects that failed to upload are dropped beyond this size.
-const PENDING_CAP_BYTES: usize = 64 << 20;
+const PENDING_CAP_BYTES: usize = 16 << 20;
 
 fn now_ms() -> Ms {
     std::time::SystemTime::now()

@@ -1,7 +1,8 @@
 # Hyperliquid 1m candles for the strategy lab's backtests: a daily Lambda
 # outside the VPC stores each coin's UTC day in a private bucket, which the lab
 # syncs (scripts/hl_candles_pull.py). Hyperliquid serves only its latest 5000
-# candles, so a day not stored within ~3 days is gone. Kept in its own file so
+# candles, so a day not stored within ~3 days is gone. The bucket also holds
+# the market recorder's `live/` objects (market-recorder.tf). Kept in its own file so
 # a scoped `-target` apply never sweeps in the NAT instance / ECS ASG.
 #
 # First apply (the bootstrap must be built first,
