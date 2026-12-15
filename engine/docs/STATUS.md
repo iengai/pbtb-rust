@@ -2,6 +2,23 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- factor lab batch-1 factors (pbtb-lab factors)
+
+**Changed.** `pbtb-lab factors` writes the batch-1 coin factors F01..F37 of
+the factor lab's pre-registration (`prereg/batch1.md`): volatility, path,
+trend, BTC-beta, liquidity and candle-shape factors on 1h bars, causal at
+`t` 00:00 UTC, with a 95% coverage rule over stored bars. `Series` now
+records which hours the store holds (`real`), so filled flat bars never
+count as data.
+
+**Verified.** Unit tests (history gate, trend efficiency / drawdown /
+return, coverage gaps, BTC beta recovery and NaN for BTC itself). Full Bybit
+run: 667,635 coin-days for 1173 symbols in 18 s; spot check of one day's
+distributions (no unexpected NaN or constant columns).
+
+**Next.** Join with the TM-lite labels (kappa 0.10, calibrated for L2/L4),
+run the placebo pipeline check, then the discovery test of batch 1.
+
 ## 2026-12-15 -- market data recorder on the ECS pool
 
 **Changed.** New crate `engine-recorder` (binary `pbtb-rec`), its image

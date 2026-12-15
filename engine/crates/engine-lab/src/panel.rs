@@ -37,6 +37,8 @@ pub struct Series {
     pub ts: Vec<i64>,
     pub bars: Vec<Bar>,
     pub turnover: Vec<f64>,
+    /// False for an hour the store lacks (a filled flat bar).
+    pub real: Vec<bool>,
     pub launch_ms: i64,
     pub delivery_ms: i64,
 }
@@ -51,6 +53,7 @@ impl Series {
             ts: Vec::with_capacity(rows.len()),
             bars: Vec::with_capacity(rows.len()),
             turnover: Vec::with_capacity(rows.len()),
+            real: Vec::with_capacity(rows.len()),
             launch_ms,
             delivery_ms,
         };
@@ -67,6 +70,7 @@ impl Series {
                         c: prev.c,
                     });
                     s.turnover.push(0.0);
+                    s.real.push(false);
                     t += HOUR_MS;
                 }
             }
@@ -78,6 +82,7 @@ impl Series {
                 c: r[4],
             });
             s.turnover.push(r[6]);
+            s.real.push(true);
         }
         s
     }
@@ -342,6 +347,55 @@ pub fn write(
         g.finish("", &mut fields, &mut cols);
         f.finish("_f", &mut fields, &mut cols);
         let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), cols)?;
+        let props = WriterProperties::builder()
+            .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
+            .build();
+        let path = out.join(format!("year={year}.parquet"));
+        let file = File::create(&path).with_context(|| format!("create {}", path.display()))?;
+        let mut w = ArrowWriter::try_new(file, batch.schema(), Some(props))?;
+        w.write(&batch)?;
+        w.close()?;
+        counts.insert(year, idx.len());
+    }
+    Ok(counts)
+}
+
+/// Writes `<out>/year=YYYY.parquet` of (date, symbol, one f64 column per
+/// name); NaN marks a factor that is not defined for that coin-day.
+pub fn write_factors(
+    out: &Path,
+    rows: &[(i64, String, [f64; 37])],
+    names: &[&str; 37],
+) -> Result<BTreeMap<i32, usize>> {
+    fs::create_dir_all(out)?;
+    let mut by_year: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        by_year.entry(year_of(r.0)).or_default().push(i);
+    }
+    let mut counts = BTreeMap::new();
+    for (year, idx) in by_year {
+        let mut date = Date32Builder::new();
+        let mut symbol = StringBuilder::new();
+        let mut cols: Vec<Float64Builder> =
+            (0..names.len()).map(|_| Float64Builder::new()).collect();
+        for &i in &idx {
+            let (day, sym, f) = &rows[i];
+            date.append_value((day / DAY_MS) as i32);
+            symbol.append_value(sym);
+            for (b, v) in cols.iter_mut().zip(f) {
+                b.append_value(*v);
+            }
+        }
+        let mut fields = vec![
+            Field::new("date", DataType::Date32, false),
+            Field::new("symbol", DataType::Utf8, false),
+        ];
+        let mut arrays: Vec<ArrayRef> = vec![Arc::new(date.finish()), Arc::new(symbol.finish())];
+        for (name, mut b) in names.iter().zip(cols) {
+            fields.push(Field::new(*name, DataType::Float64, false));
+            arrays.push(Arc::new(b.finish()));
+        }
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)?;
         let props = WriterProperties::builder()
             .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
             .build();

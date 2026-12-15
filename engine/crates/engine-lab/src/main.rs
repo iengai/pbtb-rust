@@ -2,15 +2,17 @@
 //!
 //! `labels` writes the TM-lite label panel (spec: the factor lab's
 //! `specs/tm_lite_v1.md`) with the tradable-pool rank, the bear-day flag and
-//! the research split of every coin-day.
+//! the research split of every coin-day. `factors` writes the batch-1 coin
+//! factors (the factor lab's `prereg/batch1.md`) of every coin-day.
 
 mod calendar;
+mod factors;
 mod panel;
 mod tm;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -56,6 +58,26 @@ enum Cmd {
         #[arg(long)]
         symbols: Option<String>,
         /// Commit the binary was built from, recorded in meta.json.
+        #[arg(long, default_value = "unknown")]
+        code_sha: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Write the batch-1 coin factor panel (F01..F37).
+    Factors {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        instruments: PathBuf,
+        /// passivbot v9 config whose entry EMAs `ema_gap` uses.
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, default_value = "2021-11-01")]
+        start: String,
+        #[arg(long)]
+        end: Option<String>,
+        #[arg(long)]
+        symbols: Option<String>,
         #[arg(long, default_value = "unknown")]
         code_sha: String,
         #[arg(long)]
@@ -108,7 +130,133 @@ fn main() -> Result<()> {
             &code_sha,
             out,
         ),
+        Cmd::Factors {
+            store,
+            instruments,
+            config,
+            start,
+            end,
+            symbols,
+            code_sha,
+            out,
+        } => factor_panel(
+            store,
+            instruments,
+            config,
+            &start,
+            end.as_deref(),
+            symbols,
+            &code_sha,
+            out,
+        ),
     }
+}
+
+fn load_series(
+    store: &Path,
+    instruments: &Path,
+    symbols: Option<&String>,
+) -> Result<(NpyDir, Vec<Series>)> {
+    let meta = InstrumentMeta::load(instruments)?;
+    let dir = NpyDir::new(store, meta.clone());
+    let stored = dir.stored()?;
+    let mut syms: Vec<String> = meta
+        .usdt_perps()
+        .into_iter()
+        .filter(|s| stored.contains(s))
+        .collect();
+    if let Some(only) = symbols {
+        let only: Vec<&str> = only.split(',').collect();
+        syms.retain(|s| only.contains(&s.as_str()));
+    }
+    let series: Vec<Series> = syms
+        .par_iter()
+        .map(|s| -> Result<Series> {
+            let rows = dir.rows(s)?;
+            Ok(Series::from_rows(
+                s,
+                &rows,
+                meta.launch_ms(s),
+                meta.delivery_ms(s),
+            ))
+        })
+        .collect::<Result<_>>()?;
+    Ok((dir, series))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn factor_panel(
+    store: PathBuf,
+    instruments: PathBuf,
+    config: PathBuf,
+    start: &str,
+    end: Option<&str>,
+    symbols: Option<String>,
+    code_sha: &str,
+    out: PathBuf,
+) -> Result<()> {
+    let t0 = Instant::now();
+    let cfg: Value = serde_json::from_str(&fs::read_to_string(&config)?)?;
+    let params = tm::Params::from_v9_config(&cfg, 0.0)?;
+    let (dir, mut series) = load_series(&store, &instruments, symbols.as_ref())?;
+    // BETA factors regress on BTCUSDT even when it is not among `--symbols`.
+    let btc = match series.iter().position(|s| s.symbol == "BTCUSDT") {
+        Some(i) => Some(series.swap_remove(i)),
+        None => dir
+            .rows("BTCUSDT")
+            .ok()
+            .map(|r| Series::from_rows("BTCUSDT", &r, 0, 0)),
+    };
+    let include_btc = symbols
+        .as_ref()
+        .is_none_or(|s| s.split(',').any(|x| x == "BTCUSDT"));
+    let first_day = parse_day(start)?;
+    let last_ts = series
+        .iter()
+        .chain(btc.iter())
+        .filter_map(|s| s.ts.last().copied())
+        .max()
+        .context("no data")?;
+    let last_day = match end {
+        Some(e) => parse_day(e)?,
+        None => (last_ts + 3_600_000).div_euclid(DAY_MS) * DAY_MS,
+    };
+    let mut all: Vec<&Series> = series.iter().collect();
+    if include_btc && let Some(b) = &btc {
+        all.push(b);
+    }
+    let rows: Vec<(i64, String, [f64; 37])> = all
+        .par_iter()
+        .flat_map_iter(|s| {
+            let ind = tm::Indicators::new(&s.bars, &params);
+            let mut v = Vec::new();
+            let mut day = first_day;
+            while day <= last_day {
+                if let Some(f) = factors::compute(s, &ind, btc.as_ref(), day) {
+                    v.push((day, s.symbol.clone(), f));
+                }
+                day += DAY_MS;
+            }
+            v
+        })
+        .collect();
+    let counts = panel::write_factors(&out, &rows, &factors::NAMES)?;
+    let meta_out = json!({
+        "spec": "batch1 F01..F37",
+        "config": config.display().to_string(),
+        "code_sha": code_sha,
+        "first_day": start,
+        "last_day_ms": last_day,
+        "symbols": all.len(),
+        "rows_per_year": counts,
+        "factors": factors::NAMES.to_vec(),
+    });
+    fs::write(
+        out.join("meta.json"),
+        serde_json::to_string_pretty(&meta_out)?,
+    )?;
+    eprintln!("{} rows in {:.1}s", rows.len(), t0.elapsed().as_secs_f64());
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,30 +276,7 @@ fn labels(
     let cfg_text = fs::read_to_string(&config)?;
     let cfg: Value = serde_json::from_str(&cfg_text)?;
     let params = tm::Params::from_v9_config(&cfg, kappa)?;
-    let meta = InstrumentMeta::load(&instruments)?;
-    let dir = NpyDir::new(&store, meta.clone());
-    let stored = dir.stored()?;
-    let mut syms: Vec<String> = meta
-        .usdt_perps()
-        .into_iter()
-        .filter(|s| stored.contains(s))
-        .collect();
-    if let Some(only) = &symbols {
-        let only: Vec<&str> = only.split(',').collect();
-        syms.retain(|s| only.contains(&s.as_str()));
-    }
-    let series: Vec<Series> = syms
-        .par_iter()
-        .map(|s| -> Result<Series> {
-            let rows = dir.rows(s)?;
-            Ok(Series::from_rows(
-                s,
-                &rows,
-                meta.launch_ms(s),
-                meta.delivery_ms(s),
-            ))
-        })
-        .collect::<Result<_>>()?;
+    let (dir, series) = load_series(&store, &instruments, symbols.as_ref())?;
     eprintln!(
         "loaded {} series in {:.1}s",
         series.len(),
