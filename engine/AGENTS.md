@@ -58,6 +58,7 @@ decision), then the check.
   stores never keep a candle that was still open when fetched.
 - **Config schema is versioned** (`CONFIG_VERSION`). Adding an optional field
   is compatible; renaming or changing a field's meaning bumps the version.
+  An indicator's bar alignment is part of its `bar_hours` meaning.
 - **Generic risk caps** (stop, exposure, per-symbol loss) are config items
   with their own on/off, never hard-coded per strategy.
 

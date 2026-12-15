@@ -323,7 +323,7 @@ impl BucketCloses {
         }
     }
 
-    /// Feeds one 1h bar and returns the close of every bucket it completes.
+    /// Feeds one 1h bar and returns the close of the bucket it completes, if any.
     fn push(&mut self, bar: &Candle) -> Option<f64> {
         let mut completed = None;
         let ts = bar.ts - self.offset_ms;
