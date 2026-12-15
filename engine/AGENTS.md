@@ -26,6 +26,7 @@ decision), then the check.
 | ports | `engine-core/src/ports.rs`: `MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `IntrabarSource` | domain |
 | infra | `engine-backtest`, `engine-data`, future live/paper crates: implement ports, do I/O | `engine-core` only |
 | interface | `engine-cli` (`pbtb-bt`), future live binaries: parse input, wire infra into usecases | any of the above |
+| interface (standalone) | `engine-opt` (`pbtb-opt`): parameter search over resident scorer processes (`docs/OPTIMIZER.md`) | no engine crate; it reaches strategies only through a scorer process |
 
 - Dependencies point inward only. A crate depends on another workspace crate
   only as the `LAYERS` table allows; a new crate is added to that table on
@@ -98,6 +99,8 @@ pbtb-bt fill-1m --minutes <1m store> --passivbot-root <passivbot> --instruments 
     --need <out>/1000/missing_1m.csv
 # Session Monte Carlo: outputs and missing_1m.csv go to <out>/<balance>/seed<k>; pass each as --need
 pbtb-bt backtest ... --minutes <1m store> --seeds 1-200 --out <out>
+# Parameter search over a resident scorer (docs/OPTIMIZER.md)
+pbtb-opt run --study <dir> --config <study.json>
 # Top up the 1h store; hours passivbot's caches already hold are not downloaded:
 pbtb-bt fill --store <1h store> --instruments <instruments.json> --passivbot-root <passivbot> --start 2021-11-01
 ```

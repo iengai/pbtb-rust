@@ -1,0 +1,163 @@
+//! End-to-end runs of `pbtb-opt` against its own mock scorer.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+const BIN: &str = env!("CARGO_BIN_EXE_pbtb-opt");
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("pbtb-opt-it-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn config(dir: &Path, sampler: Value, max_evals: usize) -> PathBuf {
+    let c = json!({
+        "name": "it",
+        "scorer": {"cmd": [BIN, "mock-scorer"], "workers": 3},
+        "space": [
+            {"type": "float", "name": "a", "lo": 0, "hi": 1},
+            {"type": "float", "name": "b", "lo": 0, "hi": 1},
+            {"type": "int", "name": "n", "lo": 1, "hi": 5},
+        ],
+        "objectives": [{"key": "sphere", "direction": "min", "minus_baseline": true}],
+        "sampler": sampler,
+        "budget": {"max_evals": max_evals},
+        "val_top_k": 2,
+        "request_extra": {"stage": "entry"},
+        "ledger": dir.join("ledger.jsonl"),
+    });
+    let p = dir.join("config.json");
+    fs::write(&p, c.to_string()).unwrap();
+    p
+}
+
+fn run(study: &Path, cfg: Option<&Path>) -> std::process::Output {
+    let mut c = Command::new(BIN);
+    c.arg("run").arg("--study").arg(study);
+    if let Some(p) = cfg {
+        c.arg("--config").arg(p);
+    }
+    c.output().unwrap()
+}
+
+fn lines(p: &Path) -> Vec<Value> {
+    fs::read_to_string(p)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn results(study: &Path, split: &str) -> usize {
+    let recs = lines(&study.join("trials.jsonl"));
+    let ids: Vec<u64> = recs
+        .iter()
+        .filter(|r| r["record"] == "dispatch" && r["split"] == split)
+        .map(|r| r["trial_id"].as_u64().unwrap())
+        .collect();
+    recs.iter()
+        .filter(|r| r["record"] == "result" && ids.contains(&r["trial_id"].as_u64().unwrap()))
+        .count()
+}
+
+#[test]
+fn search_val_ledger_and_single_test() {
+    let d = tmp("main");
+    let cfg = config(&d, json!({"kind": "cmaes", "seed": 1}), 40);
+    let study = d.join("study");
+    let out = run(&study, Some(&cfg));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(results(&study, "fit"), 40);
+    assert_eq!(results(&study, "val"), 2);
+
+    // A second run of a finished study spends nothing.
+    let out = run(&study, None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(results(&study, "fit"), 40);
+    assert_eq!(results(&study, "val"), 2);
+
+    let ledger = lines(&d.join("ledger.jsonl"));
+    assert_eq!(ledger.len(), 2);
+    assert_eq!(ledger[0]["evals_fit"], 40);
+
+    let summary: Value = serde_json::from_slice(&run(&study, None).stdout).unwrap();
+    let best = summary["top"][0]["trial_id"].as_u64().unwrap();
+    let test = |id: u64| {
+        Command::new(BIN)
+            .args(["test", "--study"])
+            .arg(&study)
+            .args(["--trial", &id.to_string()])
+            .output()
+            .unwrap()
+    };
+    let out = test(best);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(results(&study, "test"), 1);
+    // The test split opens once per study.
+    assert!(!test(best).status.success());
+
+    // Requests carry the split and the extra fields.
+    let recs = lines(&study.join("trials.jsonl"));
+    let test_res = recs.iter().rev().find(|r| r["record"] == "result").unwrap();
+    assert_eq!(test_res["response"]["objectives"]["split_seen"], "test");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn resumes_after_crash_without_diverging() {
+    let d = tmp("resume");
+    let cfg = config(&d, json!({"kind": "nsga2", "seed": 2, "popsize": 8}), 30);
+    let study = d.join("study");
+    assert!(run(&study, Some(&cfg)).status.success());
+    // Drop the val phase and the last fit result, as if the run died.
+    let log = study.join("trials.jsonl");
+    let mut recs = lines(&log);
+    recs.retain(|r| r["split"] != "val");
+    let val_ids: Vec<u64> = lines(&log)
+        .iter()
+        .filter(|r| r["split"] == "val")
+        .map(|r| r["trial_id"].as_u64().unwrap())
+        .collect();
+    recs.retain(|r| {
+        !(r["record"] == "result" && val_ids.contains(&r["trial_id"].as_u64().unwrap()))
+    });
+    let last = recs.iter().rposition(|r| r["record"] == "result").unwrap();
+    recs.remove(last);
+    fs::write(
+        &log,
+        recs.iter().map(|r| format!("{r}\n")).collect::<String>(),
+    )
+    .unwrap();
+    assert_eq!(results(&study, "fit"), 29);
+
+    let out = run(&study, Some(&cfg));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(results(&study, "fit"), 30);
+    assert_eq!(results(&study, "val"), 2);
+
+    // Changing the config of an existing study is refused.
+    let wider = config(&d, json!({"kind": "nsga2", "seed": 2, "popsize": 8}), 60);
+    assert!(!run(&study, Some(&wider)).status.success());
+    fs::remove_dir_all(&d).unwrap();
+}

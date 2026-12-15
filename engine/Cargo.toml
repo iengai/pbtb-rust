@@ -6,6 +6,7 @@ members = [
     "crates/engine-cli",
     "crates/engine-data",
     "crates/engine-live",
+    "crates/engine-opt",
 ]
 
 [workspace.package]

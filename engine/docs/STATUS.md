@@ -2,6 +2,35 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- parameter search driver (pbtb-opt)
+
+**Changed.** New crate `engine-opt`, binary `pbtb-opt` (docs/OPTIMIZER.md).
+It searches parameters over resident scorers that speak JSONL on
+stdin/stdout.
+- Samplers: Sobol, CMA-ES and NSGA-II.
+- The study config is frozen, with a cap of 2000 evaluations.
+- The trial log is append-only and replays on resume.
+- `val` candidates are picked by plateau (nearest-neighbour mean
+  rank-loss), not by the single best trial.
+- The `test` split opens once per study, for at most 3 trials.
+- Every search and test is appended to a shared ledger.
+
+Why: the owner asked for an optimizer for factor research and our own
+strategies. Fable's design keeps path-dependent searches on CPU cores and
+leaves GPU work to offline factor batches. The behaviour-cloning scorer
+(`pbtb-bc`, engine thread) plugs in through the same protocol.
+
+**Verified.**
+- Unit tests: CMA-ES beats Sobol on 5-d Rosenbrock at 400 evaluations in at
+  least 4 of 5 seeds. NSGA-II reaches the ZDT1 front. Plateau selection
+  prefers a wide basin to a lone spike.
+- End-to-end tests against `pbtb-opt mock-scorer` cover search, val, the
+  ledger, test-once, resume after a lost result, and refusal of a changed
+  config.
+
+**Next.** A `pbtb-bt` scorer adapter (serve mode). Wire in `pbtb-bc` when it
+is ready.
+
 ## 2026-12-15 -- rsi and moving-average ratio indicators
 
 **Changed.** New indicator kinds `rsi {period, bar_hours}` (Wilder, completed
