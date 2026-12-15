@@ -14,6 +14,9 @@ struct EcsTaskStateChangeDetail {
     task_arn: Option<String>,
     #[serde(rename = "lastStatus")]
     last_status: Option<String>,
+    /// `service:<name>` for a task an ECS service started, `family:<name>`
+    /// for one launched by RunTask.
+    group: Option<String>,
 
     #[serde(rename = "stopCode")]
     stop_code: Option<String>,
@@ -88,6 +91,46 @@ fn extract_user_bot(detail: &EcsTaskStateChangeDetail) -> (Option<String>, Optio
     (user_id, bot_id)
 }
 
+fn stop_info(detail: &EcsTaskStateChangeDetail) -> StopInfo {
+    let container = detail.containers.as_ref().and_then(|v| v.first());
+    StopInfo {
+        exit_code: container.and_then(|c| c.exit_code).unwrap_or(-1),
+        stop_code: detail
+            .stop_code
+            .clone()
+            .unwrap_or_else(|| "<unknown-stop-code>".to_string()),
+        stopped_reason: detail.stopped_reason.clone(),
+    }
+}
+
+/// Tells the configured operator that a service task stopped. Bounded and
+/// logged like the bot notifications: a failed or retried invocation must not
+/// turn into a stream of messages.
+async fn notify_service_stopped(
+    state: &AppState,
+    service: &str,
+    detail: &EcsTaskStateChangeDetail,
+) {
+    let stop = stop_info(detail);
+    tracing::warn!(
+        service,
+        exit_code = stop.exit_code,
+        stop_code = %stop.stop_code,
+        reason = ?stop.stopped_reason,
+        "service task stopped"
+    );
+    let user_id = state.configs.notify.service_alert_user_id.trim();
+    let (false, Some(notify)) = (user_id.is_empty(), &state.notify_stopped) else {
+        return;
+    };
+    let send = notify.execute_service_stopped(user_id, service, &stop);
+    match tokio::time::timeout(NOTIFY_BUDGET, send).await {
+        Ok(Ok(n)) => tracing::info!("Service stop notification sent to {} chat(s)", n),
+        Ok(Err(e)) => tracing::error!("Service stop notification failed: {e:#}"),
+        Err(_) => tracing::error!("Service stop notification timed out"),
+    }
+}
+
 /// How long a stop notification may take, against the function's 10 s timeout.
 const NOTIFY_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -138,6 +181,19 @@ pub(crate) async fn function_handler(
         .cluster_arn
         .as_deref()
         .unwrap_or("<unknown-cluster-arn>");
+
+    // A service's tasks are not bots: ECS itself replaces a stopped one, so
+    // the only action is telling the operator.
+    if let Some(service) = detail
+        .group
+        .as_deref()
+        .and_then(|g| g.strip_prefix("service:"))
+    {
+        if last_status == "STOPPED" {
+            notify_service_stopped(&state, service, &detail).await;
+        }
+        return Ok(());
+    }
 
     // user_id/bot_id identify the bot for every state we act on. Skip if absent.
     let (user_id, bot_id) = extract_user_bot(&detail);

@@ -22,4 +22,10 @@ pub struct NotifyConfig {
     /// Env: APP__NOTIFY__TELEGRAM_TOKEN_PARAM.
     #[serde(default)]
     pub telegram_token_param: String,
+    /// The account told when a task of an ECS service (the market recorder)
+    /// stops. Empty sends none.
+    ///
+    /// Env: APP__NOTIFY__SERVICE_ALERT_USER_ID.
+    #[serde(default)]
+    pub service_alert_user_id: String,
 }
