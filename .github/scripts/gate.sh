@@ -257,8 +257,11 @@ gate ops-tests $RC; [ $RC -ne 0 ] && show "$OUT" "^(FAIL|ERROR)"
 # also BRANCH_TYPES in scripts/ops/harness_metrics.py.
 BRANCH_NAME=${GITHUB_HEAD_REF:-$(git branch --show-current 2>/dev/null)}
 BRANCH_TYPES='feat|fix|refactor|perf|test|chore|docs|infra|revert'
-case "$BRANCH_NAME" in
-  ""|main|dependabot/*|revert-[0-9]*|*-patch-[0-9]*) echo "GATE branch-name: skipped (${BRANCH_NAME:-detached})" ;;
+BRANCH_SKIP=0
+case "$BRANCH_NAME" in ""|main|dependabot/*|revert-[0-9]*) BRANCH_SKIP=1 ;; esac
+[[ "$BRANCH_NAME" != */* && "$BRANCH_NAME" == *-patch-[0-9]* ]] && BRANCH_SKIP=1
+case "$BRANCH_SKIP" in
+  1) echo "GATE branch-name: skipped (${BRANCH_NAME:-detached})" ;;
   *)
     if [[ "$BRANCH_NAME" =~ ^($BRANCH_TYPES)/[a-z0-9][a-z0-9.-]*$ || "$BRANCH_NAME" =~ ^claude/($BRANCH_TYPES)-[a-z0-9][a-z0-9.-]*$ ]]; then RC=0; else RC=1; fi
     gate branch-name $RC
