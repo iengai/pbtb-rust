@@ -59,6 +59,9 @@ enum Cmd {
     MockScorer {
         #[arg(long, default_value_t = 0)]
         delay_ms: u64,
+        /// Exit without answering when param `a` exceeds this (crash test).
+        #[arg(long)]
+        die_above: Option<f64>,
     },
 }
 
@@ -82,16 +85,24 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Test { study, trials } => driver::test(&study, &trials),
-        Cmd::MockScorer { delay_ms } => mock_scorer(delay_ms),
+        Cmd::MockScorer {
+            delay_ms,
+            die_above,
+        } => mock_scorer(delay_ms, die_above),
     }
 }
 
-fn mock_scorer(delay_ms: u64) -> Result<()> {
+fn mock_scorer(delay_ms: u64, die_above: Option<f64>) -> Result<()> {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
         let start = Instant::now();
         let req: Value = serde_json::from_str(&line?)?;
+        if let (Some(lim), Some(a)) = (die_above, req["params"]["a"].as_f64())
+            && a > lim
+        {
+            std::process::exit(3);
+        }
         if delay_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }

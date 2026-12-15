@@ -5,6 +5,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -24,8 +25,11 @@ pub struct Done {
     pub trial_id: u64,
     pub response: Result<Value>,
     pub wall_ms: u64,
-    /// The scorer could not start, or died before ever answering: a setup
-    /// problem, not a property of this trial's parameters.
+    /// The scorer process could not be started at all.
+    pub spawn_failed: bool,
+    /// The scorer died before any scorer in the pool had answered in this
+    /// run: most likely a setup problem, though the trial itself may be the
+    /// cause (the driver decides).
     pub startup_failure: bool,
 }
 
@@ -103,12 +107,14 @@ impl Pool {
         let (job_tx, job_rx) = channel::<Job>();
         let (res_tx, res_rx) = channel::<Done>();
         let job_rx = Arc::new(Mutex::new(job_rx));
+        let any_answered = Arc::new(AtomicBool::new(false));
         let threads = (0..workers)
             .map(|_| {
                 let rx = Arc::clone(&job_rx);
                 let tx = res_tx.clone();
                 let cmd = cmd.to_vec();
-                std::thread::spawn(move || worker(&cmd, &rx, &tx))
+                let any = Arc::clone(&any_answered);
+                std::thread::spawn(move || worker(&cmd, &rx, &tx, &any))
             })
             .collect();
         Pool {
@@ -142,7 +148,12 @@ fn is_scorer_error(e: &anyhow::Error) -> bool {
 
 const SCORER_ERROR: &str = "scorer error: ";
 
-fn worker(cmd: &[String], jobs: &Mutex<Receiver<Job>>, results: &Sender<Done>) {
+fn worker(
+    cmd: &[String],
+    jobs: &Mutex<Receiver<Job>>,
+    results: &Sender<Done>,
+    any_answered: &AtomicBool,
+) {
     let mut proc: Option<Proc> = None;
     loop {
         let job = match jobs.lock().map(|rx| rx.recv()) {
@@ -150,12 +161,14 @@ fn worker(cmd: &[String], jobs: &Mutex<Receiver<Job>>, results: &Sender<Done>) {
             _ => return,
         };
         let start = Instant::now();
+        let mut spawn_failed = false;
         let mut startup_failure = false;
         let response = (|| {
             if proc.is_none() {
                 match Proc::spawn(cmd) {
                     Ok(p) => proc = Some(p),
                     Err(e) => {
+                        spawn_failed = true;
                         startup_failure = true;
                         return Err(e);
                     }
@@ -163,8 +176,11 @@ fn worker(cmd: &[String], jobs: &Mutex<Receiver<Job>>, results: &Sender<Done>) {
             }
             let p = proc.as_mut().expect("spawned");
             let r = p.call(&job);
+            if p.answered {
+                any_answered.store(true, Ordering::Relaxed);
+            }
             if r.is_err() {
-                startup_failure = !p.answered;
+                startup_failure = !p.answered && !any_answered.load(Ordering::Relaxed);
                 // A scorer that answered with an error is still healthy.
                 if !(p.answered && r.as_ref().err().is_some_and(is_scorer_error)) {
                     proc = None;
@@ -176,6 +192,7 @@ fn worker(cmd: &[String], jobs: &Mutex<Receiver<Job>>, results: &Sender<Done>) {
             trial_id: job.trial_id,
             response,
             wall_ms: start.elapsed().as_millis() as u64,
+            spawn_failed,
             startup_failure,
         };
         if results.send(done).is_err() {

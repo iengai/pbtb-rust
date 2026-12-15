@@ -194,3 +194,30 @@ fn torn_last_line_is_cut_on_resume() {
     assert_eq!(results(&study, "fit"), 20);
     fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn trial_that_kills_the_scorer_fails_only_itself() {
+    let d = tmp("crash");
+    let cfg = config(&d, json!({"kind": "sobol", "seed": 1}), 24);
+    let mut c: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    c["scorer"]["cmd"] = json!([BIN, "mock-scorer", "--die-above", "0.5"]);
+    fs::write(&cfg, c.to_string()).unwrap();
+    let study = d.join("study");
+    // Early crashes before any answer may stop a run; each rerun re-sends
+    // the trial and then blames it, so the study always finishes.
+    let mut finished = false;
+    for _ in 0..5 {
+        if run(&study, Some(&cfg)).status.success() {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "study never finished");
+    assert_eq!(results(&study, "fit"), 24);
+    let failed = lines(&study.join("trials.jsonl"))
+        .iter()
+        .filter(|r| r["record"] == "result" && r["ok"] == false)
+        .count();
+    assert!(failed > 0 && failed < 24, "failed {failed}");
+    fs::remove_dir_all(&d).unwrap();
+}

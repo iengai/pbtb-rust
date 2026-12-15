@@ -2,7 +2,7 @@
 //! budget is spent, re-score plateau candidates on `val`, and send at most
 //! `MAX_TEST_TRIALS` trials to `test`, once per study.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -52,7 +52,7 @@ fn settle(c: &StudyConfig, done: Done) -> (Record, Vec<f64>) {
 }
 
 fn refuse_startup_failure(done: &Done) -> Result<()> {
-    if done.startup_failure {
+    if done.spawn_failed || done.startup_failure {
         bail!(
             "scorer failed to start or died before its first answer (trial {})",
             done.trial_id
@@ -85,6 +85,7 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
     // Replay: the sampler hands out the same points in the same order, and
     // dispatched trials without a result are sent again under their id.
     let mut redo: VecDeque<(u64, Token, Vec<f64>)> = VecDeque::new();
+    let mut resent: HashSet<u64> = HashSet::new();
     for t in all.iter().filter(|t| t.split == SPLIT_FIT) {
         let (tok, u) = sampler
             .ask()
@@ -121,7 +122,10 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
             && wall_ok(&start)
         {
             let (id, tok, u) = match redo.pop_front() {
-                Some(r) => r,
+                Some(r) => {
+                    resent.insert(r.0);
+                    r
+                }
                 None => match sampler.ask() {
                     Some((tok, u)) => {
                         let id = next_id;
@@ -154,9 +158,11 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
             .ok_or_else(|| anyhow!("answer for unknown trial {}", done.trial_id))?;
         let id = done.trial_id;
         let wall = done.wall_ms;
-        if done.startup_failure {
-            // Nothing is recorded, so the trial is re-sent on the next run and
-            // a broken setup does not spend the study's budget.
+        // A setup that never worked stops the run unrecorded, so the trial is
+        // re-sent next run and a broken setup spends no budget. A re-sent
+        // trial that kills its scorer again is blamed on its parameters, or
+        // a trial that always crashes would block the study forever.
+        if done.spawn_failed || (done.startup_failure && !resent.contains(&id)) {
             let e = done
                 .response
                 .err()
