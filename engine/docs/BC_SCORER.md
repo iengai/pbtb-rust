@@ -52,8 +52,9 @@ Request:
  "fidelity": 1.0, "seed": 3}
 ```
 
-- `params` maps JSON pointers into the base config to values. Missing objects are created.
-- `fidelity` runs the first share of the split.
+- `params` maps JSON pointers into the base config to values. Missing objects are created. In a `pbtb-opt` space, name each parameter by its pointer, e.g. `/exit/take_profit`. An invalid value is answered with an error, and the scorer keeps serving.
+- `fidelity` runs the first share of the split. `null` or absent means the whole split.
+- `stage` comes from the study's `request_extra`. Use one study per stage.
 - `seed` replaces `entry.sessions.seed`.
 
 What each stage runs:
@@ -68,11 +69,20 @@ Reply:
 
 ```
 {"trial_id": 7, "stage": "exit", "split": "fit",
- "objectives": {"exit_p": .., "exit_r": .., "exit_f1": .., "time_err_h": .., "price_err": ..},
- "baseline": null, "n_events": {"ours": .., "his": .., "positions": .., "dropped": ..},
+ "objectives": {"skill": {"exit": ..}, "exit": {"p": .., "r": .., "f1": ..},
+                "time_err_h": .., "price_err": ..},
+ "baseline": {"skill": {"exit": 0}}, "n_events": 41,
+ "counts": {"ours": .., "his": .., "positions": ..}, "dropped": 0,
  "hits": [1, 0, null, ...], "replay_skipped": 0, "liquidated": false,
- "missing_minutes": 0, "wall_ms": 812, "data_hash": "…", "code_version": "0.1.0"}
+ "minutes": true, "minute_hours": 5120, "missing_minutes": 0,
+ "wall_ms": 812, "data_hash": "…", "code_version": "0.1.0"}
 ```
+
+- The objective for the search is `skill.<stage>`, maximised with `minus_baseline` false.
+  - At the entry stage it is the F1 rescaled against the placebo, `(F1 - placebo) / (1 - placebo)`. `baseline.skill.entry` is the placebo F1.
+  - At the add and exit stages it is the F1, and the baseline is 0. Here our side is conditioned on his real positions, so a time-shifted placebo has no meaning.
+- `n_events` is the leader's event count for the stage, which is what the searcher's `min_events` checks.
+- A result counts only when `minutes` is true and `missing_minutes` is 0.
 
 - `hits` has one entry per leader position, for counting effective sample size:
   - entry stage: 0 or 1;
@@ -80,7 +90,8 @@ Reply:
   - exit stage: 0 or 1;
   - `null` means the position was censored or had no adds.
 - A trial that fails returns `{"trial_id", "error"}`, and the scorer keeps serving.
-- `dropped` counts his positions whose entry hour the data does not cover.
+- `dropped` counts his positions whose entry hour the data does not cover. These are left out of every stage and of the placebo.
+- A stage whose leader data has fewer events than the study's `min_events` cannot be identified; for example, the add stage for a leader who never adds. Don't create a study for that stage.
 
 ## Segments
 
