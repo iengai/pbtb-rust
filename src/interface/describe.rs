@@ -116,16 +116,16 @@ pub(crate) fn template(preview: &TemplatePreview) -> Value {
 /// The most fills a REST answer carries: the newest ones. Keeps a
 /// long-running grid bot's history inside one Lambda response (6 MB).
 pub(crate) const API_PAPER_FILLS: usize = 10_000;
-/// The same for a tool result, which lands in a model's context.
+/// The most fills an MCP tool result carries, the newest ones; smaller
+/// because a tool result lands in a model's context.
 pub(crate) const MCP_PAPER_FILLS: usize = 1_000;
 
 /// A paper bot's simulated trades, the newest `cap` oldest first, with totals
-/// over every recorded fill. `realized_pnl` is `null` when no fill records
-/// its PnL (the self-built engine's do not).
+/// over every recorded fill. `realized_pnl` is `null` when any fill lacks
+/// its PnL (the self-built engine's do), so it is never a partial sum.
 pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Value {
     let fees: f64 = fills.iter().map(|f| f.fee).sum();
-    let pnls: Vec<f64> = fills.iter().filter_map(|f| f.pnl).collect();
-    let realized = (!pnls.is_empty()).then(|| pnls.iter().sum::<f64>());
+    let realized: Option<f64> = fills.iter().map(|f| f.pnl).sum();
     let shown = &fills[fills.len().saturating_sub(cap)..];
     json!({
         "bot_id": bot_id,

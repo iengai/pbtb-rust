@@ -196,6 +196,10 @@ Bucket: {project}-{env}-bot-configs
   entrypoint (`deploy/passivbot-image-v9/pbtb_paper.py`) and read back when
   the task restarts. Deleting the bot leaves it behind; delete it to start the
   account over.
+- The paper records `paper_state.json`,
+  `paper_state_rs.json` and `engine_fills/` are also read by the web/MCP Lambda
+  (`S3PaperFillRepository`) for a paper bot's trade history
+  (`GET /bots/{id}/paper-fills`, `get_paper_fills`).
 - `{user_id}/{bot_id}/paper_state_rs.json` — the same for a paper bot on the
   rs runner (`runner/crates/runner/src/paper.rs`, saved after every change).
   The two runtimes keep separate accounts and neither reads the other's, so a

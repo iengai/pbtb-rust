@@ -6,7 +6,8 @@ use aws_sdk_s3::Client;
 use serde::Deserialize;
 use serde_json::Value;
 
-/// The rs runner's paper account (lines 8 and 9), `runner/crates/runner/src/paper.rs`.
+/// The rs runner's paper account, on engine lines 8 and 9
+/// (`runner/crates/runner/src/paper.rs`).
 const RS_STATE: &str = "paper_state_rs.json";
 /// The v9 Python image's paper account, `deploy/passivbot-image-v9/pbtb_paper.py`.
 const PY_STATE: &str = "paper_state.json";
@@ -165,6 +166,34 @@ fn parse_engine_day(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
         .collect()
 }
 
+/// One object's bytes; `None` when it does not exist.
+async fn get_object(
+    client: &Client,
+    bucket: &str,
+    key: &str,
+) -> Result<Option<Vec<u8>>, DomainError> {
+    let output = match client.get_object().bucket(bucket).key(key).send().await {
+        Ok(o) => o,
+        Err(e) => {
+            if e.as_service_error().is_some_and(|se| se.is_no_such_key()) {
+                return Ok(None);
+            }
+            return Err(sdk_err("Failed to read a paper account from S3", e));
+        }
+    };
+    let bytes = output
+        .body
+        .collect()
+        .await
+        .map_err(|e| repo_err("Failed to read a paper account body", e))?
+        .into_bytes();
+    Ok(Some(bytes.to_vec()))
+}
+
+/// How many engine day files are read at once: one GET per traded day keeps
+/// an old bot's history inside the Lambda's timeout only when they overlap.
+const DAY_READS_IN_FLIGHT: usize = 16;
+
 /// Reads every paper account a bot has under `{user_id}/{bot_id}/` in the
 /// bot-configs bucket, where the tasks write them.
 pub struct S3PaperFillRepository {
@@ -181,29 +210,7 @@ impl S3PaperFillRepository {
     }
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, DomainError> {
-        let output = match self
-            .client
-            .get_object()
-            .bucket(&self.bucket_name)
-            .key(key)
-            .send()
-            .await
-        {
-            Ok(o) => o,
-            Err(e) => {
-                if e.as_service_error().is_some_and(|se| se.is_no_such_key()) {
-                    return Ok(None);
-                }
-                return Err(sdk_err("Failed to read a paper account from S3", e));
-            }
-        };
-        let bytes = output
-            .body
-            .collect()
-            .await
-            .map_err(|e| repo_err("Failed to read a paper account body", e))?
-            .into_bytes();
-        Ok(Some(bytes.to_vec()))
+        get_object(&self.client, &self.bucket_name, key).await
     }
 
     async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, DomainError> {
@@ -244,12 +251,22 @@ impl PaperFillRepository for S3PaperFillRepository {
                 parse_py(&text).map_err(|e| repo_err("Failed to parse paper_state.json", e))?,
             );
         }
-        for key in self.list_keys(&format!("{base}{ENGINE_FILLS_DIR}")).await? {
-            if let Some(text) = self.get(&key).await? {
-                fills.extend(
-                    parse_engine_day(&text)
-                        .map_err(|e| repo_err("Failed to parse an engine fills day", e))?,
-                );
+        let days = self.list_keys(&format!("{base}{ENGINE_FILLS_DIR}")).await?;
+        for chunk in days.chunks(DAY_READS_IN_FLIGHT) {
+            let mut reads = tokio::task::JoinSet::new();
+            for key in chunk {
+                let (client, bucket, key) =
+                    (self.client.clone(), self.bucket_name.clone(), key.clone());
+                reads.spawn(async move { get_object(&client, &bucket, &key).await });
+            }
+            while let Some(read) = reads.join_next().await {
+                let read = read.map_err(|e| repo_err("An engine fills read failed", e))?;
+                if let Some(text) = read? {
+                    fills.extend(
+                        parse_engine_day(&text)
+                            .map_err(|e| repo_err("Failed to parse an engine fills day", e))?,
+                    );
+                }
             }
         }
         fills.sort_by_key(|f| f.ts_ms);
