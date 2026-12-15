@@ -446,8 +446,18 @@ back and restarting. Both launchers (Run and the lambda auto-restart) route on
 gets a user-facing refusal (at `/runtime`, at "Choose config", and at Run)
 rather than silently launching the Python image.
 
+A paper bot (API key `paper`) on a line before 9 is routed apart: it runs on
+`rs` and launches only from the line's `<major>rs-paper` entry, never from
+`8rs`, whose `v810` tag live bots re-pull on every start. With no such entry it
+is refused at the same three places. That entry pins an immutable
+`v810-<git sha>` tag: to ship a paper build, run `runner-image` without
+`promote`, set the tag in `terraform.tfvars` and in `pb_runner.protected_tags`,
+then apply as in step 4 with `module.passivbot_task["8rs-paper"]` and
+`module.ecr.aws_ecr_lifecycle_policy.this["pb_runner"]`, and run step 5.
+
 Table key syntax: `<major>[rs]` -- `8` is the Python image of line 8, `8rs`
-the pb-runner image of line 8; `pbtb<major>` -- the self-built engine's line. `var.passivbot_engines` keys are the table keys.
+the pb-runner image of line 8; `<major>rs-paper` -- its image for paper bots;
+`pbtb<major>` -- the self-built engine's line. `var.passivbot_engines` keys are the table keys.
 
 1. Build + push the image: add the line to the `runner-image` workflow's
    `line` choice and its resolve step, then run it from `main` (`gh workflow
@@ -459,7 +469,7 @@ the pb-runner image of line 8; `pbtb<major>` -- the self-built engine's line. `v
 2. Uncomment the `"8rs"` entry in `passivbot_engines` (`terraform.tfvars`):
    `image_repo = "pb_runner"`, `family_suffix = "-v8-rs"`, `command =
    ["--live"]` -- pb-runner only trades with `--live`; without it it plans and
-   logs. Memory starts at a placeholder (96 MiB, target <= 64) -- measure after
+   logs, except on a paper account. Memory starts at a placeholder (96 MiB, target <= 64) -- measure after
    the first `rs` bot start and adjust.
 3. Get the new binaries live BEFORE `8rs` enters the table: merge to main
    (telebot-build pushes the new `:latest` image), then run `lambda-deploy.yml`.

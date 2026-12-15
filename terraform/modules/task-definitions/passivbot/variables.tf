@@ -73,7 +73,7 @@ variable "family_suffix" {
 }
 
 variable "command" {
-  description = "Container command override (the `command` of the container definition). null keeps the image's own entrypoint/cmd, as the passivbot image needs; the pb-runner image takes [\"--live\"] to trade (without it it only plans and logs)."
+  description = "Container command override (the `command` of the container definition). null keeps the image's own entrypoint/cmd, as the passivbot image needs; the pb-runner image takes [\"--live\"] to trade (without it it only plans and logs, except on a paper account)."
   type        = list(string)
   default     = null
 }

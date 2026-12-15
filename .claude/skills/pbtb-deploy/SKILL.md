@@ -170,8 +170,8 @@ egress outage".
    hook refuses an apply that targets a passivbot line, a consumer or a block
    reading one without all of them (a target drags a pending task-definition change in). Then
    `python scripts/ops/pbtb_ops.py engine-table-check --skip-telebot` must exit 0. An
-   `rs` line's moving image tag also goes into `pb_runner.protected_tags`
-   (`main.tf`), applied with
+   `rs` line's moving image tag, or the tag an `rs-paper` line pins, also goes
+   into `pb_runner.protected_tags` (`main.tf`), applied with
    `-target='module.ecr.aws_ecr_lifecycle_policy.this["pb_runner"]'`.
 4. `telebot-deploy` (`passivbot_revisions=latest`), then
    `pbtb_ops.py engine-table-check` (telebot included) must exit 0. No code
@@ -187,7 +187,8 @@ config carrying `engine: {name: "pbtb", major}`.
 
 Changing an existing line's `memory` or `image_tag` registers a new revision
 and deregisters the old one, so it needs the same four targets as step 3 and
-the `telebot-deploy` of step 4. A launcher left out keeps the old ARN and every
+the `telebot-deploy` of step 4; a new `rs-paper` tag also needs step 3's
+lifecycle-policy target. A launcher left out keeps the old ARN and every
 Run / Restart through it fails with `TaskDefinition is inactive`;
 `engine-table-check` exits 1 naming the stale launcher and its `-target`. A
 revision deregistered by hand goes through the same check, which the hook

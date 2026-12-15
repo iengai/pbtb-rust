@@ -117,8 +117,9 @@ module "ecr" {
       keep_last_images           = 20
       expire_untagged_after_days = 7
       # The moving tags of passivbot_engines' `rs` and `pbtb` lines: unpromoted builds
-      # can push the live image past the newest 20.
-      protected_tags = ["v810", "v900", "pbtb1"]
+      # can push the live image past the newest 20. The `8rs-paper` line pins
+      # an immutable tag instead, protected here under the same name.
+      protected_tags = ["v810", "v900", "pbtb1", "v810-c0759a6c21af825747427b84c6cbbf35c35cb416"]
     }
   }
 }
@@ -152,8 +153,9 @@ module "passivbot_task" {
 
 locals {
   # "7=<arn>,8=<arn>,8rs=<arn>" -- what APP__ECS__TD_PASSIVBOT_BY_ENGINE carries;
-  # the map key IS the table key (`<major>[rs]` or `pbtb<major>`). HCL iterates a map in key
-  # order, so the string is stable across applies.
+  # the map key IS the table key (`<major>[rs]`, `<major>rs-paper` or
+  # `pbtb<major>`). HCL iterates a map in key order, so the string is stable
+  # across applies.
   td_passivbot_by_engine = join(",", [
     for key, td in module.passivbot_task : "${key}=${td.task_definition_arn}"
   ])

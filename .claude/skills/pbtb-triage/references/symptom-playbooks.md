@@ -76,7 +76,8 @@ client rather than starting at the server.
 4. Run was refused with a `⚠️` message naming an engine line: that is the
    routing gate working — the config's `engine` object or `config_version` targets a line with no
    registered image. Either the template is wrong or `passivbot_engines` needs the
-   line (see pbtb-deploy "Adding an engine line").
+   line (see pbtb-deploy "Adding an engine line"). A paper bot on a line before
+   9 needs the line's `rs-paper` entry and runtime `rs`.
 
 ## no-auto-restart
 
