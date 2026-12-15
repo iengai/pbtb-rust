@@ -64,7 +64,7 @@ impl SetBotRuntimeUseCase {
             let config = self.configs.get(user_id, bot_id).await?;
             let line = config.engine_line()?;
             line.ensure_runtime_selectable()?;
-            self.engines.resolve(line, runtime)?;
+            self.engines.resolve(line, runtime, bot.is_paper())?;
         }
 
         let previous = bot.runtime;
@@ -276,6 +276,32 @@ mod tests {
             bots.find("u", "b").await.unwrap().unwrap().runtime,
             Runtime::Py,
             "the attribute is left untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_the_python_image_for_a_line_8_paper_bot() {
+        let mut bot = Bot::create(
+            "u".into(),
+            Exchange::Bybit,
+            "b".into(),
+            "paper".into(),
+            "1000".into(),
+            1,
+        );
+        bot.runtime = Runtime::Rs;
+        let bots = bots_with(bot).await;
+        let uc = SetBotRuntimeUseCase::new(
+            bots.clone(),
+            Arc::new(InMemoryConfig(Some(config("v8.1.0")))),
+            EngineTaskDefinitions::parse("8=arn:v8,8rs-paper=arn:p").unwrap(),
+            Arc::new(FixedClock),
+        );
+        let err = uc.execute("u", "b", Runtime::Py).await.unwrap_err();
+        assert!(err.to_string().contains("no paper account"), "{err}");
+        assert_eq!(
+            bots.find("u", "b").await.unwrap().unwrap().runtime,
+            Runtime::Rs
         );
     }
 

@@ -184,6 +184,14 @@ impl EngineLine {
         matches!(self, Self::Passivbot(_))
     }
 
+    /// Whether the line's paper bots launch on an image of their own. Before
+    /// passivbot v9 the Python image has no paper account, and the pb-runner
+    /// image is a tag live bots re-pull on every start, which a build made for
+    /// paper bots must not reach.
+    pub fn keeps_paper_apart(self) -> bool {
+        matches!(self, Self::Passivbot(v) if v.major() < 9)
+    }
+
     /// Refuse a runtime switch on a line whose image the runtime does not
     /// pick: the attribute would read as a choice that changes nothing.
     pub fn ensure_runtime_selectable(self) -> Result<(), DomainError> {
@@ -247,6 +255,13 @@ impl fmt::Display for EngineVersion {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_lines_before_v9_keep_paper_bots_apart() {
+        let pb = |m| EngineLine::Passivbot(EngineVersion::new(m));
+        assert!(pb(7).keeps_paper_apart() && pb(8).keeps_paper_apart());
+        assert!(!pb(9).keeps_paper_apart() && !EngineLine::Pbtb(1).keeps_paper_apart());
+    }
 
     #[test]
     fn stamp_major_is_the_line() {
