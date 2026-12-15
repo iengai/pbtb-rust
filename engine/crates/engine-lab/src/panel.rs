@@ -24,7 +24,7 @@ use crate::calendar::{Split, split_of};
 use crate::tm::{Bar, Indicators, Labels, Params, simulate};
 
 pub const DAY_MS: i64 = 86_400_000;
-const HOUR_MS: i64 = 3_600_000;
+pub const HOUR_MS: i64 = 3_600_000;
 pub const HORIZON: usize = 168;
 pub const MIN_HISTORY_BARS: usize = 720;
 pub const POOL_SIZE: usize = 200;
@@ -42,23 +42,44 @@ pub struct Series {
 }
 
 impl Series {
+    /// Builds a gap-free hourly series: an hour the store lacks becomes a
+    /// flat bar at the previous close with no turnover, so bar indices are
+    /// time (168 bars = 7 days) for labels, history counts and indicators.
     pub fn from_rows(symbol: &str, rows: &[[f64; 7]], launch_ms: i64, delivery_ms: i64) -> Series {
-        Series {
+        let mut s = Series {
             symbol: symbol.to_string(),
-            ts: rows.iter().map(|r| r[0] as i64).collect(),
-            bars: rows
-                .iter()
-                .map(|r| Bar {
-                    o: r[1],
-                    h: r[2],
-                    l: r[3],
-                    c: r[4],
-                })
-                .collect(),
-            turnover: rows.iter().map(|r| r[6]).collect(),
+            ts: Vec::with_capacity(rows.len()),
+            bars: Vec::with_capacity(rows.len()),
+            turnover: Vec::with_capacity(rows.len()),
             launch_ms,
             delivery_ms,
+        };
+        for r in rows {
+            let ts = r[0] as i64;
+            if let (Some(&last), Some(prev)) = (s.ts.last(), s.bars.last().copied()) {
+                let mut t = last + HOUR_MS;
+                while t < ts {
+                    s.ts.push(t);
+                    s.bars.push(Bar {
+                        o: prev.c,
+                        h: prev.c,
+                        l: prev.c,
+                        c: prev.c,
+                    });
+                    s.turnover.push(0.0);
+                    t += HOUR_MS;
+                }
+            }
+            s.ts.push(ts);
+            s.bars.push(Bar {
+                o: r[1],
+                h: r[2],
+                l: r[3],
+                c: r[4],
+            });
+            s.turnover.push(r[6]);
         }
+        s
     }
 
     /// The series ends because the coin was delisted (its last bar is within
@@ -350,6 +371,18 @@ pub fn year_of(day_ms: i64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaps_become_flat_bars() {
+        let rows = [
+            [0.0, 1.0, 2.0, 0.5, 1.5, 1.0, 10.0],
+            [3.0 * HOUR_MS as f64, 2.0, 3.0, 1.0, 2.5, 1.0, 20.0],
+        ];
+        let s = Series::from_rows("X", &rows, 0, 0);
+        assert_eq!(s.ts, vec![0, HOUR_MS, 2 * HOUR_MS, 3 * HOUR_MS]);
+        assert_eq!(s.bars[1].h, 1.5);
+        assert_eq!(s.turnover, vec![10.0, 0.0, 0.0, 20.0]);
+    }
 
     #[test]
     fn years() {

@@ -22,7 +22,7 @@ pub enum Split {
 
 pub fn split_of(day: i64) -> Split {
     for b in [CONFIRM_START, QUASI_START, VAULT_START] {
-        if day < b && day + PURGE_DAYS * DAY_MS > b {
+        if day < b && day + PURGE_DAYS * DAY_MS >= b {
             return Split::Purged;
         }
     }
@@ -85,7 +85,8 @@ mod tests {
     fn split_boundaries_and_purge() {
         assert_eq!(split_of(CONFIRM_START - 10 * DAY_MS), Split::Discovery);
         assert_eq!(split_of(CONFIRM_START - 3 * DAY_MS), Split::Purged);
-        assert_eq!(split_of(CONFIRM_START - 7 * DAY_MS), Split::Discovery);
+        assert_eq!(split_of(CONFIRM_START - 7 * DAY_MS), Split::Purged);
+        assert_eq!(split_of(CONFIRM_START - 8 * DAY_MS), Split::Discovery);
         assert_eq!(split_of(CONFIRM_START), Split::Confirm);
         assert_eq!(split_of(VAULT_START), Split::Vault);
     }

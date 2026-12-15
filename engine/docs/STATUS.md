@@ -2,26 +2,6 @@
 
 Newest entry first: what changed, what was verified, next action.
 
-<<<<<<< HEAD
-## 2026-12-15 -- behaviour overlap metrics and strategy breakpoints
-
-**Changed.** `usecase::overlap`: one-to-one entry matching per symbol and
-side, add hits by leg (price and time tolerance), exit hits on the closing
-VWAP within max(1h, 10% of the hold), per-position records, placebo skill.
-`usecase::segments`: breakpoints in per-position features (exact optimal
-partitioning, BIC-like penalty by default). Why: the owner judges a cloned
-trader by trade-by-trade overlap per stage, not by return; and a leader may
-change strategy midway (Passive-Income's take-profit stepped from 3.8% to
-7.5% on 10-27), so each version is fitted on its own and daily tracking can
-flag a new break.
-
-**Verified.** Unit tests: matching prefers more pairs then closer ones,
-per-symbol entries, add-by-leg and VWAP exit within the hold share,
-censored and unpaired positions, placebo skill; a TP step found at its row,
-no break in a steady series, minimum segment length.
-
-**Next.** `pbtb-bc`, the resident JSONL scorer over replay backtests.
-=======
 ## 2026-12-15 -- factor lab label panel (pbtb-lab)
 
 **Changed.** New crate `engine-lab`, binary `pbtb-lab` (docs/LAB.md).
@@ -44,7 +24,24 @@ forward returns (Fable's plan v1 and its spec `tm_lite_v1`).
 **Next.** Calibrate against passivbot v9 1m backtests (30 coins x 40 start
 days). Until that passes, the labels are not used for factor verdicts.
 
->>>>>>> c5e260b (feat: add pbtb-lab TM-lite label panel for factor research)
+## 2026-12-15 -- behaviour overlap metrics and strategy breakpoints
+
+**Changed.** `usecase::overlap`: one-to-one entry matching per symbol and
+side, add hits by leg (price and time tolerance), exit hits on the closing
+VWAP within max(1h, 10% of the hold), per-position records, placebo skill.
+`usecase::segments`: breakpoints in per-position features (exact optimal
+partitioning, BIC-like penalty by default). Why: the owner judges a cloned
+trader by trade-by-trade overlap per stage, not by return; and a leader may
+change strategy midway (Passive-Income's take-profit stepped from 3.8% to
+7.5% on 10-27), so each version is fitted on its own and daily tracking can
+flag a new break.
+
+**Verified.** Unit tests: matching prefers more pairs then closer ones,
+per-symbol entries, add-by-leg and VWAP exit within the hold share,
+censored and unpaired positions, placebo skill; a TP step found at its row,
+no break in a steady series, minimum segment length.
+
+**Next.** `pbtb-bc`, the resident JSONL scorer over replay backtests.
 ## 2026-12-15 -- backtest replay of a trader's fills
 
 **Changed.** `SimParams.replay {fills, blocks: entries|entries_and_adds}`:

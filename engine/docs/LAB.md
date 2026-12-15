@@ -18,6 +18,8 @@ Writes the TM-lite label panel. The spec is `factor_lab/specs/tm_lite_v1.md`.
   - The trailing bundle is upstream's, and it resets on a fill bar.
   - `lr1m` is approximated as kappa × the short-span 1h log range.
   - HSL closes at the next open.
+- **Gaps.** Hours missing from the store become flat bars at the previous
+  close with no turnover, so 168 bars are always 7 days.
 - **Coverage.** One row per (day, coin) where the bar at 00:00 UTC exists
   with at least 720 bars of history.
 - **Labels.** The labels of a row use the 168 bars from that day. There are
@@ -41,7 +43,8 @@ Writes the TM-lite label panel. The spec is `factor_lab/specs/tm_lite_v1.md`.
 
 ```
 pbtb-lab labels --store <1h store> --instruments <instruments.json> \
-    --config <passivbot v9 config> --btc-warmup <date,close csv> --out <dir>
+    --config <passivbot v9 config> --btc-warmup <date,close csv> \
+    --code-sha $(git rev-parse --short HEAD) --out <dir>
 ```
 
 The labels count as research labels only once they pass the calibration

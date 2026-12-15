@@ -55,6 +55,9 @@ enum Cmd {
         /// Only these symbols (comma separated), for checks.
         #[arg(long)]
         symbols: Option<String>,
+        /// Commit the binary was built from, recorded in meta.json.
+        #[arg(long, default_value = "unknown")]
+        code_sha: String,
         #[arg(long)]
         out: PathBuf,
     },
@@ -91,6 +94,7 @@ fn main() -> Result<()> {
             start,
             end,
             symbols,
+            code_sha,
             out,
         } => labels(
             store,
@@ -101,6 +105,7 @@ fn main() -> Result<()> {
             &start,
             end.as_deref(),
             symbols,
+            &code_sha,
             out,
         ),
     }
@@ -116,6 +121,7 @@ fn labels(
     start: &str,
     end: Option<&str>,
     symbols: Option<String>,
+    code_sha: &str,
     out: PathBuf,
 ) -> Result<()> {
     let t0 = Instant::now();
@@ -173,7 +179,8 @@ fn labels(
     let meta_out = json!({
         "spec": "tm_lite_v1",
         "config": config.display().to_string(),
-        "config_fnv64": fnv(&cfg_text),
+        "config_sha256": sha256_hex(cfg_text.as_bytes()),
+        "code_sha": code_sha,
         "kappa": kappa,
         "w": params.w,
         "maker_fee": params.maker_fee,
@@ -186,7 +193,6 @@ fn labels(
         "rows_per_year": counts,
         "bear_days": n_bear,
         "calendar_days": bear.len(),
-        "code_version": env!("CARGO_PKG_VERSION"),
     });
     fs::write(
         out.join("meta.json"),
@@ -208,22 +214,22 @@ fn bear_calendar(dir: &NpyDir, warmup: Option<&PathBuf>) -> Result<BTreeMap<i64,
             }
         }
     }
-    for r in dir.rows("BTCUSDT")? {
-        let ts = r[0] as i64;
-        if ts.rem_euclid(DAY_MS) == 23 * 3_600_000 {
-            closes.insert(ts - 23 * 3_600_000, r[4]);
+    // The dense series carries the last close over a missing 23:00 bar.
+    let btc = Series::from_rows("BTCUSDT", &dir.rows("BTCUSDT")?, 0, 0);
+    for (ts, b) in btc.ts.iter().zip(&btc.bars) {
+        if ts.rem_euclid(DAY_MS) == 23 * panel::HOUR_MS {
+            closes.insert(ts - 23 * panel::HOUR_MS, b.c);
         }
     }
     Ok(calendar::bear_days(&closes))
 }
 
-fn fnv(s: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{h:016x}")
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[cfg(test)]

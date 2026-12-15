@@ -196,6 +196,9 @@ impl Trail {
 
     /// Upstream `update_trailing_bundle_with_candle`, verbatim.
     fn update(&mut self, b: &Bar) {
+        if !b.h.is_finite() || !b.l.is_finite() || !b.c.is_finite() {
+            return;
+        }
         if b.l < self.min_since_open {
             self.min_since_open = b.l;
             self.max_since_min = b.c;
@@ -273,7 +276,14 @@ pub fn simulate(
         // The open fill resets the trail; bar s itself still updates it,
         // since its fills are done.
         trail.update(&b);
+        out.mae = out.mae.min((realized - fees + size * (b.l - pp)) / w);
         bar_close(&mut out, size, pp, w, &mut bars_in);
+        if p.hsl_enabled {
+            let pnl = realized - fees + size * (b.c - pp);
+            peak = peak.max(pnl);
+            dd_ema = a_hsl * ((pnl - peak) / w) + (1.0 - a_hsl) * dd_ema;
+            hsl_pending = dd_ema <= -p.hsl_threshold;
+        }
         k0 = s;
     }
 
