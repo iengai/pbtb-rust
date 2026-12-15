@@ -12,8 +12,11 @@ identity guard. `Daily::close_before` exposes the Bybit close of day `t - 1`.
 
 **Verified.** Unit tests (identity guard, minimum valid days with day `t`
 excluded, 30-day funding scaling, own-label window, median). Cross-check against the independent
-Python script on the discovery pool rows is run in the lab before any label
-is read.
+Python script on all 163,709 discovery pool rows x 18 columns: values within
+1e-6 relative, NaN masks equal, with Binance metrics files for only a few
+symbols at the time (F08..F16 mostly NaN). The full-coverage rerun gates
+any use of those columns. `--labels` refuses a panel whose horizon exceeds
+7 days.
 
 **Next.** Lab runs the batch-4 placebo gate and trials.
 

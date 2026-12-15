@@ -60,7 +60,8 @@ fn min_days(d: usize) -> usize {
     }
 }
 
-/// Daily aggregates of one Binance symbol; `None` = the day is not valid.
+/// Daily aggregates of one Binance symbol; a day absent from a map is not
+/// valid for that aggregate.
 #[derive(Default)]
 pub struct Agg {
     pub p: BTreeMap<i64, f64>,

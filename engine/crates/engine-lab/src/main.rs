@@ -206,12 +206,27 @@ fn main() -> Result<()> {
     }
 }
 
+/// Labels per symbol and start day number, with the panel's `meta.json`.
+type LabelL2 = (HashMap<String, BTreeMap<i64, f64>>, Value);
+
 /// Valid finite `L2_pnl` of the label panel by symbol and start day number.
-fn label_l2(dir: &Path) -> Result<HashMap<String, BTreeMap<i64, f64>>> {
+/// The panel's horizon must be at most 7 days: `own_l2` reads start days up
+/// to `t - 7`, so a longer label would end after `t`.
+fn label_l2(dir: &Path) -> Result<LabelL2> {
     use arrow_array::Array;
     use arrow_array::cast::AsArray;
     use arrow_array::types::{Date32Type, Float64Type};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let meta: Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("meta.json"))
+            .with_context(|| format!("{}: meta.json", dir.display()))?,
+    )?;
+    let horizon = meta["horizon_bars"]
+        .as_u64()
+        .with_context(|| format!("{}: meta.json has no horizon_bars", dir.display()))?;
+    if horizon > 7 * 24 {
+        bail!("label horizon {horizon} bars exceeds the 7-day lag of ownl2_84");
+    }
     let mut out: HashMap<String, BTreeMap<i64, f64>> = HashMap::new();
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -240,7 +255,7 @@ fn label_l2(dir: &Path) -> Result<HashMap<String, BTreeMap<i64, f64>>> {
             }
         }
     }
-    Ok(out)
+    Ok((out, meta))
 }
 
 /// Batch-4 panel: one row per (day, Bybit coin) whose day `t - 1` lies in
@@ -262,7 +277,7 @@ fn deriv_panel(
     let map_text = fs::read_to_string(binance_map)?;
     let map: BTreeMap<String, String> = serde_json::from_str(&map_text)?;
     let (_, series) = load_series(store, instruments, symbols.as_ref())?;
-    let l2 = label_l2(labels)?;
+    let (l2, label_meta) = label_l2(labels)?;
     let first_day = parse_day(start)?;
     let last_ts = series
         .iter()
@@ -309,6 +324,12 @@ fn deriv_panel(
         "code_sha": code_sha,
         "binance_map_sha256": sha256_hex(map_text.as_bytes()),
         "mapped_symbols": map.len(),
+        "labels": {
+            "dir": labels.display().to_string(),
+            "horizon_bars": label_meta["horizon_bars"],
+            "code_sha": label_meta["code_sha"],
+            "config_sha256": label_meta["config_sha256"],
+        },
         "first_day": start,
         "last_day_ms": last_day,
         "symbols": series.len(),
