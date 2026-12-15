@@ -143,7 +143,7 @@ Bucket: {project}-{env}-bot-configs
         ├── {bot_id}.json   # Bot configuration
         ├── api-keys.json   # API credentials
         ├── paper_state.json # Paper bot's simulated account (v9 image)
-        ├── paper_state_rs.json # Paper bot's simulated account (rs runner, 9rs)
+        ├── paper_state_rs.json # Paper bot's simulated account (rs runner, 8rs and 9rs)
         ├── engine_state.json   # Paper account of a self-built engine bot (pbtb1)
         └── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
 ```
@@ -188,7 +188,8 @@ Bucket: {project}-{env}-bot-configs
   "private_key", "is_vault": false}}`. A file without `exchange` is Bybit's.
   A Bybit entry whose `key` is `paper` is a paper bot (no exchange account;
   the `secret` is its starting balance, matched trimmed and case-insensitive),
-  which the v9 image and the line-9 rs runner run.
+  which the v9 image and the rs runner of lines 8 and 9 run. The v8 Python
+  image has no paper account: it would sign Bybit requests with the key `paper`.
 - `{user_id}/{bot_id}/paper_state.json` — a paper bot's simulated account
   (balance, positions, resting orders, fills), written by the v9 task's
   entrypoint (`deploy/passivbot-image-v9/pbtb_paper.py`) and read back when

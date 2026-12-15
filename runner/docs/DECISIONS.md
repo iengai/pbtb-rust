@@ -1822,3 +1822,22 @@ fill-confirmation state D32 lists is still not ported.
   `fetch_balance`, ...).
 - Evidence: unit tests of the gate on a paused clock; `pb-mockrun9` on
   `fakev9/hsl3`: inputs 166/173, plans 205/209.
+
+## D45 (2026-12-15) Paper accounts on line 8
+
+- The paper account of D35 also serves line 8: `main.rs` `connect` picks
+  the paper or the Bybit client from the key for both lines. Supersedes the
+  "line 9" scope in D35's title. A key other than `paper` gets the same
+  client as before.
+- Why line 8: `trailing_grid_v7` is retired in v9 (`migrate-config-v9`
+  refuses it), so a grid strategy can only be paper traded on line 8.
+- `PaperExchange::fetch_positions` reports `updated_ms`, the side's newest
+  fill, as Bybit does. Line 8 anchors the trailing bundle on the newest fill
+  it has loaded, else on `updated_ms`; without it a position whose last fill
+  is older than `live.pnls_max_lookback_days` had no anchor, and the engine
+  planned no strategy orders for it.
+- The account object is `paper_state_rs.json` on both lines, so a bot that
+  moves between `8rs` and `9rs` keeps its account.
+- Evidence: `paper::tests::line_8_trades_a_paper_account` (entry rests,
+  fills, close rests; a 31-day-old position after a restart); a local run of
+  a 15-coin grid config with key `paper` on live Bybit data.

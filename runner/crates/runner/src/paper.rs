@@ -246,6 +246,16 @@ impl PaperState {
             .map_or(0.0, |p| p.size)
     }
 
+    /// When the side last changed. The runner anchors a trailing position on
+    /// it once the fill is older than the fill lookback it loads.
+    fn last_fill_ms(&self, symbol: &str, pside: PositionSide) -> Option<u64> {
+        self.fills
+            .iter()
+            .filter(|f| f.symbol == symbol && f.pside == pside)
+            .map(|f| f.timestamp_ms)
+            .max()
+    }
+
     /// `_fill_order` (fake.py): netting, pnl, fee, balance, one trade.
     pub fn fill(
         &mut self,
@@ -607,7 +617,7 @@ impl ExchangeClient for PaperExchange {
                 entry_price: p.entry_price,
                 leverage: None,
                 margin_mode: None,
-                updated_ms: None,
+                updated_ms: st.last_fill_ms(&p.symbol, p.pside),
             })
             .collect();
         out.sort_by(|a, b| (&a.symbol, a.pside).cmp(&(&b.symbol, b.pside)));
@@ -885,8 +895,12 @@ mod tests {
         assert!(!st.sweep_symbol("A/USDT:USDT", &later, 180_000, 0.0, &s));
     }
 
-    /// Public data only: one market at last 100, a flat candle history.
-    struct Public;
+    /// Public data only: one market at last 100, a flat candle history up to
+    /// `now`, with one minute's low at 90.
+    struct Public {
+        now: Arc<std::sync::atomic::AtomicU64>,
+        dip_ms: u64,
+    }
 
     #[async_trait]
     impl ExchangeClient for Public {
@@ -914,21 +928,24 @@ mod tests {
         async fn fetch_ohlcv(
             &self,
             _symbol: &str,
-            _timeframe: &str,
+            timeframe: &str,
             since_ms: Option<u64>,
-            _limit: usize,
+            limit: usize,
         ) -> Result<Vec<pb_exchange_bybit::Candle>, ExchangeError> {
-            let since = since_ms.unwrap_or(0);
-            Ok((0..3)
-                .map(|i| {
-                    [
-                        (since + i * ONE_MIN_MS) as f64,
-                        100.0,
-                        100.5,
-                        99.5,
-                        100.0,
-                        1.0,
-                    ]
+            let step = match timeframe {
+                "1m" => ONE_MIN_MS,
+                "1h" => 60 * ONE_MIN_MS,
+                other => unreachable!("{other}"),
+            };
+            let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
+            let first = since_ms.unwrap_or(0).div_ceil(step) * step;
+            // Five pages a call, as the Bybit client serves them.
+            Ok((0..5 * limit as u64)
+                .map(|i| first + i * step)
+                .take_while(|ts| *ts <= now)
+                .map(|ts| {
+                    let low = if ts == self.dip_ms { 90.0 } else { 99.5 };
+                    [ts as f64, 100.0, 100.5, low, 100.0, 1.0]
                 })
                 .collect())
         }
@@ -987,7 +1004,11 @@ mod tests {
         let clock = now.clone();
         let wall: Arc<dyn Fn() -> u64 + Send + Sync> =
             Arc::new(move || clock.load(std::sync::atomic::Ordering::Relaxed));
-        let ex = PaperExchange::open(Arc::new(Public), store.clone(), 500.0, 0.0, wall.clone())
+        let public = Arc::new(Public {
+            now: now.clone(),
+            dip_ms: u64::MAX,
+        });
+        let ex = PaperExchange::open(public.clone(), store.clone(), 500.0, 0.0, wall.clone())
             .await
             .unwrap();
         ex.load_markets().await.unwrap();
@@ -1018,10 +1039,98 @@ mod tests {
         assert_eq!(positions[0].size, 2.0);
         assert!(ex.fetch_open_orders().await.unwrap().is_empty());
         // A new process on the same store resumes the account.
-        let again = PaperExchange::open(Arc::new(Public), store, 500.0, 0.0, wall)
+        let again = PaperExchange::open(public, store, 500.0, 0.0, wall)
             .await
             .unwrap();
         assert_eq!(again.state().await, ex.state().await);
+    }
+
+    /// The line-8 runner on a paper account: the entry it plans rests there,
+    /// fills, and gets its close. A position held past the fill lookback
+    /// still has its trailing anchor after a restart.
+    #[cfg(feature = "engine-v8")]
+    #[tokio::test]
+    async fn line_8_trades_a_paper_account() {
+        use crate::bot_params::ConfigView;
+        use crate::exchange_config::ExchangeConfigurator;
+        use crate::execute::Executor;
+        use crate::live::LiveRunner;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let mut raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/configs/fake_v8/grid_v7.json"
+        ))
+        .unwrap();
+        raw["live"]["approved_coins"] = serde_json::json!({"long": ["A"], "short": []});
+        raw["live"]["minimum_coin_age_days"] = serde_json::json!(0);
+        raw["coin_overrides"] = serde_json::json!({});
+        let strategy = &mut raw["bot"]["long"]["strategy"]["trailing_grid_v7"];
+        strategy["entry"]["initial_ema_dist"] = serde_json::json!(0.01);
+        strategy["close"]["grid_markup_start"] = serde_json::json!(0.05);
+        strategy["close"]["grid_markup_end"] = serde_json::json!(0.05);
+        strategy["close"]["trailing_grid_ratio"] = serde_json::json!(-0.5);
+        let cfg = ConfigView::new(raw).unwrap();
+
+        let t0 = 1_800_000_000_000 / ONE_MIN_MS * ONE_MIN_MS;
+        let now = Arc::new(AtomicU64::new(t0 + 30_000));
+        let clock = now.clone();
+        let wall: Arc<dyn Fn() -> u64 + Send + Sync> =
+            Arc::new(move || clock.load(Ordering::Relaxed));
+        let clock = now.clone();
+        let mono: Arc<dyn Fn() -> f64 + Send + Sync> =
+            Arc::new(move || clock.load(Ordering::Relaxed) as f64 / 1000.0);
+        let public = Arc::new(Public {
+            now: now.clone(),
+            dip_ms: t0 + ONE_MIN_MS,
+        });
+        let store = Arc::new(MemoryStore::default());
+        let ex = Arc::new(
+            PaperExchange::open(public, store, 10_000.0, 0.0, wall.clone())
+                .await
+                .unwrap(),
+        );
+        let start = || LiveRunner::with_clocks(cfg.clone(), ex.clone(), wall.clone(), mono.clone());
+
+        let mut runner = start().unwrap();
+        runner.warmup().await.unwrap();
+        runner.configure_exchange().await.unwrap();
+        let mut configurator = ExchangeConfigurator::from_config(&cfg);
+        configurator.set_markets(runner.markets().values());
+        let mut executor = Executor::new(ex.clone(), false, configurator);
+
+        let cycle = runner.plan(&[]).await.unwrap();
+        executor.execute(&cycle.plan, t0 + 30_000).await.unwrap();
+        let orders = ex.fetch_open_orders().await.unwrap();
+        assert_eq!(orders.len(), 1);
+        assert_eq!((orders[0].side, orders[0].reduce_only), (Side::Buy, false));
+        assert!(orders[0].price < 99.5);
+
+        // The dip fills the entry; the next cycle rests its close.
+        let t = t0 + 3 * ONE_MIN_MS;
+        now.store(t, Ordering::Relaxed);
+        let cycle = runner.plan(&[]).await.unwrap();
+        executor.execute(&cycle.plan, t).await.unwrap();
+        let positions = ex.fetch_positions().await.unwrap();
+        assert_eq!(positions[0].size, orders[0].qty);
+        assert_eq!(positions[0].updated_ms, Some(t0 + 2 * ONE_MIN_MS - 1));
+        assert!(ex
+            .fetch_open_orders()
+            .await
+            .unwrap()
+            .iter()
+            .any(|o| o.side == Side::Sell && o.reduce_only));
+
+        // Past the 30-day fill lookback, in a new process.
+        now.store(t0 + 31 * 24 * 60 * ONE_MIN_MS, Ordering::Relaxed);
+        let mut runner = start().unwrap();
+        runner.warmup().await.unwrap();
+        let cycle = runner.plan(&[]).await.unwrap();
+        assert!(
+            cycle.output.diagnostics.warnings.is_empty(),
+            "{:?}",
+            cycle.output.diagnostics.warnings
+        );
+        assert!(cycle.planned.len() > 1);
     }
 
     #[test]

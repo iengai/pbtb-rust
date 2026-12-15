@@ -162,53 +162,23 @@ enum BotExit {
 
 #[cfg(feature = "engine-v8")]
 async fn run_live(args: &Args, config_text: &str) -> Result<()> {
-    use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
-    use pb_runner::live::load_api_key;
-    use std::sync::Arc;
-
     let raw: serde_json::Value = serde_json::from_str(config_text)?;
     let user = raw
         .pointer("/live/user")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("live.user missing"))?
         .to_string();
-    let key = load_api_key(&args.api_keys, &user)?;
-    anyhow::ensure!(
-        key.exchange == "bybit",
-        "only bybit is supported (got {})",
-        key.exchange
-    );
-    // `live.recv_window_ms` is what the Python bot hands ccxt
-    // (`options.recvWindow`); without it every signed request carried the
-    // client default of 5 s regardless of the config.
-    let mut bybit_cfg = BybitConfig::mainnet(key.key, key.secret);
-    if let Some(ms) = raw
+    let recv_window_ms = raw
         .pointer("/live/recv_window_ms")
-        .and_then(serde_json::Value::as_u64)
-    {
-        bybit_cfg.recv_window_ms = ms;
-    }
-    // The broker code is an environment override, not a config key: the
-    // config objects in S3 are the SAME objects the Python bots read, and a
-    // pb-runner-only field in them would be a field passivbot has to tolerate.
-    // passivbot overrides its own registry by env too
-    // (`PASSIVBOT_BROKER_CODES_PATH`). Empty value = send no `Referer`, which
-    // costs the sub-minimum-notional waiver (D25/D26).
-    if let Ok(id) = std::env::var("PB_RUNNER_BROKER_ID") {
-        bybit_cfg.broker_id = id;
-    }
-    tracing::info!(
-        broker_id = %if bybit_cfg.broker_id.is_empty() { "<none>" } else { &bybit_cfg.broker_id },
-        "[config] broker attribution"
-    );
-    let client = Arc::new(BybitClient::new(bybit_cfg)?);
+        .and_then(serde_json::Value::as_u64);
+    let (client, paper) = connect(args, &user, recv_window_ms, &raw).await?;
     let max_restarts = raw
         .pointer("/live/max_n_restarts_per_day")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(10) as usize;
     let mut restarts: Vec<u64> = Vec::new();
     loop {
-        let exit = run_bot(args, raw.clone(), client.clone()).await;
+        let exit = run_bot(args, raw.clone(), client.clone(), paper).await;
         match exit {
             BotExit::Stop => return Ok(()),
             BotExit::Restart(reason) => {
@@ -245,7 +215,8 @@ async fn run_live(args: &Args, config_text: &str) -> Result<()> {
 async fn run_bot(
     args: &Args,
     raw: serde_json::Value,
-    client: std::sync::Arc<pb_exchange_bybit::bybit::BybitClient>,
+    client: std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
+    paper: bool,
 ) -> BotExit {
     use pb_runner::bot_params::ConfigView;
     use pb_runner::exchange_config::ExchangeConfigurator;
@@ -282,7 +253,8 @@ async fn run_bot(
             return BotExit::Restart(format!("warmup: {e:#}"));
         }
     };
-    let dry_run = !args.live;
+    // A paper account always trades: its orders reach no exchange.
+    let dry_run = !args.live && !paper;
     tracing::info!(?symbols, dry_run, post_only, "warmup complete");
     if !dry_run {
         if let Err(e) = runner.configure_exchange().await {
@@ -522,45 +494,18 @@ async fn run_bot(
 /// [`run_bot_v9`].
 #[cfg(feature = "engine-v9")]
 async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result<()> {
-    use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
-    use pb_runner::startup::{load_api_key, now_ms};
-    use std::sync::Arc;
+    use pb_runner::startup::now_ms;
 
     let user = cfg
         .live_value("user")?
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("live.account.user missing"))?
         .to_string();
-    let key = load_api_key(&args.api_keys, &user)?;
-    anyhow::ensure!(
-        key.exchange == "bybit",
-        "only bybit is supported (got {})",
-        key.exchange
-    );
-    let paper = pb_runner::paper::is_paper_key(&key.key)
-        .then(|| pb_runner::paper::starting_balance(&key.secret));
-    let mut bybit_cfg = BybitConfig::mainnet(key.key, key.secret);
-    if let Some(ms) = cfg
+    let recv_window_ms = cfg
         .live_value("recv_window_ms")
         .ok()
-        .and_then(serde_json::Value::as_u64)
-    {
-        bybit_cfg.recv_window_ms = ms;
-    }
-    // The broker code is an environment override because the config objects
-    // are the ones passivbot reads, which must not carry a runner-only key.
-    if let Ok(id) = std::env::var("PB_RUNNER_BROKER_ID") {
-        bybit_cfg.broker_id = id;
-    }
-    tracing::info!(
-        broker_id = %if bybit_cfg.broker_id.is_empty() { "<none>" } else { &bybit_cfg.broker_id },
-        "[config] broker attribution"
-    );
-    let bybit: Arc<dyn pb_exchange_bybit::ExchangeClient> = Arc::new(BybitClient::new(bybit_cfg)?);
-    let client: Arc<dyn pb_exchange_bybit::ExchangeClient> = match paper {
-        None => bybit,
-        Some(balance) => paper_exchange(&cfg, bybit, balance).await?,
-    };
+        .and_then(serde_json::Value::as_u64);
+    let (client, paper) = connect(args, &user, recv_window_ms, cfg.config()).await?;
     let max_restarts = cfg
         .live_value("max_n_restarts_per_day")
         .ok()
@@ -568,7 +513,7 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
         .unwrap_or(10) as usize;
     let mut restarts: Vec<u64> = Vec::new();
     loop {
-        match run_bot_v9(args, cfg.clone(), client.clone(), paper.is_some()).await {
+        match run_bot_v9(args, cfg.clone(), client.clone(), paper).await {
             BotExit::Stop => return Ok(()),
             BotExit::Restart(reason) => tracing::warn!(reason = %reason, "restarting bot..."),
         }
@@ -594,12 +539,59 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
     }
 }
 
+/// The exchange client of `user`'s key, and whether it is a paper account:
+/// the key `paper` trades a simulated account over Bybit's public data, any
+/// other key is the bot's own.
+#[cfg(any(feature = "engine-v8", feature = "engine-v9"))]
+async fn connect(
+    args: &Args,
+    user: &str,
+    recv_window_ms: Option<u64>,
+    config: &serde_json::Value,
+) -> Result<(std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>, bool)> {
+    use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
+    use std::sync::Arc;
+
+    let key = startup::load_api_key(&args.api_keys, user)?;
+    anyhow::ensure!(
+        key.exchange == "bybit",
+        "only bybit is supported (got {})",
+        key.exchange
+    );
+    let paper = pb_runner::paper::is_paper_key(&key.key)
+        .then(|| pb_runner::paper::starting_balance(&key.secret));
+    // `live.recv_window_ms` is what the Python bot hands ccxt
+    // (`options.recvWindow`); when absent, the client default (5 s) applies.
+    let mut bybit_cfg = BybitConfig::mainnet(key.key, key.secret);
+    if let Some(ms) = recv_window_ms {
+        bybit_cfg.recv_window_ms = ms;
+    }
+    // The broker code is an environment override, not a config key: the
+    // config objects in S3 are the SAME objects the Python bots read, and a
+    // pb-runner-only field in them would be a field passivbot has to tolerate.
+    // passivbot overrides its own registry by env too
+    // (`PASSIVBOT_BROKER_CODES_PATH`). Empty value = send no `Referer`, which
+    // costs the sub-minimum-notional waiver (D25/D26).
+    if let Ok(id) = std::env::var("PB_RUNNER_BROKER_ID") {
+        bybit_cfg.broker_id = id;
+    }
+    tracing::info!(
+        broker_id = %if bybit_cfg.broker_id.is_empty() { "<none>" } else { &bybit_cfg.broker_id },
+        "[config] broker attribution"
+    );
+    let bybit: Arc<dyn pb_exchange_bybit::ExchangeClient> = Arc::new(BybitClient::new(bybit_cfg)?);
+    Ok(match paper {
+        None => (bybit, false),
+        Some(balance) => (paper_exchange(config, bybit, balance).await?, true),
+    })
+}
+
 /// A paper account (API key `paper`, secret = start balance) over Bybit's
 /// public data. On ECS it is kept at `<user_id>/<bot_id>/paper_state_rs.json`
 /// in the bot bucket, beside the config; a local run keeps it in memory.
-#[cfg(feature = "engine-v9")]
+#[cfg(any(feature = "engine-v8", feature = "engine-v9"))]
 async fn paper_exchange(
-    cfg: &pb_runner::v9::bot_params::ConfigV9,
+    config: &serde_json::Value,
     public: std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
     balance: f64,
 ) -> Result<std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>> {
@@ -622,8 +614,7 @@ async fn paper_exchange(
             Arc::new(MemoryStore::default())
         }
     };
-    let buffer = cfg
-        .config()
+    let buffer = config
         .pointer("/backtest/limit_order_fill_buffer_fraction")
         .and_then(serde_json::Value::as_f64)
         .unwrap_or(0.0);
