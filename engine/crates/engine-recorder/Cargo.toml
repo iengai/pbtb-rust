@@ -1,0 +1,26 @@
+[package]
+name = "engine-recorder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Market data recorder (binary pbtb-rec): live-only Bybit and Hyperliquid datasets, gzip JSONL objects in S3."
+
+[[bin]]
+name = "pbtb-rec"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "signal", "sync", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+rustls = "0.23"
+futures = "0.3"
+flate2 = "1"
+aws-config = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-s3 = "1"
+async-trait = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }

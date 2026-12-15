@@ -118,8 +118,9 @@ module "ecr" {
       expire_untagged_after_days = 7
       # The moving tags of passivbot_engines' `rs` and `pbtb` lines: unpromoted builds
       # can push the live image past the newest 20. The `8rs-paper` line pins
-      # an immutable tag instead, protected here under the same name.
-      protected_tags = ["v810", "v900", "pbtb1", "v810-c0759a6c21af825747427b84c6cbbf35c35cb416"]
+      # an immutable tag instead, protected here under the same name. `rec` is
+      # the market recorder's moving tag (market-recorder.tf).
+      protected_tags = ["v810", "v900", "pbtb1", "v810-c0759a6c21af825747427b84c6cbbf35c35cb416", "rec"]
     }
   }
 }
@@ -215,6 +216,9 @@ module "lambda_task_state_change_handler" {
 
     APP__SENTRY__DSN         = var.sentry_dsn
     APP__SENTRY__ENVIRONMENT = var.env
+
+    # Who hears when an ECS service's task stops (the market recorder).
+    APP__NOTIFY__SERVICE_ALERT_USER_ID = var.service_alert_user_id
   }
 
   ecs_region             = var.region

@@ -8,6 +8,7 @@ use std::sync::Arc;
 /// Tells the account behind a bot that its task stopped and nothing will
 /// relaunch it, or that it was relaunched after ending itself over a planning
 /// stall.
+/// It also tells an operator account when a task of an ECS service stops.
 ///
 /// The task-state lambda relaunches only an OOM, a plan-stall exit or a
 /// restart's own stop; every other stop of an enabled bot (pb-runner's restart
@@ -57,12 +58,35 @@ impl NotifyBotStoppedUseCase {
             .await
     }
 
+    /// Tells the operator account `user_id` that a task of the ECS service
+    /// `service` (the market recorder) stopped; the service starts a new one.
+    pub async fn execute_service_stopped(
+        &self,
+        user_id: &str,
+        service: &str,
+        stop: &StopInfo,
+    ) -> Result<usize, DomainError> {
+        self.send_to(user_id, &service_stopped_text(service, stop))
+            .await
+    }
+
     async fn deliver(
         &self,
         user_id: &str,
         bot_id: &str,
         text_for: impl FnOnce(&str) -> String,
     ) -> Result<usize, DomainError> {
+        // The name is what the user sees in the bot list; a failed read still
+        // sends, naming the bot by id.
+        let name = match self.bots.find(user_id, bot_id).await {
+            Ok(Some(bot)) => bot.name,
+            _ => bot_id.to_string(),
+        };
+        self.send_to(user_id, &text_for(&name)).await
+    }
+
+    /// Sends `text` to every Telegram identity of `user_id`.
+    async fn send_to(&self, user_id: &str, text: &str) -> Result<usize, DomainError> {
         let chats: Vec<i64> = self
             .identities
             .links_of(user_id)
@@ -71,25 +95,14 @@ impl NotifyBotStoppedUseCase {
             .filter(|(provider, _)| provider == PROVIDER_TELEGRAM)
             .filter_map(|(_, subject)| subject.parse().ok())
             .collect();
-        if chats.is_empty() {
-            return Ok(0);
-        }
-
-        // The name is what the user sees in the bot list; a failed read still
-        // sends, naming the bot by id.
-        let name = match self.bots.find(user_id, bot_id).await {
-            Ok(Some(bot)) => bot.name,
-            _ => bot_id.to_string(),
-        };
-        let text = text_for(&name);
 
         let mut delivered = 0;
         let mut last_err = None;
         for chat_id in chats {
-            match self.messenger.send(chat_id, &text).await {
+            match self.messenger.send(chat_id, text).await {
                 Ok(()) => delivered += 1,
                 Err(e) => {
-                    tracing::warn!(user_id, bot_id, error = %e, "stop notification not delivered");
+                    tracing::warn!(user_id, error = %e, "stop notification not delivered");
                     last_err = Some(e);
                 }
             }
@@ -99,6 +112,18 @@ impl NotifyBotStoppedUseCase {
             _ => Ok(delivered),
         }
     }
+}
+
+fn service_stopped_text(service: &str, stop: &StopInfo) -> String {
+    let mut text = format!(
+        "⚠️ Service \"{service}\" stopped a task.\nExit code: {} ({})",
+        stop.exit_code, stop.stop_code
+    );
+    if let Some(reason) = stop.stopped_reason.as_deref().filter(|r| !r.is_empty()) {
+        text.push_str(&format!("\nReason: {reason}"));
+    }
+    text.push_str("\nECS starts a new task; if this repeats, check the service's logs.");
+    text
 }
 
 fn stall_restarted_text(name: &str, task_id: &str) -> String {
@@ -267,6 +292,30 @@ mod tests {
         assert!(sent[0].1.contains("\"b\""));
         assert!(sent[0].1.contains("task-new"));
         assert!(sent[0].1.contains("restarted"));
+    }
+
+    #[tokio::test]
+    async fn a_service_stop_names_the_service_and_its_exit() {
+        let outbox = Arc::new(Outbox::default());
+        let uc = usecase(vec![(PROVIDER_TELEGRAM, "5351347639")], outbox.clone());
+        assert_eq!(
+            uc.execute_service_stopped("op", "scalable-cluster-dev-market-recorder", &stop(1))
+                .await
+                .unwrap(),
+            1
+        );
+        let sent = outbox.sent.lock().unwrap();
+        assert!(
+            sent[0]
+                .1
+                .contains("\"scalable-cluster-dev-market-recorder\"")
+        );
+        assert!(
+            sent[0]
+                .1
+                .contains("Exit code: 1 (EssentialContainerExited)")
+        );
+        assert!(sent[0].1.contains("ECS starts a new task"));
     }
 
     #[test]

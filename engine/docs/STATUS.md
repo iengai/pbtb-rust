@@ -2,6 +2,31 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- market data recorder on the ECS pool
+
+**Changed.** New crate `engine-recorder` (binary `pbtb-rec`), its image
+(`recorder-image` workflow, tag `pb-runner:rec`) and an ECS service with one
+task (`terraform/envs/dev/market-recorder.tf`). It records what cannot be
+downloaded later into `s3://<market-data>/live/`: Bybit `allLiquidation` for
+every linear perpetual (WebSocket), the linear ticker snapshot each minute,
+the instrument list daily; Hyperliquid `metaAndAssetCtxs` each minute, the
+leaderboard daily and the top 200 accounts' `clearinghouseState` every five
+minutes. Why: the owner wants every live-only dataset kept as an archive
+(cloning leaders, liquidation studies), running unattended.
+
+**Kept alive.** ECS replaces a stopped task (desired 1); the stream
+reconnects with backoff and writes a `gaps` row; buffers flush every 10
+minutes; the process exits 1 when tickers or asset contexts are silent for
+10 minutes, liquidations for 2 hours, or uploads fail for 30 minutes.
+
+**Verified.** Unit tests (object keys, gzip rows, page parsing, leaderboard
+selection, staleness, tick alignment, backoff); terraform validate. Not yet
+run against the live endpoints from here (the dev network blocks them).
+
+**Next.** Build the image, apply the service (owner), check the first
+objects, then a Telegram alert when the recorder task stops; phase 2 order
+books.
+
 ## 2026-12-15 -- pbtb-bc behaviour-cloning scorer
 
 **Changed.** New interface crate `engine-bc` (binary `pbtb-bc`, in the

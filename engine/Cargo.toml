@@ -9,6 +9,7 @@ members = [
     "crates/engine-live",
     "crates/engine-opt",
     "crates/engine-lab",
+    "crates/engine-recorder",
 ]
 
 [workspace.package]

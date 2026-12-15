@@ -18,6 +18,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("engine-live", &["engine-core"]),
     ("engine-opt", &[]),
     ("engine-lab", &["engine-data"]),
+    ("engine-recorder", &[]),
     (
         "engine-cli",
         &["engine-core", "engine-backtest", "engine-data"],

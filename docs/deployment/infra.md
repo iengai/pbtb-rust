@@ -49,8 +49,8 @@ A GitHub Actions role that only named workflows may use trusts a GitHub
 environment (`sub = repo:<owner>/<repo>:environment:<name>`, deployment
 branches limited to `main`), not `ref:refs/heads/main`: a ref-scoped trust
 admits every workflow that runs on main with `id-token: write`.
-`gh_pb_runner_build` (environment `pb-runner-image`, used by `runner-image`
-and `engine-image`) is the example.
+`gh_pb_runner_build` (environment `pb-runner-image`, used by `runner-image`,
+`engine-image` and `recorder-image`) is the example.
 
 ## Values that stay out of git
 
