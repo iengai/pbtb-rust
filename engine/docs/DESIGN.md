@@ -81,8 +81,9 @@ another's, stage by stage, for cloning a copy-trade leader. Entries match
 one-to-one in time per symbol and side (most pairs within the tolerance,
 then the smallest total |dt|); adds match by leg index inside paired
 positions; an exit is the position's last closing fill at the
-quantity-weighted closing price, and a position still open on either side
-is censored. Each stage reports precision, recall, F1, |dt| quantiles and
+quantity-weighted closing price; a leader position still open is
+censored, and a leader exit ours has not matched by the end of the data is
+a miss unless its tolerance reaches past the end. Each stage reports precision, recall, F1, |dt| quantiles and
 median |ln price ratio|; `skill` rescales a metric against a time-shifted
 placebo. `usecase::segments` splits per-position feature rows into
 segments of constant mean (exact optimal partitioning with a per-segment

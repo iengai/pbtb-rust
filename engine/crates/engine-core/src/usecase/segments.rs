@@ -19,27 +19,43 @@ pub struct SegmentParams {
     pub penalty: Option<f64>,
 }
 
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum SegmentError {
+    #[error("row {0} has a different width from row 0")]
+    Ragged(usize),
+    #[error("row {0} has a value that is not finite")]
+    NotFinite(usize),
+}
+
 /// Row indices where a new segment starts (never 0). Columns with no spread
-/// are ignored; rows must all have the same width.
-pub fn breakpoints(rows: &[Vec<f64>], p: SegmentParams) -> Vec<usize> {
+/// are ignored.
+pub fn breakpoints(rows: &[Vec<f64>], p: SegmentParams) -> Result<Vec<usize>, SegmentError> {
     let n = rows.len();
+    let width = rows.first().map_or(0, Vec::len);
+    for (i, r) in rows.iter().enumerate() {
+        if r.len() != width {
+            return Err(SegmentError::Ragged(i));
+        }
+        if r.iter().any(|x| !x.is_finite()) {
+            return Err(SegmentError::NotFinite(i));
+        }
+    }
     let min_len = p.min_len.max(1);
     if n < 2 * min_len {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let width = rows[0].len();
     // Standardise each column; constant columns carry no signal.
     let mut cols: Vec<Vec<f64>> = Vec::new();
     for c in 0..width {
         let v: Vec<f64> = rows.iter().map(|r| r[c]).collect();
         let mean = v.iter().sum::<f64>() / n as f64;
         let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n as f64).sqrt();
-        if sd > 0.0 && sd.is_finite() {
+        if sd > 0.0 {
             cols.push(v.iter().map(|x| (x - mean) / sd).collect());
         }
     }
     if cols.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let penalty = p.penalty.unwrap_or(cols.len() as f64 * (n as f64).ln());
     // Prefix sums per column for O(1) segment cost.
@@ -90,7 +106,7 @@ pub fn breakpoints(rows: &[Vec<f64>], p: SegmentParams) -> Vec<usize> {
         j = i;
     }
     out.reverse();
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -117,7 +133,7 @@ mod tests {
             min_len: 10,
             penalty: None,
         };
-        assert_eq!(breakpoints(&r, p), vec![40]);
+        assert_eq!(breakpoints(&r, p).unwrap(), vec![40]);
     }
 
     #[test]
@@ -126,8 +142,12 @@ mod tests {
             min_len: 10,
             penalty: None,
         };
-        assert!(breakpoints(&rows(&[(60, 3.8)]), p).is_empty());
-        assert!(breakpoints(&rows(&[(5, 3.8), (5, 7.5)]), p).is_empty());
+        assert!(breakpoints(&rows(&[(60, 3.8)]), p).unwrap().is_empty());
+        assert!(
+            breakpoints(&rows(&[(5, 3.8), (5, 7.5)]), p)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -137,8 +157,31 @@ mod tests {
             min_len: 10,
             penalty: None,
         };
-        for b in breakpoints(&r, p) {
+        for b in breakpoints(&r, p).unwrap() {
             assert!(b >= 10 && r.len() - b >= 10);
         }
+    }
+
+    #[test]
+    fn ragged_or_non_finite_rows_are_rejected_and_penalty_applies() {
+        let p = SegmentParams {
+            min_len: 1,
+            penalty: None,
+        };
+        assert_eq!(
+            breakpoints(&[vec![1.0], vec![1.0, 2.0]], p),
+            Err(SegmentError::Ragged(1))
+        );
+        assert_eq!(
+            breakpoints(&[vec![1.0], vec![f64::NAN]], p),
+            Err(SegmentError::NotFinite(1))
+        );
+        // A huge penalty keeps one segment.
+        let r = rows(&[(40, 3.8), (30, 7.5)]);
+        let p = SegmentParams {
+            min_len: 10,
+            penalty: Some(1e9),
+        };
+        assert!(breakpoints(&r, p).unwrap().is_empty());
     }
 }
