@@ -1,0 +1,21 @@
+name: recorder-image
+
+# Build the market data recorder image (engine/crates/engine-recorder,
+# linux/arm64) and push it to the `pb-runner` ECR repo under tags of its own:
+#   src-rec-<hash>  the build-relevant source; drives the skip check
+#   rec-<git sha>   immutable, what a rollback points back at
+#   rec             MOVING: what the recorder task definition points at
+#
+# The recorder trades nothing, so the build moves `rec` itself; the running
+# task picks the new image up when it next starts (ECS replaces it on exit,
+# or `aws ecs update-service --force-new-deployment`). Manual only, main
+# only, in the `pb-runner-image` environment that holds the role secret. The
+# binary logs `build=<git sha>` on its first line (GIT_SHA -> PBTB_REC_BUILD).
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build even if an image for this source already exists'
+        type: boolean
+        default: false

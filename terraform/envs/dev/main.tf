@@ -118,8 +118,9 @@ module "ecr" {
       expire_untagged_after_days = 7
       # The moving tags of passivbot_engines' `rs` and `pbtb` lines: unpromoted builds
       # can push the live image past the newest 20. The `8rs-paper` line pins
-      # an immutable tag instead, protected here under the same name.
-      protected_tags = ["v810", "v900", "pbtb1", "v810-c0759a6c21af825747427b84c6cbbf35c35cb416"]
+      # an immutable tag instead, protected here under the same name. `rec` is
+      # the market recorder's moving tag (market-recorder.tf).
+      protected_tags = ["v810", "v900", "pbtb1", "v810-c0759a6c21af825747427b84c6cbbf35c35cb416", "rec"]
     }
   }
 }
