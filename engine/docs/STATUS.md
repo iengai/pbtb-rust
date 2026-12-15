@@ -2,6 +2,24 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- factor lab batch-4 factors (pbtb-lab factors --set batch4)
+
+**Changed.** `pbtb-lab factors --set batch4` writes the 18 derivatives-state
+columns pre-registered in the factor lab's `prereg/batch4.md` (premium,
+funding, open interest, long/short ratios, taker flow from Binance USDT-M
+public files, and the coin's own lagged L2) with a Bybit/Binance price
+identity guard. `Daily::close_before` exposes the Bybit close of day `t - 1`.
+
+**Verified.** Unit tests (identity guard, minimum valid days with day `t`
+excluded, 30-day funding scaling, own-label window, median). Cross-check against the independent
+Python script on all 163,709 discovery pool rows x 18 columns: values within
+1e-6 relative, NaN masks equal, with Binance metrics files for only a few
+symbols at the time (F08..F16 mostly NaN). The full-coverage rerun gates
+any use of those columns. `--labels` refuses a panel whose horizon exceeds
+7 days.
+
+**Next.** Lab runs the batch-4 placebo gate and trials.
+
 ## 2026-12-15 -- label horizon flag (pbtb-lab labels --horizon-bars)
 
 **Changed.** `pbtb-lab labels --horizon-bars <n>` labels each start day over

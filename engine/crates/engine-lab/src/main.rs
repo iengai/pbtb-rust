@@ -8,11 +8,12 @@
 
 mod alpha;
 mod calendar;
+mod deriv;
 mod factors;
 mod panel;
 mod tm;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -80,6 +81,15 @@ enum Cmd {
         config: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = FactorSet::Batch1)]
         set: FactorSet,
+        /// Batch4: tidy Binance tables, `<dir>/<dataset>/<BINANCE SYMBOL>.parquet`.
+        #[arg(long)]
+        binance: Option<PathBuf>,
+        /// Batch4: JSON object Bybit symbol -> Binance symbol (frozen map).
+        #[arg(long)]
+        binance_map: Option<PathBuf>,
+        /// Batch4: label panel (`ownl2_84` reads `L2_pnl` of past start days).
+        #[arg(long)]
+        labels: Option<PathBuf>,
         #[arg(long, default_value = "2021-11-01")]
         start: String,
         #[arg(long)]
@@ -97,6 +107,7 @@ enum Cmd {
 enum FactorSet {
     Batch1,
     Batch3,
+    Batch4,
 }
 
 fn parse_day(s: &str) -> Result<i64> {
@@ -151,6 +162,9 @@ fn main() -> Result<()> {
             instruments,
             config,
             set,
+            binance,
+            binance_map,
+            labels,
             start,
             end,
             symbols,
@@ -176,8 +190,158 @@ fn main() -> Result<()> {
                 &code_sha,
                 out,
             ),
+            FactorSet::Batch4 => deriv_panel(
+                &store,
+                &instruments,
+                &binance.context("--binance is required for --set batch4")?,
+                &binance_map.context("--binance-map is required for --set batch4")?,
+                &labels.context("--labels is required for --set batch4")?,
+                &start,
+                end.as_deref(),
+                symbols,
+                &code_sha,
+                out,
+            ),
         },
     }
+}
+
+/// Labels per symbol and start day number, with the panel's `meta.json`.
+type LabelL2 = (HashMap<String, BTreeMap<i64, f64>>, Value);
+
+/// Valid finite `L2_pnl` of the label panel by symbol and start day number.
+/// The panel's horizon must be at most 7 days: `own_l2` reads start days up
+/// to `t - 7`, so a longer label would end after `t`.
+fn label_l2(dir: &Path) -> Result<LabelL2> {
+    use arrow_array::Array;
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{Date32Type, Float64Type};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let meta: Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("meta.json"))
+            .with_context(|| format!("{}: meta.json", dir.display()))?,
+    )?;
+    let horizon = meta["horizon_bars"]
+        .as_u64()
+        .with_context(|| format!("{}: meta.json has no horizon_bars", dir.display()))?;
+    if horizon > 7 * 24 {
+        bail!("label horizon {horizon} bars exceeds the 7-day lag of ownl2_84");
+    }
+    let mut out: HashMap<String, BTreeMap<i64, f64>> = HashMap::new();
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "parquet"))
+        .collect();
+    paths.sort();
+    for p in paths {
+        let r = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(&p)?)?.build()?;
+        for b in r {
+            let b = b?;
+            let col = |n: &str| {
+                b.column_by_name(n)
+                    .with_context(|| format!("{}: {n}", p.display()))
+            };
+            let date = col("date")?.as_primitive::<Date32Type>().clone();
+            let sym = col("symbol")?.as_string::<i32>().clone();
+            let valid = col("valid")?.as_boolean().clone();
+            let l2 = col("L2_pnl")?.as_primitive::<Float64Type>().clone();
+            for i in 0..b.num_rows() {
+                if valid.is_valid(i) && valid.value(i) && l2.is_valid(i) && l2.value(i).is_finite()
+                {
+                    out.entry(sym.value(i).to_string())
+                        .or_default()
+                        .insert(date.value(i) as i64, l2.value(i));
+                }
+            }
+        }
+    }
+    Ok((out, meta))
+}
+
+/// Batch-4 panel: one row per (day, Bybit coin) whose day `t - 1` lies in
+/// the coin's daily range; F01..F19 NaN for a coin without a Binance map.
+#[allow(clippy::too_many_arguments)]
+fn deriv_panel(
+    store: &Path,
+    instruments: &Path,
+    binance: &Path,
+    binance_map: &Path,
+    labels: &Path,
+    start: &str,
+    end: Option<&str>,
+    symbols: Option<String>,
+    code_sha: &str,
+    out: PathBuf,
+) -> Result<()> {
+    let t0 = Instant::now();
+    let map_text = fs::read_to_string(binance_map)?;
+    let map: BTreeMap<String, String> = serde_json::from_str(&map_text)?;
+    let (_, series) = load_series(store, instruments, symbols.as_ref())?;
+    let (l2, label_meta) = label_l2(labels)?;
+    let first_day = parse_day(start)?;
+    let last_ts = series
+        .iter()
+        .filter_map(|s| s.ts.last().copied())
+        .max()
+        .context("no data")?;
+    let last_day = match end {
+        Some(e) => parse_day(e)?,
+        None => (last_ts + 3_600_000).div_euclid(DAY_MS) * DAY_MS,
+    };
+    let empty = BTreeMap::new();
+    let rows: Vec<(i64, String, [f64; 18])> = series
+        .par_iter()
+        .map(|s| -> Result<Vec<(i64, String, [f64; 18])>> {
+            let daily = alpha::Daily::new(s);
+            let agg = match map.get(&s.symbol) {
+                Some(b) => Some(deriv::Agg::load(binance, b)?),
+                None => None,
+            };
+            let own = l2.get(&s.symbol).unwrap_or(&empty);
+            let mut v = Vec::new();
+            let mut day = first_day;
+            while day <= last_day {
+                if let Some(close) = daily.close_before(day) {
+                    let t = day / DAY_MS;
+                    let mut f = [f64::NAN; 18];
+                    if let Some(a) = &agg {
+                        f[..17].copy_from_slice(&deriv::compute_market(a, t, close));
+                    }
+                    f[17] = deriv::own_l2(own, t);
+                    v.push((day, s.symbol.clone(), f));
+                }
+                day += DAY_MS;
+            }
+            Ok(v)
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    let counts = panel::write_factors(&out, &rows, &deriv::NAMES)?;
+    let meta_out = json!({
+        "spec": "batch4 derivatives state (prereg/batch4.md sections 2-3)",
+        "code_sha": code_sha,
+        "binance_map_sha256": sha256_hex(map_text.as_bytes()),
+        "mapped_symbols": map.len(),
+        "labels": {
+            "dir": labels.display().to_string(),
+            "horizon_bars": label_meta["horizon_bars"],
+            "code_sha": label_meta["code_sha"],
+            "config_sha256": label_meta["config_sha256"],
+        },
+        "first_day": start,
+        "last_day_ms": last_day,
+        "symbols": series.len(),
+        "rows_per_year": counts,
+        "factors": deriv::NAMES.to_vec(),
+    });
+    fs::write(
+        out.join("meta.json"),
+        serde_json::to_string_pretty(&meta_out)?,
+    )?;
+    eprintln!("{} rows in {:.1}s", rows.len(), t0.elapsed().as_secs_f64());
+    Ok(())
 }
 
 /// Batch-3 panel: one row per (day, coin) whose day `t - 1` lies in the
