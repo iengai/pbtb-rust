@@ -19,8 +19,8 @@ pub struct PaperFill {
     pub price: f64,
     /// In the settlement coin (USDT).
     pub fee: f64,
-    /// Realized PnL of a closing fill, before the fee. `None` where the
-    /// runtime does not record it per fill (the self-built engine).
+    /// Realized PnL of a closing fill, before the fee; zero on an opening
+    /// one. `None` where it cannot be told.
     pub pnl: Option<f64>,
     /// Why the order was placed: passivbot's order type (`entry_grid_normal_long`,
     /// `close_unstuck_short`, ...) or the self-built engine's reason

@@ -193,6 +193,7 @@ impl BotTools {
                 "exchange": bot.exchange.as_str(),
                 "enabled": bot.enabled,
                 "runtime": bot.runtime.as_str(),
+                "paper": bot.is_paper(),
                 "phase": phase,
             }));
         }

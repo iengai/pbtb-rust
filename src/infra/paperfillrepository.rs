@@ -194,6 +194,43 @@ async fn get_object(
 /// an old bot's history inside the Lambda's timeout only when they overlap.
 const DAY_READS_IN_FLIGHT: usize = 16;
 
+/// The engine's fill log carries no PnL, so it is replayed through the
+/// engine's own position rule (`engine-core` `Account::apply_fill`): a fill on
+/// the side that opens a position adds at a weighted average, one on the other
+/// side realizes `sign * (price - avg) * qty`, and a reduce within rounding of
+/// the whole position (`closes_position`) closes it without reversing. Needs
+/// the whole log, oldest first.
+fn replay_engine_pnl(fills: &mut [PaperFill]) {
+    use std::collections::HashMap;
+    // symbol -> (qty, avg price)
+    let mut held: HashMap<String, (f64, f64)> = HashMap::new();
+    for f in fills.iter_mut() {
+        let long = f.position_side == "long";
+        let opens = (f.side == "buy") == long;
+        if opens {
+            let e = held.entry(f.symbol.clone()).or_insert((0.0, 0.0));
+            let total = e.0 + f.qty;
+            e.1 = (e.1 * e.0 + f.price * f.qty) / total;
+            e.0 = total;
+            f.pnl = Some(0.0);
+            continue;
+        }
+        let Some((qty, avg)) = held.get(&f.symbol).copied() else {
+            f.pnl = Some(0.0);
+            continue;
+        };
+        let full = f.qty >= qty * (1.0 - 1e-9);
+        let q = if full { qty } else { f.qty };
+        let sign = if long { 1.0 } else { -1.0 };
+        f.pnl = Some(sign * (f.price - avg) * q);
+        if full {
+            held.remove(&f.symbol);
+        } else if let Some(e) = held.get_mut(&f.symbol) {
+            e.0 -= q;
+        }
+    }
+}
+
 /// Reads every paper account a bot has under `{user_id}/{bot_id}/` in the
 /// bot-configs bucket, where the tasks write them.
 pub struct S3PaperFillRepository {
@@ -251,6 +288,7 @@ impl PaperFillRepository for S3PaperFillRepository {
                 parse_py(&text).map_err(|e| repo_err("Failed to parse paper_state.json", e))?,
             );
         }
+        let mut engine = Vec::new();
         let days = self.list_keys(&format!("{base}{ENGINE_FILLS_DIR}")).await?;
         for chunk in days.chunks(DAY_READS_IN_FLIGHT) {
             let mut reads = tokio::task::JoinSet::new();
@@ -262,13 +300,17 @@ impl PaperFillRepository for S3PaperFillRepository {
             while let Some(read) = reads.join_next().await {
                 let read = read.map_err(|e| repo_err("An engine fills read failed", e))?;
                 if let Some(text) = read? {
-                    fills.extend(
+                    engine.extend(
                         parse_engine_day(&text)
                             .map_err(|e| repo_err("Failed to parse an engine fills day", e))?,
                     );
                 }
             }
         }
+        // Stable: fills of one minute keep their order within the day file.
+        engine.sort_by_key(|f| f.ts_ms);
+        replay_engine_pnl(&mut engine);
+        fills.extend(engine);
         fills.sort_by_key(|f| f.ts_ms);
         Ok(fills)
     }
@@ -336,5 +378,17 @@ mod tests {
         assert_eq!(fills[1].reason, "take_profit");
         assert_eq!(fills[1].pnl, None);
         assert_eq!(fills[1].source, "pbtb1");
+    }
+
+    #[test]
+    fn engine_pnl_is_replayed_from_the_average_entry() {
+        let day = b"{\"ts\":1,\"symbol\":\"X\",\"side\":\"short\",\"order_side\":\"sell\",\"qty\":1.0,\"price\":100.0,\"fee\":0.0,\"reason\":\"entry\"}\n{\"ts\":2,\"symbol\":\"X\",\"side\":\"short\",\"order_side\":\"sell\",\"qty\":1.0,\"price\":110.0,\"fee\":0.0,\"reason\":\"add\"}\n{\"ts\":3,\"symbol\":\"X\",\"side\":\"short\",\"order_side\":\"buy\",\"qty\":0.5,\"price\":95.0,\"fee\":0.0,\"reason\":\"take_profit\"}\n{\"ts\":4,\"symbol\":\"X\",\"side\":\"short\",\"order_side\":\"buy\",\"qty\":2.0,\"price\":115.0,\"fee\":0.0,\"reason\":\"stop_loss\"}\n{\"ts\":5,\"symbol\":\"Y\",\"side\":\"long\",\"order_side\":\"sell\",\"qty\":1.0,\"price\":1.0,\"fee\":0.0,\"reason\":\"time_exit\"}\n";
+        let mut fills = parse_engine_day(day).unwrap();
+        replay_engine_pnl(&mut fills);
+        let pnl: Vec<f64> = fills.iter().map(|f| f.pnl.unwrap()).collect();
+        // avg 105; half closed at 95 (+5); the rest (1.5) closed at 115 (-15),
+        // the oversized reduce capped at the position; a reduce with nothing
+        // held realizes nothing.
+        assert_eq!(pnl, vec![0.0, 0.0, 5.0, -15.0, 0.0]);
     }
 }
