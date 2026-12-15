@@ -8,6 +8,7 @@ use std::sync::Arc;
 /// Tells the account behind a bot that its task stopped and nothing will
 /// relaunch it, or that it was relaunched after ending itself over a planning
 /// stall.
+/// It also tells an operator account when a task of an ECS service stops.
 ///
 /// The task-state lambda relaunches only an OOM, a plan-stall exit or a
 /// restart's own stop; every other stop of an enabled bot (pb-runner's restart
