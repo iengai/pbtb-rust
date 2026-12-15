@@ -31,7 +31,6 @@ pub struct TradeEvent {
     pub ts: Ms,
     pub price: f64,
     pub qty: f64,
-    #[serde(default)]
     pub leg: u32,
 }
 
@@ -79,7 +78,7 @@ pub struct PositionScore {
 
 /// Indices into `ours` and `his` (both sorted ascending) matched one-to-one
 /// with |Δt| <= `tau`, without crossing: the most pairs, and of those the
-/// smallest total |Δt|.
+/// smallest total |Δt|. Takes O(len(ours) * len(his)) memory.
 pub fn match_times(ours: &[Ms], his: &[Ms], tau: Ms) -> Vec<(usize, usize)> {
     let (n, m) = (ours.len(), his.len());
     // best[i][j] over ours[..i], his[..j]: (pairs, -total |Δt|).
@@ -155,14 +154,17 @@ fn entries(ev: &[TradeEvent]) -> Entries<'_> {
 }
 
 /// Adds and exits inside the positions `pairs` links. Adds match by leg
-/// index; an exit is the position's last closing fill at the quantity-
-/// weighted price of all its closing fills.
+/// index, each of ours at most once; an exit is the position's last closing
+/// fill at the quantity-weighted price of all its closing fills. A leader
+/// exit our position has not matched by `end` is a miss, unless its
+/// tolerance reaches past `end`; a leader position still open is censored.
 pub fn position_overlap(
     ours: &[TradeEvent],
     his: &[TradeEvent],
     pairs: &[(u64, u64)],
     add_tol: Tolerance,
     exit_tol: Tolerance,
+    end: Ms,
 ) -> (StageScore, StageScore, Vec<PositionScore>) {
     let po = positions(ours);
     let ph = positions(his);
@@ -186,31 +188,43 @@ pub fn position_overlap(
         };
         add.ours += o.adds.len();
         add.his += h.adds.len();
+        let mut used = vec![false; o.adds.len()];
         for hl in &h.adds {
-            let Some(ol) = o.adds.iter().find(|e| e.leg == hl.leg) else {
+            let Some(k) = (0..o.adds.len()).find(|&k| !used[k] && o.adds[k].leg == hl.leg) else {
                 continue;
             };
+            let ol = o.adds[k];
             let dt = (ol.ts - hl.ts).abs();
             let err = log_err(ol.price, hl.price);
             if dt <= add_tol.time && err <= add_tol.price {
+                used[k] = true;
                 ps.add_hits += 1;
                 add.dts.push(dt);
                 add.errs.push(err);
             }
         }
-        if let (Some((ot, opx)), Some((ht, hpx))) = (o.exit, h.exit) {
-            exit.ours += 1;
-            exit.his += 1;
+        if let Some((ht, hpx)) = h.exit {
             let hold = ht - h.entry_ts;
             let tol = exit_tol.time.max((exit_tol.hold_frac * hold as f64) as Ms);
-            let dt = (ot - ht).abs();
-            let err = log_err(opx, hpx);
-            let hit = dt <= tol && err <= exit_tol.price;
-            if hit {
-                exit.dts.push(dt);
-                exit.errs.push(err);
+            match o.exit {
+                Some((ot, opx)) => {
+                    exit.ours += 1;
+                    exit.his += 1;
+                    let dt = (ot - ht).abs();
+                    let err = log_err(opx, hpx);
+                    let hit = dt <= tol && err <= exit_tol.price;
+                    if hit {
+                        exit.dts.push(dt);
+                        exit.errs.push(err);
+                    }
+                    ps.exit_hit = Some(hit);
+                }
+                None if ht + tol < end => {
+                    exit.his += 1;
+                    ps.exit_hit = Some(false);
+                }
+                None => {}
             }
-            ps.exit_hit = Some(hit);
         }
         per.push(ps);
     }
@@ -346,6 +360,8 @@ fn log_err(a: f64, b: f64) -> f64 {
 mod tests {
     use super::*;
 
+    const END: Ms = 1000 * HOUR_MS;
+
     fn ev(pos: u64, kind: EventKind, h: f64, price: f64, qty: f64, leg: u32) -> TradeEvent {
         TradeEvent {
             pos,
@@ -403,7 +419,7 @@ mod tests {
             ev(1, EventKind::Exit, 32.0, 102.5, 4.0, 0),
         ];
         let (add, exit, per) =
-            position_overlap(&ours, &his, &[(1, 7)], ADD_TOLERANCE, EXIT_TOLERANCE);
+            position_overlap(&ours, &his, &[(1, 7)], ADD_TOLERANCE, EXIT_TOLERANCE, END);
         assert_eq!((add.ours, add.his, add.hits), (2, 2, 1));
         assert_eq!((exit.hits, exit.his), (1, 1));
         assert_eq!(per[0].add_hits, 1);
@@ -419,7 +435,7 @@ mod tests {
         ];
         let ours = vec![ev(1, EventKind::Entry, 0.0, 100.0, 1.0, 0)];
         let (_, exit, per) =
-            position_overlap(&ours, &his, &[(1, 7)], ADD_TOLERANCE, EXIT_TOLERANCE);
+            position_overlap(&ours, &his, &[(1, 7)], ADD_TOLERANCE, EXIT_TOLERANCE, END);
         assert_eq!(exit.his, 0);
         assert_eq!(per[0].exit_hit, None);
         assert!(!per[1].entry_hit && per[1].ours.is_none());
@@ -432,5 +448,66 @@ mod tests {
         assert!(skill(0.1, 0.2) < 0.0);
         let s = shifted(&[ev(1, EventKind::Entry, 1.0, 1.0, 1.0, 0)], HOUR_MS);
         assert_eq!(s[0].ts, 2 * HOUR_MS);
+    }
+
+    #[test]
+    fn each_of_our_adds_matches_once() {
+        let his = vec![
+            ev(7, EventKind::Entry, 0.0, 100.0, 1.0, 0),
+            ev(7, EventKind::Add, 5.0, 110.0, 1.0, 1),
+            ev(7, EventKind::Add, 5.2, 110.0, 1.0, 1),
+        ];
+        let ours = vec![
+            ev(1, EventKind::Entry, 0.0, 100.0, 1.0, 0),
+            ev(1, EventKind::Add, 5.0, 110.0, 1.0, 1),
+        ];
+        let (add, _, _) =
+            position_overlap(&ours, &his, &[(1, 7)], ADD_TOLERANCE, EXIT_TOLERANCE, END);
+        assert_eq!((add.ours, add.his, add.hits), (1, 2, 1));
+        assert!(add.precision <= 1.0);
+    }
+
+    #[test]
+    fn leader_exit_we_never_made_is_a_miss_unless_near_the_end() {
+        let his = vec![
+            ev(7, EventKind::Entry, 0.0, 100.0, 1.0, 0),
+            ev(7, EventKind::Exit, 10.0, 96.0, 1.0, 0),
+        ];
+        // Ours partly closed only: still open.
+        let ours = vec![
+            ev(1, EventKind::Entry, 0.0, 100.0, 1.0, 0),
+            ev(1, EventKind::Exit, 10.0, 96.0, 0.5, 0),
+        ];
+        let (_, exit, per) =
+            position_overlap(&ours, &his, &[(1, 7)], ADD_TOLERANCE, EXIT_TOLERANCE, END);
+        assert_eq!((exit.ours, exit.his, exit.hits), (0, 1, 0));
+        assert_eq!(per[0].exit_hit, Some(false));
+        let (_, exit, per) = position_overlap(
+            &ours,
+            &his,
+            &[(1, 7)],
+            ADD_TOLERANCE,
+            EXIT_TOLERANCE,
+            10 * HOUR_MS + 30 * 60_000,
+        );
+        assert_eq!(exit.his, 0);
+        assert_eq!(per[0].exit_hit, None);
+    }
+
+    #[test]
+    fn no_hits_score_zero() {
+        let s = score(3, 2, &mut [], &mut []);
+        assert_eq!(
+            (s.precision, s.recall, s.f1, s.dt_median),
+            (0.0, 0.0, 0.0, 0)
+        );
+    }
+
+    #[test]
+    fn equal_matchings_give_one_valid_answer() {
+        // 10 is 1 from both 9 and 11: either pairing has the same cost.
+        let m = match_times(&[10], &[9, 11], 2);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].0, 0);
     }
 }
