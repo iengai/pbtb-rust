@@ -8,6 +8,7 @@ members = [
     "crates/engine-data",
     "crates/engine-live",
     "crates/engine-opt",
+    "crates/engine-lab",
     "crates/engine-recorder",
 ]
 
