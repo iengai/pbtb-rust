@@ -2,6 +2,28 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- factor lab label panel (pbtb-lab)
+
+**Changed.** New crate `engine-lab`, binary `pbtb-lab` (docs/LAB.md).
+`labels` writes the TM-lite label panel for the factor program: for every
+coin-day, how a frozen 4101 long grid started that day behaves over 7 days.
+Each row also carries the tradable-pool rank, the bear-day flag and the
+research split.
+
+Why: the factor program judges coin factors against strategy labels, not
+forward returns (Fable's plan v1 and its spec `tm_lite_v1`).
+
+**Verified.**
+- Unit tests: the cap from the config, a steady decline gets stuck, a range
+  takes profits, short series are invalid unless delisted, splits and the
+  purge, the bear run length, and pool ranks.
+- A full run over the 1h store (1173 perps) takes 2.7 s and gives 662k rows,
+  343k of them in the pool.
+- The discovery stuck base rate is 2.8%, inside the spec's 2-25%.
+
+**Next.** Calibrate against passivbot v9 1m backtests (30 coins x 40 start
+days). Until that passes, the labels are not used for factor verdicts.
+
 ## 2026-12-15 -- backtest replay of a trader's fills
 
 **Changed.** `SimParams.replay {fills, blocks: entries|entries_and_adds}`:

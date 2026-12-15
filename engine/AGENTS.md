@@ -26,6 +26,7 @@ decision), then the check.
 | ports | `engine-core/src/ports.rs`: `MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `IntrabarSource` | domain |
 | infra | `engine-backtest`, `engine-data`, future live/paper crates: implement ports, do I/O | `engine-core` only |
 | interface | `engine-cli` (`pbtb-bt`), future live binaries: parse input, wire infra into usecases | any of the above |
+| interface (research) | `engine-lab` (`pbtb-lab`): factor-lab tools such as the TM-lite label panel (`docs/LAB.md`); never feeds `decide()` | `engine-core`, `engine-data` |
 
 - Dependencies point inward only. A crate depends on another workspace crate
   only as the `LAYERS` table allows; a new crate is added to that table on

@@ -1,0 +1,49 @@
+# Factor lab tools (`pbtb-lab`)
+
+`crates/engine-lab` holds Rust tools for the factor research program. The
+methodology doc, specs and results live in the factor lab
+(`factor_lab/` in the project files, `strategy_lab/research/factor_lab/`
+on the owner PC). Nothing here trades or feeds `decide()`.
+
+## `pbtb-lab labels`
+
+Writes the TM-lite label panel. The spec is `factor_lab/specs/tm_lite_v1.md`.
+
+- **TM-lite.** A single-coin, long-only approximation of passivbot v9's
+  `trailing_martingale` on 1h bars, using a frozen config's `bot.long`
+  (4101).
+  - Orders come from the state at the close of bar k and fill in bar k+1.
+    A limit fills when the bar trades 5 bp through it.
+  - Adverse first: an entry fill blocks a close in the same bar.
+  - The trailing bundle is upstream's, and it resets on a fill bar.
+  - `lr1m` is approximated as kappa × the short-span 1h log range.
+  - HSL closes at the next open.
+- **Coverage.** One row per (day, coin) where the bar at 00:00 UTC exists
+  with at least 720 bars of history.
+- **Labels.** The labels of a row use the 168 bars from that day. There are
+  two variants:
+  - gated: the first entry rests at the EMA band;
+  - `_f`: the first entry is forced at the open.
+
+  The label columns are `L1_stuck`, `L1_sev`, `L2_pnl`, `L3_tip`, `L4_mae`,
+  entry/close counts, `r_max`, `r_end` and `hsl_hit`.
+- **Pool, bear flag and split.**
+  - `in_pool`: top 200 by 30-day turnover among coins listed for at least
+    30 days.
+  - `bear`: BTC below its 200-day SMA and down over 90 days, in runs of at
+    least 30 days. The flag looks ahead, so it is an evaluation stratum only.
+  - `split`: discovery, confirm, quasi-vault or vault, with a 7-day purge
+    before each boundary.
+- **Validity.** A window that runs past the end of the data is `valid =
+  false`. A window that runs past a delisting is closed at the last bar and
+  flagged `truncated`.
+- **Output.** `year=YYYY.parquet` files plus `meta.json`.
+
+```
+pbtb-lab labels --store <1h store> --instruments <instruments.json> \
+    --config <passivbot v9 config> --btc-warmup <date,close csv> --out <dir>
+```
+
+The labels count as research labels only once they pass the calibration
+against a 1m passivbot reference in the spec (rank correlation, stuck
+agreement).
