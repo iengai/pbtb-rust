@@ -67,6 +67,13 @@ with every position at its bar's adverse extreme drives the worst drawdown and
 liquidation (equity <= 0 ends the run). A held symbol with no bar for
 `stale_close_hours` is closed at its last price.
 
+With `replay`, recorded opening fills of another trader are applied at
+their own time and price (taker fee, no slippage, no `min_qty`) and the
+strategy's entries, or entries and adds, are dropped; its remaining rules
+run on the trader's positions. A fill that does not fit the strategy's
+position (an add after its exit, an entry while one is open, the other
+side) is skipped and counted.
+
 ## Known limits
 
 - Without `--minutes`, resting orders match on 1h bars: a ladder leg
@@ -75,6 +82,9 @@ liquidation (equity <= 0 ends the run). A held symbol with no bar for
   every 1m close, and resting orders are replaced after a fill; entries
   stay hourly. A result counts only
   when its `missing_minutes` is 0.
+- A replay fill inside a minute lands after that minute's candle, which
+  may include prices from before the fill; without minutes it lands after
+  the hour's resting orders matched.
 - Funding payments are not modeled.
 - Each instrument's `minOrderQty` applies to opening orders; quantity steps
   are not rounded. Bybit's 5 USDT minimum notional is not applied to our

@@ -134,8 +134,9 @@ pub struct Report {
     pub missing_minutes: Vec<(String, Ms)>,
     /// Replay fills applied.
     pub replay_applied: u64,
-    /// Replay adds dropped because the strategy had already closed the
-    /// position they would add to.
+    /// Replay fills dropped because they do not fit the strategy's position:
+    /// an add after the strategy closed it, an entry while one is still open,
+    /// or a fill against its side.
     pub replay_skipped: u64,
     pub fills: Vec<Fill>,
     /// Hourly closing equity.
@@ -215,8 +216,19 @@ pub fn run_with(
         if !(f.price > 0.0 && f.qty > 0.0) {
             return Err(BacktestError::Replay(i, "price and qty must be > 0"));
         }
-        if !matches!(f.reason, Reason::Entry | Reason::Add) {
-            return Err(BacktestError::Replay(i, "reason must be entry or add"));
+        let blocks = p.replay.as_ref().map(|r| r.blocks);
+        match (f.reason, blocks) {
+            (Reason::Entry, _) | (Reason::Add, Some(ReplayBlocks::EntriesAndAdds)) => {}
+            (Reason::Add, _) => {
+                return Err(BacktestError::Replay(
+                    i,
+                    "adds need blocks entries_and_adds",
+                ));
+            }
+            _ => return Err(BacktestError::Replay(i, "reason must be entry or add")),
+        }
+        if !data.bars.contains_key(&f.symbol) {
+            return Err(BacktestError::Replay(i, "symbol has no bars"));
         }
     }
     replay.sort_by_key(|f| f.ts);
@@ -324,14 +336,18 @@ pub fn run_with(
                 },
             )
         };
-        sim.match_resting(&plan, t, &live, &bar_at, intrabar, &replan)?;
+        let walked = sim.match_resting(&plan, t, &live, &bar_at, intrabar, &replan)?;
 
         // Worst case inside the bar, then the bar closes.
         let mut worst = sim.acct.balance;
         for (s, pos) in &mut sim.acct.positions {
             let px = match bar_at(s) {
                 Some(b) => {
-                    pos.observe(b.high, b.low);
+                    // The minute walk already observed every minute after a
+                    // fill; the whole bar would include earlier ones.
+                    if !walked.contains(s) {
+                        pos.observe(b.high, b.low);
+                    }
                     match pos.side {
                         Side::Long => b.low,
                         Side::Short => b.high,
@@ -486,7 +502,7 @@ impl Sim<'_> {
         bar_at: &dyn Fn(&str) -> Option<Candle>,
         intrabar: Option<&dyn IntrabarSource>,
         replan: &Replan,
-    ) -> Result<(), BacktestError> {
+    ) -> Result<Vec<String>, BacktestError> {
         let mut by_symbol: BTreeMap<&str, Vec<Order>> = BTreeMap::new();
         for o in &plan.resting {
             by_symbol
@@ -531,19 +547,20 @@ impl Sim<'_> {
                 }
             }
         }
+        let walked: Vec<String> = walk.iter().map(|w| w.symbol.clone()).collect();
         if !walk.is_empty() {
             self.match_minutes(t, live, walk, replan);
         }
         // Whole-hour fills come last, so no minute's re-plan sees them.
-        // Replay fills of such a symbol go first; a position they open has
-        // no resting orders until the next hour.
+        // Replay fills of such a symbol come after its resting orders; a
+        // position they open has no resting orders until the next hour.
         for (symbol, orders, bar) in hourly {
-            self.apply_replay(t + HOUR_MS, Some(&symbol));
             self.match_candle(&orders, &symbol, &bar, t);
+            self.apply_replay(t + HOUR_MS, Some(&symbol));
         }
         // Replay fills of symbols without this hour's bar.
         self.apply_replay(t + HOUR_MS, None);
-        Ok(())
+        Ok(walked)
     }
 
     /// Drops adds the exchange would reject for their size, and orders
@@ -586,8 +603,12 @@ impl Sim<'_> {
         while i < self.replay.len() && self.replay[i].ts < until {
             if symbol.is_none_or(|s| s == self.replay[i].symbol) {
                 let f = self.replay.remove(i);
-                let held = self.acct.positions.contains_key(&f.symbol);
-                if f.reason == Reason::Add && !held {
+                let held = self.acct.positions.get(&f.symbol).map(|p| p.side);
+                let fits = match f.reason {
+                    Reason::Entry => held.is_none(),
+                    _ => held == Some(f.side),
+                };
+                if !fits {
                     self.report.replay_skipped += 1;
                 } else {
                     let o = Order {
