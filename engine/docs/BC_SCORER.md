@@ -1,0 +1,87 @@
+# Behaviour-cloning scorer (`pbtb-bc`)
+
+`pbtb-bc serve` scores strategy parameters by how closely a strategy reproduces
+a copy-trade leader's recorded trades, one stage at a time. A searcher (for
+example `pbtb-opt`) keeps it running and talks to it over stdin/stdout, one JSON
+object per line. The data loads once, at start.
+
+```
+pbtb-bc serve --spec spec.json --store <1h store> --instruments <instruments.json> \
+    [--passivbot-root <passivbot>] --minutes <1m store>
+pbtb-bc segments --leader leader_events.jsonl [--min-len 15] [--penalty P]
+```
+
+Results count only with `--minutes`, and only when the reply's `missing_minutes` is 0. Fill the 1m store with `pbtb-bt fill-1m` first.
+
+## Inputs
+
+**`leader_events.jsonl`** has one fill per line:
+
+```
+{"leader":"pi","pos_id":"p17","symbol":"ARIAUSDT","side":"short","kind":"entry",
+ "ts_ms":1760000000000,"price":0.123,"qty":250,"leg_idx":0,"regime_id":2,"source":"history"}
+```
+
+- `kind` is `entry`, `add` or `exit`.
+- `pos_id` is a string or a number.
+- Legs are renumbered from fill order, so `leg_idx`, `leader`, `regime_id` and `source` are informational.
+
+**Spec** (`--spec`):
+
+| Field | Meaning |
+|---|---|
+| `leader_events`, `base_config` | Paths. `base_config` is a strategy config the trials patch. |
+| `balance` | Starting balance of every run. |
+| `sim` | Extra `SimParams`, e.g. `{"slippage": 0.0005}`. |
+| `replay_first_notional` | The notional the leader's first leg is scaled to when it is injected. Later legs keep their ratio to the first. |
+| `splits` | Name -> `[start, end)` (`YYYY-MM-DD` or epoch ms). A position belongs to the split its entry falls in. |
+| `entry_tau_hours` | Entry match window. Default 6. |
+| `add_tol`, `exit_tol` | `{price, time, hold_frac}`. Defaults are 1% and 1 h. Exits also get a tenth of the leader's hold. |
+| `placebo_days` | Shifts of the leader's entries for the entry placebo. Default ±2, 5, 8, 11, 14. |
+| `warmup_days`, `tail_days` | Indicator warm-up (default 45), and how long the add and exit stages run past a split's end (default 14). |
+
+## Trials
+
+The searcher sends a request line, and the scorer answers with a reply line.
+
+Request:
+
+```
+{"trial_id": 7, "split": "fit", "stage": "entry|add|exit",
+ "params": {"/exit/take_profit": 0.077, "/ladder/legs/0/distance": 0.24},
+ "fidelity": 1.0, "seed": 3}
+```
+
+- `params` maps JSON pointers into the base config to values. Missing objects are created.
+- `fidelity` runs the first share of the split.
+- `seed` replaces `entry.sessions.seed`.
+
+What each stage runs:
+
+- **entry**: our own strategy over the split. Our entries are matched one-to-one with his, per symbol and side, within `entry_tau_hours`. `entry_skill` rescales F1 against the mean F1 of his entries shifted by `placebo_days`.
+- **add**: his entries in the split are injected, and our entries are blocked. Our adds are compared with his by leg index, within `add_tol`.
+- **exit**: his entries and adds are injected, and our entries and adds are blocked. Our exits are compared with his, within `exit_tol`.
+  - A leader position still open at the run's end is censored.
+  - If he exited and we did not, that position is a miss.
+
+Reply:
+
+```
+{"trial_id": 7, "stage": "exit", "split": "fit",
+ "objectives": {"exit_p": .., "exit_r": .., "exit_f1": .., "time_err_h": .., "price_err": ..},
+ "baseline": null, "n_events": {"ours": .., "his": .., "positions": .., "dropped": ..},
+ "hits": [1, 0, null, ...], "replay_skipped": 0, "liquidated": false,
+ "missing_minutes": 0, "wall_ms": 812, "data_hash": "…", "code_version": "0.1.0"}
+```
+
+- `hits` has one entry per leader position, for counting effective sample size:
+  - entry stage: 0 or 1;
+  - add stage: the share of his adds we matched;
+  - exit stage: 0 or 1;
+  - `null` means the position was censored or had no adds.
+- A trial that fails returns `{"trial_id", "error"}`, and the scorer keeps serving.
+- `dropped` counts his positions whose entry hour the data does not cover.
+
+## Segments
+
+`segments` splits the leader's closed positions where their profit, hold, leg count or first-leg notional changes in mean. The output gives each segment's start time and means. Fit each segment as its own strategy version. A new breakpoint in daily tracking data means he changed strategy.
