@@ -203,16 +203,12 @@ fn trial_that_kills_the_scorer_fails_only_itself() {
     c["scorer"]["cmd"] = json!([BIN, "mock-scorer", "--die-above", "0.5"]);
     fs::write(&cfg, c.to_string()).unwrap();
     let study = d.join("study");
-    // Early crashes before any answer may stop a run; each rerun re-sends
-    // the trial and then blames it, so the study always finishes.
-    let mut finished = false;
-    for _ in 0..5 {
-        if run(&study, Some(&cfg)).status.success() {
-            finished = true;
-            break;
-        }
-    }
-    assert!(finished, "study never finished");
+    let out = run(&study, Some(&cfg));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(results(&study, "fit"), 24);
     let failed = lines(&study.join("trials.jsonl"))
         .iter()
@@ -235,4 +231,25 @@ fn scorer_that_dies_at_once_records_nothing_across_reruns() {
     }
     assert_eq!(results(&study, "fit"), 0);
     fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn single_worker_with_crashing_prefix_finishes() {
+    for seed in 0..8 {
+        let d = tmp(&format!("prefix{seed}"));
+        let cfg = config(&d, json!({"kind": "sobol", "seed": seed}), 12);
+        let mut c: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        // The probe's centre point (a = 0.5) survives; a > 0.6 crashes.
+        c["scorer"] = json!({"cmd": [BIN, "mock-scorer", "--die-above", "0.6"], "workers": 1});
+        fs::write(&cfg, c.to_string()).unwrap();
+        let study = d.join("study");
+        let out = run(&study, Some(&cfg));
+        assert!(
+            out.status.success(),
+            "seed {seed}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(results(&study, "fit"), 12);
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

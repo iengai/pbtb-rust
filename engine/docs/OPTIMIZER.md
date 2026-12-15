@@ -98,9 +98,12 @@ Answer:
   - A scorer that cannot be started stops the run with nothing recorded.
   - A trial whose scorer dies before any scorer in the run has answered is
     held back, unrecorded. Once another trial gets an answer, held trials
-    are re-sent, and a second death is recorded as that trial's failure. If
-    no scorer ever answers, the run stops with nothing recorded, so a broken
-    setup spends no budget.
+    are re-sent, and a second death is recorded as that trial's failure.
+  - When only held trials are left, the driver sends one unlogged probe. It
+    uses the latest scored trial's params, or the centre of the space. If
+    the probe is answered, the held trials are recorded as failures. If it
+    is not, the run stops with nothing recorded, so a broken setup spends no
+    budget.
   - A scorer that answers `error` fails only that trial.
   - On `val`, every answer and every death is recorded. A point is
     re-scored on later runs until it has a successful val result, and

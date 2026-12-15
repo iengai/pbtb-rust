@@ -51,6 +51,21 @@ fn settle(c: &StudyConfig, done: Done) -> (Record, Vec<f64>) {
     (rec, loss)
 }
 
+/// Trial id of probe requests; never logged.
+const PROBE_ID: u64 = u64::MAX;
+
+/// Sends one unlogged request and reports whether a scorer answered it at
+/// all (an `error` answer counts: the scorer is alive).
+fn probe(pool: &Pool, c: &StudyConfig, params: &Map<String, Value>) -> Result<bool> {
+    pool.submit(Job {
+        trial_id: PROBE_ID,
+        request: request(c, PROBE_ID, SPLIT_FIT, params),
+    })?;
+    let done = pool.results.recv().context("scorer workers gone")?;
+    refuse_spawn_failure(&done)?;
+    Ok(!done.startup_failure)
+}
+
 /// A scorer that cannot even be started is a broken setup: stop before
 /// anything is recorded.
 fn refuse_spawn_failure(done: &Done) -> Result<()> {
@@ -105,6 +120,13 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
             None => redo.push_back((t.trial_id, tok, u)),
         }
     }
+    // Params a probe sends to tell a broken setup from crashing trials: the
+    // latest trial that scored, else the centre of the space.
+    let probe_params = all
+        .iter()
+        .rfind(|t| t.split == SPLIT_FIT && matches!(t.result, Some((true, _, _))))
+        .map(|t| t.params.clone())
+        .unwrap_or_else(|| c.space.decode(&vec![0.5; c.space.dim()]));
     let mut next_id = all.iter().map(|t| t.trial_id + 1).max().unwrap_or(0);
     let mut evals = all
         .iter()
@@ -159,6 +181,22 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
             inflight.insert(id, (tok, u));
         }
         if inflight.is_empty() {
+            if !deferred.is_empty() && probe(&pool, &c, &probe_params)? {
+                // The setup works, so the held trials crash on their own.
+                for (id, tok, _) in deferred.drain(..) {
+                    study.append(&Record::Result {
+                        trial_id: id,
+                        ok: false,
+                        loss: Vec::new(),
+                        response: None,
+                        error: Some("scorer died on this trial; a probe answered".into()),
+                    })?;
+                    evals += 1;
+                    sampler.tell(tok, &vec![f64::INFINITY; m]);
+                    eprintln!("trial {id}: failed: scorer died on this trial");
+                }
+                continue;
+            }
             if !deferred.is_empty() {
                 // Nothing recorded: the trials are re-sent next run.
                 bail!(
