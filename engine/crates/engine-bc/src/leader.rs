@@ -59,6 +59,17 @@ pub fn parse(text: &str) -> Result<Vec<TradeEvent>> {
         });
     }
     number_legs(&mut out);
+    // Each position opens once, with its entry first.
+    let mut seen: BTreeMap<u64, bool> = BTreeMap::new();
+    for e in &out {
+        let opened = seen.entry(e.pos).or_insert(false);
+        match (e.kind, *opened) {
+            (EventKind::Entry, false) => *opened = true,
+            (EventKind::Entry, true) => bail!("position {} has two entries", e.pos),
+            (_, false) => bail!("position {} has a fill before its entry", e.pos),
+            _ => {}
+        }
+    }
     Ok(out)
 }
 
@@ -179,6 +190,9 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert!((f[0].1[0] - (105.0 - 96.0) / 105.0).abs() < 1e-12);
         assert!(parse(r#"{"pos_id":1,"symbol":"A","side":"short","kind":"entry","ts_ms":1,"price":0,"qty":1}"#).is_err());
+        let add_first = r#"{"pos_id":1,"symbol":"A","side":"short","kind":"add","ts_ms":1,"price":1,"qty":1}
+{"pos_id":1,"symbol":"A","side":"short","kind":"entry","ts_ms":2,"price":1,"qty":1}"#;
+        assert!(parse(add_first).is_err());
     }
 
     fn fill(ts: Ms, os: OrderSide, qty: f64, price: f64) -> Fill {

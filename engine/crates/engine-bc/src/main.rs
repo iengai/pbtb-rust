@@ -123,6 +123,7 @@ fn serve(
     ) else {
         bail!("spec has no splits");
     };
+    score::sim_params(&spec, lo, hi)?;
     let hi = hi + (spec.tail_days * DAY_MS as f64) as Ms;
     let lo = lo - (spec.warmup_days * DAY_MS as f64) as Ms;
 
@@ -155,16 +156,27 @@ fn serve(
     };
     eprintln!("pbtb-bc: ready ({} leader events)", scorer.leader.len());
 
-    let stdin = std::io::stdin();
+    let mut stdin = std::io::stdin().lock();
     let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if stdin.read_until(b'\n', &mut buf)? == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&buf);
         if line.trim().is_empty() {
             continue;
         }
         let started = Instant::now();
         let reply = match serde_json::from_str::<Trial>(&line) {
-            Err(e) => json!({"trial_id": Value::Null, "error": format!("bad trial: {e}")}),
+            Err(e) => {
+                let id = serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .and_then(|v| v.get("trial_id").cloned())
+                    .unwrap_or(Value::Null);
+                json!({"trial_id": id, "error": format!("bad trial: {e}")})
+            }
             Ok(t) => match scorer.score(&t) {
                 Ok(mut v) => {
                     if let Some(o) = v.as_object_mut() {
@@ -192,6 +204,13 @@ fn serve(
 fn segments(path: &std::path::Path, min_len: usize, penalty: Option<f64>) -> Result<()> {
     let ev = leader::read(path)?;
     let rows = leader::position_features(&ev);
+    if rows.is_empty() {
+        println!(
+            "{}",
+            json!({"closed_positions": 0, "breakpoints_ts": [], "segments": []})
+        );
+        return Ok(());
+    }
     let feats: Vec<Vec<f64>> = rows.iter().map(|r| r.1.clone()).collect();
     let cuts = breakpoints(&feats, SegmentParams { min_len, penalty })?;
     let mut bounds = vec![0];

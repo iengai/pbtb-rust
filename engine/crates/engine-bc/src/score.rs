@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use engine_backtest::{BacktestData, Replay, ReplayBlocks, ReplayFill, SimParams, run_with};
+use engine_backtest::{
+    BacktestData, Replay, ReplayBlocks, ReplayFill, Report, SimParams, run_with,
+};
 use engine_core::domain::market::{DAY_MS, HOUR_MS, Ms};
 use engine_core::domain::order::Reason;
 use engine_core::domain::strategy::StrategyConfig;
@@ -93,16 +95,13 @@ pub struct Trial {
     pub params: Map<String, Value>,
     pub split: String,
     pub stage: Stage,
-    /// Share of the split, from its start, to run (0, 1].
-    #[serde(default = "one")]
-    pub fidelity: f64,
+    /// Share of the split, from its start, to run (0, 1]; null or absent
+    /// is the whole split.
+    #[serde(default)]
+    pub fidelity: Option<f64>,
     /// Replaces `entry.sessions.seed` when the config has sessions.
     #[serde(default)]
     pub seed: Option<u64>,
-}
-
-fn one() -> f64 {
-    1.0
 }
 
 pub struct Scorer<'a> {
@@ -122,10 +121,11 @@ impl Scorer<'_> {
             .splits
             .get(&t.split)
             .with_context(|| format!("unknown split {}", t.split))?;
-        if !(t.fidelity > 0.0 && t.fidelity <= 1.0) {
+        let fidelity = t.fidelity.unwrap_or(1.0);
+        if !(fidelity > 0.0 && fidelity <= 1.0) {
             bail!("fidelity must be in (0, 1]");
         }
-        let b = a + ((b - a) as f64 * t.fidelity) as Ms;
+        let b = a + ((b - a) as f64 * fidelity) as Ms;
         let mut cfg_json = self.base.clone();
         for (ptr, v) in &t.params {
             set_pointer(&mut cfg_json, ptr, v.clone())?;
@@ -134,12 +134,27 @@ impl Scorer<'_> {
         if let (Some(k), Some(s)) = (t.seed, cfg.entry.sessions.as_mut()) {
             s.seed = k;
         }
-        // His positions entered in the split whose fills the data can place.
-        let his_all = self.positions_entered(a, b);
-        match t.stage {
-            Stage::Entry => self.entry_stage(&cfg, a, b, &his_all),
-            Stage::Add | Stage::Exit => self.replay_stage(&cfg, t.stage, a, b, &his_all),
+        // His positions entered in the split, and how many of them the
+        // loaded data cannot place (no bar at the entry's hour).
+        let entered = self.positions_entered(a, b);
+        let placeable: BTreeSet<u64> = entries(&entered)
+            .filter(|e| self.has_bar(&e.symbol, e.ts))
+            .map(|e| e.pos)
+            .collect();
+        let dropped = entries(&entered).count() - placeable.len();
+        let his: Vec<TradeEvent> = entered
+            .into_iter()
+            .filter(|e| placeable.contains(&e.pos))
+            .collect();
+        let mut v = match t.stage {
+            Stage::Entry => self.entry_stage(&cfg, a, b, &his)?,
+            Stage::Add | Stage::Exit => self.replay_stage(&cfg, t.stage, a, b, &his)?,
+        };
+        if let Some(o) = v.as_object_mut() {
+            o.insert("dropped".into(), json!(dropped));
+            o.insert("minutes".into(), json!(self.intrabar.is_some()));
         }
+        Ok(v)
     }
 
     fn positions_entered(&self, a: Ms, b: Ms) -> Vec<TradeEvent> {
@@ -157,12 +172,7 @@ impl Scorer<'_> {
     }
 
     fn sim(&self, start: Ms, end: Ms, replay: Option<Replay>) -> Result<SimParams> {
-        let mut p =
-            json!({"start_ms": start, "end_ms": end, "starting_balance": self.spec.balance});
-        if let Some(o) = p.as_object_mut() {
-            o.extend(self.spec.sim.clone());
-        }
-        let mut p: SimParams = serde_json::from_value(p).context("sim")?;
+        let mut p = sim_params(&self.spec, start, end)?;
         p.replay = replay;
         Ok(p)
     }
@@ -172,12 +182,18 @@ impl Scorer<'_> {
         let ours = leader::from_fills(&r.fills);
         let tau = (self.spec.entry_tau_hours * HOUR_MS as f64) as Ms;
         let (s, pairs) = entry_overlap(&ours, his, tau);
+        // Every leader entry is shifted, so entries from outside the split
+        // move into it and the placebo keeps the real entry density.
+        let all: Vec<TradeEvent> = entries(&self.leader)
+            .filter(|e| self.has_bar(&e.symbol, e.ts))
+            .cloned()
+            .collect();
         let placebo: Vec<f64> = self
             .spec
             .placebo_days
             .iter()
             .map(|&d| {
-                let sh: Vec<TradeEvent> = shifted(his, d * DAY_MS)
+                let sh: Vec<TradeEvent> = shifted(&all, d * DAY_MS)
                     .into_iter()
                     .filter(|e| e.ts >= a && e.ts < b)
                     .collect();
@@ -193,19 +209,15 @@ impl Scorer<'_> {
         let hits = entries(his)
             .map(|e| u8::from(matched.contains(&e.pos)))
             .collect::<Vec<_>>();
-        Ok(json!({
-            "objectives": {
-                "entry_p": s.precision, "entry_r": s.recall, "entry_f1": s.f1,
-                "entry_skill": skill(s.f1, base),
-                "time_err_h": s.dt_median as f64 / HOUR_MS as f64,
-                "price_err": s.price_err,
-            },
-            "baseline": {"entry_f1_placebo": base},
-            "n_events": {"ours": s.ours, "his": s.his},
-            "hits": hits,
-            "liquidated": r.liquidated_at.is_some(),
-            "missing_minutes": r.missing_minutes.len(),
-        }))
+        Ok(reply(
+            "entry",
+            &s,
+            skill(s.f1, base),
+            base,
+            json!(hits),
+            &r,
+            json!({"ours": s.ours, "his": s.his}),
+        ))
     }
 
     fn replay_stage(
@@ -218,17 +230,10 @@ impl Scorer<'_> {
     ) -> Result<Value> {
         let end = (b + (self.spec.tail_days * DAY_MS as f64) as Ms).min(self.data_end);
         let keep_adds = stage == Stage::Exit;
-        // Scale each position to the configured first-leg notional; drop
-        // positions whose entry the data cannot place.
-        let mut scale: BTreeMap<u64, f64> = BTreeMap::new();
-        let mut dropped = 0usize;
-        for e in entries(his) {
-            if self.has_bar(&e.symbol, e.ts) {
-                scale.insert(e.pos, self.spec.replay_first_notional / (e.qty * e.price));
-            } else {
-                dropped += 1;
-            }
-        }
+        // Each position scaled to the configured first-leg notional.
+        let scale: BTreeMap<u64, f64> = entries(his)
+            .map(|e| (e.pos, self.spec.replay_first_notional / (e.qty * e.price)))
+            .collect();
         // Events after the run's end are unseen; his position then counts
         // as open.
         let his: Vec<TradeEvent> = his
@@ -290,20 +295,19 @@ impl Scorer<'_> {
                 }
             })
             .collect();
-        Ok(json!({
-            "objectives": {
-                format!("{name}_p"): s.precision, format!("{name}_r"): s.recall,
-                format!("{name}_f1"): s.f1,
-                "time_err_h": s.dt_median as f64 / HOUR_MS as f64,
-                "price_err": s.price_err,
-            },
-            "baseline": Value::Null,
-            "n_events": {"ours": s.ours, "his": s.his, "positions": per.len(), "dropped": dropped},
-            "hits": hits,
-            "replay_skipped": r.replay_skipped,
-            "liquidated": r.liquidated_at.is_some(),
-            "missing_minutes": r.missing_minutes.len(),
-        }))
+        let mut v = reply(
+            name,
+            s,
+            s.f1,
+            0.0,
+            json!(hits),
+            &r,
+            json!({"ours": s.ours, "his": s.his, "positions": per.len()}),
+        );
+        if let Some(o) = v.as_object_mut() {
+            o.insert("replay_skipped".into(), json!(r.replay_skipped));
+        }
+        Ok(v)
     }
 
     fn has_bar(&self, symbol: &str, ts: Ms) -> bool {
@@ -313,6 +317,49 @@ impl Scorer<'_> {
             .get(symbol)
             .is_some_and(|b| b.binary_search_by_key(&hour, |c| c.ts).is_ok())
     }
+}
+
+/// The reply body shared by every stage. `n_events` is the leader's event
+/// count for the stage, the number the searcher's `min_events` checks.
+fn reply(
+    stage: &str,
+    s: &StageScore,
+    skill_v: f64,
+    base: f64,
+    hits: Value,
+    r: &Report,
+    counts: Value,
+) -> Value {
+    json!({
+        "objectives": {
+            "skill": {stage: skill_v},
+            stage: {"p": s.precision, "r": s.recall, "f1": s.f1},
+            "time_err_h": s.dt_median as f64 / HOUR_MS as f64,
+            "price_err": s.price_err,
+        },
+        "baseline": {"skill": {stage: base}},
+        "n_events": s.his,
+        "counts": counts,
+        "hits": hits,
+        "liquidated": r.liquidated_at.is_some(),
+        "minute_hours": r.minute_hours,
+        "missing_minutes": r.missing_minutes.len(),
+    })
+}
+
+/// The run's `SimParams` from the spec's `sim` fields; the window,
+/// balance and replay come from the scorer, not from `sim`.
+pub fn sim_params(spec: &Spec, start: Ms, end: Ms) -> Result<SimParams> {
+    for k in ["start_ms", "end_ms", "starting_balance", "replay"] {
+        if spec.sim.contains_key(k) {
+            bail!("spec.sim may not set {k}");
+        }
+    }
+    let mut p = json!({"start_ms": start, "end_ms": end, "starting_balance": spec.balance});
+    if let Some(o) = p.as_object_mut() {
+        o.extend(spec.sim.clone());
+    }
+    serde_json::from_value(p).context("spec.sim")
 }
 
 fn entries(ev: &[TradeEvent]) -> impl Iterator<Item = &TradeEvent> {
@@ -457,13 +504,14 @@ mod tests {
         leader::number_legs(&mut ev);
         let s = scorer(ev);
         let v = s.score(&trial("exit", json!({}))).unwrap();
-        assert_eq!(v["objectives"]["exit_r"], json!(1.0), "{v}");
+        assert_eq!(v["objectives"]["exit"]["r"], json!(1.0), "{v}");
+        assert_eq!(v["objectives"]["skill"]["exit"], json!(1.0));
         assert_eq!(v["hits"], json!([1]));
         // A wider take-profit never closes inside the run: a miss.
         let v = s
             .score(&trial("exit", json!({"/exit/take_profit": 0.2})))
             .unwrap();
-        assert_eq!(v["objectives"]["exit_r"], json!(0.0), "{v}");
+        assert_eq!(v["objectives"]["exit"]["r"], json!(0.0), "{v}");
     }
 
     #[test]
@@ -472,10 +520,37 @@ mod tests {
         leader::number_legs(&mut ev);
         let s = scorer(ev);
         let v = s.score(&trial("entry", json!({}))).unwrap();
-        assert_eq!(v["n_events"]["his"], json!(1), "{v}");
-        assert!(v["baseline"]["entry_f1_placebo"].is_number());
+        assert_eq!(v["n_events"], json!(1), "{v}");
+        assert!(v["baseline"]["skill"]["entry"].is_number());
+        assert_eq!(v["minutes"], json!(false));
         let mut t = trial("entry", json!({}));
         t.split = "nope".into();
         assert!(s.score(&t).is_err());
+    }
+
+    #[test]
+    fn placebo_shifts_entries_from_outside_the_split_into_it() {
+        // Split is hours 3..24; his in-split entry is at hour 3, a second
+        // one a day later, outside the split.
+        let mut ev = vec![
+            his(0, EventKind::Entry, 3, 100.0, 1.0),
+            his(1, EventKind::Entry, 27, 100.0, 1.0),
+        ];
+        leader::number_legs(&mut ev);
+        let mut s = scorer(ev);
+        s.spec.placebo_days = vec![-1];
+        let v = s.score(&trial("entry", json!({}))).unwrap();
+        // Shifted back a day, the outside entry lands where the real one is.
+        assert_eq!(
+            v["baseline"]["skill"]["entry"], v["objectives"]["entry"]["f1"],
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn sim_may_not_move_the_window() {
+        let mut s = scorer(Vec::new());
+        s.spec.sim.insert("end_ms".into(), json!(5));
+        assert!(sim_params(&s.spec, 0, 10).is_err());
     }
 }
