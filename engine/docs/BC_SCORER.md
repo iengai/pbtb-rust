@@ -59,7 +59,7 @@ Request:
 
 What each stage runs:
 
-- **entry**: our own strategy over the split. Our entries are matched one-to-one with his, per symbol and side, within `entry_tau_hours`. `entry_skill` rescales F1 against the mean F1 of his entries shifted by `placebo_days`.
+- **entry**: our own strategy over the split. Our entries are matched one-to-one with his, per symbol and side, within `entry_tau_hours`. `skill.entry` rescales F1 against the mean F1 of all his entries shifted by `placebo_days`.
 - **add**: his entries in the split are injected, and our entries are blocked. Our adds are compared with his by leg index, within `add_tol`.
 - **exit**: his entries and adds are injected, and our entries and adds are blocked. Our exits are compared with his, within `exit_tol`.
   - A leader position still open at the run's end is censored.
