@@ -4,7 +4,9 @@
 //! `specs/tm_lite_v1.md`) with the tradable-pool rank, the bear-day flag and
 //! the research split of every coin-day. `factors` writes the batch-1 coin
 //! factors (the factor lab's `prereg/batch1.md`) of every coin-day or, with
-//! `--set batch3`, the 40 Alpha158 features of `prereg/batch3.md` on daily bars.
+//! `--set batch3`, the 40 Alpha158 features of `prereg/batch3.md` on daily bars,
+//! `--set batch4` the derivatives state of `prereg/batch4.md`, `--set batch5`
+//! the coin's own past stuck rate of `prereg/batch5.md`.
 
 mod alpha;
 mod calendar;
@@ -69,8 +71,9 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Write a coin factor panel: `batch1` (F01..F37 on 1h bars) or
-    /// `batch3` (40 Alpha158 features on daily bars).
+    /// Write a coin factor panel: `batch1` (F01..F37 on 1h bars), `batch3`
+    /// (40 Alpha158 features on daily bars), `batch4` (derivatives state) or
+    /// `batch5` (own past stuck rate).
     Factors {
         #[arg(long)]
         store: PathBuf,
@@ -87,7 +90,8 @@ enum Cmd {
         /// Batch4: JSON object Bybit symbol -> Binance symbol (frozen map).
         #[arg(long)]
         binance_map: Option<PathBuf>,
-        /// Batch4: label panel (`ownl2_84` reads `L2_pnl` of past start days).
+        /// Batch4 / batch5: label panel (`ownl2_84` reads `L2_pnl`,
+        /// `own_stuck_*` read `L1_stuck` of past start days).
         #[arg(long)]
         labels: Option<PathBuf>,
         #[arg(long, default_value = "2021-11-01")]
@@ -108,6 +112,7 @@ enum FactorSet {
     Batch1,
     Batch3,
     Batch4,
+    Batch5,
 }
 
 fn parse_day(s: &str) -> Result<i64> {
@@ -202,17 +207,34 @@ fn main() -> Result<()> {
                 &code_sha,
                 out,
             ),
+            FactorSet::Batch5 => own_stuck_panel(
+                &store,
+                &instruments,
+                &labels.context("--labels is required for --set batch5")?,
+                &start,
+                end.as_deref(),
+                symbols,
+                &code_sha,
+                out,
+            ),
         },
     }
 }
 
-/// Labels per symbol and start day number, with the panel's `meta.json`.
-type LabelL2 = (HashMap<String, BTreeMap<i64, f64>>, Value);
+/// Past labels of the label panel by symbol and start day number.
+struct OwnLabels {
+    /// Valid finite `L2_pnl`.
+    l2: HashMap<String, BTreeMap<i64, f64>>,
+    /// `L1_stuck` as 0 / 1 on valid rows.
+    stuck: HashMap<String, BTreeMap<i64, f64>>,
+    /// The panel's `meta.json`.
+    meta: Value,
+}
 
-/// Valid finite `L2_pnl` of the label panel by symbol and start day number.
-/// The panel's horizon must be at most 7 days: `own_l2` reads start days up
-/// to `t - 7`, so a longer label would end after `t`.
-fn label_l2(dir: &Path) -> Result<LabelL2> {
+/// Reads the label panel for the own-label factors. The panel's horizon must
+/// be at most 7 days: they read start days up to `t - 7`, so a longer label
+/// would end after `t`.
+fn own_labels(dir: &Path) -> Result<OwnLabels> {
     use arrow_array::Array;
     use arrow_array::cast::AsArray;
     use arrow_array::types::{Date32Type, Float64Type};
@@ -225,9 +247,10 @@ fn label_l2(dir: &Path) -> Result<LabelL2> {
         .as_u64()
         .with_context(|| format!("{}: meta.json has no horizon_bars", dir.display()))?;
     if horizon > 7 * 24 {
-        bail!("label horizon {horizon} bars exceeds the 7-day lag of ownl2_84");
+        bail!("label horizon {horizon} bars exceeds the 7-day lag of the own-label factors");
     }
-    let mut out: HashMap<String, BTreeMap<i64, f64>> = HashMap::new();
+    let mut l2_out: HashMap<String, BTreeMap<i64, f64>> = HashMap::new();
+    let mut stuck_out: HashMap<String, BTreeMap<i64, f64>> = HashMap::new();
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "parquet"))
@@ -245,17 +268,32 @@ fn label_l2(dir: &Path) -> Result<LabelL2> {
             let sym = col("symbol")?.as_string::<i32>().clone();
             let valid = col("valid")?.as_boolean().clone();
             let l2 = col("L2_pnl")?.as_primitive::<Float64Type>().clone();
+            let stuck = col("L1_stuck")?.as_boolean().clone();
             for i in 0..b.num_rows() {
-                if valid.is_valid(i) && valid.value(i) && l2.is_valid(i) && l2.value(i).is_finite()
-                {
-                    out.entry(sym.value(i).to_string())
+                if !(valid.is_valid(i) && valid.value(i)) {
+                    continue;
+                }
+                let day = date.value(i) as i64;
+                if l2.is_valid(i) && l2.value(i).is_finite() {
+                    l2_out
+                        .entry(sym.value(i).to_string())
                         .or_default()
-                        .insert(date.value(i) as i64, l2.value(i));
+                        .insert(day, l2.value(i));
+                }
+                if stuck.is_valid(i) {
+                    stuck_out
+                        .entry(sym.value(i).to_string())
+                        .or_default()
+                        .insert(day, if stuck.value(i) { 1.0 } else { 0.0 });
                 }
             }
         }
     }
-    Ok((out, meta))
+    Ok(OwnLabels {
+        l2: l2_out,
+        stuck: stuck_out,
+        meta,
+    })
 }
 
 /// Batch-4 panel: one row per (day, Bybit coin) whose day `t - 1` lies in
@@ -277,7 +315,11 @@ fn deriv_panel(
     let map_text = fs::read_to_string(binance_map)?;
     let map: BTreeMap<String, String> = serde_json::from_str(&map_text)?;
     let (_, series) = load_series(store, instruments, symbols.as_ref())?;
-    let (l2, label_meta) = label_l2(labels)?;
+    let OwnLabels {
+        l2,
+        meta: label_meta,
+        ..
+    } = own_labels(labels)?;
     let first_day = parse_day(start)?;
     let last_ts = series
         .iter()
@@ -335,6 +377,81 @@ fn deriv_panel(
         "symbols": series.len(),
         "rows_per_year": counts,
         "factors": deriv::NAMES.to_vec(),
+    });
+    fs::write(
+        out.join("meta.json"),
+        serde_json::to_string_pretty(&meta_out)?,
+    )?;
+    eprintln!("{} rows in {:.1}s", rows.len(), t0.elapsed().as_secs_f64());
+    Ok(())
+}
+
+/// Batch-5 panel: `own_stuck_28` and `own_stuck_84` on the batch-4 row set
+/// (every day whose day `t - 1` lies in the coin's daily range).
+#[allow(clippy::too_many_arguments)]
+fn own_stuck_panel(
+    store: &Path,
+    instruments: &Path,
+    labels: &Path,
+    start: &str,
+    end: Option<&str>,
+    symbols: Option<String>,
+    code_sha: &str,
+    out: PathBuf,
+) -> Result<()> {
+    let t0 = Instant::now();
+    let (_, series) = load_series(store, instruments, symbols.as_ref())?;
+    let OwnLabels {
+        stuck,
+        meta: label_meta,
+        ..
+    } = own_labels(labels)?;
+    let first_day = parse_day(start)?;
+    let last_ts = series
+        .iter()
+        .filter_map(|s| s.ts.last().copied())
+        .max()
+        .context("no data")?;
+    let last_day = match end {
+        Some(e) => parse_day(e)?,
+        None => (last_ts + 3_600_000).div_euclid(DAY_MS) * DAY_MS,
+    };
+    let empty = BTreeMap::new();
+    let rows: Vec<(i64, String, [f64; 2])> = series
+        .par_iter()
+        .flat_map_iter(|s| {
+            let daily = alpha::Daily::new(s);
+            let own = stuck.get(&s.symbol).unwrap_or(&empty);
+            let mut v = Vec::new();
+            let mut day = first_day;
+            while day <= last_day {
+                if daily.close_before(day).is_some() {
+                    v.push((
+                        day,
+                        s.symbol.clone(),
+                        deriv::own_stuck_pair(own, day / DAY_MS),
+                    ));
+                }
+                day += DAY_MS;
+            }
+            v
+        })
+        .collect();
+    let counts = panel::write_factors(&out, &rows, &deriv::OWN_STUCK_NAMES)?;
+    let meta_out = json!({
+        "spec": "batch5 own stuck rate F09, F10 (prereg/batch5.md section 2)",
+        "code_sha": code_sha,
+        "labels": {
+            "dir": labels.display().to_string(),
+            "horizon_bars": label_meta["horizon_bars"],
+            "code_sha": label_meta["code_sha"],
+            "config_sha256": label_meta["config_sha256"],
+        },
+        "first_day": start,
+        "last_day_ms": last_day,
+        "symbols": series.len(),
+        "rows_per_year": counts,
+        "factors": deriv::OWN_STUCK_NAMES.to_vec(),
     });
     fs::write(
         out.join("meta.json"),

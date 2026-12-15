@@ -2,6 +2,19 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- factor lab batch-5 factors (pbtb-lab factors --set batch5)
+
+**Changed.** `pbtb-lab factors --set batch5` writes `own_stuck_28` and
+`own_stuck_84`, the coin's own mean `L1_stuck` over past start days, as
+pre-registered in the factor lab's `prereg/batch5.md`. The label loader reads
+`L1_stuck` next to `L2_pnl`.
+
+**Verified.** Unit tests (window bounds, start day `t - 6` excluded, minimum
+counts). Cross-check against an independent Python script on all 702,739
+rows of the full panel: values equal (max abs diff 0), NaN masks equal.
+
+**Next.** Lab runs the batch-5 pre-label report, placebo gate and trials.
+
 ## 2026-12-15 -- factor lab batch-4 factors (pbtb-lab factors --set batch4)
 
 **Changed.** `pbtb-lab factors --set batch4` writes the 18 derivatives-state
