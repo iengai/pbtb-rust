@@ -42,7 +42,6 @@ import contract  # noqa: E402
 WORKFLOWS = ("verify.yml", "contract.yml")
 SECTIONS = ("Why", "What", "Verification", "Review", "Knowledge")
 TITLE = re.compile(r"^(feat|fix|refactor|test|chore|docs|infra|perf)(\([^)]+\))?!?: \S")
-# The same type list as the gate's branch-name step (.github/scripts/gate.sh).
 BRANCH_TYPES = "feat|fix|refactor|test|chore|docs|infra|perf|revert"
 BRANCH = re.compile(rf"^({BRANCH_TYPES})/[a-z0-9][a-z0-9.-]*$")
 # A cloud session keeps the `claude/` prefix contract reads as its marker. Its
