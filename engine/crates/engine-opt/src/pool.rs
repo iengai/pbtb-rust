@@ -27,14 +27,15 @@ pub struct Done {
     pub wall_ms: u64,
     /// The scorer process could not be started at all.
     pub spawn_failed: bool,
-    /// The scorer died before any scorer in the pool had answered in this
-    /// run: most likely a setup problem, though the trial itself may be the
-    /// cause (the driver decides).
+    /// The scorer died before any scorer in the pool had answered: either the
+    /// setup is broken or this trial crashes it, which only a later answer
+    /// from another trial can tell apart.
     pub startup_failure: bool,
 }
 
 pub struct Pool {
     jobs: Option<Sender<Job>>,
+    any_answered: Arc<AtomicBool>,
     pub results: Receiver<Done>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -119,9 +120,15 @@ impl Pool {
             .collect();
         Pool {
             jobs: Some(job_tx),
+            any_answered,
             results: res_rx,
             threads,
         }
+    }
+
+    /// Whether any scorer of this pool has answered a request.
+    pub fn any_answered(&self) -> bool {
+        self.any_answered.load(Ordering::Relaxed)
     }
 
     pub fn submit(&self, job: Job) -> Result<()> {

@@ -95,12 +95,16 @@ Answer:
     continues.
   - A log that does not match the sampler is refused.
   - A torn last line, left by a crash mid-write, is cut off on open.
-  - A scorer that fails to start, or dies before any scorer in the run has
-    answered, stops the run without recording the trial, so a broken setup
-    spends no budget.
-  - If that trial kills its scorer again when re-sent, it is recorded as a
-    failure.
+  - A scorer that cannot be started stops the run with nothing recorded.
+  - A trial whose scorer dies before any scorer in the run has answered is
+    held back, unrecorded. Once another trial gets an answer, held trials
+    are re-sent, and a second death is recorded as that trial's failure. If
+    no scorer ever answers, the run stops with nothing recorded, so a broken
+    setup spends no budget.
   - A scorer that answers `error` fails only that trial.
+  - On `val`, every answer and every death is recorded. A point is
+    re-scored on later runs until it has a successful val result, and
+    `summary` shows its latest successful one.
   - `test` has no such guard: check the scorer with a search run first.
 - **Plateau, not peak.** `val` candidates and `summary` are ranked by the
   mean rank-loss of each trial's k nearest neighbours in the unit cube, with

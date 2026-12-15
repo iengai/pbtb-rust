@@ -221,3 +221,18 @@ fn trial_that_kills_the_scorer_fails_only_itself() {
     assert!(failed > 0 && failed < 24, "failed {failed}");
     fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn scorer_that_dies_at_once_records_nothing_across_reruns() {
+    let d = tmp("dies");
+    let cfg = config(&d, json!({"kind": "sobol"}), 10);
+    let mut c: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    c["scorer"]["cmd"] = json!(["false"]);
+    fs::write(&cfg, c.to_string()).unwrap();
+    let study = d.join("study");
+    for _ in 0..3 {
+        assert!(!run(&study, Some(&cfg)).status.success());
+    }
+    assert_eq!(results(&study, "fit"), 0);
+    fs::remove_dir_all(&d).unwrap();
+}

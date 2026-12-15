@@ -2,7 +2,7 @@
 //! budget is spent, re-score plateau candidates on `val`, and send at most
 //! `MAX_TEST_TRIALS` trials to `test`, once per study.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -51,12 +51,17 @@ fn settle(c: &StudyConfig, done: Done) -> (Record, Vec<f64>) {
     (rec, loss)
 }
 
-fn refuse_startup_failure(done: &Done) -> Result<()> {
-    if done.spawn_failed || done.startup_failure {
-        bail!(
-            "scorer failed to start or died before its first answer (trial {})",
-            done.trial_id
-        );
+/// A scorer that cannot even be started is a broken setup: stop before
+/// anything is recorded.
+fn refuse_spawn_failure(done: &Done) -> Result<()> {
+    if done.spawn_failed {
+        let e = done
+            .response
+            .as_ref()
+            .err()
+            .map(|e| format!("{e:#}"))
+            .unwrap_or_default();
+        bail!("scorer failed to start (trial {}): {e}", done.trial_id);
     }
     Ok(())
 }
@@ -85,7 +90,6 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
     // Replay: the sampler hands out the same points in the same order, and
     // dispatched trials without a result are sent again under their id.
     let mut redo: VecDeque<(u64, Token, Vec<f64>)> = VecDeque::new();
-    let mut resent: HashSet<u64> = HashSet::new();
     for t in all.iter().filter(|t| t.split == SPLIT_FIT) {
         let (tok, u) = sampler
             .ask()
@@ -114,18 +118,23 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
             .max_wall_secs
             .is_none_or(|w| s.elapsed().as_secs() < w)
     };
-    let mut inflight: HashMap<u64, Token> = HashMap::new();
+    let mut inflight: HashMap<u64, (Token, Vec<f64>)> = HashMap::new();
+    // Trials whose scorer died before any scorer had answered. Until one
+    // answers, the setup may be broken, so they are held unrecorded; after
+    // that they are re-sent, and a second death is the trial's own failure.
+    let mut deferred: Vec<(u64, Token, Vec<f64>)> = Vec::new();
     let mut best = f64::INFINITY;
     loop {
+        if pool.any_answered() && !deferred.is_empty() {
+            redo.extend(deferred.drain(..));
+        }
         while inflight.len() < c.scorer.workers
-            && evals + inflight.len() < c.budget.max_evals
+            && evals + inflight.len() + deferred.len() < c.budget.max_evals
+            && deferred.len() < 2 * c.scorer.workers
             && wall_ok(&start)
         {
             let (id, tok, u) = match redo.pop_front() {
-                Some(r) => {
-                    resent.insert(r.0);
-                    r
-                }
+                Some(r) => r,
                 None => match sampler.ask() {
                     Some((tok, u)) => {
                         let id = next_id;
@@ -147,28 +156,29 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
                 trial_id: id,
                 request: req,
             })?;
-            inflight.insert(id, tok);
+            inflight.insert(id, (tok, u));
         }
         if inflight.is_empty() {
+            if !deferred.is_empty() {
+                // Nothing recorded: the trials are re-sent next run.
+                bail!(
+                    "scorer died before answering on {} trials and never answered; fix the setup and rerun",
+                    deferred.len()
+                );
+            }
             break;
         }
         let done = pool.results.recv().context("scorer workers gone")?;
-        let tok = inflight
+        let (tok, u) = inflight
             .remove(&done.trial_id)
             .ok_or_else(|| anyhow!("answer for unknown trial {}", done.trial_id))?;
         let id = done.trial_id;
         let wall = done.wall_ms;
-        // A setup that never worked stops the run unrecorded, so the trial is
-        // re-sent next run and a broken setup spends no budget. A re-sent
-        // trial that kills its scorer again is blamed on its parameters, or
-        // a trial that always crashes would block the study forever.
-        if done.spawn_failed || (done.startup_failure && !resent.contains(&id)) {
-            let e = done
-                .response
-                .err()
-                .map(|e| format!("{e:#}"))
-                .unwrap_or_default();
-            bail!("scorer failed to start or died before its first answer (trial {id}): {e}");
+        refuse_spawn_failure(&done)?;
+        if done.startup_failure {
+            eprintln!("trial {id}: scorer died before any answer; held back");
+            deferred.push((id, tok, u));
+            continue;
         }
         let (rec, loss) = settle(&c, done);
         if let Record::Result { error: Some(e), .. } = &rec {
@@ -234,10 +244,9 @@ fn run_val(study: &mut Study, pool: &Pool) -> Result<usize> {
         .take(c.val_top_k)
     {
         let t = fit[i];
-        if all
-            .iter()
-            .any(|v| v.split == SPLIT_VAL && v.result.is_some() && same_point(&v.u, &t.u))
-        {
+        if all.iter().any(|v| {
+            v.split == SPLIT_VAL && matches!(v.result, Some((true, _, _))) && same_point(&v.u, &t.u)
+        }) {
             continue;
         }
         let id = next_id;
@@ -257,7 +266,7 @@ fn run_val(study: &mut Study, pool: &Pool) -> Result<usize> {
     }
     for _ in 0..sent {
         let done = pool.results.recv().context("scorer workers gone")?;
-        refuse_startup_failure(&done)?;
+        refuse_spawn_failure(&done)?;
         let (rec, _) = settle(&c, done);
         study.append(&rec)?;
     }
@@ -279,8 +288,7 @@ pub fn summary(study: &Study, top: usize) -> Result<Value> {
     let scores = plateau_scores(&us, &ls, k);
     let order = plateau_order(&us, &ls, k);
     let other = |split: &str, u: &[f64]| {
-        all.iter()
-            .rfind(|v| v.split == split && v.result.is_some() && same_point(&v.u, u))
+        pick(&all, split, u)
             .and_then(|v| v.result.clone())
             .map(|(ok, l, r)| json!({"trial_id": v_id(&all, split, u), "ok": ok, "loss": l, "objectives": r.and_then(|r| r.get("objectives").cloned())}))
     };
@@ -312,9 +320,16 @@ pub fn summary(study: &Study, top: usize) -> Result<Value> {
 }
 
 fn v_id(all: &[Trial], split: &str, u: &[f64]) -> Option<u64> {
+    pick(all, split, u).map(|v| v.trial_id)
+}
+
+/// The latest successful score of a point on a split, else its latest failure.
+fn pick<'a>(all: &'a [Trial], split: &str, u: &[f64]) -> Option<&'a Trial> {
+    let at = |v: &&Trial| v.split == split && same_point(&v.u, u);
     all.iter()
-        .rfind(|v| v.split == split && v.result.is_some() && same_point(&v.u, u))
-        .map(|v| v.trial_id)
+        .filter(at)
+        .rfind(|v| matches!(v.result, Some((true, _, _))))
+        .or_else(|| all.iter().filter(at).rfind(|v| v.result.is_some()))
 }
 
 /// Scores up to `MAX_TEST_TRIALS` searched trials on the test split. The
