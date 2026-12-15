@@ -33,9 +33,10 @@ that the review ran on this commit, not that someone else approved it; the
 `review:` commits after it are the session's word that they only take what the
 review asked for.
 The workflows, this script and what it imports, the hooks and settings that
-refuse an agent's commands, and infra need the owner's approval, and that is
-`.github/CODEOWNERS` under the ruleset's code-owner review, not this script:
-a PR can rewrite this file or its workflow, and its own run would use them.
+refuse an agent's commands, and the App's identity need the owner's approval,
+and that is `.github/CODEOWNERS` under the ruleset's code-owner review, not
+this script: a PR can rewrite this file or its workflow, and its own run would
+use them.
 """
 from __future__ import annotations
 
