@@ -8,8 +8,6 @@ use crate::panel::DAY_MS;
 const CONFIRM_START: i64 = 1_719_792_000_000;
 const QUASI_START: i64 = 1_782_864_000_000;
 const VAULT_START: i64 = 1_797_379_200_000;
-/// Labels look 7 days ahead, so start days that close to a boundary are dropped.
-const PURGE_DAYS: i64 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Split {
@@ -20,9 +18,11 @@ pub enum Split {
     Purged,
 }
 
-pub fn split_of(day: i64) -> Split {
+/// Split of a start day whose label looks `purge_days` ahead: start days that
+/// close to a boundary are purged so no label reads the next split.
+pub fn split_of(day: i64, purge_days: i64) -> Split {
     for b in [CONFIRM_START, QUASI_START, VAULT_START] {
-        if day < b && day + PURGE_DAYS * DAY_MS >= b {
+        if day < b && day + purge_days * DAY_MS >= b {
             return Split::Purged;
         }
     }
@@ -83,12 +83,15 @@ mod tests {
 
     #[test]
     fn split_boundaries_and_purge() {
-        assert_eq!(split_of(CONFIRM_START - 10 * DAY_MS), Split::Discovery);
-        assert_eq!(split_of(CONFIRM_START - 3 * DAY_MS), Split::Purged);
-        assert_eq!(split_of(CONFIRM_START - 7 * DAY_MS), Split::Purged);
-        assert_eq!(split_of(CONFIRM_START - 8 * DAY_MS), Split::Discovery);
-        assert_eq!(split_of(CONFIRM_START), Split::Confirm);
-        assert_eq!(split_of(VAULT_START), Split::Vault);
+        assert_eq!(split_of(CONFIRM_START - 10 * DAY_MS, 7), Split::Discovery);
+        assert_eq!(split_of(CONFIRM_START - 3 * DAY_MS, 7), Split::Purged);
+        assert_eq!(split_of(CONFIRM_START - 7 * DAY_MS, 7), Split::Purged);
+        assert_eq!(split_of(CONFIRM_START - 8 * DAY_MS, 7), Split::Discovery);
+        assert_eq!(split_of(CONFIRM_START, 7), Split::Confirm);
+        assert_eq!(split_of(VAULT_START, 7), Split::Vault);
+        assert_eq!(split_of(CONFIRM_START - 10 * DAY_MS, 28), Split::Purged);
+        assert_eq!(split_of(CONFIRM_START - 28 * DAY_MS, 28), Split::Purged);
+        assert_eq!(split_of(CONFIRM_START - 29 * DAY_MS, 28), Split::Discovery);
     }
 
     #[test]

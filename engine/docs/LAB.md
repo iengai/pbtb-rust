@@ -22,7 +22,9 @@ Writes the TM-lite label panel. The spec is `factor_lab/specs/tm_lite_v1.md`.
   close with no turnover, so 168 bars are always 7 days.
 - **Coverage.** One row per (day, coin) where the bar at 00:00 UTC exists
   with at least 720 bars of history.
-- **Labels.** The labels of a row use the 168 bars from that day. There are
+- **Labels.** The labels of a row use the 168 bars from that day
+  (`--horizon-bars` sets another horizon, e.g. 672 = 28 days; the default
+  `--end` leaves a full horizon after the last start day). There are
   two variants:
   - gated: the first entry rests at the EMA band;
   - `_f`: the first entry is forced at the open.
@@ -34,8 +36,9 @@ Writes the TM-lite label panel. The spec is `factor_lab/specs/tm_lite_v1.md`.
     30 days.
   - `bear`: BTC below its 200-day SMA and down over 90 days, in runs of at
     least 30 days. The flag looks ahead, so it is an evaluation stratum only.
-  - `split`: discovery, confirm, quasi-vault or vault, with a 7-day purge
-    before each boundary.
+  - `split`: discovery, confirm, quasi-vault or vault, with a purge one label
+    horizon long (7 days by default; `purge_days` in `meta.json`) before
+    each boundary.
 - **Validity.** A window that runs past the end of the data is `valid =
   false`. A window that runs past a delisting is closed at the last bar and
   flagged `truncated`.

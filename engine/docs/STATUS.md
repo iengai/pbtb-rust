@@ -2,6 +2,21 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- label horizon flag (pbtb-lab labels --horizon-bars)
+
+**Changed.** `pbtb-lab labels --horizon-bars <n>` labels each start day over
+`n` 1h bars instead of the fixed 168; the TM-lite state machine is unchanged.
+The split purge before each boundary and the default `--end` are one
+horizon long (whole days, rounded up; `purge_days` in `meta.json`), so no
+label reads the next split.
+
+**Verified.** Discovery run at the default horizon equals the published
+`tm4101_v1` labels on all 184,611 rows (max L2 difference 0, same validity
+and pool flags). 672-bar run for the factor lab's label audit LBL-R1.
+
+**Next.** The lab decides whether a 28-day label is calibrated against
+passivbot v9 before any trial uses it.
+
 ## 2026-12-15 -- factor lab batch-3 factors (pbtb-lab factors --set batch3)
 
 **Changed.** `pbtb-lab factors --set batch3` writes the 40 Alpha158
