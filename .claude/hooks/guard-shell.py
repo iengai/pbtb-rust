@@ -31,6 +31,8 @@ rule that a script can decide lives here so no session has to remember it.
   a path into ~/.config/pbtb-agent             the App key and its tokens
   gh, git push, git commit in a session        they would act as the person
     without the identity env
+  git push of a branch not named for its       docs/conventions.md § Branch Naming;
+    change                                     renaming it behind an open PR closes the PR
 
 The match runs on the whole command string, so a command wrapped in
 `docker exec … bash -lc '…'` or chained after `&&` is caught the same way.
@@ -45,6 +47,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -116,6 +119,49 @@ NO_IDENTITY_RULE = (
     "the first time, `python scripts/ops/agent_identity.py app-url` (docs/agents.md § Local agents).",
 )
 
+GIT_PUSH = re.compile(GIT + r"\s+(?:--?[\w-]+(?:=\S+)?\s+)*push\b([^;&|\n]*)")
+# The same patterns as the gate's branch-name step (.github/scripts/gate.sh).
+BRANCH_TYPES = "feat|fix|refactor|perf|test|chore|docs|infra|revert"
+BRANCH_NAME = re.compile(rf"^(?:(?:{BRANCH_TYPES})/|claude/(?:{BRANCH_TYPES})-)[a-z0-9][a-z0-9.-]*$")
+BRANCH_EXEMPT = re.compile(r"^(?:main|dependabot/.*)$")
+
+
+def pushed_branches(args: str, current: str | None) -> list[str]:
+    """The branch names a `git push <args>` writes; deletions and tags write none."""
+    words = args.split()
+    if any(w in ("-d", "--delete", "--tags") for w in words):
+        return []
+    positional = [w.strip("'\"") for w in words if not w.startswith("-")]
+    refspecs = positional[1:]
+    if not refspecs:
+        return [current] if current else []
+    names = []
+    for spec in refspecs:
+        src, _, dst = spec.lstrip("+").partition(":")
+        if _ and not src:
+            continue
+        name = dst or src
+        if name == "HEAD":
+            name = current or ""
+        names.append(name.removeprefix("refs/heads/"))
+    return [n for n in names if n]
+
+
+def badly_named_push(command: str, current: str | None) -> str | None:
+    for m in GIT_PUSH.finditer(command):
+        for name in pushed_branches(m.group(1), current):
+            if not BRANCH_EXEMPT.match(name) and not BRANCH_NAME.match(name):
+                return name
+    return None
+
+
+def current_branch() -> str | None:
+    try:
+        out = subprocess.run(["git", "branch", "--show-current"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
 
 def has_identity() -> bool:
     """Whether this session runs with the identity env; agent_identity.py owns the check.
@@ -166,13 +212,18 @@ def missing_consumers(command: str) -> list[str]:
     return engine_consumers.missing_targets(command)
 
 
-def verdict(command: str, identity: bool = True) -> str | None:
-    """The refusal reason for a command, or None when it may run."""
+def verdict(command: str, identity: bool = True, branch: str | None = None) -> str | None:
+    """The refusal reason for a command, or None when it may run; `branch` is the checked-out one."""
     flat = " ".join(command.split())
     rules = RULES if identity else RULES + [NO_IDENTITY_RULE]
     for pattern, reason in rules:
         if pattern.search(flat):
             return reason
+    bad = badly_named_push(command, branch)
+    if bad:
+        return (f"'{bad}' is not named for its change (docs/conventions.md § Branch Naming): "
+                "<type>/<kebab-summary>, or claude/<type>-<kebab-summary> from a cloud session. "
+                f"Rename it first: git branch -m {bad} <new-name>, then push.")
     if DEREGISTER.search(flat) and unchecked_deregisters(command):
         return DEREGISTER_REASON
     # Each apply is judged on its own -target flags: a plan beside it carries none of its scope.
@@ -196,7 +247,7 @@ def main() -> int:
         return 0
     if not isinstance(command, str):
         return 0
-    reason = verdict(command, has_identity())
+    reason = verdict(command, has_identity(), current_branch())
     if reason is None:
         return 0
     print(json.dumps({
@@ -327,6 +378,24 @@ CASES: list[tuple[str, bool, bool]] = [
     ("echo $GIT_AUTHOR_NAME", True, True),
 ]
 
+# (command, checked-out branch, allowed) with the identity env
+BRANCH_CASES: list[tuple[str, str | None, bool]] = [
+    ("git push -u origin claude/fix-rate-limit", "claude/fix-rate-limit", True),
+    ("git push", "feat/x", True),
+    ("git push -u origin claude/project-thread-w1zuf3", "claude/project-thread-w1zuf3", False),
+    ("git push", "worktree-abc", False),
+    ("git push origin HEAD", "claude/project-thread-x", False),
+    ("git push origin HEAD:refs/heads/fix/x", "claude/project-thread-x", True),
+    ("git push origin x:claude/whatever", "fix/y", False),
+    ("git push origin --delete claude/project-thread-x", "fix/y", True),
+    ("git push origin :claude/project-thread-x", "fix/y", True),
+    ("git push origin main", "fix/y", True),
+    ("git fetch origin && git push -u origin docs/branch-naming", "docs/branch-naming", True),
+    ("git status && git push", "Feat/X", False),
+    ("git push", None, True),
+    ("git log --oneline", "worktree-abc", True),
+]
+
 
 def self_test() -> int:
     bad = 0
@@ -339,6 +408,11 @@ def self_test() -> int:
                 bad += 1
                 print(f"FAIL {'allowed' if got else 'denied'}, expected {'allowed' if allowed else 'denied'} "
                       f"({'with' if identity else 'without'} identity): {command}")
+    for command, branch, allowed in BRANCH_CASES:
+        total += 1
+        if (verdict(command, True, branch) is None) != allowed:
+            bad += 1
+            print(f"FAIL branch case, expected {'allowed' if allowed else 'denied'}: {command} (on {branch})")
     print(f"{total - bad}/{total} cases pass")
     return 1 if bad else 0
 
