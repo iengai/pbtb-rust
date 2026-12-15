@@ -215,8 +215,10 @@ fn replay_engine_pnl(fills: &mut [PaperFill]) {
             f.pnl = Some(0.0);
             continue;
         }
+        // The live broker only reduces a held position, so a reduce with
+        // nothing held means a lost or reset log line: unknown, not zero.
         let Some((qty, avg)) = held.get(&f.symbol).copied() else {
-            f.pnl = Some(0.0);
+            f.pnl = None;
             continue;
         };
         let full = f.qty >= qty * (1.0 - 1e-9);
@@ -385,10 +387,13 @@ mod tests {
         let day = b"{\"ts\":1,\"symbol\":\"X\",\"side\":\"short\",\"order_side\":\"sell\",\"qty\":1.0,\"price\":100.0,\"fee\":0.0,\"reason\":\"entry\"}\n{\"ts\":2,\"symbol\":\"X\",\"side\":\"short\",\"order_side\":\"sell\",\"qty\":1.0,\"price\":110.0,\"fee\":0.0,\"reason\":\"add\"}\n{\"ts\":3,\"symbol\":\"X\",\"side\":\"short\",\"order_side\":\"buy\",\"qty\":0.5,\"price\":95.0,\"fee\":0.0,\"reason\":\"take_profit\"}\n{\"ts\":4,\"symbol\":\"X\",\"side\":\"short\",\"order_side\":\"buy\",\"qty\":2.0,\"price\":115.0,\"fee\":0.0,\"reason\":\"stop_loss\"}\n{\"ts\":5,\"symbol\":\"Y\",\"side\":\"long\",\"order_side\":\"sell\",\"qty\":1.0,\"price\":1.0,\"fee\":0.0,\"reason\":\"time_exit\"}\n";
         let mut fills = parse_engine_day(day).unwrap();
         replay_engine_pnl(&mut fills);
-        let pnl: Vec<f64> = fills.iter().map(|f| f.pnl.unwrap()).collect();
+        let pnl: Vec<Option<f64>> = fills.iter().map(|f| f.pnl).collect();
         // avg 105; half closed at 95 (+5); the rest (1.5) closed at 115 (-15),
         // the oversized reduce capped at the position; a reduce with nothing
-        // held realizes nothing.
-        assert_eq!(pnl, vec![0.0, 0.0, 5.0, -15.0, 0.0]);
+        // held cannot be told.
+        assert_eq!(
+            pnl,
+            vec![Some(0.0), Some(0.0), Some(5.0), Some(-15.0), None]
+        );
     }
 }

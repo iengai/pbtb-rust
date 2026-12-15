@@ -209,11 +209,13 @@ Bucket: {project}-{env}-bot-configs
   account (`engine/crates/engine-live`): the engine's `Account`, the resting
   orders, and how far the 1h decisions and 1m matching have got, saved after
   every pass and read back when the task restarts. Deleting the bot leaves it
-  behind; delete it to start the account over.
+  behind; delete it together with `engine_fills/` to start the account over.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`
   shape (`ts, symbol, side, order_side, qty, price, fee, reason`), for
-  reconciling paper against a backtest of the same period.
+  reconciling paper against a backtest of the same period. The console's
+  trade history replays the whole log from an empty account to give each
+  fill its PnL, so a log that outlives its account misprices what follows.
 
 ## S3 (market data)
 
