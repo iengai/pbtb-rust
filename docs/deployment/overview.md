@@ -9,6 +9,7 @@ you are touching before you touch it.
 | Infra | All AWS resources (network, NAT, ECS, DynamoDB, S3, ECR, the Lambda's config/wiring) | `terraform` in `terraform/envs/dev` | Yes — a `user_data`/AMI change replaces it |
 | Lambda code | `task_state_change_handler` bootstrap binary | `lambda-deploy` GitHub Actions workflow (`aws lambda update-function-code`, bypasses Terraform) | No |
 | telebot | telebot container image + its on-host config | `telebot-build` (push to `main`) then `telebot-deploy` (manual) | No |
+| Market recorder | `pbtb-rec` image (`pb-runner:rec`), one ECS service task | `recorder-image` (manual, moves `rec`), then the task's next start; the service itself is the targeted apply in `market-recorder.tf` | No |
 
 Details per surface: [infra](./infra.md), [lambda](./lambda.md),
 [telebot](./telebot.md). Environment-specific operational procedures:

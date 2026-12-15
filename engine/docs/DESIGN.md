@@ -16,6 +16,7 @@ The platform's layers: domain, usecase and ports (the interfaces) inside
 | `engine-data` | historical bars behind `HourlySource`/`MinuteSource`: the engine's own 1h store (`NpyDir`), passivbot's 1m caches (`PassivbotCache`, v9 and v8 layouts, mapped from the exchange's instrument list), `Layered` (first source per hour wins), `fill_missing` (downloads only hours no source has, never the open hour); `MinuteStore` (1m blocks of the symbol-hours a backtest needed) and `fill_minutes` (passivbot first, then Bybit); `load_bars` and `parse_time` for the binaries | `engine-core`, ureq |
 | `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv, fills.csv, missing_1m.csv), `fill` and `fill-1m` | all of the above |
 | `engine-bc` | binary `pbtb-bc`: `serve` (resident JSONL scorer of trade-by-trade overlap with a leader, stage by stage, over replayed backtests; `docs/BC_SCORER.md`) and `segments` (the leader's strategy breakpoints) | all of the above |
+| `engine-recorder` | binary `pbtb-rec`: records live-only market data (Bybit liquidations, tickers and instruments; Hyperliquid asset contexts, leaderboard and its top accounts' positions) as gzip JSON lines in S3; one ECS service task (`terraform/envs/dev/market-recorder.tf`) | no engine crate |
 
 Boundaries carry data, not types: configs are JSON, results are JSON and
 CSV. Replacing a data source or an exchange means a new implementation of
