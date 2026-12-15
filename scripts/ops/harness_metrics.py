@@ -42,7 +42,13 @@ import contract  # noqa: E402
 WORKFLOWS = ("verify.yml", "contract.yml")
 SECTIONS = ("Why", "What", "Verification", "Review", "Knowledge")
 TITLE = re.compile(r"^(feat|fix|refactor|test|chore|docs|infra|perf)(\([^)]+\))?!?: \S")
-BRANCH = re.compile(r"^(feat|fix|refactor|test|chore|docs|infra|perf)/[a-z0-9][a-z0-9.-]*$")
+# The same type list as the gate's branch-name step (.github/scripts/gate.sh).
+BRANCH_TYPES = "feat|fix|refactor|test|chore|docs|infra|perf|revert"
+BRANCH = re.compile(rf"^({BRANCH_TYPES})/[a-z0-9][a-z0-9.-]*$")
+# A cloud session keeps the `claude/` prefix contract reads as its marker. Its
+# PRs opened before the rule (CLOUD_BRANCH_RULE_FROM) had no name to follow.
+CLOUD_BRANCH = re.compile(rf"^claude/({BRANCH_TYPES})-[a-z0-9][a-z0-9.-]*$")
+CLOUD_BRANCH_RULE_FROM = "2026-12-16"
 GATE_LINE = re.compile(r"^\s*GATE \S+: (ok|FAIL)|\bGate: ", re.M)
 LESSON = re.compile(r"\[cat:([\w-]+)\]\s*Lesson:\s*`?\s*(.*)")
 CLOSES = re.compile(r"\b(?:closes|fixes|resolves) #\d+", re.I)
@@ -161,6 +167,12 @@ def runs_of(pr: dict, runs: list) -> list[str]:
             if r["conclusion"] in ("success", "failure")]
 
 
+def branch_ok(ref: str, who: str, created: str) -> bool:
+    if who == "cloud":
+        return bool(CLOUD_BRANCH.match(ref)) or created < CLOUD_BRANCH_RULE_FROM
+    return bool(BRANCH.match(ref))
+
+
 def pr_row(d: dict, runs: dict, owner_id: int, agent_id: str) -> dict | None:
     pr, commits, timeline = d["pr"], d["commits"], d["timeline"]
     who = actor(pr, commits, owner_id, agent_id)
@@ -199,7 +211,7 @@ def pr_row(d: dict, runs: dict, owner_id: int, agent_id: str) -> dict | None:
         "closes_issue": bool(CLOSES.search(body)),
         "regression_of": int(regression.group(1)) if regression else None,
         "title_ok": bool(TITLE.match(pr["title"])),
-        "branch_ok": bool(BRANCH.match(pr["head"]["ref"])) or who == "cloud",
+        "branch_ok": branch_ok(pr["head"]["ref"], who, pr["created_at"]),
         "important": rf["important"] if rf["tallied"] else None,
         "findings": rf["findings"], "repeats": rf["repeats"],
         "repeat_slugs": " ".join(rf["repeat_slugs"]),

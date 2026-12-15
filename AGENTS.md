@@ -57,5 +57,5 @@ These are irreversible or trading-impacting; they are inline here on purpose, no
 
 - Run the `verify` skill gate (`bash .github/scripts/gate.sh`) before committing; it covers fmt, check, clippy `-D warnings`, tests, terraform/workflow checks and the knowledge budgets.
 - Operational questions (what is deployed, is a bot healthy, why did X fail) go through `scripts/ops/pbtb_ops.py` (`deploy-audit`, `bot-status`, `telebot-logs`, `lambda-logs`) so answers are reproducible.
-- Branch `<type>/<kebab-summary>`; commit `<type>: <summary>` (lowercase imperative, ≤72 chars). Types: feat/fix/refactor/test/chore/docs. Details in [docs/conventions.md](docs/conventions.md).
+- Branch named for its change ([§ Branch Naming](docs/conventions.md#branch-naming)); commit `<type>: <summary>` (lowercase imperative, ≤72 chars). Types and details: [docs/conventions.md](docs/conventions.md).
 - Keep changes minimal and targeted; ask before long or destructive commands; update or add tests when behavior changes.

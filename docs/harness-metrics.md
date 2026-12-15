@@ -12,7 +12,7 @@ python scripts/ops/harness_metrics.py report --weeks 6 --csv prs.csv
 Agent PRs only, in three groups, because each is bound by different checks:
 
 - **app**: the local agent App (`LOCAL_AGENT_USER_ID`).
-- **cloud**: a Claude Code cloud session acting through the owner's account; `contract.cloud_session` decides it, so the report and the check agree. Its branch is `claude/…` by its environment, so the branch-name rule does not apply to it.
+- **cloud**: a Claude Code cloud session acting through the owner's account; `contract.cloud_session` decides it, so the report and the check agree. Its branch keeps the `claude/` prefix and is named `claude/<type>-<summary>` ([conventions.md](conventions.md) § Branch Naming); a cloud PR opened before that rule (before 2026-12-16) counts as compliant.
 - **ci-agent**: `issue-fix`'s `fix/issue-<n>` PRs.
 
 The owner's own PRs and dependabot's are left out. A PR belongs to the ISO week it was opened.

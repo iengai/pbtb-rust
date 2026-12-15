@@ -98,9 +98,14 @@ class BodyTest(unittest.TestCase):
     def test_a_lesson_of_none(self):
         self.assertTrue(row(record(body="- `[cat:other] Lesson: none`"))["lesson_none"])
 
-    def test_a_cloud_branch_is_not_a_naming_fault(self):
-        r = row(record(user_id=OWNER, login="o", kind="User", ref="claude/t"))
+    def test_a_cloud_branch_before_the_rule_is_not_a_naming_fault(self):
+        r = row(record(user_id=OWNER, login="o", kind="User", ref="claude/project-thread-x1"))
         self.assertTrue(r["branch_ok"])
+
+    def test_a_cloud_branch_after_the_rule_names_its_change(self):
+        cloud = dict(user_id=OWNER, login="o", kind="User", created="2026-12-16T09:00:00Z")
+        self.assertTrue(row(record(ref="claude/fix-rate-limit", **cloud))["branch_ok"])
+        self.assertFalse(row(record(ref="claude/project-thread-x1", **cloud))["branch_ok"])
 
 
 class RunsTest(unittest.TestCase):

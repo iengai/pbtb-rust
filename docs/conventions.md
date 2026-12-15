@@ -75,10 +75,27 @@ Run `cargo fmt && cargo clippy` before committing.
 
 ### Branch Naming
 
-Use `<type>/<kebab-summary>`, where `<type>` is the same set as commit types
-(`feat`, `fix`, `refactor`, `test`, `chore`, `docs`). Examples:
+A branch name says what the change is, so the branch list and the PR list read
+without opening anything. Use `<type>/<kebab-summary>`: `<type>` is one of the
+commit types below (plus `perf` and `infra`), and the summary is two to five
+lowercase words naming the change, not the session that made it. Examples:
 `fix/devcontainer-bind-mount`, `refactor/rich-domain-and-status-split`,
-`chore/review-agents`.
+`infra/line-8-paper-task-def`; `issue-fix` opens `fix/issue-<n>`.
+
+A cloud session (Claude Code on the web) keeps the `claude/` prefix, which
+`contract` and the harness metrics read as its marker, and puts the type and
+summary after it: `claude/<type>-<kebab-summary>`, such as
+`claude/fix-v9-ohlcv-rate-limit`. Its environment checks out a random
+`claude/project-thread-…` name; rename it with `git branch -m` before the first
+push, because renaming the branch behind an open PR closes that PR. A thread's
+next change gets a new branch named for that change, cut from `origin/main`,
+not the thread's earlier branch.
+
+A PR already open on a wrong name stays as it is; the fix is a new branch and a
+new PR carrying the same body, and the owner deletes the old branch (a cloud
+session cannot delete a remote branch). `main`, `dependabot/…` and the names
+GitHub generates (`revert-<n>-…` from the Revert button, `<login>-patch-<n>`
+from a web edit) are exempt.
 
 ### Commit Message Format
 
