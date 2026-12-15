@@ -227,8 +227,16 @@ pub fn run_with(
             }
             _ => return Err(BacktestError::Replay(i, "reason must be entry or add")),
         }
-        if !data.bars.contains_key(&f.symbol) {
-            return Err(BacktestError::Replay(i, "symbol has no bars"));
+        let hour = f.ts.div_euclid(HOUR_MS) * HOUR_MS;
+        let has_bar = data
+            .bars
+            .get(&f.symbol)
+            .is_some_and(|b| b.binary_search_by_key(&hour, |c| c.ts).is_ok());
+        if !has_bar {
+            return Err(BacktestError::Replay(
+                i,
+                "symbol has no bar at the fill's hour",
+            ));
         }
     }
     replay.sort_by_key(|f| f.ts);

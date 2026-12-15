@@ -20,8 +20,8 @@ against the leader's own fills with the earlier stages teacher-forced.
 **Verified.** sim tests: replayed entry then our add and take-profit,
 blocked entries, replayed adds moving the take-profit, add after our exit
 skipped, entry while held and other-side fills skipped, hourly add after the
-take-profit, best price after a mid-hour entry, out-of-range, no-bars and
-non-opening fills rejected.
+take-profit, best price after a mid-hour entry, out-of-range, no-bar-that-hour
+and non-opening fills rejected.
 
 **Next.** Per-stage overlap metrics in engine-core and the `pbtb-bc` scorer.
 

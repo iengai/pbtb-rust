@@ -572,6 +572,16 @@ fn replay_rejects_symbols_without_bars_and_adds_it_does_not_block() {
         run(&ladder_cfg(), &d, &p),
         Err(BacktestError::Replay(0, _))
     ));
+    // A has bars for hours 0-3 only.
+    let mut p = replay(
+        vec![his(4 * HOUR_MS, 100.0, 1.0, Reason::Entry)],
+        ReplayBlocks::Entries,
+    );
+    p.end_ms = 5 * HOUR_MS;
+    assert!(matches!(
+        run(&ladder_cfg(), &d, &p),
+        Err(BacktestError::Replay(0, _))
+    ));
     let p = replay(
         vec![his(3 * HOUR_MS, 100.0, 1.0, Reason::Add)],
         ReplayBlocks::Entries,
