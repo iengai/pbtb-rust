@@ -120,36 +120,61 @@ NO_IDENTITY_RULE = (
 )
 
 GIT_PUSH = re.compile(GIT + r"\s+(?:--?[\w-]+(?:=\S+)?\s+)*push\b([^;&|\n]*)")
-# The same patterns as the gate's branch-name step (.github/scripts/gate.sh).
+# The same names as the gate's branch-name step (.github/scripts/gate.sh).
 BRANCH_TYPES = "feat|fix|refactor|perf|test|chore|docs|infra|revert"
 BRANCH_NAME = re.compile(rf"^(?:(?:{BRANCH_TYPES})/|claude/(?:{BRANCH_TYPES})-)[a-z0-9][a-z0-9.-]*$")
-BRANCH_EXEMPT = re.compile(r"^(?:main|dependabot/.*)$")
+BRANCH_EXEMPT = re.compile(r"^(?:main|dependabot/.*|revert-\d.*|[^/]*-patch-\d.*)$")
+PUSH_VALUE_OPTIONS = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
 
 
 def pushed_branches(args: str, current: str | None) -> list[str]:
-    """The branch names a `git push <args>` writes; deletions and tags write none."""
-    words = args.split()
+    """The branch names a `git push <args>` writes, as far as the words tell.
+
+    Deletions and tags write none. A bare name with no `/` other than the
+    checked-out branch may be a tag, so it is left out.
+    """
+    args = re.sub(r"\d*[<>]+(?:&\S*|\s*[^\s&]\S*)?", " ", args)
+    words = [w.strip("'\"`()") for w in args.split()]
     if any(w in ("-d", "--delete", "--tags") for w in words):
         return []
-    positional = [w.strip("'\"") for w in words if not w.startswith("-")]
-    refspecs = positional[1:]
+    positional, skip = [], False
+    for w in words:
+        if skip:
+            skip = False
+        elif w in PUSH_VALUE_OPTIONS:
+            skip = True
+        elif w and not w.startswith("-"):
+            positional.append(w)
+    refspecs, kept, skip = positional[1:], [], False
+    for spec in refspecs:
+        if skip:
+            skip = False
+        elif spec == "tag":
+            skip = True
+        else:
+            kept.append(spec)
     if not refspecs:
         return [current] if current else []
     names = []
-    for spec in refspecs:
-        src, _, dst = spec.lstrip("+").partition(":")
-        if _ and not src:
+    for spec in kept:
+        src, colon, dst = spec.lstrip("+").partition(":")
+        if colon and not src:
             continue
         name = dst or src
-        if name == "HEAD":
+        if name in ("HEAD", "@"):
             name = current or ""
-        names.append(name.removeprefix("refs/heads/"))
-    return [n for n in names if n]
+        name = name.removeprefix("refs/heads/")
+        if not name or name.startswith("refs/") or ("/" not in name and name != current):
+            continue
+        names.append(name)
+    return names
 
 
 def badly_named_push(command: str, current: str | None) -> str | None:
     for m in GIT_PUSH.finditer(command):
-        for name in pushed_branches(m.group(1), current):
+        # `git -C <dir>` pushes from another checkout, whose branch the hook does not know.
+        here = None if re.search(r"\s-C\s", m.group(0)) else current
+        for name in pushed_branches(m.group(1), here):
             if not BRANCH_EXEMPT.match(name) and not BRANCH_NAME.match(name):
                 return name
     return None
@@ -223,7 +248,8 @@ def verdict(command: str, identity: bool = True, branch: str | None = None) -> s
     if bad:
         return (f"'{bad}' is not named for its change (docs/conventions.md § Branch Naming): "
                 "<type>/<kebab-summary>, or claude/<type>-<kebab-summary> from a cloud session. "
-                f"Rename it first: git branch -m {bad} <new-name>, then push.")
+                "Rename the local branch with `git branch -m <new-name>` and push that; if a PR is "
+                "already open on it, cut a new branch and open a new PR instead.")
     if DEREGISTER.search(flat) and unchecked_deregisters(command):
         return DEREGISTER_REASON
     # Each apply is judged on its own -target flags: a plan beside it carries none of its scope.
@@ -247,7 +273,8 @@ def main() -> int:
         return 0
     if not isinstance(command, str):
         return 0
-    reason = verdict(command, has_identity(), current_branch())
+    branch = current_branch() if GIT_PUSH.search(command) else None
+    reason = verdict(command, has_identity(), branch)
     if reason is None:
         return 0
     print(json.dumps({
@@ -394,6 +421,19 @@ BRANCH_CASES: list[tuple[str, str | None, bool]] = [
     ("git status && git push", "Feat/X", False),
     ("git push", None, True),
     ("git log --oneline", "worktree-abc", True),
+    ("git push -u origin claude/fix-x 2>&1 | tail -5", "claude/fix-x", True),
+    ("git push origin fix/x > /tmp/log", "fix/x", True),
+    ("(cd wt && git push origin fix/x)", "main", True),
+    ("git push -o ci.skip origin fix/x", "fix/x", True),
+    ("git push origin v1.2.0", "fix/x", True),
+    ("git push origin tag v1.2.0", "fix/x", True),
+    ("git push origin refs/tags/v1", "fix/x", True),
+    ("git push origin revert-12-abc", "revert-12-abc", True),
+    ("git push", "octo-patch-1", True),
+    ("git push origin @", "worktree-abc", False),
+    ("git push -u origin worktree-abc 2>&1", "worktree-abc", False),
+    ("git -C ../wt push", "fix/x", True),
+    ("git -C ../wt push origin claude/project-thread-x", "fix/x", False),
 ]
 
 
