@@ -122,7 +122,7 @@ pub(crate) const MCP_PAPER_FILLS: usize = 1_000;
 
 /// A paper bot's simulated trades, the newest `cap` oldest first, with totals
 /// over every recorded fill. `realized_pnl` is `null` when any fill lacks
-/// its PnL (the self-built engine's do), so it is never a partial sum.
+/// its PnL, so it is never a partial sum.
 pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Value {
     let fees: f64 = fills.iter().map(|f| f.fee).sum();
     let realized: Option<f64> = fills.iter().map(|f| f.pnl).sum();
