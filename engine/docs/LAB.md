@@ -50,3 +50,26 @@ pbtb-lab labels --store <1h store> --instruments <instruments.json> \
 The labels count as research labels only once they pass the calibration
 against a 1m passivbot reference in the spec (rank correlation, stuck
 agreement).
+
+## `pbtb-lab factors`
+
+Writes the batch-1 coin factors F01..F37 of the factor lab's
+`prereg/batch1.md` (F38..F40 are lagged labels and are joined from the label
+panel in the analysis).
+
+- `T` is the bar closing at `t` 00:00 UTC; nothing after it is read.
+- Only bars the store holds count. `r_k` exists only when bars `k` and
+  `k-1` both do. A window with fewer than 95% of its items is NaN, and so is
+  any division by zero or log of a non-positive number. NaN is never imputed.
+- One row per (day, coin) whose dense series has at least 720 bars up to
+  `T`; pool, validity and split come from the label panel by join. Factors
+  that need `c_T` are NaN when bar `T` is not stored.
+- BETA factors regress on BTCUSDT from the same store and are NaN for
+  BTCUSDT itself. `ema_gap` uses the labeler's entry EMAs of `--config`.
+- Output: `year=YYYY.parquet` (date, symbol, one f64 column per factor) and
+  `meta.json`.
+
+```
+pbtb-lab factors --store <1h store> --instruments <instruments.json> \
+    --config <passivbot v9 config> --code-sha $(git rev-parse --short HEAD) --out <dir>
+```
