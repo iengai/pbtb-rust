@@ -2,6 +2,28 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- backtest replay of a trader's fills
+
+**Changed.** `SimParams.replay {fills, blocks: entries|entries_and_adds}`:
+recorded opening fills are applied at their own time and price, and the
+strategy's own orders of the blocked reasons are dropped, so its adds and
+exits (or exits only) run from the trader's real positions. A fill inside a
+minute lands after that minute's candle and before the re-plan at its close;
+a fill that does not fit the strategy's position (an add after its exit,
+an entry while one is open, the other side) is skipped and counted. Symbols
+walked on minutes no longer take the whole 1h bar's range into their best
+price at the hour's end, so a trailing exit no longer counts a run from
+minutes before a mid-hour fill (this also applies without replay).
+Why: the behaviour-cloning scorer grades each stage (entry, add, exit)
+against the leader's own fills with the earlier stages teacher-forced.
+
+**Verified.** sim tests: replayed entry then our add and take-profit,
+blocked entries, replayed adds moving the take-profit, add after our exit
+skipped, entry while held and other-side fills skipped, hourly add after the
+take-profit, best price after a mid-hour entry, out-of-range, no-bar-that-hour
+and non-opening fills rejected.
+
+**Next.** Per-stage overlap metrics in engine-core and the `pbtb-bc` scorer.
 ## 2026-12-15 -- parameter search driver (pbtb-opt)
 
 **Changed.** New crate `engine-opt`, binary `pbtb-opt` (docs/OPTIMIZER.md).
