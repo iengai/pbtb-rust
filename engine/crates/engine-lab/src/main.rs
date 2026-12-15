@@ -47,6 +47,9 @@ enum Cmd {
         /// Scale from the 1h short-span log range to the 1m log range.
         #[arg(long, default_value_t = 0.16)]
         kappa: f64,
+        /// Label horizon in 1h bars from the start day.
+        #[arg(long, default_value_t = panel::HORIZON)]
+        horizon_bars: usize,
         /// `date,close` CSV of BTC daily closes before the store starts, so
         /// the 200-day SMA is warm from the first day.
         #[arg(long)]
@@ -123,6 +126,7 @@ fn main() -> Result<()> {
             instruments,
             config,
             kappa,
+            horizon_bars,
             btc_warmup,
             start,
             end,
@@ -134,6 +138,7 @@ fn main() -> Result<()> {
             instruments,
             config,
             kappa,
+            horizon_bars,
             btc_warmup,
             &start,
             end.as_deref(),
@@ -344,6 +349,7 @@ fn labels(
     instruments: PathBuf,
     config: PathBuf,
     kappa: f64,
+    horizon_bars: usize,
     btc_warmup: Option<PathBuf>,
     start: &str,
     end: Option<&str>,
@@ -370,11 +376,14 @@ fn labels(
     let first_day = parse_day(start)?;
     let last_day = match end {
         Some(e) => parse_day(e)?,
-        None => (last_ts + 3_600_000).div_euclid(DAY_MS) * DAY_MS - 7 * DAY_MS,
+        None => {
+            (last_ts + 3_600_000).div_euclid(DAY_MS) * DAY_MS
+                - (horizon_bars as i64 * panel::HOUR_MS).div_euclid(DAY_MS) * DAY_MS
+        }
     };
 
     let bear = bear_calendar(&dir, btc_warmup.as_ref())?;
-    let rows = panel::build(&series, &params, first_day, last_day);
+    let rows = panel::build(&series, &params, horizon_bars, first_day, last_day);
     let ranks = panel::pool_ranks(&rows);
     eprintln!("{} rows in {:.1}s", rows.len(), t0.elapsed().as_secs_f64());
     let counts = panel::write(&out, &rows, &ranks, &bear)?;
@@ -389,7 +398,7 @@ fn labels(
         "w": params.w,
         "maker_fee": params.maker_fee,
         "taker_fee": params.taker_fee,
-        "horizon_bars": panel::HORIZON,
+        "horizon_bars": horizon_bars,
         "pool_size": panel::POOL_SIZE,
         "first_day": start,
         "last_day_ms": last_day,

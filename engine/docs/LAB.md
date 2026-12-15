@@ -22,7 +22,9 @@ Writes the TM-lite label panel. The spec is `factor_lab/specs/tm_lite_v1.md`.
   close with no turnover, so 168 bars are always 7 days.
 - **Coverage.** One row per (day, coin) where the bar at 00:00 UTC exists
   with at least 720 bars of history.
-- **Labels.** The labels of a row use the 168 bars from that day. There are
+- **Labels.** The labels of a row use the 168 bars from that day
+  (`--horizon-bars` sets another horizon, e.g. 672 = 28 days; the default
+  `--end` leaves a full horizon after the last start day). There are
   two variants:
   - gated: the first entry rests at the EMA band;
   - `_f`: the first entry is forced at the open.

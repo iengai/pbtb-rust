@@ -1,7 +1,7 @@
 //! The label panel: one row per (day, coin) with enough history, carrying the
 //! tradable-pool flag, the bear-day flag, the research split and the TM-lite
 //! labels of both variants. Factors computed at day `t` may use only bars
-//! that closed by `t` 00:00 UTC; labels use the 168 bars from `t` on.
+//! that closed by `t` 00:00 UTC; labels use the `horizon` bars from `t` on (168 by default).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -113,7 +113,13 @@ pub struct Row {
 }
 
 /// Labels for every day of one coin from `first_day` to `last_day`.
-pub fn coin_rows(s: &Series, p: &Params, first_day: i64, last_day: i64) -> Vec<Row> {
+pub fn coin_rows(
+    s: &Series,
+    p: &Params,
+    horizon: usize,
+    first_day: i64,
+    last_day: i64,
+) -> Vec<Row> {
     if s.bars.len() < MIN_HISTORY_BARS + 1 {
         return Vec::new();
     }
@@ -142,8 +148,8 @@ pub fn coin_rows(s: &Series, p: &Params, first_day: i64, last_day: i64) -> Vec<R
                 symbol: sym.clone(),
                 eligible: launch <= day - POOL_MIN_AGE_DAYS * DAY_MS,
                 turnover_30d: prefix[idx] - prefix[lo],
-                gated: simulate(&s.bars, &ind, p, idx, HORIZON, false, delivered),
-                forced: simulate(&s.bars, &ind, p, idx, HORIZON, true, delivered),
+                gated: simulate(&s.bars, &ind, p, idx, horizon, false, delivered),
+                forced: simulate(&s.bars, &ind, p, idx, horizon, true, delivered),
             });
         }
         day += DAY_MS;
@@ -169,10 +175,16 @@ pub fn pool_ranks(rows: &[Row]) -> Vec<Option<u32>> {
     rank
 }
 
-pub fn build(series: &[Series], p: &Params, first_day: i64, last_day: i64) -> Vec<Row> {
+pub fn build(
+    series: &[Series],
+    p: &Params,
+    horizon: usize,
+    first_day: i64,
+    last_day: i64,
+) -> Vec<Row> {
     let mut rows: Vec<Row> = series
         .par_iter()
-        .flat_map_iter(|s| coin_rows(s, p, first_day, last_day))
+        .flat_map_iter(|s| coin_rows(s, p, horizon, first_day, last_day))
         .collect();
     rows.sort_by(|a, b| a.day.cmp(&b.day).then_with(|| a.symbol.cmp(&b.symbol)));
     rows
