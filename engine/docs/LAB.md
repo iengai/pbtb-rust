@@ -73,3 +73,20 @@ panel in the analysis).
 pbtb-lab factors --store <1h store> --instruments <instruments.json> \
     --config <passivbot v9 config> --code-sha $(git rev-parse --short HEAD) --out <dir>
 ```
+
+### `--set batch3`
+
+Writes the 40 Alpha158 features of `prereg/batch3.md` (Qlib definitions) on
+daily bars. The daily bar of UTC day `j` needs at least 22 stored hours:
+O = open of the first stored hour, H/L = max/min, C = close of the last
+stored hour, V = summed base volume. The value for day `t` uses days up to
+`t - 1`; a factor is NaN when any daily bar of its window (plus the day
+before, for the C1/V1 terms) is missing or the result is not finite. IMAX /
+IMIN are `(d - a) / d` with `a` the first position (oldest = 0) of the
+extreme. One row per (day, coin) whose day `t - 1` lies in the coin's daily
+range; `--config` is not needed.
+
+```
+pbtb-lab factors --set batch3 --store <1h store> --instruments <instruments.json> \
+    --code-sha $(git rev-parse --short HEAD) --out <dir>
+```

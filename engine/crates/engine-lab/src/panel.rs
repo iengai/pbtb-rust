@@ -37,6 +37,8 @@ pub struct Series {
     pub ts: Vec<i64>,
     pub bars: Vec<Bar>,
     pub turnover: Vec<f64>,
+    /// Base-asset volume; 0 on a filled bar.
+    pub volume: Vec<f64>,
     /// False for an hour the store lacks (a filled flat bar).
     pub real: Vec<bool>,
     pub launch_ms: i64,
@@ -53,6 +55,7 @@ impl Series {
             ts: Vec::with_capacity(rows.len()),
             bars: Vec::with_capacity(rows.len()),
             turnover: Vec::with_capacity(rows.len()),
+            volume: Vec::with_capacity(rows.len()),
             real: Vec::with_capacity(rows.len()),
             launch_ms,
             delivery_ms,
@@ -70,6 +73,7 @@ impl Series {
                         c: prev.c,
                     });
                     s.turnover.push(0.0);
+                    s.volume.push(0.0);
                     s.real.push(false);
                     t += HOUR_MS;
                 }
@@ -82,6 +86,7 @@ impl Series {
                 c: r[4],
             });
             s.turnover.push(r[6]);
+            s.volume.push(r[5]);
             s.real.push(true);
         }
         s
@@ -362,10 +367,10 @@ pub fn write(
 
 /// Writes `<out>/year=YYYY.parquet` of (date, symbol, one f64 column per
 /// name); NaN marks a factor that is not defined for that coin-day.
-pub fn write_factors(
+pub fn write_factors<const N: usize>(
     out: &Path,
-    rows: &[(i64, String, [f64; 37])],
-    names: &[&str; 37],
+    rows: &[(i64, String, [f64; N])],
+    names: &[&str; N],
 ) -> Result<BTreeMap<i32, usize>> {
     fs::create_dir_all(out)?;
     let mut by_year: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
