@@ -74,6 +74,20 @@ run on the trader's positions. A fill that does not fit the strategy's
 position (an add after its exit, an entry while one is open, the other
 side) is skipped and counted.
 
+## Behaviour overlap
+
+`usecase::overlap` scores how closely one trader's positions reproduce
+another's, stage by stage, for cloning a copy-trade leader. Entries match
+one-to-one in time per symbol and side (most pairs within the tolerance,
+then the smallest total |dt|); adds match by leg index inside paired
+positions; an exit is the position's last closing fill at the
+quantity-weighted closing price, and a position still open on either side
+is censored. Each stage reports precision, recall, F1, |dt| quantiles and
+median |ln price ratio|; `skill` rescales a metric against a time-shifted
+placebo. `usecase::segments` splits per-position feature rows into
+segments of constant mean (exact optimal partitioning with a per-segment
+penalty), the candidate strategy versions to fit separately.
+
 ## Known limits
 
 - Without `--minutes`, resting orders match on 1h bars: a ladder leg
