@@ -114,6 +114,9 @@ JSON object Bybit symbol -> Binance symbol; `--labels` is the label panel.
 - `ownl2_84` is the mean valid L2 over start days `t - 90 ..= t - 7` with at
   least 42 of them.
 - `meta.json` records the map's sha256.
+- Batch 4 and batch 5 stop with an error when the label panel's
+  `horizon_bars` exceeds 168: the own-label columns read start days up to
+  `t - 7`, so a longer label would end after `t`.
 
 ```
 pbtb-lab factors --set batch4 --store <1h store> --instruments <instruments.json> \
@@ -131,7 +134,6 @@ pool status.
 - `own_stuck_28`: mean `L1_stuck` over start days `t - 34 ..= t - 7`, at
   least 14 of them, else NaN.
 - `own_stuck_84`: the same over `t - 90 ..= t - 7`, at least 42.
-- `--labels` refuses a panel whose horizon exceeds 7 days.
 
 ```
 pbtb-lab factors --set batch5 --store <1h store> --instruments <instruments.json> \
