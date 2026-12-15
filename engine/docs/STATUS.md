@@ -2,6 +2,23 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- backtest replay of a trader's fills
+
+**Changed.** `SimParams.replay {fills, blocks: entries|entries_and_adds}`:
+recorded opening fills are applied at their own time and price, and the
+strategy's own orders of the blocked reasons are dropped, so its adds and
+exits (or exits only) run from the trader's real positions. A fill inside a
+minute lands after that minute's candle and before the re-plan at its close;
+an add to a position the strategy already closed is skipped and counted.
+Why: the behaviour-cloning scorer grades each stage (entry, add, exit)
+against the leader's own fills with the earlier stages teacher-forced.
+
+**Verified.** sim tests: replayed entry then our add and take-profit,
+blocked entries, replayed adds moving the take-profit, add after our exit
+skipped, hourly fallback, out-of-range and non-opening fills rejected.
+
+**Next.** Per-stage overlap metrics in engine-core and the `pbtb-bc` scorer.
+
 ## 2026-12-15 -- rsi and moving-average ratio indicators
 
 **Changed.** New indicator kinds `rsi {period, bar_hours}` (Wilder, completed
