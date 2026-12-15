@@ -93,3 +93,30 @@ range; `--config` is not needed.
 pbtb-lab factors --set batch3 --store <1h store> --instruments <instruments.json> \
     --code-sha $(git rev-parse --short HEAD) --out <dir>
 ```
+
+### `--set batch4`
+
+Writes the 18 derivatives-state columns of `prereg/batch4.md` from Binance
+USDT-M public files plus the coin's own past label. `--binance <dir>` holds
+one tidy parquet per (dataset, Binance symbol) under
+`{premium,klines,funding,metrics}/<SYMBOL>.parquet`; `--binance-map` is a
+JSON object Bybit symbol -> Binance symbol; `--labels` is the label panel.
+
+- A row belongs to the UTC day of its own timestamp; duplicate timestamps
+  keep the last row. Day `t` reads rows stamped before `t` 00:00 only.
+- A premium or klines day needs >= 22 hourly bars (flow also needs positive
+  quote volume and trade count); a funding day needs >= 2 settlements; a
+  metrics day needs >= 144 finite positive 5-minute rows and uses their
+  median. Windows of 3/7/30/90 days need 3/6/26/78 valid days.
+- Identity guard: when |ln(C_binance / C_bybit)| of day `t - 1` exceeds
+  0.03 the coin's Binance columns are NaN that day. Unmapped coins are NaN
+  in every Binance column.
+- `ownl2_84` is the mean valid L2 over start days `t - 90 ..= t - 7` with at
+  least 42 of them.
+- `meta.json` records the map's sha256.
+
+```
+pbtb-lab factors --set batch4 --store <1h store> --instruments <instruments.json> \
+    --binance <dir> --binance-map <map.json> --labels <label panel> \
+    --code-sha $(git rev-parse --short HEAD) --out <dir>
+```

@@ -93,6 +93,13 @@ impl Daily {
         (j < self.bars.len()).then_some(j)
     }
 
+    /// `Some(close of day t - 1)` (None when that day has no bar) when day
+    /// `t - 1` lies in the coin's daily range, else None.
+    pub fn close_before(&self, day_ms: i64) -> Option<Option<f64>> {
+        let j = self.index_of(day_ms - DAY_MS)?;
+        Some(self.bars[j].map(|b| b.c))
+    }
+
     /// The `n` bars ending at `j`, oldest first, if all exist.
     fn last(&self, j: usize, n: usize) -> Option<Vec<DayBar>> {
         if j + 1 < n {
