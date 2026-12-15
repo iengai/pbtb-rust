@@ -1045,6 +1045,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-bc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "engine-backtest",
+ "engine-core",
+ "engine-data",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "engine-cli"
 version = "0.1.0"
 dependencies = [

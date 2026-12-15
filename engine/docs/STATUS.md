@@ -2,6 +2,25 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- pbtb-bc behaviour-cloning scorer
+
+**Changed.** New interface crate `engine-bc` (binary `pbtb-bc`, in the
+`LAYERS` table): `serve` keeps the data loaded and scores JSONL trials
+(params as JSON pointers into a base config, split, stage entry|add|exit,
+fidelity, seed) against `leader_events.jsonl`, with replay for the add and
+exit stages; `segments` prints the leader's strategy breakpoints. Bar
+loading and time parsing moved from `pbtb-bt` into `engine-data` so both
+binaries share them. Contract: `docs/BC_SCORER.md`. Why: the factor
+thread's searcher (`pbtb-opt`) optimises parameters toward trade-by-trade
+overlap with the leader.
+
+**Verified.** Unit tests: leader lines and leg numbering, fills to
+positions, JSON-pointer params, exit stage hit and miss on a replayed
+position, entry stage placebo and unknown split.
+
+**Next.** `leader_events.jsonl` for Passive-Income from the lab history;
+oracle-ceiling runs per rule family before any search.
+
 ## 2026-12-15 -- behaviour overlap metrics and strategy breakpoints
 
 **Changed.** `usecase::overlap`: one-to-one entry matching per symbol and
