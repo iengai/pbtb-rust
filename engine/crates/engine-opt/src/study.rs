@@ -71,6 +71,10 @@ pub struct StudyConfig {
     /// Responses with fewer events count as failures.
     #[serde(default)]
     pub min_events: u64,
+    /// Top-level answer fields that must equal these values for a result to
+    /// count (for example `{"missing_minutes": 0}`); otherwise it fails.
+    #[serde(default)]
+    pub require: Map<String, Value>,
     /// Merged into every request (for example a scorer's `stage`).
     #[serde(default)]
     pub request_extra: Map<String, Value>,
@@ -123,6 +127,16 @@ impl StudyConfig {
 
     /// Orients a scorer response into the loss vector samplers minimise.
     pub fn loss(&self, resp: &Value) -> Result<Vec<f64>> {
+        for (k, want) in &self.require {
+            let got = resp.get(k).unwrap_or(&Value::Null);
+            let same = match (got.as_f64(), want.as_f64()) {
+                (Some(a), Some(b)) => a == b,
+                _ => got == want,
+            };
+            if !same {
+                bail!("required {k} = {want}, got {got}");
+            }
+        }
         if let Some(n) = resp.get("n_events").and_then(Value::as_u64)
             && n < self.min_events
         {
@@ -380,6 +394,20 @@ mod tests {
         let l = c.loss(&r).unwrap();
         assert!((l[0] + 0.3).abs() < 1e-12);
         assert_eq!(l[1], 2.0);
+    }
+
+    #[test]
+    fn required_fields_must_match() {
+        let mut c = cfg();
+        c.require = serde_json::from_str(r#"{"minutes": true, "missing_minutes": 0}"#).unwrap();
+        let mut r = serde_json::json!({"objectives": {"skill": {"entry": 1}, "err": 0}, "baseline": {"skill": {"entry": 0}}, "n_events": 9, "minutes": true, "missing_minutes": 0});
+        assert!(c.loss(&r).is_ok());
+        r["missing_minutes"] = 3.into();
+        assert!(c.loss(&r).is_err());
+        r["missing_minutes"] = 0.0.into();
+        assert!(c.loss(&r).is_ok());
+        r.as_object_mut().unwrap().remove("minutes");
+        assert!(c.loss(&r).is_err());
     }
 
     #[test]

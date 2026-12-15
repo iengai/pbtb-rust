@@ -59,6 +59,7 @@ Answer:
   "budget": {"max_evals": 300, "max_wall_secs": 21600},
   "val_top_k": 5,
   "min_events": 30,
+  "require": {"minutes": true, "missing_minutes": 0},
   "request_extra": {"stage": "entry"},
   "ledger": "…/factor_lab/ledger.jsonl"
 }
@@ -72,6 +73,10 @@ Answer:
 - **Objectives.** `key` is a dotted path into `objectives`.
   `minus_baseline` scores the lift over the same path in `baseline`.
   Failures and answers below `min_events` get an infinite loss.
+- **Require.** `require` lists top-level answer fields that must equal the
+  given values for a result to count. An example is
+  `{"minutes": true, "missing_minutes": 0}` for scorers whose results count
+  only with complete 1m matching. A mismatch fails the trial.
 - **Workers.** Set `workers` so that the scorers stay under the owner PC's
   70% CPU limit.
 
