@@ -2,6 +2,23 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- market gates
+
+**Changed.** `entry.market_gates`: new entries open only while every gate
+holds; `symbol` checks one reference symbol's feature, `breadth` the share
+of priced symbols above a level. Why: out of sample (lab
+`pi_1m/mc7/RESULTS7.md`) the Passive-Income candidate liquidated 46% of
+seeds in 2023 and 34% in 2024, in alt-wide rallies (BONK, TRB, ORDI late
+2023; AGI, FLOKI March 2024) where 5-16 shorts lost together; per-coin
+filters cannot see a market-wide rally. The owner's rule for short
+strategies is to run them only in a bear regime.
+
+**Verified.** New decide test: symbol gate bounds, missing reference
+symbol closes the gate, breadth share bounds.
+
+**Next.** Lab: the candidate with BTC below its 200-day EMA and a breadth
+cap, 2022-2026 per year, 50 seeds.
+
 ## 2026-12-14 -- add distance cap
 
 **Changed.** `ladder.max_add_distance`: no add once price is that fraction

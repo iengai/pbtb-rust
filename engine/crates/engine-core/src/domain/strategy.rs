@@ -77,6 +77,43 @@ pub struct EntrySpec {
     /// Scans happen only in randomly drawn hours; absent = every allowed hour.
     #[serde(default)]
     pub sessions: Option<Sessions>,
+    /// Market-wide conditions; new positions open only while all hold.
+    /// Held positions keep their exits and adds.
+    #[serde(default)]
+    pub market_gates: Vec<MarketGate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MarketGate {
+    /// A feature of one reference symbol, such as BTCUSDT, within bounds.
+    /// Closed while that symbol or its feature has no value.
+    Symbol {
+        symbol: String,
+        feature: String,
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+    },
+    /// The share of priced symbols whose feature is above `above` stays
+    /// within bounds. Closed while no symbol has a value.
+    Breadth {
+        feature: String,
+        above: f64,
+        #[serde(default)]
+        min_share: Option<f64>,
+        #[serde(default)]
+        max_share: Option<f64>,
+    },
+}
+
+impl MarketGate {
+    fn feature(&self) -> &str {
+        match self {
+            MarketGate::Symbol { feature, .. } | MarketGate::Breadth { feature, .. } => feature,
+        }
+    }
 }
 
 /// Scan sessions drawn per UTC hour: hour `h` is a session with probability
@@ -140,8 +177,13 @@ pub struct Condition {
 
 impl Condition {
     pub fn holds(&self, v: f64) -> bool {
-        self.min.is_none_or(|m| v >= m) && self.max.is_none_or(|m| v <= m)
+        in_bounds(v, self.min, self.max)
     }
+}
+
+/// `lo <= v <= hi`, each bound optional.
+pub fn in_bounds(v: f64, lo: Option<f64>, hi: Option<f64>) -> bool {
+    lo.is_none_or(|m| v >= m) && hi.is_none_or(|m| v <= m)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -304,6 +346,34 @@ impl StrategyConfig {
                 return err("entry.sessions.hour_weights must be 24 finite values >= 0".into());
             }
         }
+        for g in &self.entry.market_gates {
+            if !known(g.feature()) {
+                return err(format!("market gate names unknown feature {}", g.feature()));
+            }
+            let crossed = |lo: Option<f64>, hi: Option<f64>| lo.zip(hi).is_some_and(|(l, h)| l > h);
+            match g {
+                MarketGate::Symbol {
+                    symbol, min, max, ..
+                } => {
+                    if symbol.is_empty() || crossed(*min, *max) {
+                        return err("symbol gate needs a symbol and min <= max".into());
+                    }
+                }
+                MarketGate::Breadth {
+                    min_share,
+                    max_share,
+                    ..
+                } => {
+                    let share_ok = |v: Option<f64>| v.is_none_or(|x| (0.0..=1.0).contains(&x));
+                    if crossed(*min_share, *max_share)
+                        || !share_ok(*min_share)
+                        || !share_ok(*max_share)
+                    {
+                        return err("breadth gate shares must be 0-1 with min <= max".into());
+                    }
+                }
+            }
+        }
         for c in &self.ladder.add_conditions {
             if !known(&c.feature) {
                 return err(format!("add condition names unknown feature {}", c.feature));
@@ -399,6 +469,35 @@ mod tests {
         // p(8) = 0.6, p(14) = 0.2.
         assert!((n[8] as f64 / days as f64 - 0.6).abs() < 0.03, "{}", n[8]);
         assert!((n[14] as f64 / days as f64 - 0.2).abs() < 0.03, "{}", n[14]);
+    }
+
+    #[test]
+    fn market_gates_with_impossible_bounds_are_rejected() {
+        let with = |gate: serde_json::Value| {
+            let v = serde_json::json!({
+                "version": 1, "name": "t", "side": "short",
+                "features": { "ret": { "kind": "return", "hours": 1 } },
+                "universe": {},
+                "score": { "terms": [ { "feature": "ret", "weight": 1.0 } ] },
+                "entry": { "top_n": 1, "market_gates": [gate] },
+                "ladder": { "initial": { "quote": 10.0 }, "max_legs": 1 },
+                "exit": {},
+                "risk": { "max_positions": 1 }
+            });
+            StrategyConfig::from_json(&v.to_string())
+        };
+        let sym = |s: &str, min: f64, max: f64| serde_json::json!({ "kind": "symbol", "symbol": s, "feature": "ret", "min": min, "max": max });
+        let br = |min: f64, max: f64| serde_json::json!({ "kind": "breadth", "feature": "ret", "above": 0.0, "min_share": min, "max_share": max });
+        assert!(with(sym("BTCUSDT", -0.1, 0.1)).is_ok());
+        assert!(with(sym("BTCUSDT", 0.2, 0.1)).is_err());
+        assert!(with(sym("", -0.1, 0.1)).is_err());
+        assert!(with(br(0.1, 0.6)).is_ok());
+        assert!(with(br(0.6, 0.1)).is_err());
+        assert!(with(br(0.1, 1.5)).is_err());
+        assert!(
+            with(serde_json::json!({ "kind": "breadth", "feature": "nope", "above": 0.0 }))
+                .is_err()
+        );
     }
 
     #[test]

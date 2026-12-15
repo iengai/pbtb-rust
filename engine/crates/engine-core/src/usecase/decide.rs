@@ -6,7 +6,7 @@ use crate::domain::account::{Account, Position};
 use crate::domain::features::FeatureStore;
 use crate::domain::market::{DAY_MS, HOUR_MS, Instrument, Ms};
 use crate::domain::order::{Order, OrderKind, Plan, Reason};
-use crate::domain::strategy::{AddMode, LegAnchor, Sizing, StrategyConfig};
+use crate::domain::strategy::{AddMode, LegAnchor, MarketGate, Sizing, StrategyConfig, in_bounds};
 
 pub struct DecisionInput<'a> {
     pub now: Ms,
@@ -77,10 +77,44 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
         }
     }
 
-    if scanning {
+    if scanning && market_open(cfg, input) {
         plan_entries(cfg, input, equity, total_notional, kept, &mut plan);
     }
     plan
+}
+
+/// Whether every `entry.market_gates` condition holds.
+pub fn market_open(cfg: &StrategyConfig, input: &DecisionInput) -> bool {
+    cfg.entry.market_gates.iter().all(|g| match g {
+        MarketGate::Symbol {
+            symbol,
+            feature,
+            min,
+            max,
+        } => input
+            .price(symbol)
+            .and_then(|px| input.features.value(symbol, feature, px))
+            .is_some_and(|v| in_bounds(v, *min, *max)),
+        MarketGate::Breadth {
+            feature,
+            above,
+            min_share,
+            max_share,
+        } => {
+            let (mut n, mut up) = (0usize, 0usize);
+            for inst in input.instruments {
+                let s = inst.symbol.as_str();
+                if let Some(v) = input
+                    .price(s)
+                    .and_then(|px| input.features.value(s, feature, px))
+                {
+                    n += 1;
+                    up += usize::from(v > *above);
+                }
+            }
+            n > 0 && in_bounds(up as f64 / n as f64, *min_share, *max_share)
+        }
+    })
 }
 
 /// Whether `now` falls in an hour where the strategy scans: one of
@@ -714,6 +748,45 @@ mod tests {
             1
         );
         assert_eq!(run(&scan_cfg(ladder("resting", 0.09), entry), 100.0), 0);
+    }
+
+    #[test]
+    fn market_gates_close_entries() {
+        let with = |gate: serde_json::Value| {
+            cfg(
+                serde_json::json!({ "top_n": 4, "market_gates": [gate] }),
+                serde_json::json!({ "max_positions": 5 }),
+            )
+        };
+        // Returns: S0 0%, S1 10%, S2 20%, S3 30%.
+        let (inst, prices, store) = world(
+            4,
+            &with(serde_json::json!({ "kind": "breadth", "feature": "ret", "above": 0.0 })),
+        );
+        let acct = Account::new(1000.0);
+        let opened = |c: &StrategyConfig| {
+            entries(&decide(
+                c,
+                &DecisionInput {
+                    now: HOUR_MS,
+                    instruments: &inst,
+                    prices: &prices,
+                    features: &store,
+                    account: &acct,
+                },
+            ))
+            .len()
+        };
+        let sym = |max: f64| serde_json::json!({ "kind": "symbol", "symbol": "S1", "feature": "ret", "max": max });
+        assert_eq!(opened(&with(sym(0.11))), 4);
+        assert_eq!(opened(&with(sym(0.09))), 0);
+        let missing =
+            serde_json::json!({ "kind": "symbol", "symbol": "BTC", "feature": "ret", "max": 1.0 });
+        assert_eq!(opened(&with(missing)), 0);
+        // 3 of 4 are up more than 5%.
+        let breadth = |max: f64| serde_json::json!({ "kind": "breadth", "feature": "ret", "above": 0.05, "max_share": max });
+        assert_eq!(opened(&with(breadth(0.75))), 4);
+        assert_eq!(opened(&with(breadth(0.7))), 0);
     }
 
     #[test]
