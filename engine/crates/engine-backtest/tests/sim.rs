@@ -543,3 +543,90 @@ fn replay_fills_outside_the_run_are_rejected() {
         Err(BacktestError::Replay(0, _))
     ));
 }
+
+#[test]
+fn replay_fills_that_do_not_fit_the_position_are_skipped() {
+    let d = data(&[(100.0, 101.0, 99.0, 100.0)]);
+    let mut long = his(3 * HOUR_MS + 20 * MINUTE_MS, 100.0, 1.0, Reason::Add);
+    long.side = Side::Long;
+    let p = replay(
+        vec![
+            his(3 * HOUR_MS, 100.0, 1.0, Reason::Entry),
+            his(3 * HOUR_MS + 10 * MINUTE_MS, 100.0, 1.0, Reason::Entry),
+            long,
+        ],
+        ReplayBlocks::EntriesAndAdds,
+    );
+    let r = run(&ladder_cfg(), &d, &p).unwrap();
+    assert_eq!(reasons(&r), vec![(Reason::Entry, 100.0)]);
+    assert_eq!((r.replay_applied, r.replay_skipped), (1, 2));
+}
+
+#[test]
+fn replay_rejects_symbols_without_bars_and_adds_it_does_not_block() {
+    let d = data(&[(100.0, 101.0, 99.0, 100.0)]);
+    let mut other = his(3 * HOUR_MS, 100.0, 1.0, Reason::Entry);
+    other.symbol = "B".into();
+    let p = replay(vec![other], ReplayBlocks::Entries);
+    assert!(matches!(
+        run(&ladder_cfg(), &d, &p),
+        Err(BacktestError::Replay(0, _))
+    ));
+    let p = replay(
+        vec![his(3 * HOUR_MS, 100.0, 1.0, Reason::Add)],
+        ReplayBlocks::Entries,
+    );
+    assert!(matches!(
+        run(&ladder_cfg(), &d, &p),
+        Err(BacktestError::Replay(0, _))
+    ));
+}
+
+#[test]
+fn hourly_replay_add_comes_after_the_take_profit() {
+    // Entered at hour 3; at hour 4 the take-profit at 95 fills on the bar
+    // before the trader's add, which then has no position to add to.
+    let d = data(&[(100.0, 100.0, 100.0, 100.0), (100.0, 101.0, 94.0, 96.0)]);
+    let mut p = replay(
+        vec![
+            his(3 * HOUR_MS, 100.0, 1.0, Reason::Entry),
+            his(4 * HOUR_MS + 50 * MINUTE_MS, 101.0, 1.0, Reason::Add),
+        ],
+        ReplayBlocks::EntriesAndAdds,
+    );
+    p.end_ms = 5 * HOUR_MS;
+    let r = run(&ladder_cfg(), &d, &p).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 100.0), (Reason::TakeProfit, 95.0)]
+    );
+    assert_eq!(r.replay_skipped, 1);
+}
+
+#[test]
+fn minutes_before_a_replayed_entry_do_not_move_its_best_price() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({ "trailing": { "threshold": 0.05, "retracement": 0.03 } }),
+    );
+    // Hour 3 dips to 90 at minute 5; the trader shorts at 100 at minute 50.
+    let d = data(&[(100.0, 100.0, 90.0, 100.0), (100.0, 100.0, 99.0, 100.0)]);
+    let m = Minutes(
+        (0..60)
+            .map(|i| {
+                if i == 5 {
+                    (100.0, 100.0, 90.0, 100.0)
+                } else {
+                    (100.0, 100.0, 100.0, 100.0)
+                }
+            })
+            .collect(),
+    );
+    let mut p = replay(
+        vec![his(3 * HOUR_MS + 50 * MINUTE_MS, 100.0, 1.0, Reason::Entry)],
+        ReplayBlocks::Entries,
+    );
+    p.end_ms = 5 * HOUR_MS;
+    let r = run_with(&c, &d, &p, Some(&m)).unwrap();
+    assert_eq!(reasons(&r), vec![(Reason::Entry, 100.0)]);
+}
