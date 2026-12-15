@@ -223,8 +223,8 @@ fn pairs(cx: &Ctx, btc: &Ctx, n: usize) -> Option<(Vec<f64>, Vec<f64>)> {
 }
 
 /// Factors F01..F37 of one coin for the day starting at `day_ms`, or None if
-/// the bar closing at `day_ms` is not in the series or the history is shorter
-/// than 720 bars before it.
+/// the bar closing at `day_ms` is not in the series or the dense series has
+/// fewer than 720 bars up to it.
 pub fn compute(
     s: &Series,
     ind: &Indicators,
