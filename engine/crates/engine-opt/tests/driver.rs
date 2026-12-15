@@ -161,3 +161,36 @@ fn resumes_after_crash_without_diverging() {
     assert!(!run(&study, Some(&wider)).status.success());
     fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn broken_scorer_spends_no_budget() {
+    let d = tmp("broken");
+    let cfg = config(&d, json!({"kind": "sobol"}), 10);
+    let mut c: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    c["scorer"]["cmd"] = json!(["/nonexistent/scorer"]);
+    fs::write(&cfg, c.to_string()).unwrap();
+    let study = d.join("study");
+    assert!(!run(&study, Some(&cfg)).status.success());
+    assert_eq!(results(&study, "fit"), 0);
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn torn_last_line_is_cut_on_resume() {
+    let d = tmp("torn");
+    let cfg = config(&d, json!({"kind": "cmaes", "seed": 4}), 20);
+    let study = d.join("study");
+    assert!(run(&study, Some(&cfg)).status.success());
+    let log = study.join("trials.jsonl");
+    let mut s = fs::read_to_string(&log).unwrap();
+    s.push_str("{\"record\":\"dispa");
+    fs::write(&log, s).unwrap();
+    let out = run(&study, Some(&cfg));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(results(&study, "fit"), 20);
+    fs::remove_dir_all(&d).unwrap();
+}

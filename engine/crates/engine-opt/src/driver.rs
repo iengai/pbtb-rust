@@ -3,7 +3,8 @@
 //! `MAX_TEST_TRIALS` trials to `test`, once per study.
 
 use std::collections::{HashMap, VecDeque};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
@@ -48,6 +49,16 @@ fn settle(c: &StudyConfig, done: Done) -> (Record, Vec<f64>) {
         error,
     };
     (rec, loss)
+}
+
+fn refuse_startup_failure(done: &Done) -> Result<()> {
+    if done.startup_failure {
+        bail!(
+            "scorer failed to start or died before its first answer (trial {})",
+            done.trial_id
+        );
+    }
+    Ok(())
 }
 
 fn stored_loss(t: &Trial, m: usize) -> Option<Vec<f64>> {
@@ -143,6 +154,16 @@ pub fn run(dir: &Path, config: Option<StudyConfig>) -> Result<()> {
             .ok_or_else(|| anyhow!("answer for unknown trial {}", done.trial_id))?;
         let id = done.trial_id;
         let wall = done.wall_ms;
+        if done.startup_failure {
+            // Nothing is recorded, so the trial is re-sent on the next run and
+            // a broken setup does not spend the study's budget.
+            let e = done
+                .response
+                .err()
+                .map(|e| format!("{e:#}"))
+                .unwrap_or_default();
+            bail!("scorer failed to start or died before its first answer (trial {id}): {e}");
+        }
         let (rec, loss) = settle(&c, done);
         if let Record::Result { error: Some(e), .. } = &rec {
             eprintln!("trial {id}: failed: {e}");
@@ -230,6 +251,7 @@ fn run_val(study: &mut Study, pool: &Pool) -> Result<usize> {
     }
     for _ in 0..sent {
         let done = pool.results.recv().context("scorer workers gone")?;
+        refuse_startup_failure(&done)?;
         let (rec, _) = settle(&c, done);
         study.append(&rec)?;
     }
@@ -252,7 +274,7 @@ pub fn summary(study: &Study, top: usize) -> Result<Value> {
     let order = plateau_order(&us, &ls, k);
     let other = |split: &str, u: &[f64]| {
         all.iter()
-            .find(|v| v.split == split && same_point(&v.u, u))
+            .rfind(|v| v.split == split && v.result.is_some() && same_point(&v.u, u))
             .and_then(|v| v.result.clone())
             .map(|(ok, l, r)| json!({"trial_id": v_id(&all, split, u), "ok": ok, "loss": l, "objectives": r.and_then(|r| r.get("objectives").cloned())}))
     };
@@ -285,7 +307,7 @@ pub fn summary(study: &Study, top: usize) -> Result<Value> {
 
 fn v_id(all: &[Trial], split: &str, u: &[f64]) -> Option<u64> {
     all.iter()
-        .find(|v| v.split == split && same_point(&v.u, u))
+        .rfind(|v| v.split == split && v.result.is_some() && same_point(&v.u, u))
         .map(|v| v.trial_id)
 }
 
@@ -295,6 +317,9 @@ fn v_id(all: &[Trial], split: &str, u: &[f64]) -> Option<u64> {
 pub fn test(dir: &Path, ids: &[u64]) -> Result<()> {
     let mut study = Study::open(dir, None)?;
     let c = study.config.clone();
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
     if ids.is_empty() || ids.len() > MAX_TEST_TRIALS {
         bail!("pick 1..={MAX_TEST_TRIALS} trials for test");
     }
@@ -307,7 +332,7 @@ pub fn test(dir: &Path, ids: &[u64]) -> Result<()> {
     }
     let all = trials(&study.records()?);
     let mut picked = Vec::new();
-    for id in ids {
+    for id in &ids {
         let t = all
             .iter()
             .find(|t| t.trial_id == *id && t.split != SPLIT_TEST)
@@ -317,10 +342,19 @@ pub fn test(dir: &Path, ids: &[u64]) -> Result<()> {
         }
         picked.push(t.clone());
     }
-    fs::write(
-        &lock,
-        serde_json::to_string(&json!({"ts": now_secs(), "trials": ids}))?,
-    )?;
+    // create_new makes the lock atomic against a concurrent `test`; the
+    // ledger line goes with it, so tested trials count even if scoring dies.
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+        .with_context(|| format!("test split already used: {}", lock.display()))?;
+    f.write_all(serde_json::to_string(&json!({"ts": now_secs(), "trials": ids}))?.as_bytes())?;
+    drop(f);
+    let mut counts = Map::new();
+    counts.insert("evals_test".into(), picked.len().into());
+    counts.insert("trials".into(), json!(ids));
+    study.ledger("test", &counts)?;
     let pool = Pool::new(&c.scorer.cmd, c.scorer.workers.min(picked.len()));
     let first_id = all.iter().map(|t| t.trial_id + 1).max().unwrap_or(0);
     for (id, t) in (first_id..).zip(&picked) {
@@ -342,10 +376,6 @@ pub fn test(dir: &Path, ids: &[u64]) -> Result<()> {
         study.append(&rec)?;
     }
     drop(pool);
-    let mut counts = Map::new();
-    counts.insert("evals_test".into(), picked.len().into());
-    counts.insert("trials".into(), json!(ids));
-    study.ledger("test", &counts)?;
     let s = summary(&study, 10)?;
     fs::write(dir.join("summary.json"), serde_json::to_string_pretty(&s)?)?;
     println!("{}", serde_json::to_string_pretty(&s)?);

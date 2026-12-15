@@ -8,7 +8,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const EXIT_GRACE: Duration = Duration::from_secs(5);
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
@@ -22,6 +24,9 @@ pub struct Done {
     pub trial_id: u64,
     pub response: Result<Value>,
     pub wall_ms: u64,
+    /// The scorer could not start, or died before ever answering: a setup
+    /// problem, not a property of this trial's parameters.
+    pub startup_failure: bool,
 }
 
 pub struct Pool {
@@ -32,8 +37,9 @@ pub struct Pool {
 
 struct Proc {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
+    answered: bool,
 }
 
 impl Proc {
@@ -49,14 +55,16 @@ impl Proc {
         let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
         Ok(Proc {
             child,
-            stdin,
+            stdin: Some(stdin),
             stdout,
+            answered: false,
         })
     }
 
     fn call(&mut self, job: &Job) -> Result<Value> {
-        writeln!(self.stdin, "{}", job.request)?;
-        self.stdin.flush()?;
+        let stdin = self.stdin.as_mut().expect("stdin open while running");
+        writeln!(stdin, "{}", job.request)?;
+        stdin.flush()?;
         let mut line = String::new();
         if self.stdout.read_line(&mut line)? == 0 {
             bail!("scorer closed its output");
@@ -66,8 +74,9 @@ impl Proc {
             Some(id) if id == job.trial_id => {}
             other => bail!("scorer answered trial {other:?} for {}", job.trial_id),
         }
+        self.answered = true;
         if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
-            bail!("scorer error: {e}");
+            bail!("{SCORER_ERROR}{e}");
         }
         Ok(v)
     }
@@ -76,6 +85,14 @@ impl Proc {
 impl Drop for Proc {
     fn drop(&mut self) {
         // Closing stdin is the scorer's signal to exit; kill only a straggler.
+        self.stdin.take();
+        let deadline = Instant::now() + EXIT_GRACE;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -119,6 +136,12 @@ impl Drop for Pool {
     }
 }
 
+fn is_scorer_error(e: &anyhow::Error) -> bool {
+    e.to_string().starts_with(SCORER_ERROR)
+}
+
+const SCORER_ERROR: &str = "scorer error: ";
+
 fn worker(cmd: &[String], jobs: &Mutex<Receiver<Job>>, results: &Sender<Done>) {
     let mut proc: Option<Proc> = None;
     loop {
@@ -127,13 +150,25 @@ fn worker(cmd: &[String], jobs: &Mutex<Receiver<Job>>, results: &Sender<Done>) {
             _ => return,
         };
         let start = Instant::now();
+        let mut startup_failure = false;
         let response = (|| {
             if proc.is_none() {
-                proc = Some(Proc::spawn(cmd)?);
+                match Proc::spawn(cmd) {
+                    Ok(p) => proc = Some(p),
+                    Err(e) => {
+                        startup_failure = true;
+                        return Err(e);
+                    }
+                }
             }
-            let r = proc.as_mut().expect("spawned").call(&job);
+            let p = proc.as_mut().expect("spawned");
+            let r = p.call(&job);
             if r.is_err() {
-                proc = None;
+                startup_failure = !p.answered;
+                // A scorer that answered with an error is still healthy.
+                if !(p.answered && r.as_ref().err().is_some_and(is_scorer_error)) {
+                    proc = None;
+                }
             }
             r
         })();
@@ -141,6 +176,7 @@ fn worker(cmd: &[String], jobs: &Mutex<Receiver<Job>>, results: &Sender<Done>) {
             trial_id: job.trial_id,
             response,
             wall_ms: start.elapsed().as_millis() as u64,
+            startup_failure,
         };
         if results.send(done).is_err() {
             return;

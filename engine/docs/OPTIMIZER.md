@@ -81,22 +81,31 @@ Answer:
   time. Running again with a different config is refused. A wider space,
   another objective or a bigger budget is a new study in a new directory,
   so every evaluation stays counted against the config it searched.
-- **Budget cap.** At most 2000 evaluations per study (`MAX_EVALS_CAP`). The
-  factor plan uses at most 300 for BC studies and at most 2000 for engine
-  studies.
+- **Budget cap.**
+  - At most 2000 fit evaluations per study (`MAX_EVALS_CAP`). The factor
+    plan uses at most 300 for BC studies and at most 2000 for engine
+    studies.
+  - `val_top_k` is at most 20.
+  - `max_wall_secs` limits one run, not the study as a whole.
+  - Requests have no timeout, so a scorer that hangs also hangs the run.
 - **Resume.** `trials.jsonl` is append-only and logs each trial twice: a
   dispatch record when it is sent and a result record when it returns.
   - A rerun replays the log through the seeded sampler.
   - It re-sends trials that were dispatched but never answered, then
     continues.
   - A log that does not match the sampler is refused.
+  - A torn last line, left by a crash mid-write, is cut off on open.
+  - A scorer that fails to start, or dies before its first answer, stops
+    the run without recording the trial, so a broken setup spends no
+    budget. A scorer that answers `error` fails only that trial.
 - **Plateau, not peak.** `val` candidates and `summary` are ranked by the
   mean rank-loss of each trial's k nearest neighbours in the unit cube, with
   k = n/20 clamped to 3..20. Ranking by the best single trial would reward
   a lone lucky point.
 - **Test once.** `pbtb-opt test --trial <id>` takes up to three searched
   trials.
-  - It writes `test.lock` before sending anything.
+  - It creates `test.lock` atomically and writes the ledger line before
+    sending anything.
   - A second `test` on the same study is refused.
 - **Ledger.** With `ledger` set, every run appends a `search` line and every
   test appends a `test` line. Each line holds the study name, the config

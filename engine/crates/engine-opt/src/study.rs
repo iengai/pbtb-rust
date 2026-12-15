@@ -17,6 +17,8 @@ use crate::space::Space;
 
 /// Hard cap on evaluations per study, whatever the config asks for.
 pub const MAX_EVALS_CAP: usize = 2000;
+/// Plateau candidates one study may re-score on val.
+pub const MAX_VAL_TOP_K: usize = 20;
 /// Trials one study may send to the test split, once.
 pub const MAX_TEST_TRIALS: usize = 3;
 
@@ -93,6 +95,12 @@ impl StudyConfig {
         if self.budget.max_evals == 0 || self.budget.max_evals > MAX_EVALS_CAP {
             bail!("budget.max_evals must be 1..={MAX_EVALS_CAP}");
         }
+        if self.val_top_k > MAX_VAL_TOP_K {
+            bail!("val_top_k must be 0..={MAX_VAL_TOP_K}");
+        }
+        self.sampler
+            .build(self.space.dim(), self.objectives.len())
+            .context("sampler")?;
         for k in self.request_extra.keys() {
             if ["trial_id", "params", "split", "fidelity", "seed"].contains(&k.as_str()) {
                 bail!("request_extra may not set {k}");
@@ -202,10 +210,12 @@ impl Study {
             }
             (false, None) => bail!("no study at {}", dir.display()),
         };
+        let log_path = dir.join("trials.jsonl");
+        repair_tail(&log_path)?;
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join("trials.jsonl"))?;
+            .open(&log_path)?;
         Ok(Study {
             dir: dir.to_path_buf(),
             config,
@@ -223,17 +233,14 @@ impl Study {
             }
             match serde_json::from_str(&line) {
                 Ok(r) => out.push(r),
-                // A crash can cut the last line short; anything earlier is corrupt.
-                Err(e) => eprintln!("trials.jsonl line {}: skipped ({e})", i + 1),
+                Err(e) => bail!("trials.jsonl line {} is corrupt: {e}", i + 1),
             }
         }
         Ok(out)
     }
 
     pub fn append(&mut self, r: &Record) -> Result<()> {
-        writeln!(self.log, "{}", serde_json::to_string(r)?)?;
-        self.log.flush()?;
-        Ok(())
+        write_line(&mut self.log, &serde_json::to_string(r)?)
     }
 
     pub fn ledger(&self, event: &str, counts: &Map<String, Value>) -> Result<()> {
@@ -248,9 +255,41 @@ impl Study {
         line.insert("event".into(), event.into());
         line.extend(counts.clone());
         let mut f = OpenOptions::new().create(true).append(true).open(path)?;
-        writeln!(f, "{}", Value::Object(line))?;
-        Ok(())
+        write_line(&mut f, &Value::Object(line).to_string())
     }
+}
+
+/// One `write` per record, so concurrent appenders never interleave inside
+/// a line and a crash leaves at most one torn line at the end.
+fn write_line(f: &mut File, line: &str) -> Result<()> {
+    let mut s = String::with_capacity(line.len() + 1);
+    s.push_str(line);
+    s.push('\n');
+    f.write_all(s.as_bytes())?;
+    f.flush()?;
+    Ok(())
+}
+
+/// Cuts a log back to its last complete line. A crash mid-append leaves an
+/// unterminated tail; appending after it would glue the next record onto it.
+fn repair_tail(path: &Path) -> Result<()> {
+    let Ok(bytes) = fs::read(path) else {
+        return Ok(());
+    };
+    if bytes.is_empty() || bytes.ends_with(b"\n") {
+        return Ok(());
+    }
+    let keep = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    eprintln!(
+        "{}: dropped a torn last line ({} bytes)",
+        path.display(),
+        bytes.len() - keep
+    );
+    OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_len(keep as u64)?;
+    Ok(())
 }
 
 pub fn now_secs() -> u64 {
