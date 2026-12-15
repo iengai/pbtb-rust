@@ -38,6 +38,11 @@ those passing every entry condition, and opens them by market order within the
 position, daily and exposure limits. `Plan.resting` is the full desired set of
 working orders.
 
+New entries also wait while any `entry.market_gates` condition fails: a
+feature of one reference symbol (for example BTCUSDT's daily EMA deviation)
+within bounds, or the share of priced symbols with a feature above a level
+(breadth) within bounds. Held positions keep their exits and adds.
+
 Entries, and adds in `add_mode: scan`, happen only in scan hours: hours in
 `entry.hours_utc` (all when empty) that are also drawn sessions when
 `entry.sessions` is set. A session is a per-hour draw from a hash of the seed
