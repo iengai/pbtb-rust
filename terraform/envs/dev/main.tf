@@ -215,6 +215,9 @@ module "lambda_task_state_change_handler" {
 
     APP__SENTRY__DSN         = var.sentry_dsn
     APP__SENTRY__ENVIRONMENT = var.env
+
+    # Who hears when an ECS service's task stops (the market recorder).
+    APP__NOTIFY__SERVICE_ALERT_USER_ID = var.service_alert_user_id
   }
 
   ecs_region             = var.region

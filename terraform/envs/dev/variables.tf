@@ -249,3 +249,14 @@ variable "web_origins" {
     protects the data; CORS only decides which pages a browser lets ask.
   EOT
 }
+
+variable "service_alert_user_id" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+    The operator's user_id (the part after `user_id#` in its rows), whose
+    Telegram chats hear when a task of an ECS service stops, such as the
+    market recorder (market-recorder.tf). Empty sends no such message
+    (APP__NOTIFY__SERVICE_ALERT_USER_ID of the task-state lambda).
+  EOT
+}
