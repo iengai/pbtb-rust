@@ -25,7 +25,7 @@ decision), then the check.
 | usecase | `engine-core/src/usecase/`: `decide()`, `match_bar()` and future steps | domain |
 | ports | `engine-core/src/ports.rs`: `MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `IntrabarSource` | domain |
 | infra | `engine-backtest`, `engine-data`, future live/paper crates: implement ports, do I/O | `engine-core` only |
-| interface | `engine-cli` (`pbtb-bt`), future live binaries: parse input, wire infra into usecases | any of the above |
+| interface | `engine-cli` (`pbtb-bt`), `engine-bc` (`pbtb-bc`), future live binaries: parse input, wire infra into usecases | any of the above |
 | interface (standalone) | `engine-opt` (`pbtb-opt`): parameter search over resident scorer processes (`docs/OPTIMIZER.md`) | no engine crate; it reaches strategies only through a scorer process |
 | interface (research) | `engine-lab` (`pbtb-lab`): factor-lab tools such as the TM-lite label panel (`docs/LAB.md`); never feeds `decide()` | `engine-data` |
 
@@ -104,6 +104,8 @@ pbtb-bt fill-1m --minutes <1m store> --passivbot-root <passivbot> --instruments 
 pbtb-bt backtest ... --minutes <1m store> --seeds 1-200 --out <out>
 # Parameter search over a resident scorer (docs/OPTIMIZER.md)
 pbtb-opt run --study <dir> --config <study.json>
+# Behaviour-cloning scorer (docs/BC_SCORER.md): JSONL trials on stdin, results on stdout
+pbtb-bc serve --spec <spec.json> --store <1h store> --instruments <instruments.json> --minutes <1m store>
 # Top up the 1h store; hours passivbot's caches already hold are not downloaded:
 pbtb-bt fill --store <1h store> --instruments <instruments.json> --passivbot-root <passivbot> --start 2021-11-01
 ```

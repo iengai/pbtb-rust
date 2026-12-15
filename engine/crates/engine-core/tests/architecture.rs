@@ -22,6 +22,10 @@ const LAYERS: &[(&str, &[&str])] = &[
         "engine-cli",
         &["engine-core", "engine-backtest", "engine-data"],
     ),
+    (
+        "engine-bc",
+        &["engine-core", "engine-backtest", "engine-data"],
+    ),
 ];
 
 /// External crates `engine-core` may use: data types and errors only.

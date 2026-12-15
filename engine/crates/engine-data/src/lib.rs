@@ -5,12 +5,14 @@
 //! never depends on it.
 
 pub mod fetch;
+pub mod load;
 pub mod minutes;
 pub mod npy;
 pub mod passivbot;
 pub mod source;
 
 pub use fetch::{BybitKlines, Fetcher, fill_missing};
+pub use load::{load_bars, now_ms, parse_time};
 pub use minutes::{MinuteFill, MinuteStore, fill_minutes};
 pub use passivbot::{PassivbotCache, passivbot_coin};
 pub use source::{InstrumentMeta, Layered, MinuteToHourly, NpyDir, missing_hours, resample_hourly};

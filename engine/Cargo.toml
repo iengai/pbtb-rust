@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/engine-core",
     "crates/engine-backtest",
+    "crates/engine-bc",
     "crates/engine-cli",
     "crates/engine-data",
     "crates/engine-live",
