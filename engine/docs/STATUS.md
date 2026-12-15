@@ -2,6 +2,22 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-15 -- factor lab batch-3 factors (pbtb-lab factors --set batch3)
+
+**Changed.** `pbtb-lab factors --set batch3` writes the 40 Alpha158
+features pre-registered in the factor lab's `prereg/batch3.md` on daily bars
+built from the 1h store (>= 22 stored hours per day). `Series` now keeps
+base volume. `write_factors` takes any column count.
+
+**Verified.** Unit tests (22-hour rule, values from day `t - 1` only, a
+missing day NaNs only the windows that span it, index-of-extreme and OLS).
+Cross-check against the independent Python script on all 163,709 discovery
+pool rows x 40 columns: every value within 1e-6 relative, NaN masks equal.
+Full run: 702,739 coin-days in 7 s.
+
+**Next.** Rerun the M1 placebo gate on batch-3 factors, then the discovery
+test.
+
 ## 2026-12-15 -- factor lab batch-1 factors (pbtb-lab factors)
 
 **Changed.** `pbtb-lab factors` writes the batch-1 coin factors F01..F37 of

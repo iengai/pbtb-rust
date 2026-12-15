@@ -3,8 +3,10 @@
 //! `labels` writes the TM-lite label panel (spec: the factor lab's
 //! `specs/tm_lite_v1.md`) with the tradable-pool rank, the bear-day flag and
 //! the research split of every coin-day. `factors` writes the batch-1 coin
-//! factors (the factor lab's `prereg/batch1.md`) of every coin-day.
+//! factors (the factor lab's `prereg/batch1.md`) of every coin-day or, with
+//! `--set batch3`, the 40 Alpha158 features of `prereg/batch3.md` on daily bars.
 
+mod alpha;
 mod calendar;
 mod factors;
 mod panel;
@@ -63,15 +65,18 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Write the batch-1 coin factor panel (F01..F37).
+    /// Write a coin factor panel: `batch1` (F01..F37 on 1h bars) or
+    /// `batch3` (40 Alpha158 features on daily bars).
     Factors {
         #[arg(long)]
         store: PathBuf,
         #[arg(long)]
         instruments: PathBuf,
-        /// passivbot v9 config whose entry EMAs `ema_gap` uses.
+        /// passivbot v9 config whose entry EMAs `ema_gap` uses (batch1 only).
         #[arg(long)]
-        config: PathBuf,
+        config: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = FactorSet::Batch1)]
+        set: FactorSet,
         #[arg(long, default_value = "2021-11-01")]
         start: String,
         #[arg(long)]
@@ -83,6 +88,12 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum FactorSet {
+    Batch1,
+    Batch3,
 }
 
 fn parse_day(s: &str) -> Result<i64> {
@@ -134,22 +145,90 @@ fn main() -> Result<()> {
             store,
             instruments,
             config,
+            set,
             start,
             end,
             symbols,
             code_sha,
             out,
-        } => factor_panel(
-            store,
-            instruments,
-            config,
-            &start,
-            end.as_deref(),
-            symbols,
-            &code_sha,
-            out,
-        ),
+        } => match set {
+            FactorSet::Batch1 => factor_panel(
+                store,
+                instruments,
+                config.context("--config is required for --set batch1")?,
+                &start,
+                end.as_deref(),
+                symbols,
+                &code_sha,
+                out,
+            ),
+            FactorSet::Batch3 => alpha_panel(
+                &store,
+                &instruments,
+                &start,
+                end.as_deref(),
+                symbols,
+                &code_sha,
+                out,
+            ),
+        },
     }
+}
+
+/// Batch-3 panel: one row per (day, coin) whose day `t - 1` lies in the
+/// coin's daily range, NaN where a factor's window is incomplete.
+fn alpha_panel(
+    store: &Path,
+    instruments: &Path,
+    start: &str,
+    end: Option<&str>,
+    symbols: Option<String>,
+    code_sha: &str,
+    out: PathBuf,
+) -> Result<()> {
+    let t0 = Instant::now();
+    let (_, series) = load_series(store, instruments, symbols.as_ref())?;
+    let first_day = parse_day(start)?;
+    let last_ts = series
+        .iter()
+        .filter_map(|s| s.ts.last().copied())
+        .max()
+        .context("no data")?;
+    let last_day = match end {
+        Some(e) => parse_day(e)?,
+        None => (last_ts + 3_600_000).div_euclid(DAY_MS) * DAY_MS,
+    };
+    let rows: Vec<(i64, String, [f64; 40])> = series
+        .par_iter()
+        .flat_map_iter(|s| {
+            let d = alpha::Daily::new(s);
+            let mut v = Vec::new();
+            let mut day = first_day;
+            while day <= last_day {
+                if let Some(f) = alpha::compute(&d, day) {
+                    v.push((day, s.symbol.clone(), f));
+                }
+                day += DAY_MS;
+            }
+            v
+        })
+        .collect();
+    let counts = panel::write_factors(&out, &rows, &alpha::NAMES)?;
+    let meta_out = json!({
+        "spec": "batch3 Alpha158 F01..F40 (prereg/batch3.md section 3)",
+        "code_sha": code_sha,
+        "first_day": start,
+        "last_day_ms": last_day,
+        "symbols": series.len(),
+        "rows_per_year": counts,
+        "factors": alpha::NAMES.to_vec(),
+    });
+    fs::write(
+        out.join("meta.json"),
+        serde_json::to_string_pretty(&meta_out)?,
+    )?;
+    eprintln!("{} rows in {:.1}s", rows.len(), t0.elapsed().as_secs_f64());
+    Ok(())
 }
 
 fn load_series(
