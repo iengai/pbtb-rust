@@ -1,4 +1,4 @@
-use crate::domain::bot::BotRepository;
+use crate::domain::bot::{Bot, BotRepository};
 use crate::domain::botconfig::{BotConfig, BotConfigRepository};
 use crate::domain::clock::Clock;
 use crate::domain::configswitch::{ConfigSwitchEvent, ConfigSwitchRepository};
@@ -112,19 +112,20 @@ impl ApplyTemplateUseCase {
         let now = self.clock.now();
         let config =
             BotConfig::from_template(user_id.to_string(), bot_id.to_string(), &template, now)?;
-        // A config that targets an engine with no registered image (on the
-        // runtime this bot is set to), or that was made for another exchange,
-        // could never launch; refuse it here, at the confirmation modal, rather
-        // than at the next Run. The preview is what the user confirms, so the
-        // gate sits on it.
+        // A config that targets an engine with no registered image (for this
+        // bot's runtime, or for a paper bot), or that was made for another
+        // exchange, could never launch; refuse it here, at the confirmation
+        // modal, rather than at the next Run. The preview is what the user
+        // confirms, so the gate sits on it.
         let bot = self.bot_repository.find(user_id, bot_id).await?;
         if let Some(bot) = &bot {
             ensure_same_exchange(template.exchange()?, bot.exchange)?;
         }
-        let runtime = bot.map(|b| b.runtime).unwrap_or_default();
+        let runtime = bot.as_ref().map(|b| b.runtime).unwrap_or_default();
+        let paper = bot.as_ref().is_some_and(Bot::is_paper);
         let line = config.engine_line()?;
         line.ensure_trades_on(runtime, template.exchange()?)?;
-        self.engines.resolve(line, runtime)?;
+        self.engines.resolve(line, runtime, paper)?;
         Ok(config)
     }
 }
@@ -132,7 +133,7 @@ impl ApplyTemplateUseCase {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::bot::Bot;
+    use crate::domain::bot::PAPER_API_KEY;
     use crate::domain::configswitch::ConfigSwitchKind;
     use crate::domain::configtemplate::ConfigTemplate;
     use crate::domain::engine::Runtime;
@@ -418,6 +419,26 @@ mod tests {
             .await
             .expect_err("no rs image is registered for this line");
         assert!(err.to_string().contains("rs"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_gate_reads_whether_the_bot_is_paper() {
+        let mut template = a_template();
+        template.config_data["config_version"] = json!("v8.1.0");
+        let mut bot = a_bot(Runtime::Rs);
+        bot.api_key = PAPER_API_KEY.to_string();
+
+        for (engines, applies) in [("8rs=arn:8", false), ("8rs=arn:8,8rs-paper=arn:p", true)] {
+            let (uc, configs) = usecase(
+                template.clone(),
+                Some(bot.clone()),
+                Arc::new(Switches::default()),
+                engines,
+            );
+            let out = uc.execute(USER, TOP, Role::Member, BOT, "steady").await;
+            assert_eq!(out.is_ok(), applies, "{engines}");
+            assert_eq!(configs.0.lock().unwrap().is_some(), applies, "{engines}");
+        }
     }
 
     #[tokio::test]

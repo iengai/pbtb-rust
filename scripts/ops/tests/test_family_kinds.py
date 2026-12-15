@@ -19,10 +19,13 @@ class FamilyKindTest(unittest.TestCase):
         self.assertEqual(pbtb_ops.family_engine(PREFIX, PREFIX), "7")
         self.assertEqual(pbtb_ops.family_engine(f"{PREFIX}-v8", PREFIX), "8")
         self.assertEqual(pbtb_ops.family_engine(f"{PREFIX}-v8-rs", PREFIX), "8rs")
+        self.assertEqual(pbtb_ops.family_engine(f"{PREFIX}-v8-rs-paper", PREFIX), "8rs-paper")
         self.assertEqual(pbtb_ops.family_engine(f"{PREFIX}-pbtb1", PREFIX), "pbtb1")
         self.assertEqual(pbtb_ops.engine_key_line("pbtb1"), "pbtb1")
         self.assertEqual(pbtb_ops.engine_key_line("8rs"), 8)
+        self.assertEqual(pbtb_ops.engine_key_line("8rs-paper"), 8)
         self.assertFalse(pbtb_ops.is_shadow_family(f"{PREFIX}-v8-rs", PREFIX))
+        self.assertFalse(pbtb_ops.is_shadow_family(f"{PREFIX}-v8-rs-paper", PREFIX))
 
     def test_config_line_mirrors_the_domain(self):
         self.assertEqual(pbtb_ops.engine_line({"engine": {"name": "pbtb", "major": 1}}), "pbtb1")
