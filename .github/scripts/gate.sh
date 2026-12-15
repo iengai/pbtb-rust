@@ -249,6 +249,23 @@ gate hook-guard-shell $RC; [ $RC -ne 0 ] && show "$OUT" "^FAIL"
 OUT=$(python -P -m unittest discover -s scripts/ops/tests 2>&1); RC=$?
 gate ops-tests $RC; [ $RC -ne 0 ] && show "$OUT" "^(FAIL|ERROR)"
 
+# 9b. branch name (docs/conventions.md § Branch Naming). In CI the PR's head
+# branch, locally the checked-out one, so a session sees the fault while it
+# can still `git branch -m`: renaming the branch behind an open PR closes it.
+# A push to main, a detached HEAD, dependabot and the names GitHub generates
+# (the Revert button, a web edit) are not named by an agent. The type list is
+# also BRANCH_TYPES in scripts/ops/harness_metrics.py.
+BRANCH_NAME=${GITHUB_HEAD_REF:-$(git branch --show-current 2>/dev/null)}
+BRANCH_TYPES='feat|fix|refactor|perf|test|chore|docs|infra|revert'
+case "$BRANCH_NAME" in
+  ""|main|dependabot/*|revert-[0-9]*|*-patch-[0-9]*) echo "GATE branch-name: skipped (${BRANCH_NAME:-detached})" ;;
+  *)
+    if [[ "$BRANCH_NAME" =~ ^($BRANCH_TYPES)/[a-z0-9][a-z0-9.-]*$ || "$BRANCH_NAME" =~ ^claude/($BRANCH_TYPES)-[a-z0-9][a-z0-9.-]*$ ]]; then RC=0; else RC=1; fi
+    gate branch-name $RC
+    [ $RC -ne 0 ] && echo "  '$BRANCH_NAME' is not <type>/<kebab-summary> or claude/<type>-<kebab-summary>; rename it before the PR exists (git branch -m)"
+    ;;
+esac
+
 # 10. knowledge budgets (docs/conventions.md § Knowledge placement): the files
 # every session loads, the review policy (applied whole, so kept short) and
 # every skill description have a byte ceiling; a file within a tenth of its
