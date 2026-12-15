@@ -1,6 +1,7 @@
 //! Batch-4 coin factors (factor lab `prereg/batch4.md`): derivatives state
 //! from Binance USDT-M public files (premium index, 1h klines, funding,
-//! daily metrics) plus the coin's own past label.
+//! daily metrics) plus the coin's own past label. Batch-5 adds the coin's own
+//! past stuck rate (`prereg/batch5.md`).
 //!
 //! Inputs are tidy tables, one parquet per (dataset, Binance symbol), with
 //! the columns the prereg names. A row belongs to the UTC day of its own
@@ -328,6 +329,27 @@ pub fn own_l2(labels: &BTreeMap<i64, f64>, t: i64) -> f64 {
     if v.len() >= 42 { finite(mean(&v)) } else { NAN }
 }
 
+/// Batch-5 columns F09 and F10.
+pub const OWN_STUCK_NAMES: [&str; 2] = ["own_stuck_28", "own_stuck_84"];
+
+/// Mean of the coin's `L1_stuck` (0 / 1) over start days `t-lo ..= t-7` with
+/// a valid label, NaN under `min_n` of them. A 7-day label of start day `t-7`
+/// ends at `t` 00:00, so the value is known at `t`.
+pub fn own_stuck(stuck: &BTreeMap<i64, f64>, t: i64, lo: i64, min_n: usize) -> f64 {
+    let v: Vec<f64> = stuck.range(t - lo..=t - 7).map(|(_, v)| *v).collect();
+    if v.len() >= min_n {
+        finite(mean(&v))
+    } else {
+        NAN
+    }
+}
+
+/// `own_stuck_28` (`t-34 ..= t-7`, at least 14) and `own_stuck_84`
+/// (`t-90 ..= t-7`, at least 42).
+pub fn own_stuck_pair(stuck: &BTreeMap<i64, f64>, t: i64) -> [f64; 2] {
+    [own_stuck(stuck, t, 34, 14), own_stuck(stuck, t, 90, 42)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +407,24 @@ mod tests {
         assert!((own_l2(&l, 200) - 0.01).abs() < 1e-12);
         let few: BTreeMap<i64, f64> = (150..=190).map(|d| (d, 0.01)).collect();
         assert!(own_l2(&few, 200).is_nan());
+    }
+
+    #[test]
+    fn own_stuck_windows_and_minimums() {
+        let mut s = BTreeMap::new();
+        for d in 110..=193 {
+            s.insert(d, if d >= 166 { 1.0 } else { 0.0 });
+        }
+        s.insert(194, 1.0); // start day t-6: excluded
+        let [s28, s84] = own_stuck_pair(&s, 200);
+        // 166..=193 are all stuck: 28 of 28; over 110..=193: 28 of 84.
+        assert!((s28 - 1.0).abs() < 1e-12);
+        assert!((s84 - 28.0 / 84.0).abs() < 1e-12);
+        let few: BTreeMap<i64, f64> = (181..=193).map(|d| (d, 0.0)).collect();
+        assert!(own_stuck(&few, 200, 34, 14).is_nan());
+        let enough: BTreeMap<i64, f64> = (180..=193).map(|d| (d, 0.0)).collect();
+        assert_eq!(own_stuck(&enough, 200, 34, 14), 0.0);
+        assert!(own_stuck(&enough, 200, 90, 42).is_nan());
     }
 
     #[test]
