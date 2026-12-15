@@ -254,7 +254,7 @@ gate ops-tests $RC; [ $RC -ne 0 ] && show "$OUT" "^(FAIL|ERROR)"
 # can still `git branch -m`: renaming the branch behind an open PR closes it.
 # A push to main, a detached HEAD, dependabot and the names GitHub generates
 # (the Revert button, a web edit) are not named by an agent. The type list is
-# also BRANCH_TYPES in scripts/ops/harness_metrics.py.
+# also BRANCH_TYPES in scripts/ops/harness_metrics.py and .claude/hooks/guard-shell.py.
 BRANCH_NAME=${GITHUB_HEAD_REF:-$(git branch --show-current 2>/dev/null)}
 BRANCH_TYPES='feat|fix|refactor|perf|test|chore|docs|infra|revert'
 BRANCH_SKIP=0
