@@ -20,6 +20,7 @@ use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
 use engine_core::ports::{Fill, PortError};
 use engine_live::bybit::{BASE_URL, BybitPublic, Interval};
 use engine_live::envelope::{self, Mode};
+use engine_live::memory;
 use engine_live::paper::PaperTrader;
 use engine_live::store::{self, MemoryStore, ObjectStore, PaperState, S3Store};
 use futures::{StreamExt, stream};
@@ -289,7 +290,13 @@ async fn main() {
         .unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
     trader.set_instruments(scoped(&trader, &state, instruments));
     feed_hours(&market, &mut trader, hour - warmup, hour).await;
-    tracing::info!(symbols = trader.instruments().len(), "warmed up");
+    let (rss_mib, peak_rss_mib) = memory::resident_mib().unzip();
+    tracing::info!(
+        symbols = trader.instruments().len(),
+        rss_mib,
+        peak_rss_mib,
+        "warmed up"
+    );
     // A restart inside an hour already decided waits for the next one.
     if state.decided_through_ms >= hour - HOUR_MS {
         hour += HOUR_MS;
@@ -347,9 +354,12 @@ async fn main() {
             record(store, &fills).await;
             save(store, &state).await;
             let equity = state.account.equity(|s| trader.prices.get(s).copied());
+            let (rss_mib, peak_rss_mib) = memory::resident_mib().unzip();
             tracing::info!(
                 hour,
                 equity,
+                rss_mib,
+                peak_rss_mib,
                 balance = state.account.balance,
                 positions = state.account.positions.len(),
                 resting = state.resting.len(),
