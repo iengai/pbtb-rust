@@ -55,6 +55,7 @@ pub struct Deps {
     pub set_strategy_side_usecase: Arc<SetStrategySideUseCase>,
     pub set_bot_runtime_usecase: Arc<SetBotRuntimeUseCase>,
     pub get_bot_runtime_usecase: Arc<GetBotRuntimeUseCase>,
+    pub get_task_image_usecase: Arc<GetTaskImageUseCase>,
     pub start_bot_usecase: Arc<StartBotUseCase>,
     pub stop_bot_usecase: Arc<StopBotUseCase>,
     pub restart_bot_usecase: Arc<RestartBotUseCase>,

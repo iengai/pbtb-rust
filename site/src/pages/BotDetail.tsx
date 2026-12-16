@@ -27,9 +27,9 @@ import {
   Tile,
   engineLabel,
   relativeTime,
-  runtimeLabel,
   templateTitle,
 } from "../components/ui";
+import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
 import { loadReturns } from "./returnsApi";
 import { PaperFillsCard } from "./PaperFills";
 import { useLang, useT } from "../i18n/locale";
@@ -129,12 +129,17 @@ export function BotDetail() {
                   <b style={{ color: "var(--text)", fontWeight: 550 }}>
                     {d.enabled ? t.bots.enabled : t.bots.disabled}
                   </b>,
-                  <b style={{ color: "var(--text)", fontWeight: 550 }}>{runtimeLabel(d.runtime)}</b>,
+                  <b style={{ color: "var(--text)", fontWeight: 550 }}>{runtimeLabel(d.runtime, d.config?.engine)}</b>,
                 )}
                 {d.observed_at
                   ? ` · ${t.bots.detail.taskObserved(relativeTime(d.observed_at, lang))}`
                   : ` · ${t.bots.detail.noTaskObserved}`}
               </div>
+              {d.image && (
+                <div className="sub mono" style={{ marginTop: 2, fontSize: 12.5 }}>
+                  {t.bots.detail.imageLine(d.image.image, shortDigest(d.image.digest), d.image.task_definition)}
+                </div>
+              )}
             </div>
             <div className="btn-row">
               <button type="button" className="btn" onClick={() => setDialog("stop")} disabled={action.busy}>
@@ -268,9 +273,11 @@ export function BotDetail() {
                 <button type="button" className="btn" onClick={() => setDialog("sides")} disabled={!d.config}>
                   {t.bots.detail.sides}
                 </button>
-                <button type="button" className="btn" onClick={() => setDialog("runtime")}>
-                  {t.bots.detail.runtime}
-                </button>
+                {!isPbtbEngine(d.config?.engine) && (
+                  <button type="button" className="btn" onClick={() => setDialog("runtime")}>
+                    {t.bots.detail.runtime}
+                  </button>
+                )}
               </div>
               <div className="hint" style={{ marginTop: 10 }}>
                 {t.bots.detail.configHint}

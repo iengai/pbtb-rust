@@ -241,11 +241,28 @@ impl Handlers<'_> {
             }
         };
 
+        // What the task runs is read for display only: an ECS fault leaves it
+        // `null` rather than failing the page.
+        let image = match runtime.as_ref() {
+            Some(r) => self
+                .deps
+                .mcp
+                .get_task_image_usecase
+                .execute(r)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::info!(bot_id, error = %e, "no task image for the bot detail view");
+                    None
+                }),
+            None => None,
+        };
+
         let mut body = describe::bot(&bot, runtime.as_ref().map(|r| r.phase.as_str().to_string()));
         body["task_id"] = json!(runtime.as_ref().and_then(|r| r.task_id.clone()));
         body["observed_at"] = json!(runtime.as_ref().map(|r| r.observed_at));
         body["restarts"] = json!(runtime.as_ref().map(|r| r.version));
         body["config"] = json!(config);
+        body["image"] = json!(image.as_ref().map(describe::task_image));
         Self::ok(body)
     }
 

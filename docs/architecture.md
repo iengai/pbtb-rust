@@ -218,7 +218,7 @@ Business logic orchestration:
 - `RecordRunningTaskUseCase` — record observed-running state on a RUNNING event (returns `Recorded { version }`, `NotedOnClaim` when it is kept on a claim whose task id is not attached yet, or `SkippedStale`).
 - `ReconcileStoppedTaskUseCase` — decide whether to restart a stopped task; the restart is claimed through the start lock and is idempotent per stopped task.
 - `RunTaskUseCase` (`TaskRunner` port) — launch a Passivbot ECS task.
-- `EcsTaskController` (`TaskController` port) — stop a task (`StopTask`) and check liveness (`DescribeTasks`).
+- `EcsTaskController` (`TaskController` port) — stop a task (`StopTask`), check liveness and read what it runs (task definition, image, digest; `DescribeTasks`). `GetTaskImageUseCase` reads the latter for the console's bot detail.
 
 ### Infrastructure Layer (`src/infra/`)
 

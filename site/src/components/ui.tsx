@@ -226,10 +226,6 @@ export function relativeTime(sec: number | null | undefined, lang: Lang): string
   return rtf.format(-Math.floor(d / 86400), "day");
 }
 
-export function runtimeLabel(rt: string): string {
-  return rt === "rs" ? "rs · pb-runner" : "py · passivbot";
-}
-
 // What to call a template on screen. A template is addressed by its id — an
 // opaque `tpl-…` string, the S3 key and the URL — and read by its title, which
 // is per-language data on the template itself. One published without a title
