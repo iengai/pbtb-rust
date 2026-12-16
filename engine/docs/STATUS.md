@@ -10,6 +10,12 @@ Newest entry first: what changed, what was verified, next action.
 
 **Next.** Rebuild the engine image and restart toptrading-paper (account kept); check the first `funding` log lines against Bybit.
 
+## 2026-12-16 -- backtest params from a file
+
+**Changed.** `pbtb-bt backtest --params @<path>` reads the extra `SimParams` from a file. Why: Passive-Income's replay (624 fills) did not fit on a Windows command line.
+
+**Verified.** Unit test for inline, file and missing file.
+
 ## 2026-12-16 -- backtests pay funding and liquidate at the maintenance margin
 
 **Changed.** `BacktestData.funding` (per-symbol `(ts, rate)`) settles on the positions held at each rate's time, at the latest close; `Report.funding` is the net paid and counts in each position's win/loss. Liquidation is now equity at the bar's adverse extremes <= maintenance margin: `Instrument.margin_tiers` (Bybit risk-limit tiers, `notional * mmr - mm_deduction`) or `SimParams.maintenance_margin_rate` (default 0.01) without them, where it was equity <= 0. `engine-data::funding`: funding store (`<SYMBOL>.csv`), `/v5/market/funding/history` and `/v5/market/risk-limit` downloads; `pbtb-bt fill-funding`, `fetch-risk-limits`, `backtest --funding --risk-limits` (`summary.json` lists traded symbols without rates as `missing_funding`). Workspace version 0.2.0, so `pbtb-bc`'s `code_version` tells the two liquidation rules apart. Why: the owner asked how far the backtest can be trusted; Passive-Income's net losses were mostly funding (PUFFER paid 37.9 U on a price-winning short) and the old liquidation ignored the exchange's margin, so short and long-hold results were optimistic.
