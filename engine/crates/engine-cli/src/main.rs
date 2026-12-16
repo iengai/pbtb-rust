@@ -293,6 +293,7 @@ fn backtest(
     let tiers = risk_limits.map(load_risk_limits).transpose()?;
     for i in &mut instruments {
         i.min_qty = store.meta.min_qty(&i.symbol);
+        i.qty_step = store.meta.qty_step(&i.symbol);
         if let Some(t) = tiers.as_ref().and_then(|t| t.get(&i.symbol)) {
             i.margin_tiers = t.clone();
         }

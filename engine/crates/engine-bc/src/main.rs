@@ -131,6 +131,7 @@ fn serve(
     let mut instruments = src.instruments()?;
     for i in &mut instruments {
         i.min_qty = store.meta.min_qty(&i.symbol);
+        i.qty_step = store.meta.qty_step(&i.symbol);
     }
     let bars = load_bars(&src, &instruments, lo, hi)?;
     let data_end = bars

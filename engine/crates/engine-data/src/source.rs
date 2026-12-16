@@ -83,9 +83,18 @@ impl InstrumentMeta {
 
     /// `lotSizeFilter.minOrderQty`; 0 when unknown.
     pub fn min_qty(&self, symbol: &str) -> f64 {
+        self.lot_size(symbol, "minOrderQty")
+    }
+
+    /// `lotSizeFilter.qtyStep`; 0 (no rounding) when unknown.
+    pub fn qty_step(&self, symbol: &str) -> f64 {
+        self.lot_size(symbol, "qtyStep")
+    }
+
+    fn lot_size(&self, symbol: &str, key: &str) -> f64 {
         self.rows
             .get(symbol)
-            .and_then(|r| r.get("lotSizeFilter")?.get("minOrderQty"))
+            .and_then(|r| r.get("lotSizeFilter")?.get(key))
             .and_then(|v| match v {
                 Value::String(s) => s.parse().ok(),
                 Value::Number(n) => n.as_f64(),

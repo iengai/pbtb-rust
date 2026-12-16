@@ -41,6 +41,9 @@ pub struct PaperParams {
     pub stale_close_hours: f64,
     /// Completed 1h bars fed to the indicators before the first decision.
     pub warmup_hours: u32,
+    /// Maintenance margin as a fraction of notional; the account is
+    /// liquidated when equity falls to it.
+    pub maintenance_margin_rate: f64,
 }
 
 impl Default for PaperParams {
@@ -52,6 +55,7 @@ impl Default for PaperParams {
             min_notional: 0.0,
             stale_close_hours: 24.0,
             warmup_hours: 2000,
+            maintenance_margin_rate: 0.01,
         }
     }
 }

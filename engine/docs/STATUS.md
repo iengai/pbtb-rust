@@ -4,11 +4,27 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-16 -- gapped limits fill at their price; orders marketable when placed are taker
 
-**Changed.** `match_bar` takes `placed_at`, the price the orders were placed at when the candle is the first they meet. A limit already past that price fills there as taker; the same holds for a stop already past its trigger at placement (it waited for the candle before). Any other limit the candle reaches fills at its own price as maker, also when the candle opens past it; any other stop fills at its trigger, or the open when the candle opens past it, as before. The backtest passes the plan's prices on the hour's first candle and a re-plan's closes on the next minute; paper keeps `PaperState.placed_at` per symbol until that symbol's next 1m bar. Why: the NautilusTrader cross-check found a gap filled at the open as maker, so two marketable take-profits paid maker fees and minute-to-minute crosses took the open instead of the limit; on perpetuals a resting limit fills at its price and a marketable one takes the book.
+**Changed.** `match_bar` takes `placed_at`, the price the orders were placed at when the candle is the first they meet. A limit already past that price fills there as taker; the same holds for a stop already past its trigger at placement (it waited for the candle before). Any other limit the candle reaches fills at its own price as maker, also when the candle opens past it; any other stop fills at its trigger, or the open when the candle opens past it, as before. The backtest passes the plan's prices on the hour's first candle and a re-plan's closes on the next minute; paper keeps `PaperState.placed_at` per symbol until that symbol's next 1m bar. Why: the NautilusTrader cross-check found a gap filled at the open as maker, so two marketable take-profits paid maker fees and minute-to-minute crosses took the open instead of the limit; on perpetuals a resting limit fills at its price and a marketable one takes the book. Workspace version 0.2.2, so `pbtb-bc`'s `code_version` separates the two fill models.
 
 **Verified.** Unit tests: gapped add and take-profit fill at their price as maker, a gapped stop at the open; marketable take-profit, add and stop fill at the placement price as taker; paper fills a take-profit marketable when placed as taker. The backtest's gap test now expects the add at its level.
 
 **Next.** Rerun the cross-check. The same-minute add / take-profit order stays adverse-first: of the 3 minutes it got wrong out of 13, two took the take-profit first although the add was nearer the open (invisible in OHLC), and one added then took the new take-profit on a rising candle. A candle-direction rule would fix that one, but one case is too little to make fills more optimistic (DESIGN Known limits).
+
+## 2026-12-16 -- backtest rounds quantities to the exchange step
+
+**Changed.** `InstrumentMeta::qty_step` reads `lotSizeFilter.qtyStep`, and `pbtb-bt` / `pbtb-bc` set `Instrument.qty_step` from it next to `min_qty`, so `decide` rounds backtest quantities as it does in paper. Workspace version 0.2.1, so `pbtb-bc`'s `code_version` tells rounded scores from unrounded ones. Why: the NautilusTrader cross-check (Top_Trading, 2026-09-14..12-14) found backtest quantities unrounded, the largest residual against it (+0.6 pp return).
+
+**Verified.** Unit test: `minOrderQty` and `qtyStep` read from `lotSizeFilter`, 0 when absent.
+
+**Next.** Split fills that gap through a resting limit (maker at the limit) from orders already marketable when placed (taker at market).
+
+## 2026-12-16 -- paper pays funding and liquidates at the maintenance margin
+
+**Changed.** At each hourly step paper reads `/v5/market/funding/history` for every held symbol since the newest settlement it paid (`PaperState.funding_through`, per symbol; else since the position opened, never before `funding_since_ms`: the start, or the first resume of an account saved without funding, so no backlog is charged), and settles it at the latest price, so a rate published late is paid at the next step; a symbol whose history fails is asked again the next hour without holding back the others, and after a transient failure the remaining symbols wait for the next hour too; `funding_paid` is kept in the state and logged on `[heartbeat]`. The account exits as wiped out when equity falls to `paper.maintenance_margin_rate` (default 0.01) of the open notional, where it was equity <= 0. Why: backtests pay funding since #330, and paper must price the same way to audit them.
+
+**Verified.** Unit tests: funding rows parse (malformed skipped); a short receives a positive rate and pays a negative one, the total is kept; maintenance margin at the latest price; the per-symbol cursor rule; a state saved without the funding fields loads.
+
+**Next.** Rebuild the engine image and restart toptrading-paper (account kept); check the first `funding` log lines against Bybit.
 
 ## 2026-12-16 -- backtest params from a file
 

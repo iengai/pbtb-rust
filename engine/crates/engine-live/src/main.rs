@@ -219,6 +219,47 @@ async fn record(store: &dyn ObjectStore, fills: &[Fill]) {
     }
 }
 
+/// Pays every held symbol's funding settled after its last paid settlement
+/// (or its opening) up to `hour`, at the latest prices. A symbol's cursor
+/// moves only to a settlement actually received, so one published late is
+/// paid at the next step. A symbol whose history cannot be read is asked
+/// again the next hour; after a transient failure (exchange down) the
+/// symbols not yet asked wait too, so one outage costs one retry budget.
+async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut PaperState, hour: Ms) {
+    let held: Vec<(String, Ms)> = state
+        .account
+        .positions
+        .iter()
+        .map(|(s, p)| (s.clone(), state.funding_from(s, p.opened_ms)))
+        .collect();
+    let mut due = Vec::new();
+    for (s, from) in held {
+        if hour <= from {
+            continue;
+        }
+        match retry("funding", || market.funding(&s, from, hour)).await {
+            Ok(rates) => due.push((s, rates)),
+            Err(e @ PortError::Transient(_)) => {
+                tracing::warn!(symbol = %s, "funding: {e}; asking every unpaid symbol again next hour");
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(symbol = %s, "funding: {e}; asking again next hour");
+            }
+        }
+    }
+    for (s, rates) in &due {
+        let Some(&(last, _)) = rates.last() else {
+            continue;
+        };
+        let paid = trader.settle_funding(state, s, rates);
+        tracing::info!(symbol = %s, settlements = rates.len(), paid, "funding");
+        state.funding_through.insert(s.clone(), last);
+    }
+    let held = &state.account.positions;
+    state.funding_through.retain(|s, _| held.contains_key(s));
+}
+
 async fn save(store: &dyn ObjectStore, state: &PaperState) {
     if let Err(e) = store::save_state(store, state).await {
         tracing::error!("saving the paper account: {e}");
@@ -261,7 +302,10 @@ async fn main() {
     };
     let store = inputs.store.as_ref();
     let mut state = match store::load_state(store).await {
-        Ok(Some(s)) => {
+        Ok(Some(mut s)) => {
+            if s.funding_since_ms == 0 {
+                s.funding_since_ms = now_ms();
+            }
             tracing::info!(
                 balance = s.account.balance,
                 positions = s.account.positions.len(),
@@ -342,6 +386,7 @@ async fn main() {
             let tickers = retry("tickers", || market.prices())
                 .await
                 .unwrap_or_default();
+            pay_funding(&market, &trader, &mut state, hour).await;
             // A plan made after its hour (a start or restart mid-hour, a held
             // window) rests from the next whole minute: the bars before it
             // were never in front of its orders.
@@ -363,12 +408,16 @@ async fn main() {
                 rss_mib,
                 peak_rss_mib,
                 balance = state.account.balance,
+                funding_paid = state.funding_paid,
                 positions = state.account.positions.len(),
                 resting = state.resting.len(),
                 "[heartbeat]"
             );
-            if equity <= 0.0 {
-                fail(EXIT_WIPED_OUT, "the paper account is wiped out");
+            if equity <= trader.maintenance_margin(&state) {
+                fail(
+                    EXIT_WIPED_OUT,
+                    "the paper account fell to its maintenance margin (liquidated)",
+                );
             }
             hour += HOUR_MS;
             continue;
