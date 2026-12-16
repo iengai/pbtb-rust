@@ -146,7 +146,7 @@ fn serve(
     for (name, [a, b]) in &spec.perf_windows {
         perf_windows.insert(name.clone(), (parse_time(a)?, parse_time(b)?));
     }
-    score::check_perf_windows(&perf_windows, &leader, spec.perf_buffer_days)?;
+    score::check_perf_windows(&perf_windows, &splits, &leader, spec.perf_buffer_days)?;
     let all_instruments = instruments.clone();
     instruments.retain(|i| bars.contains_key(&i.symbol));
     let load = move |lo: Ms, hi: Ms| -> Result<BacktestData> {
