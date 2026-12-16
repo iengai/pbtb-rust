@@ -66,8 +66,11 @@ passivbot_engines = {
   # cannot retry on fresh quotes, so the bot plans nothing, silently, until
   # restarted. PASSIVBOT_PLAN_STALL_EXIT_S makes a bot with no accepted plan
   # for that long exit 31, which the task-state lambda relaunches and reports.
+  # The entrypoint restarts passivbot inside the task daily at 22:00 UTC: on
+  # 512 units v9.0.0's loop slows from ~8 s to ~21 s within a day and late
+  # signed requests then fail Bybit's recv_window.
   "9" = {
-    image_tag = "v9.0.0-pbtb2-arm64"
+    image_tag = "v9.0.0-pbtb3-arm64"
     memory    = 1536
     cpu       = 512
     environment = {

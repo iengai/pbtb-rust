@@ -399,6 +399,8 @@ Bump `<N>` per patch set; the line's `image_tag` names it. Patches:
   plan (logged `ordinary planning stalled past the watchdog limit`). The
   task-state lambda relaunches exit 31 through the start lock and sends a
   Telegram notice.
+- `pbtb3`: no passivbot patch; the image's entrypoint gains the daily
+  restart below (pbtb-rust #334).
 
 Same S3 contract as the v7/v8 image; what differs at launch:
 
