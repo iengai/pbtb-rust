@@ -481,6 +481,23 @@ impl StrategyConfig {
         Ok(())
     }
 
+    /// The only symbols this strategy can read or trade, when it names them
+    /// all: `universe.include` plus symbol-gate references. `None` when it
+    /// ranks or gates on the whole market (no include list, or a breadth gate).
+    pub fn symbol_scope(&self) -> Option<Vec<String>> {
+        let include = self.universe.include.as_ref()?;
+        let mut out = include.clone();
+        for g in &self.entry.market_gates {
+            match g {
+                MarketGate::Symbol { symbol, .. } => out.push(symbol.clone()),
+                MarketGate::Breadth { .. } => return None,
+            }
+        }
+        out.sort();
+        out.dedup();
+        Some(out)
+    }
+
     /// Symbols whose entries are decided at every 1m close; empty unless
     /// `entry.every_minute`.
     pub fn minute_entry_symbols(&self) -> &[String] {

@@ -187,12 +187,14 @@ impl PaperTrader {
     /// re-decide on the new account for the resting set, as the backtester
     /// does at each hour. The resting set meets 1m bars from `placed` on
     /// (never before `t`): a plan made late cannot fill on earlier prices.
+    /// Market fills are stamped `now`, when `tickers` priced them.
     pub fn on_hour(
         &mut self,
         state: &mut PaperState,
         t: Ms,
         tickers: &BTreeMap<String, f64>,
         placed: Ms,
+        now: Ms,
     ) -> Vec<Fill> {
         for (s, px) in tickers {
             self.prices.insert(s.clone(), *px);
@@ -216,9 +218,10 @@ impl PaperTrader {
             prices: &live,
             min_qty: &self.min_qty,
         };
-        fills.extend(broker.submit(&plan, t).unwrap_or_default());
+        let now = now.max(t);
+        fills.extend(broker.submit(&plan, now).unwrap_or_default());
         if !plan.market.is_empty() {
-            fills.extend(self.replan(state, t, &live));
+            fills.extend(self.replan(state, now, &live));
         }
         state.resting_since_ms = state.resting_since_ms.max(placed);
         state.decided_through_ms = t - HOUR_MS;
@@ -781,7 +784,7 @@ mod tests {
         let t = 10 * HOUR_MS;
         trader.last_bar.insert("A".into(), t - HOUR_MS);
         let placed = t + 40 * MINUTE_MS;
-        trader.on_hour(&mut state, t, &BTreeMap::new(), placed);
+        trader.on_hour(&mut state, t, &BTreeMap::new(), placed, t);
         assert!(
             state.resting.iter().any(|o| o.reason == Reason::TakeProfit),
             "{:?}",
