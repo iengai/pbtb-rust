@@ -39,6 +39,7 @@ Results count only with `--minutes`, and only when the reply's `missing_minutes`
 | `add_tol`, `exit_tol` | `{price, time, hold_frac}`. Defaults are 1% and 1 h. Exits also get a tenth of the leader's hold. |
 | `placebo_days` | Shifts of the leader's entries for the entry placebo. Default ±2, 5, 8, 11, 14. |
 | `warmup_days`, `tail_days` | Indicator warm-up (default 45), and how long the add and exit stages run past a split's end (default 14). |
+| `perf_windows` | Name -> `[start, end)` of history the `perf` stage may run on besides the splits, loaded when a trial first names it (one window cached at a time). Each must end `perf_buffer_days` (default 60) before the leader's first event or start after his last one; the scorer refuses to start otherwise. |
 
 ## Trials
 
@@ -47,7 +48,7 @@ The searcher sends a request line, and the scorer answers with a reply line.
 Request:
 
 ```
-{"trial_id": 7, "split": "fit", "stage": "entry|add|exit",
+{"trial_id": 7, "split": "fit", "stage": "entry|add|exit|perf",
  "params": {"/exit/take_profit": 0.077, "/ladder/legs/0/distance": 0.24},
  "fidelity": 1.0, "seed": 3}
 ```
@@ -64,6 +65,7 @@ What each stage runs:
 - **exit**: his entries and adds are injected, and our entries and adds are blocked. Our exits are compared with his, within `exit_tol`.
   - A leader position still open at the run's end is censored.
   - If he exited and we did not, that position is a miss.
+- **perf**: our own strategy alone on a split or a `perf_windows` window; no leader events are used. It is the second layer of the replication method (engine `docs/DESIGN.md`, Behaviour overlap): among candidates already aligned with the leader, history outside his record rejects those that blow up and ranks the rest. Fidelity must be 1 or absent.
 
 Reply:
 
@@ -82,6 +84,7 @@ Reply:
   - At the entry stage it is the F1 rescaled against the placebo, `(F1 - placebo) / (1 - placebo)`. `baseline.skill.entry` is the placebo F1.
   - At the add and exit stages it is the F1, and the baseline is 0. Here our side is conditioned on his real positions, so a time-shifted placebo has no meaning.
 - `n_events` is the leader's event count for the stage, which is what the searcher's `min_events` checks.
+- An entry reply also carries `our_entries`: `[ts, matched]` for each of our entries, so precision can be resampled by week like `hits` resamples recall.
 - A result counts only when `minutes` is true and `missing_minutes` is 0.
 
 - `hits` has one entry per leader position, for counting effective sample size:
@@ -92,6 +95,18 @@ Reply:
 - A trial that fails returns `{"trial_id", "error"}`, and the scorer keeps serving.
 - `dropped` counts his positions whose entry hour the data does not cover. These are left out of every stage and of the placebo.
 - A stage whose leader data has fewer events than the study's `min_events` cannot be identified; for example, the add stage for a leader who never adds. Don't create a study for that stage.
+
+A `perf` reply has no leader fields:
+
+```
+{"trial_id": 9, "objectives": {"perf": {"ret": 0.21, "max_dd": 0.08, "intrabar_dd": 0.11,
+   "calmar": 2.6, "entries": 140, "entries_per_week": 5.4}},
+ "n_events": 140, "liquidated": false, "minutes": true, "minute_hours": 9120,
+ "missing_minutes": 0, "wall_ms": 2310, "data_hash": "…", "code_version": "0.1.0"}
+```
+
+- `ret` is the run's multiple minus 1; `max_dd` the largest fall of hourly closing equity; `intrabar_dd` the same with every position at its bar's adverse extreme; `calmar` is `ret / max_dd`, `null` when `max_dd` is 0.
+- The candidate's own drawdown inside the record, which caps it elsewhere, is a `perf` trial on a split.
 
 ## Segments
 
