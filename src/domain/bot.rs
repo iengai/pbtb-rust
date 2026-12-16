@@ -186,9 +186,10 @@ impl Bot {
 
     /// Whether the bot is meant for the public showcase page. The link and the
     /// choice are separate, so hiding a bot keeps its link and a bot without
-    /// one can still be shown.
+    /// one can still be shown. A paper bot never is: its curve is its owner's
+    /// alone.
     pub fn on_showcase(&self) -> bool {
-        self.showcase.unwrap_or(self.public_url.is_some())
+        !self.is_paper() && self.showcase.unwrap_or(self.public_url.is_some())
     }
 
     /// Record the operator's showcase choice.
@@ -253,6 +254,20 @@ mod tests {
             Err(DomainError::InvalidBotName(_))
         ));
         assert!(Bot::validate_name("my-bot").is_ok());
+    }
+
+    #[test]
+    fn a_paper_bot_is_never_on_the_showcase() {
+        let mut bot = Bot::create(
+            "u".into(),
+            Exchange::Bybit,
+            "p".into(),
+            PAPER_API_KEY.into(),
+            "1000".into(),
+            1,
+        );
+        bot.set_showcase(true, 2);
+        assert!(!bot.on_showcase());
     }
 
     #[test]

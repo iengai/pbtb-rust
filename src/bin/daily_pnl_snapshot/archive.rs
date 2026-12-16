@@ -175,7 +175,11 @@ pub async fn run(state: &AppState, now_ms: i64, deadline_ms: i64) -> Result<()> 
     let months = complete_months(horizon_ms, now_ms);
 
     let mut tally = Tally::default();
-    for bot in bots.iter().filter(|b| b.exchange == Exchange::Bybit) {
+    // A paper bot has no exchange account to archive.
+    for bot in bots
+        .iter()
+        .filter(|b| b.exchange == Exchange::Bybit && !b.is_paper())
+    {
         if let Err(e) = archive_bot(
             state,
             &cfg.bucket_name,

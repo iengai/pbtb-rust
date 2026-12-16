@@ -83,6 +83,16 @@ resource "aws_iam_role_policy" "s3" {
         Resource = "arn:aws:s3:::${var.config_bucket_name}/*"
       },
       {
+        # A paper bot's account is read from the bot's prefix: the engine's
+        # fills are one object per day, found by listing, and a runtime's state
+        # file the bot never wrote must read as NoSuchKey (an absence), not
+        # AccessDenied (a fault).
+        Sid      = "ListConfigs"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = "arn:aws:s3:::${var.config_bucket_name}"
+      },
+      {
         # GetObject is needed to read the accumulated per-bot state each run.
         Sid      = "ReadWriteChartData"
         Effect   = "Allow"

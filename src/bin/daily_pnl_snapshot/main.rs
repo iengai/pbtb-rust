@@ -7,7 +7,9 @@ use crate::config::DailyPnlSnapshotConfig;
 use pbtb_rust::config::configs::load_config;
 use pbtb_rust::domain::SystemClock;
 use pbtb_rust::infra::client::{create_dynamodb_client, create_s3_client};
-use pbtb_rust::infra::{DynamoBotRepository, S3ApiKeyRepository, S3ShowcaseStore};
+use pbtb_rust::infra::{
+    DynamoBotRepository, S3ApiKeyRepository, S3PaperFillRepository, S3ShowcaseStore,
+};
 use pbtb_rust::observability::Telemetry;
 
 mod archive;
@@ -16,6 +18,7 @@ mod config;
 mod event_handler;
 mod hyperliquid;
 mod model;
+mod paper;
 mod s3_writer;
 
 /// Cold-start state, reused across warm invocations.
@@ -29,6 +32,7 @@ pub struct AppState {
     /// key and secret, or the Hyperliquid account address (its API wallet key
     /// is never used here).
     api_keys: Arc<S3ApiKeyRepository>,
+    paper_fills: Arc<S3PaperFillRepository>,
     /// Writes the per-bot chart JSON to the chart bucket and the raw history
     /// to the archive bucket (the client is shared with the config store
     /// above, the bucket names are not).
@@ -66,6 +70,11 @@ async fn main() -> Result<(), Error> {
         configs.s3.bucket_name.clone(),
     ));
 
+    let paper_fills = Arc::new(S3PaperFillRepository::new(
+        s3_client.clone(),
+        configs.s3.bucket_name.clone(),
+    ));
+
     let showcase = Arc::new(S3ShowcaseStore::new(
         s3_client.clone(),
         &configs.chart,
@@ -80,6 +89,7 @@ async fn main() -> Result<(), Error> {
         configs: Arc::new(configs),
         bots,
         api_keys,
+        paper_fills,
         s3: s3_client,
         showcase,
         http,
