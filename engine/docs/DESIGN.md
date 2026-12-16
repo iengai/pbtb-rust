@@ -131,9 +131,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   `paper.maintenance_margin_rate` (default 1%) and no tiers, and exits as
   wiped out.
 - Each instrument's `minOrderQty` applies to opening orders, and `decide`
-  rounds quantities to its `qtyStep`. Paper reads both from Bybit; the
-  backtest data sources carry neither (0), so backtest quantities are
-  unrounded and a backtest can differ from paper on small orders.
+  rounds quantities to its `qtyStep`. Paper reads both from Bybit;
+  `pbtb-bt` and `pbtb-bc` read both from the `--instruments` file
+  (`lotSizeFilter`), and a symbol missing there is unrounded (0).
 - Paper's hourly plan rests from the minute after it was made, so the
   minutes between the hour and that plan are not matched. Paper fetches 1h
   bars only for the symbols a strategy names (`universe.include` and symbol

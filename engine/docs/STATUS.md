@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-16 -- backtest rounds quantities to the exchange step
+
+**Changed.** `InstrumentMeta::qty_step` reads `lotSizeFilter.qtyStep`, and `pbtb-bt` / `pbtb-bc` set `Instrument.qty_step` from it next to `min_qty`, so `decide` rounds backtest quantities as it does in paper. Workspace version 0.2.1, so `pbtb-bc`'s `code_version` tells rounded scores from unrounded ones. Why: the NautilusTrader cross-check (Top_Trading, 2026-09-14..12-14) found backtest quantities unrounded, the largest residual against it (+0.6 pp return).
+
+**Verified.** Unit test: `minOrderQty` and `qtyStep` read from `lotSizeFilter`, 0 when absent.
+
+**Next.** Split fills that gap through a resting limit (maker at the limit) from orders already marketable when placed (taker at market).
+
 ## 2026-12-16 -- paper pays funding and liquidates at the maintenance margin
 
 **Changed.** At each hourly step paper reads `/v5/market/funding/history` for every held symbol since the newest settlement it paid (`PaperState.funding_through`, per symbol; else since the position opened, never before `funding_since_ms`: the start, or the first resume of an account saved without funding, so no backlog is charged), and settles it at the latest price, so a rate published late is paid at the next step; a symbol whose history fails is asked again the next hour without holding back the others, and after a transient failure the remaining symbols wait for the next hour too; `funding_paid` is kept in the state and logged on `[heartbeat]`. The account exits as wiped out when equity falls to `paper.maintenance_margin_rate` (default 0.01) of the open notional, where it was equity <= 0. Why: backtests pay funding since #330, and paper must price the same way to audit them.
