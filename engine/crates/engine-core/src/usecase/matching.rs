@@ -151,6 +151,8 @@ mod tests {
             legs: 1,
             last_fill_price: avg,
             last_fill_qty: qty,
+            first_fill_price: avg,
+            first_fill_qty: qty,
             opened_ms: 0,
             best_price: avg,
         }

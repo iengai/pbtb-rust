@@ -27,6 +27,19 @@ pub struct StrategyConfig {
     pub ladder: LadderSpec,
     pub exit: ExitSpec,
     pub risk: RiskSpec,
+    /// Per-symbol values that replace the strategy-wide ones.
+    #[serde(default)]
+    pub symbols: BTreeMap<String, SymbolOverride>,
+}
+
+/// Values one symbol uses instead of the strategy-wide ones.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SymbolOverride {
+    /// Replaces the `distance` of every ladder leg.
+    pub leg_distance: Option<f64>,
+    pub take_profit: Option<f64>,
+    pub entry_pullback: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +78,12 @@ pub struct EntrySpec {
     /// Every condition must hold on a candidate for it to be entered.
     #[serde(default)]
     pub conditions: Vec<Condition>,
+    /// A symbol is entered only once price has pulled back this fraction
+    /// from its most favourable 1m extreme since its last position closed
+    /// (since the first observation before any close): for a long, the
+    /// highest high; for a short, the lowest low. Needs `every_minute`.
+    #[serde(default)]
+    pub pullback: Option<f64>,
     /// UTC hours (0-23) at which new positions may open; empty = any hour.
     #[serde(default)]
     pub hours_utc: Vec<u8>,
@@ -81,6 +100,11 @@ pub struct EntrySpec {
     /// Held positions keep their exits and adds.
     #[serde(default)]
     pub market_gates: Vec<MarketGate>,
+    /// Entries are also decided at every 1m close, for the
+    /// `universe.include` symbols only, so a position can reopen in the
+    /// minute its take-profit fills. Requires `universe.include`.
+    #[serde(default)]
+    pub every_minute: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -203,6 +227,10 @@ pub struct LadderSpec {
     /// Every condition must hold on the symbol for an add to be placed.
     #[serde(default)]
     pub add_conditions: Vec<Condition>,
+    /// An entry whose quantity rounds below the symbol's minimum is raised
+    /// to the minimum instead of skipped.
+    #[serde(default)]
+    pub round_up_to_min_qty: bool,
     /// No add once the position's cost (qty x average price) reaches this,
     /// in quote currency; the add that crosses it is still placed.
     #[serde(default)]
@@ -248,6 +276,11 @@ pub struct Leg {
 pub enum LegAnchor {
     AvgPrice,
     LastFill,
+    /// An evenly spaced grid from the position's first fill: add `k`
+    /// (1 = the first add) rests at `distance x k` from it, sized at the
+    /// first fill's quantity times the product of the legs' `qty_mult` up to
+    /// `k`, so rounding one leg does not carry into the next.
+    FirstFill,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -328,6 +361,22 @@ impl StrategyConfig {
                     c.feature
                 ));
             }
+        }
+        if self.entry.every_minute && self.minute_entry_symbols().is_empty() {
+            return err("entry.every_minute needs a non-empty universe.include".into());
+        }
+        let uses_pullback = self.entry.pullback.is_some()
+            || self.symbols.values().any(|o| o.entry_pullback.is_some());
+        if uses_pullback && !self.entry.every_minute {
+            return err("entry pullback needs entry.every_minute".into());
+        }
+        let positive = |f: Option<f64>| f.is_none_or(|f| f.is_finite() && f > 0.0);
+        if !positive(self.entry.pullback)
+            || !self.symbols.values().all(|o| {
+                positive(o.leg_distance) && positive(o.take_profit) && positive(o.entry_pullback)
+            })
+        {
+            return err("pullback, leg_distance and take_profit must be > 0".into());
         }
         if self.entry.top_n == 0 {
             return err("entry.top_n must be > 0".into());
@@ -424,6 +473,37 @@ impl StrategyConfig {
             return err("exit fractions must be > 0".into());
         }
         Ok(())
+    }
+
+    /// Symbols whose entries are decided at every 1m close; empty unless
+    /// `entry.every_minute`.
+    pub fn minute_entry_symbols(&self) -> &[String] {
+        match (&self.universe.include, self.entry.every_minute) {
+            (Some(inc), true) => inc,
+            _ => &[],
+        }
+    }
+
+    pub fn take_profit(&self, symbol: &str) -> Option<f64> {
+        self.symbols
+            .get(symbol)
+            .and_then(|o| o.take_profit)
+            .or(self.exit.take_profit)
+    }
+
+    pub fn entry_pullback(&self, symbol: &str) -> Option<f64> {
+        self.symbols
+            .get(symbol)
+            .and_then(|o| o.entry_pullback)
+            .or(self.entry.pullback)
+    }
+
+    /// `leg`'s distance for `symbol`.
+    pub fn leg_distance(&self, symbol: &str, leg: &Leg) -> f64 {
+        self.symbols
+            .get(symbol)
+            .and_then(|o| o.leg_distance)
+            .unwrap_or(leg.distance)
     }
 
     /// The leg spec for the `n`-th add (0 = the first add after the initial fill).

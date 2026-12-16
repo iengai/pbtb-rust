@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "top_trading_v1",
+  "side": "long",
+  "features": {
+    "ret_1h": { "kind": "return", "hours": 1 }
+  },
+  "universe": { "include": ["DOGEUSDT", "ONDOUSDT", "HYPEUSDT"] },
+  "score": { "terms": [ { "feature": "ret_1h", "weight": 1.0 } ] },
+  "entry": { "top_n": 3, "every_minute": true },
+  "ladder": {
+    "initial": { "quote": 0.6 },
+    "repeat": { "distance": 0.01316, "from": "first_fill", "qty_mult": 1.42 },
+    "max_legs": 60,
+    "round_up_to_min_qty": true
+  },
+  "exit": { "take_profit": 0.0109 },
+  "risk": { "max_positions": 3 },
+  "symbols": {
+    "ONDOUSDT": { "leg_distance": 0.0103 },
+    "HYPEUSDT": { "take_profit": 0.02, "entry_pullback": 0.011 }
+  }
+}

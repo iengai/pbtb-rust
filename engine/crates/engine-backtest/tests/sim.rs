@@ -44,6 +44,7 @@ fn data(path: &[(f64, f64, f64, f64)]) -> BacktestData {
             symbol: "A".into(),
             listed_ms: 0,
             min_qty: 0.0,
+            qty_step: 0.0,
         }],
         bars: BTreeMap::from([("A".to_string(), bars)]),
     }
@@ -339,6 +340,7 @@ fn minute_re_plans_do_not_see_whole_hour_fills_of_other_symbols() {
         symbol: "B".into(),
         listed_ms: 0,
         min_qty: 0.0,
+        qty_step: 0.0,
     });
     // A adds at 105 in minute 0 and closes there: a loss of 5. Against
     // equity 995 (B still at its open) that breaches 0.49%; against B's
@@ -639,4 +641,71 @@ fn minutes_before_a_replayed_entry_do_not_move_its_best_price() {
     p.end_ms = 5 * HOUR_MS;
     let r = run_with(&c, &d, &p, Some(&m)).unwrap();
     assert_eq!(reasons(&r), vec![(Reason::Entry, 100.0)]);
+}
+
+fn minute_grid_cfg(pullback: Option<f64>) -> StrategyConfig {
+    let mut v = json!({
+        "version": 1, "name": "t", "side": "long",
+        "features": { "ret": { "kind": "return", "hours": 1 } },
+        "universe": { "include": ["A"] },
+        "score": { "terms": [ { "feature": "ret", "weight": 1.0 } ] },
+        "entry": { "top_n": 1, "every_minute": true },
+        "ladder": {
+            "initial": { "quote": 100.0 },
+            "repeat": { "distance": 0.01, "from": "first_fill", "qty_mult": 2.0 },
+            "max_legs": 10
+        },
+        "exit": { "take_profit": 0.01 },
+        "risk": { "max_positions": 1 }
+    });
+    if let Some(p) = pullback {
+        v["entry"]["pullback"] = json!(p);
+    }
+    StrategyConfig::from_json(&v.to_string()).unwrap()
+}
+
+#[test]
+fn every_minute_entries_reopen_at_the_close_of_the_take_profit_minute() {
+    let d = data(&[(100.0, 101.0, 97.9, 101.0)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 98.9, 99.0),
+        (99.0, 99.0, 97.9, 98.0),
+        (98.0, 101.0, 98.0, 101.0),
+    ]);
+    let r = run_with(&minute_grid_cfg(None), &d, &params(1, 1000.0), Some(&m)).unwrap();
+    // Adds at 1 and 2 steps below the first fill, at 2x and 4x its quantity.
+    let avg: f64 = (100.0 + 2.0 * 99.0 + 4.0 * 98.0) / 7.0;
+    let tp = (avg * 1.01 * 1e6).round() / 1e6;
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 99.0),
+            (Reason::Add, 98.0),
+            (Reason::TakeProfit, tp),
+            (Reason::Entry, 101.0),
+        ]
+    );
+    let qty: Vec<f64> = r.fills.iter().map(|f| f.qty).collect();
+    assert_eq!(qty[..3], [1.0, 2.0, 4.0]);
+    assert_eq!(r.fills[4].ts, 3 * HOUR_MS + 3 * MINUTE_MS);
+}
+
+#[test]
+fn pullback_entries_wait_for_the_pullback_inside_the_hour() {
+    let d = data(&[(100.0, 103.0, 100.0, 100.5)]);
+    let m = Minutes(vec![
+        (100.0, 103.0, 100.0, 102.0),
+        (102.0, 102.0, 100.0, 100.5),
+    ]);
+    let r = run_with(
+        &minute_grid_cfg(Some(0.02)),
+        &d,
+        &params(1, 1000.0),
+        Some(&m),
+    )
+    .unwrap();
+    // 100.5 <= 103 x 0.98; the hour's open had no observed high yet.
+    assert_eq!(reasons(&r), vec![(Reason::Entry, 100.5)]);
+    assert_eq!(r.fills[0].ts, 3 * HOUR_MS + 2 * MINUTE_MS);
 }

@@ -169,15 +169,16 @@ impl PaperTrader {
     }
 
     /// Symbols whose 1m bars must be watched: every held symbol, observed
-    /// each minute whether or not it has resting orders, and every symbol
-    /// with resting orders.
-    pub fn watched(state: &PaperState) -> BTreeSet<String> {
+    /// each minute whether or not it has resting orders, every symbol with
+    /// resting orders, and the symbols whose entries are decided each minute.
+    pub fn watched(&self, state: &PaperState) -> BTreeSet<String> {
         state
             .account
             .positions
             .keys()
             .cloned()
             .chain(state.resting.iter().map(|o| o.symbol.clone()))
+            .chain(self.cfg.minute_entry_symbols().iter().cloned())
             .collect()
     }
 
@@ -261,6 +262,33 @@ impl PaperTrader {
                 .cloned(),
         );
         self.submit_plan(state, &plan, now, prices)
+    }
+
+    /// `entry.every_minute`: the plan's entries for `flat` symbols execute
+    /// at the minute's close, as in the backtest, and each position opened
+    /// takes its resting orders at once; other symbols keep theirs.
+    fn enter_at_close(
+        &mut self,
+        state: &mut PaperState,
+        close: Ms,
+        flat: &BTreeSet<String>,
+    ) -> Vec<Fill> {
+        let prices = self.prices.clone();
+        let mut plan = self.plan(state, close, &prices);
+        plan.market
+            .retain(|o| o.reason == Reason::Entry && !o.reduce_only && flat.contains(&o.symbol));
+        if plan.market.is_empty() {
+            return Vec::new();
+        }
+        plan.resting = state.resting.clone();
+        let since = state.resting_since_ms;
+        let mut fills = self.submit_plan(state, &plan, close, &prices);
+        state.resting_since_ms = since;
+        let opened: BTreeSet<String> = fills.iter().map(|f| f.symbol.clone()).collect();
+        if !opened.is_empty() {
+            fills.extend(self.replan_symbols(state, close, &prices, &BTreeSet::new(), &opened));
+        }
+        fills
     }
 
     fn submit_plan(
@@ -415,12 +443,29 @@ impl PaperTrader {
                 // Matched, then observed, then priced: the backtest's order.
                 if let Some(p) = state.account.positions.get_mut(symbol) {
                     p.observe(bar.high, bar.low);
+                } else if !checked.contains(symbol) {
+                    state.account.observe_flat(symbol, bar.high, bar.low);
                 }
                 self.prices.insert(symbol.clone(), bar.close);
             }
             if !checked.is_empty() {
                 let prices = self.prices.clone();
                 fills.extend(self.replan_symbols(state, close, &prices, &checked, &filled));
+            }
+            let flat: BTreeSet<String> = self
+                .cfg
+                .minute_entry_symbols()
+                .iter()
+                .filter(|s| {
+                    !state.account.positions.contains_key(s.as_str())
+                        && bars
+                            .get(s.as_str())
+                            .is_some_and(|b| b.iter().any(|b| b.ts == minute))
+                })
+                .cloned()
+                .collect();
+            if !flat.is_empty() {
+                fills.extend(self.enter_at_close(state, close, &flat));
             }
         }
         fills
@@ -430,7 +475,7 @@ impl PaperTrader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_core::domain::market::Side;
+    use engine_core::domain::market::{Instrument, Side};
 
     fn order(
         symbol: &str,
@@ -618,7 +663,10 @@ mod tests {
     fn a_held_symbol_without_resting_orders_is_still_watched() {
         let mut state = short_with_take_profit();
         state.resting.clear();
-        assert!(PaperTrader::watched(&state).contains("A"));
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let trader = PaperTrader::new(cfg, params());
+        assert!(trader.watched(&state).contains("A"));
     }
 
     #[test]
@@ -828,5 +876,56 @@ mod tests {
         let fills = trader.on_minute_bars(&mut state, &bars);
         assert!(fills.is_empty());
         assert_eq!(state.resting.len(), 1);
+    }
+
+    #[test]
+    fn every_minute_entries_fill_at_the_close_and_pullbacks_wait() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/top_trading.json")).unwrap();
+        let mut trader = PaperTrader::new(cfg, PaperParams::default());
+        let inst = |s: &str, min: f64| Instrument {
+            symbol: s.into(),
+            listed_ms: 0,
+            min_qty: min,
+            qty_step: min,
+        };
+        trader.set_instruments(vec![inst("DOGEUSDT", 1.0), inst("HYPEUSDT", 0.01)]);
+        for s in ["DOGEUSDT", "HYPEUSDT"] {
+            trader.on_hour_bar(s, &bar(0, 100.0, 100.0));
+            trader.on_hour_bar(s, &bar(HOUR_MS, 100.0, 100.0));
+        }
+        let mut state = PaperState::new(300.0, 0);
+        assert!(trader.watched(&state).contains("HYPEUSDT"));
+        let t = 2 * HOUR_MS;
+        let bars = BTreeMap::from([
+            ("DOGEUSDT".to_string(), vec![bar(t, 101.0, 99.0)]),
+            (
+                "HYPEUSDT".to_string(),
+                vec![bar(t, 101.0, 100.0), bar(t + MINUTE_MS, 100.0, 98.0)],
+            ),
+        ]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
+        let got: Vec<(&str, Ms, f64, f64)> = fills
+            .iter()
+            .map(|f| (f.symbol.as_str(), f.ts, f.price, f.qty))
+            .collect();
+        // DOGE: 0.6 USDT rounds to 0, raised to its 1-unit minimum. HYPE waits
+        // for a close 1.1% under its high: 100.5 is not, 99 is.
+        assert_eq!(
+            got,
+            vec![
+                ("DOGEUSDT", t + MINUTE_MS, 100.0, 1.0),
+                ("HYPEUSDT", t + 2 * MINUTE_MS, 99.0, 0.01),
+            ]
+        );
+        for s in ["DOGEUSDT", "HYPEUSDT"] {
+            let reasons: Vec<Reason> = state
+                .resting
+                .iter()
+                .filter(|o| o.symbol == s)
+                .map(|o| o.reason)
+                .collect();
+            assert_eq!(reasons, vec![Reason::TakeProfit, Reason::Add], "{s}");
+        }
     }
 }

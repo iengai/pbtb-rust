@@ -2,6 +2,35 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-16 -- Top_Trading grid: minute entries, first-fill grid, per-symbol values
+
+**Changed.** Strategy config blocks for Top_Trading's long grid
+(`configs/top_trading.json`), each optional and off by default:
+- `entry.every_minute`: entries of the `universe.include` symbols are also
+  decided at every 1m close, in the backtest minute walk and in paper, so a
+  position reopens in the minute its take-profit fills.
+- `entry.pullback` (or per symbol `entry_pullback`): enter only after price
+  pulls back that fraction from the 1m high (short: low) since the symbol's
+  last close. The range lives in `Account.flat_range`.
+- Ladder anchor `first_fill`: add k rests at `distance x k` from the first
+  fill, sized first qty x the product of the legs' multipliers.
+- `symbols.<SYM>`: per-symbol `leg_distance`, `take_profit`, `entry_pullback`.
+- `Instrument.qty_step` (Bybit `qtyStep`): decide rounds entry and add
+  quantities to it; `ladder.round_up_to_min_qty` raises a too-small entry to
+  the minimum instead of skipping it.
+
+Why: the owner asked for a paper bot that mirrors Top_Trading's current
+per-symbol rules for fill-by-fill comparison with his live fills
+(300 USDT, first order 0.6 USDT).
+
+**Verified.** Unit tests (grid prices and quantities, overrides, pullback,
+rounding, config checks), a backtest minute-walk test (take-profit then
+reopen at that minute's close; pullback entry inside the hour) and a paper
+test (entry at the close, DOGE raised to its minimum, HYPE waits).
+
+**Next.** Paper bot toptrading-paper (300 USDT); the Top_Trading thread
+scores its fills against his daily.
+
 ## 2026-12-16 -- rerank of replication candidates (pbtb-opt rerank)
 
 **Changed.** `pbtb-opt rerank` and `pbtb-opt rerank-holdout`
