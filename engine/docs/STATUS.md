@@ -7,12 +7,12 @@ Newest entry first: what changed, what was verified, next action.
 **Changed.** `pbtb-bc` stage `perf`: the trial's parameters run alone (no
 replay) on a split or a spec `perf_windows` window, loaded on demand and
 cached one at a time; the reply carries return, drawdown, intrabar
-drawdown, Calmar, entries per week and liquidation. Windows must clear the
-leader's record and `perf_buffer_days` (60) before it, or the scorer does
-not start. Entry replies add `our_entries` (`[ts, matched]`) for weekly
-bootstrap of precision. Why: the owner's two-layer replication rule --
-align to the real fills first, then narrow the aligned candidates on
-history outside the record (pbtb-opt `rerank`, factor thread).
+drawdown, Calmar, entries per week and liquidation. Windows must end
+`perf_buffer_days` (60) before the leader's first event, or the scorer
+does not start; a window the data does not reach is an error. Entry replies add `our_entries` (`[ts, matched]`) for weekly
+bootstrap of precision. Why: aligned candidates are narrowed on history
+outside the record (`docs/DESIGN.md`, two layers); the ranking command,
+`pbtb-opt rerank`, is planned.
 
 **Verified.** Unit tests: perf on a split and on a loaded window (loader
 called once), unknown window and fidelity refused, window/record overlap

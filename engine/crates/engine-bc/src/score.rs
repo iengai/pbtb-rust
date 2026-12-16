@@ -130,33 +130,37 @@ pub struct Scorer<'a> {
     pub data_end: Ms,
     pub data_hash: String,
     pub perf_windows: BTreeMap<String, (Ms, Ms)>,
-    /// Bars for `[lo, hi)`, used for perf windows outside the loaded data.
+    /// Loads bars for perf windows outside the loaded data.
     pub load: Box<dyn Fn(Ms, Ms) -> Result<BacktestData> + 'a>,
     /// The last perf window's bars, so trials on one window load it once.
     pub perf_cache: RefCell<Option<(String, Rc<BacktestData>)>>,
 }
 
-/// Perf windows must end this far before the leader's first event; a window
-/// that reaches into his record would let the backtest see the period the
-/// alignment was fitted on.
+/// Perf windows must end `buffer_days` before the leader's first event: a
+/// window inside his record would see the period alignment was fitted on,
+/// and data after his record start is kept for tracking him.
 pub fn check_perf_windows(
     windows: &BTreeMap<String, (Ms, Ms)>,
+    splits: &BTreeMap<String, (Ms, Ms)>,
     leader: &[TradeEvent],
     buffer_days: f64,
 ) -> Result<()> {
-    let Some(first) = leader.iter().map(|e| e.ts).min() else {
-        return Ok(());
-    };
-    let last = leader.iter().map(|e| e.ts).max().unwrap_or(first);
-    let clear = first - (buffer_days * DAY_MS as f64) as Ms;
+    let clear = leader
+        .iter()
+        .map(|e| e.ts)
+        .min()
+        .map(|first| first - (buffer_days * DAY_MS as f64) as Ms);
     for (name, &(a, b)) in windows {
         if a >= b {
             bail!("perf window {name}: start must be before end");
         }
-        if b > clear && a <= last {
-            bail!(
-                "perf window {name} overlaps the leader's record or the {buffer_days} days before it"
-            );
+        if splits.contains_key(name) {
+            bail!("perf window {name} has a split's name");
+        }
+        if let Some(clear) = clear
+            && b > clear
+        {
+            bail!("perf window {name} must end {buffer_days} days before the leader's first event");
         }
     }
     Ok(())
@@ -228,9 +232,21 @@ impl<'a> Scorer<'a> {
         }
         let cfg = self.config(t)?;
         let data = data.as_deref().unwrap_or(&self.data);
+        // The window as far as the data reaches; a window with no bars in
+        // it would read as a quiet, safe run.
+        let covered_end = data
+            .bars
+            .values()
+            .filter_map(|bars| bars.iter().rev().find(|c| c.ts < b).map(|c| c.ts + HOUR_MS))
+            .max()
+            .unwrap_or(a)
+            .min(b);
+        if covered_end <= a {
+            bail!("no bars inside {}", t.split);
+        }
         let r = run_with(&cfg, data, &self.sim(a, b, None)?, self.intrabar)?;
         let ret = r.multiple - 1.0;
-        let weeks = (b - a) as f64 / (7 * DAY_MS) as f64;
+        let weeks = (covered_end - a) as f64 / (7 * DAY_MS) as f64;
         let entries = r.positions_opened;
         Ok(json!({
             "objectives": {
@@ -243,6 +259,7 @@ impl<'a> Scorer<'a> {
                     "entries_per_week": entries as f64 / weeks,
                 }
             },
+            "covered_end": covered_end,
             "n_events": entries,
             "liquidated": r.liquidated_at.is_some(),
             "minute_hours": r.minute_hours,
@@ -691,10 +708,17 @@ mod tests {
         let b = s.score(&t).unwrap();
         assert_eq!(a["objectives"], b["objectives"]);
         assert_eq!(*calls.borrow(), 1);
+        assert_eq!(a["covered_end"], json!(24 * HOUR_MS));
         t.split = "nope".into();
         assert!(s.score(&t).is_err());
         t.split = "w".into();
         t.fidelity = Some(0.5);
+        assert!(s.score(&t).is_err());
+        // A window the data does not reach is an error, not a quiet run.
+        s.perf_windows
+            .insert("empty".into(), (100 * HOUR_MS, 200 * HOUR_MS));
+        t.fidelity = None;
+        t.split = "empty".into();
         assert!(s.score(&t).is_err());
     }
 
@@ -702,14 +726,15 @@ mod tests {
     fn perf_windows_must_clear_the_record_and_its_buffer() {
         let ev = vec![his(0, EventKind::Entry, 100 * 24, 100.0, 1.0)];
         let day = |d: i64| d * DAY_MS;
-        let ok = BTreeMap::from([("a".to_string(), (day(0), day(30)))]);
-        assert!(check_perf_windows(&ok, &ev, 60.0).is_ok());
-        let near = BTreeMap::from([("b".to_string(), (day(0), day(50)))]);
-        assert!(check_perf_windows(&near, &ev, 60.0).is_err());
-        let inside = BTreeMap::from([("c".to_string(), (day(99), day(101)))]);
-        assert!(check_perf_windows(&inside, &ev, 0.0).is_err());
-        let after = BTreeMap::from([("d".to_string(), (day(101), day(120)))]);
-        assert!(check_perf_windows(&after, &ev, 0.0).is_ok());
+        let none = BTreeMap::new();
+        let w = |name: &str, a, b| BTreeMap::from([(name.to_string(), (day(a), day(b)))]);
+        assert!(check_perf_windows(&w("a", 0, 30), &none, &ev, 60.0).is_ok());
+        assert!(check_perf_windows(&w("b", 0, 50), &none, &ev, 60.0).is_err());
+        assert!(check_perf_windows(&w("c", 99, 101), &none, &ev, 0.0).is_err());
+        assert!(check_perf_windows(&w("d", 101, 120), &none, &ev, 0.0).is_err());
+        assert!(check_perf_windows(&w("e", 5, 1), &none, &[], 0.0).is_err());
+        let fit = w("fit", 0, 1);
+        assert!(check_perf_windows(&w("fit", 0, 10), &fit, &ev, 0.0).is_err());
     }
 
     #[test]

@@ -91,15 +91,15 @@ placebo. `usecase::segments` splits per-position feature rows into
 segments of constant mean (exact optimal partitioning with a per-segment
 penalty), the candidate strategy versions to fit separately.
 
-Replication runs in two layers (owner, 2026-12-16; every leader). First,
+Replication runs in two layers, for every leader. First,
 alignment with the leader's real fills is the gate and the only success
 measure: a candidate passes on validation data when each stage clears its
 floor and sits within the noise band of the best. Second, the aligned
 candidates (at most 10) are run alone (`pbtb-bc` stage `perf`) on history
 outside his record and a buffer before it: liquidation or a drawdown above
 the cap in any window rejects one, and the rest rank on bear windows only.
-A good backtest never replaces a rule that does not align; floors, band
-and reducer are in the BC method doc and `docs/BC_SCORER.md`.
+A good backtest never replaces a rule that does not align; the floors,
+band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 
 ## Known limits
 
