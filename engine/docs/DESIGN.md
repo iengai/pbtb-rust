@@ -119,6 +119,11 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   rounds quantities to its `qtyStep`. Paper reads both from Bybit; the
   backtest data sources carry neither (0), so backtest quantities are
   unrounded and a backtest can differ from paper on small orders.
+- Paper's hourly plan rests from the minute after it was made, so the
+  minutes between the hour and that plan are not matched. Paper fetches 1h
+  bars only for the symbols a strategy names (`universe.include` and symbol
+  gates) when it names them all, which keeps that gap to about a minute;
+  a whole-market strategy fetches every symbol and waits longer.
 - A ladder that is not a `first_fill` grid rests one add at a time: a leg
   reached after another in the same candle waits for the next candle. Bybit's 5 USDT minimum notional is not applied to our
   broker-tagged orders (seen live), so `min_notional` defaults to 0.

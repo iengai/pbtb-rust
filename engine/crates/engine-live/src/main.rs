@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine_core::domain::market::{Candle, HOUR_MS, MINUTE_MS, Ms};
+use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
 use engine_core::ports::{Fill, PortError};
 use engine_live::bybit::{BASE_URL, BybitPublic, Interval};
 use engine_live::envelope::{self, Mode};
@@ -135,6 +135,18 @@ where
         }
     }
     unreachable!("the last attempt returns")
+}
+
+/// The instruments the strategy can read or trade, plus any it holds: a
+/// strategy that names its symbols never needs the whole market's bars,
+/// which keep the hourly step from deciding minutes late.
+fn scoped(trader: &PaperTrader, state: &PaperState, list: Vec<Instrument>) -> Vec<Instrument> {
+    let Some(scope) = trader.cfg.symbol_scope() else {
+        return list;
+    };
+    list.into_iter()
+        .filter(|i| scope.contains(&i.symbol) || state.account.positions.contains_key(&i.symbol))
+        .collect()
 }
 
 /// Fetches `[from, to)` 1h bars of every instrument and feeds them in time
@@ -275,7 +287,7 @@ async fn main() {
     let instruments = retry("instruments", || market.instruments())
         .await
         .unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
-    trader.set_instruments(instruments);
+    trader.set_instruments(scoped(&trader, &state, instruments));
     feed_hours(&market, &mut trader, hour - warmup, hour).await;
     tracing::info!(symbols = trader.instruments().len(), "warmed up");
     // A restart inside an hour already decided waits for the next one.
@@ -315,6 +327,7 @@ async fn main() {
         // minute has been matched.
         if now_ms() >= hour + SETTLE_MS && matched_to >= hour {
             if let Ok(list) = retry("instruments", || market.instruments()).await {
+                let list = scoped(&trader, &state, list);
                 trader.set_instruments(list);
             }
             feed_hours(&market, &mut trader, hour - warmup, hour).await;
@@ -325,7 +338,7 @@ async fn main() {
             // window) rests from the next whole minute: the bars before it
             // were never in front of its orders.
             let placed = (now_ms().div_euclid(MINUTE_MS) + 1) * MINUTE_MS;
-            let fills = trader.on_hour(&mut state, hour, &tickers, placed);
+            let fills = trader.on_hour(&mut state, hour, &tickers, placed, now_ms());
             if placed > matched_to + MINUTE_MS {
                 matched_to = placed;
                 state.matched_through_ms = placed - MINUTE_MS;

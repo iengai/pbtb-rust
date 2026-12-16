@@ -1101,4 +1101,34 @@ mod tests {
             with(&|v| v["symbols"]["S9"] = serde_json::json!({ "take_profit": 0.02 })).is_err()
         );
     }
+
+    #[test]
+    fn a_strategy_naming_its_symbols_is_scoped_to_them_and_its_gates() {
+        let mut c = grid_cfg();
+        assert_eq!(
+            c.symbol_scope(),
+            Some(vec!["S0".to_string(), "S1".to_string()])
+        );
+        c.entry
+            .market_gates
+            .push(crate::domain::strategy::MarketGate::Symbol {
+                symbol: "BTCUSDT".into(),
+                feature: "ret".into(),
+                min: None,
+                max: None,
+            });
+        assert_eq!(c.symbol_scope().unwrap()[0], "BTCUSDT");
+        c.entry
+            .market_gates
+            .push(crate::domain::strategy::MarketGate::Breadth {
+                feature: "ret".into(),
+                above: 0.0,
+                min_share: None,
+                max_share: None,
+            });
+        assert_eq!(c.symbol_scope(), None);
+        c.entry.market_gates.clear();
+        c.universe.include = None;
+        assert_eq!(c.symbol_scope(), None);
+    }
 }
