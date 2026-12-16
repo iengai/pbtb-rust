@@ -4,7 +4,7 @@ resource "aws_ecs_cluster" "main" {
 
   # Off: it bills ~27 per-cluster/per-family custom metrics (~$5/month after
   # the free tier) and cannot be narrowed to fewer. Per-task memory comes from
-  # the runners' heartbeat (`mem_mb`: pb-runner, pbtb engine), which `bot-status --memory` reads.
+  # pb-runner's heartbeat (`mem_mb`), which `bot-status --memory` reads.
   setting {
     name  = "containerInsights"
     value = "disabled"
