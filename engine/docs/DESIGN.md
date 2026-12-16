@@ -122,7 +122,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   --funding`), at the latest 1h close instead of the mark price. Paper does
   not pay funding yet.
 - Risk-limit tiers are Bybit's current table applied to the whole history;
-  a run without them uses one flat rate. Paper does not check liquidation.
+  a symbol without tiers (no `--risk-limits`, or delisted since) uses
+  `maintenance_margin_rate`. Paper does not check liquidation.
 - Each instrument's `minOrderQty` applies to opening orders, and `decide`
   rounds quantities to its `qtyStep`. Paper reads both from Bybit; the
   backtest data sources carry neither (0), so backtest quantities are
