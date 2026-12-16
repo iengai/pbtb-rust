@@ -57,7 +57,14 @@ impl BotShowcaseUseCase {
         if !role.is_operator() {
             return Err(DomainError::OperatorOnly);
         }
-        self.bots.find_by_user_id(user_id).await
+        // A paper bot's curve is its owner's alone, never a public page's.
+        Ok(self
+            .bots
+            .find_by_user_id(user_id)
+            .await?
+            .into_iter()
+            .filter(|b| !b.is_paper())
+            .collect())
     }
 
     /// Record the choice. A bot that never had one is written even when it is
@@ -95,7 +102,7 @@ impl BotShowcaseUseCase {
         let Some(publisher) = &self.publisher else {
             return Ok(None);
         };
-        if shown {
+        if shown && !bot.is_paper() {
             Ok(Some(publisher.publish(bot).await? == Published::Live))
         } else {
             publisher.withdraw(bot).await?;
@@ -370,6 +377,31 @@ mod tests {
                 published: None
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_paper_bot_is_neither_offered_nor_published() {
+        let bots = Arc::new(InMemoryBots::default());
+        let paper = Bot::create(
+            "u".into(),
+            Exchange::Bybit,
+            "p".into(),
+            crate::domain::bot::PAPER_API_KEY.into(),
+            "1000".into(),
+            1,
+        );
+        bots.save(&paper).await.unwrap();
+        let publisher = FakePublisher::with_curve("p");
+        let uc = usecase(bots, Some(publisher.clone()));
+        assert!(uc.candidates(Role::Operator, "u").await.unwrap().is_empty());
+        assert_eq!(
+            uc.set(Role::Operator, "u", "p", true).await.unwrap(),
+            SetShowcaseOutcome::Updated {
+                shown: true,
+                published: Some(false)
+            }
+        );
+        assert_eq!(publisher.calls(), ["withdraw p"]);
     }
 
     #[tokio::test]

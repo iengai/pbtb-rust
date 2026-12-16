@@ -8,11 +8,12 @@ use lambda_runtime::{Error, LambdaEvent, tracing};
 use pbtb_rust::domain::Bot;
 use pbtb_rust::domain::configswitch::ConfigSwitchRepository;
 use pbtb_rust::domain::exchange::Exchange;
+use pbtb_rust::domain::paperfill::PaperFillRepository;
 use pbtb_rust::domain::showcase::{PublicBotSeries, is_published, public_id};
 use pbtb_rust::domain::user::UserRepository;
 
 use crate::{AppState, wall_ms};
-use crate::{archive, bybit, hyperliquid, model, s3_writer};
+use crate::{archive, bybit, hyperliquid, model, paper, s3_writer};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -140,6 +141,9 @@ async fn process_bot(
         tracing::warn!(bot_id = %bot.id, "no api keys stored; skipping");
         return Ok(false);
     };
+    if bot.is_paper() {
+        return process_paper_bot(state, bot, &creds.secret, now_ms).await;
+    }
 
     let chart_cfg = &state.configs.chart;
     let backfill_days = match bot.exchange {
@@ -236,6 +240,50 @@ async fn process_bot(
         built,
     )
     .await?;
+    Ok(true)
+}
+
+/// Build and store a paper bot's return series from its simulated account. The
+/// whole history is recomputed each run from the account's own record, so no
+/// collector state is kept: a `_state/` file is an exchange account's, and one
+/// left by a paper run would seed the curve of the same bot once it is given
+/// real keys. A paper bot yields no showcase artifact: its returns are the
+/// owner's to read on the console, never a public page's.
+async fn process_paper_bot(
+    state: &AppState,
+    bot: &Bot,
+    secret: &str,
+    now_ms: i64,
+) -> anyhow::Result<bool> {
+    let balance = paper::starting_balance(secret)?;
+    let fills = state
+        .paper_fills
+        .list(&bot.user_id, &bot.id)
+        .await
+        .context("read paper fills")?;
+    let (days, _) = model::aggregate(&paper::ledger(&fills, balance));
+    let returns = model::compute_points(&days, balance);
+    let switches = ConfigSwitchRepository::list_for_bot(&*state.bots, &bot.user_id, &bot.id)
+        .await
+        .context("read config switches")?;
+    let series = model::BotReturnSeries::new(
+        &bot.id,
+        &bot.name,
+        bot.exchange.as_str(),
+        returns,
+        &switches,
+        now_ms / 1000,
+    );
+
+    s3_writer::put_series(
+        &state.s3,
+        &state.configs.chart,
+        &bot.user_id,
+        &bot.id,
+        &series,
+    )
+    .await
+    .context("write series")?;
     Ok(true)
 }
 

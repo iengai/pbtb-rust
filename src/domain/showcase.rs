@@ -124,8 +124,8 @@ pub fn public_id(user_id: &str, bot_id: &str) -> String {
     hex::encode(&Sha256::digest(format!("{user_id}#{bot_id}"))[..6])
 }
 
-/// Whether a bot is published: it is on the showcase, on the operator's
-/// account. The same choice on any other account's row is inert.
+/// Whether a bot is published: it is on the showcase (never a paper bot), on
+/// the operator's account. The same choice on any other account's row is inert.
 pub fn is_published(bot: &Bot, operator: bool) -> bool {
     operator && bot.on_showcase()
 }
