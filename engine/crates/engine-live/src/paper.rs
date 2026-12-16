@@ -161,6 +161,38 @@ impl PaperTrader {
         self.instruments = instruments;
     }
 
+    /// Pays `symbol`'s settlements on its position at the latest price;
+    /// returns what it paid (negative when it received).
+    pub fn settle_funding(&self, state: &mut PaperState, symbol: &str, rates: &[(Ms, f64)]) -> f64 {
+        let Some(px) = self
+            .prices
+            .get(symbol)
+            .copied()
+            .or_else(|| state.account.positions.get(symbol).map(|p| p.avg_price))
+        else {
+            return 0.0;
+        };
+        let paid: f64 = rates
+            .iter()
+            .filter_map(|&(_, rate)| state.account.apply_funding(symbol, px, rate))
+            .sum();
+        state.funding_paid += paid;
+        paid
+    }
+
+    /// Maintenance margin of the open positions at the latest prices.
+    pub fn maintenance_margin(&self, state: &PaperState) -> f64 {
+        state
+            .account
+            .positions
+            .iter()
+            .map(|(s, p)| {
+                let px = self.prices.get(s).copied().unwrap_or(p.avg_price);
+                p.notional(px) * self.params.maintenance_margin_rate
+            })
+            .sum()
+    }
+
     /// Feeds one completed 1h bar. Bars of one symbol must arrive in order.
     pub fn on_hour_bar(&mut self, symbol: &str, bar: &Candle) {
         self.features.on_bar(symbol, bar);
@@ -564,6 +596,26 @@ mod tests {
         // The matcher, not the broker, judges a resting leg's size.
         assert_eq!(state.resting.len(), 2);
         assert_eq!(state.resting_since_ms, 7);
+    }
+
+    #[test]
+    fn funding_is_paid_at_the_latest_price_and_counted() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let mut t = PaperTrader::new(cfg, params());
+        let mut state = short_with_take_profit();
+        let sym = state.account.positions.keys().next().unwrap().clone();
+        let qty = state.account.positions[&sym].qty;
+        t.prices.insert(sym.clone(), 100.0);
+        let before = state.account.balance;
+        let paid = t.settle_funding(&mut state, &sym, &[(1, 0.001), (2, -0.003)]);
+        // A short receives a positive rate and pays a negative one.
+        assert!((paid - qty * 100.0 * 0.002).abs() < 1e-9);
+        assert!((state.account.balance - (before - paid)).abs() < 1e-9);
+        assert!((state.funding_paid - paid).abs() < 1e-12);
+        assert_eq!(t.settle_funding(&mut state, "NOPE", &[(1, 0.1)]), 0.0);
+        let mm = t.maintenance_margin(&state);
+        assert!((mm - qty * 100.0 * 0.01).abs() < 1e-9);
     }
 
     #[test]
