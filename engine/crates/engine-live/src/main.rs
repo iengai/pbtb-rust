@@ -223,7 +223,8 @@ async fn record(store: &dyn ObjectStore, fills: &[Fill]) {
 /// (or its opening) up to `hour`, at the latest prices. A symbol's cursor
 /// moves only to a settlement actually received, so one published late is
 /// paid at the next step. A symbol whose history cannot be read is asked
-/// again the next hour.
+/// again the next hour; after a transient failure (exchange down) the
+/// symbols not yet asked wait too, so one outage costs one retry budget.
 async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut PaperState, hour: Ms) {
     let held: Vec<(String, Ms)> = state
         .account
@@ -238,6 +239,10 @@ async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut Pap
         }
         match retry("funding", || market.funding(&s, from, hour)).await {
             Ok(rates) => due.push((s, rates)),
+            Err(e @ PortError::Transient(_)) => {
+                tracing::warn!(symbol = %s, "funding: {e}; asking every unpaid symbol again next hour");
+                break;
+            }
             Err(e) => {
                 tracing::warn!(symbol = %s, "funding: {e}; asking again next hour");
             }
