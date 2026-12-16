@@ -27,7 +27,25 @@ that passed layer 1.
   vetoed groups kept from the holdout, conflicting params and a missing
   bear window refused.
 
-**Next.** Wire in `pbtb-bc` `stage: "perf"` when its contract merges.
+**Next.** Run the two-layer flow on Passive-Income with the `pbtb-bc` `perf` stage.
+
+## 2026-12-16 -- pbtb-bc perf stage for out-of-record backtests
+
+**Changed.** `pbtb-bc` stage `perf`: the trial's parameters run alone (no
+replay) on a split or a spec `perf_windows` window, loaded on demand and
+cached one at a time; the reply carries return, drawdown, intrabar
+drawdown, Calmar, entries per week and liquidation. Windows must end
+`perf_buffer_days` (60) before the leader's first event, or the scorer
+does not start; a window the data does not reach is an error. Entry replies add `our_entries` (`[ts, matched]`) for weekly
+bootstrap of precision. Why: aligned candidates are narrowed on history
+outside the record (`docs/DESIGN.md`, two layers); the ranking command,
+`pbtb-opt rerank`, is planned.
+
+**Verified.** Unit tests: perf on a split and on a loaded window (loader
+called once), unknown window and fidelity refused, window/record overlap
+check, `our_entries` length.
+
+**Next.** PI: align per stage, then rerank on 2022-2025 bear windows.
 
 ## 2026-12-15 -- factor lab batch-5 factors (pbtb-lab factors --set batch5)
 

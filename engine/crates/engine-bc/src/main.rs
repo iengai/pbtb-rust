@@ -133,7 +133,6 @@ fn serve(
         i.min_qty = store.meta.min_qty(&i.symbol);
     }
     let bars = load_bars(&src, &instruments, lo, hi)?;
-    instruments.retain(|i| bars.contains_key(&i.symbol));
     let data_end = bars
         .values()
         .filter_map(|b| {
@@ -143,6 +142,22 @@ fn serve(
         .max()
         .unwrap_or(hi)
         .min(hi);
+    let mut perf_windows = BTreeMap::new();
+    for (name, [a, b]) in &spec.perf_windows {
+        perf_windows.insert(name.clone(), (parse_time(a)?, parse_time(b)?));
+    }
+    score::check_perf_windows(&perf_windows, &splits, &leader, spec.perf_buffer_days)?;
+    let all_instruments = instruments.clone();
+    instruments.retain(|i| bars.contains_key(&i.symbol));
+    let load = move |lo: Ms, hi: Ms| -> Result<BacktestData> {
+        let bars = load_bars(&src, &all_instruments, lo, hi)?;
+        let instruments = all_instruments
+            .iter()
+            .filter(|i| bars.contains_key(&i.symbol))
+            .cloned()
+            .collect();
+        Ok(BacktestData { instruments, bars })
+    };
     let minute_store = minutes.map(MinuteStore::new);
     let scorer = Scorer {
         base,
@@ -152,6 +167,9 @@ fn serve(
         splits,
         data_end,
         data_hash: fnv(leader_text.as_bytes()),
+        perf_windows,
+        load: Box::new(load),
+        perf_cache: Default::default(),
         spec,
     };
     eprintln!("pbtb-bc: ready ({} leader events)", scorer.leader.len());

@@ -1,8 +1,10 @@
 //! One trial: patch the base config, run the backtest for one stage and
 //! split, and score it against the leader.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use anyhow::{Context, Result, bail};
 use engine_backtest::{
@@ -53,6 +55,14 @@ pub struct Spec {
     /// positions entered in it can finish.
     #[serde(default = "default_tail")]
     pub tail_days: f64,
+    /// Name -> `[start, end)` of windows the `perf` stage may run on besides
+    /// the splits: history outside the leader's record, loaded on demand.
+    #[serde(default)]
+    pub perf_windows: BTreeMap<String, [String; 2]>,
+    /// Days before the leader's first event that a perf window must also
+    /// stay clear of.
+    #[serde(default = "default_buffer")]
+    pub perf_buffer_days: f64,
 }
 
 fn default_tau() -> f64 {
@@ -73,6 +83,9 @@ fn default_warmup() -> f64 {
 fn default_tail() -> f64 {
     14.0
 }
+fn default_buffer() -> f64 {
+    60.0
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +96,9 @@ pub enum Stage {
     Add,
     /// His entries and adds replayed; our exits against his.
     Exit,
+    /// The strategy alone, nothing replayed: return, drawdown and entry rate
+    /// on a split or a perf window.
+    Perf,
 }
 
 /// One request line.
@@ -113,10 +129,48 @@ pub struct Scorer<'a> {
     pub splits: BTreeMap<String, (Ms, Ms)>,
     pub data_end: Ms,
     pub data_hash: String,
+    pub perf_windows: BTreeMap<String, (Ms, Ms)>,
+    /// Loads bars for perf windows outside the loaded data.
+    pub load: Box<dyn Fn(Ms, Ms) -> Result<BacktestData> + 'a>,
+    /// The last perf window's bars, so trials on one window load it once.
+    pub perf_cache: RefCell<Option<(String, Rc<BacktestData>)>>,
 }
 
-impl Scorer<'_> {
+/// Perf windows must end `buffer_days` before the leader's first event: a
+/// window inside his record would see the period alignment was fitted on,
+/// and data after his record start is kept for tracking him.
+pub fn check_perf_windows(
+    windows: &BTreeMap<String, (Ms, Ms)>,
+    splits: &BTreeMap<String, (Ms, Ms)>,
+    leader: &[TradeEvent],
+    buffer_days: f64,
+) -> Result<()> {
+    let clear = leader
+        .iter()
+        .map(|e| e.ts)
+        .min()
+        .map(|first| first - (buffer_days * DAY_MS as f64) as Ms);
+    for (name, &(a, b)) in windows {
+        if a >= b {
+            bail!("perf window {name}: start must be before end");
+        }
+        if splits.contains_key(name) {
+            bail!("perf window {name} has a split's name");
+        }
+        if let Some(clear) = clear
+            && b > clear
+        {
+            bail!("perf window {name} must end {buffer_days} days before the leader's first event");
+        }
+    }
+    Ok(())
+}
+
+impl<'a> Scorer<'a> {
     pub fn score(&self, t: &Trial) -> Result<Value> {
+        if t.stage == Stage::Perf {
+            return self.perf(t);
+        }
         let &(a, b) = self
             .splits
             .get(&t.split)
@@ -126,14 +180,7 @@ impl Scorer<'_> {
             bail!("fidelity must be in (0, 1]");
         }
         let b = a + ((b - a) as f64 * fidelity) as Ms;
-        let mut cfg_json = self.base.clone();
-        for (ptr, v) in &t.params {
-            set_pointer(&mut cfg_json, ptr, v.clone())?;
-        }
-        let mut cfg = StrategyConfig::from_json(&cfg_json.to_string())?;
-        if let (Some(k), Some(s)) = (t.seed, cfg.entry.sessions.as_mut()) {
-            s.seed = k;
-        }
+        let cfg = self.config(t)?;
         // His positions entered in the split, and how many of them the
         // loaded data cannot place (no bar at the entry's hour).
         let entered = self.positions_entered(a, b);
@@ -149,12 +196,90 @@ impl Scorer<'_> {
         let mut v = match t.stage {
             Stage::Entry => self.entry_stage(&cfg, a, b, &his)?,
             Stage::Add | Stage::Exit => self.replay_stage(&cfg, t.stage, a, b, &his)?,
+            Stage::Perf => unreachable!("perf returns above"),
         };
         if let Some(o) = v.as_object_mut() {
             o.insert("dropped".into(), json!(dropped));
             o.insert("minutes".into(), json!(self.intrabar.is_some()));
         }
         Ok(v)
+    }
+
+    fn config(&self, t: &Trial) -> Result<StrategyConfig> {
+        let mut cfg_json = self.base.clone();
+        for (ptr, v) in &t.params {
+            set_pointer(&mut cfg_json, ptr, v.clone())?;
+        }
+        let mut cfg = StrategyConfig::from_json(&cfg_json.to_string())?;
+        if let (Some(k), Some(s)) = (t.seed, cfg.entry.sessions.as_mut()) {
+            s.seed = k;
+        }
+        Ok(cfg)
+    }
+
+    /// The strategy run alone on a split (the loaded data) or a perf window
+    /// (loaded on demand). No leader events are used.
+    fn perf(&self, t: &Trial) -> Result<Value> {
+        let (a, b, data) = if let Some(&(a, b)) = self.splits.get(&t.split) {
+            (a, b, None)
+        } else if let Some(&(a, b)) = self.perf_windows.get(&t.split) {
+            (a, b, Some(self.window_data(&t.split, a, b)?))
+        } else {
+            bail!("unknown split or perf window {}", t.split);
+        };
+        if t.fidelity.is_some_and(|f| f != 1.0) {
+            bail!("perf runs whole windows; fidelity must be 1 or absent");
+        }
+        let cfg = self.config(t)?;
+        let data = data.as_deref().unwrap_or(&self.data);
+        // The window as far as the data reaches; a window with no bars in
+        // it would read as a quiet, safe run.
+        let covered_end = data
+            .bars
+            .values()
+            .filter_map(|bars| bars.iter().rev().find(|c| c.ts < b).map(|c| c.ts + HOUR_MS))
+            .max()
+            .unwrap_or(a)
+            .min(b);
+        if covered_end <= a {
+            bail!("no bars inside {}", t.split);
+        }
+        let r = run_with(&cfg, data, &self.sim(a, b, None)?, self.intrabar)?;
+        let ret = r.multiple - 1.0;
+        let weeks = (covered_end - a) as f64 / (7 * DAY_MS) as f64;
+        let entries = r.positions_opened;
+        Ok(json!({
+            "objectives": {
+                "perf": {
+                    "ret": ret,
+                    "max_dd": r.max_drawdown,
+                    "intrabar_dd": r.worst_intrabar_drawdown,
+                    "calmar": (r.max_drawdown > 0.0).then(|| ret / r.max_drawdown),
+                    "entries": entries,
+                    "entries_per_week": entries as f64 / weeks,
+                }
+            },
+            "covered_end": covered_end,
+            "n_events": entries,
+            "liquidated": r.liquidated_at.is_some(),
+            "minute_hours": r.minute_hours,
+            "missing_minutes": r.missing_minutes.len(),
+            "minutes": self.intrabar.is_some(),
+        }))
+    }
+
+    fn window_data(&self, name: &str, a: Ms, b: Ms) -> Result<Rc<BacktestData>> {
+        if let Some((n, d)) = self.perf_cache.borrow().as_ref()
+            && n == name
+        {
+            return Ok(Rc::clone(d));
+        }
+        // Drop the previous window before loading the next one.
+        *self.perf_cache.borrow_mut() = None;
+        let lo = a - (self.spec.warmup_days * DAY_MS as f64) as Ms;
+        let d = Rc::new((self.load)(lo, b)?);
+        *self.perf_cache.borrow_mut() = Some((name.to_owned(), Rc::clone(&d)));
+        Ok(d)
     }
 
     fn positions_entered(&self, a: Ms, b: Ms) -> Vec<TradeEvent> {
@@ -209,7 +334,11 @@ impl Scorer<'_> {
         let hits = entries(his)
             .map(|e| u8::from(matched.contains(&e.pos)))
             .collect::<Vec<_>>();
-        Ok(reply(
+        let ours_matched: BTreeSet<u64> = pairs.iter().map(|p| p.0).collect();
+        let our_entries: Vec<Value> = entries(&ours)
+            .map(|e| json!([e.ts, u8::from(ours_matched.contains(&e.pos))]))
+            .collect();
+        let mut v = reply(
             "entry",
             &s,
             skill(s.f1, base),
@@ -217,7 +346,11 @@ impl Scorer<'_> {
             json!(hits),
             &r,
             json!({"ours": s.ours, "his": s.his}),
-        ))
+        );
+        if let Some(o) = v.as_object_mut() {
+            o.insert("our_entries".into(), json!(our_entries));
+        }
+        Ok(v)
     }
 
     fn replay_stage(
@@ -472,6 +605,9 @@ mod tests {
             splits: BTreeMap::from([("fit".to_string(), (3 * HOUR_MS, 24 * HOUR_MS))]),
             data_end: 48 * HOUR_MS,
             data_hash: String::new(),
+            perf_windows: BTreeMap::new(),
+            load: Box::new(|_, _| bail!("no perf data in this test")),
+            perf_cache: RefCell::new(None),
         }
     }
 
@@ -543,6 +679,73 @@ mod tests {
         // Shifted back a day, the outside entry lands where the real one is.
         assert_eq!(
             v["baseline"]["skill"]["entry"], v["objectives"]["entry"]["f1"],
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn perf_runs_alone_on_a_split_and_on_a_loaded_window() {
+        let mut ev = vec![his(0, EventKind::Entry, 3, 100.0, 1.0)];
+        leader::number_legs(&mut ev);
+        let mut s = scorer(ev);
+        let v = s.score(&trial("perf", json!({}))).unwrap();
+        let p = &v["objectives"]["perf"];
+        assert!(p["ret"].is_number() && p["max_dd"].is_number(), "{v}");
+        assert_eq!(v["n_events"], p["entries"]);
+        assert_eq!(v["liquidated"], json!(false));
+        // A window outside the loaded data comes from the loader, once.
+        let calls = Rc::new(RefCell::new(0));
+        let (c, data) = (Rc::clone(&calls), s.data.clone());
+        s.load = Box::new(move |_, _| {
+            *c.borrow_mut() += 1;
+            Ok(data.clone())
+        });
+        s.perf_windows
+            .insert("w".into(), (3 * HOUR_MS, 24 * HOUR_MS));
+        let mut t = trial("perf", json!({}));
+        t.split = "w".into();
+        let a = s.score(&t).unwrap();
+        let b = s.score(&t).unwrap();
+        assert_eq!(a["objectives"], b["objectives"]);
+        assert_eq!(*calls.borrow(), 1);
+        assert_eq!(a["covered_end"], json!(24 * HOUR_MS));
+        t.split = "nope".into();
+        assert!(s.score(&t).is_err());
+        t.split = "w".into();
+        t.fidelity = Some(0.5);
+        assert!(s.score(&t).is_err());
+        // A window the data does not reach is an error, not a quiet run.
+        s.perf_windows
+            .insert("empty".into(), (100 * HOUR_MS, 200 * HOUR_MS));
+        t.fidelity = None;
+        t.split = "empty".into();
+        assert!(s.score(&t).is_err());
+    }
+
+    #[test]
+    fn perf_windows_must_clear_the_record_and_its_buffer() {
+        let ev = vec![his(0, EventKind::Entry, 100 * 24, 100.0, 1.0)];
+        let day = |d: i64| d * DAY_MS;
+        let none = BTreeMap::new();
+        let w = |name: &str, a, b| BTreeMap::from([(name.to_string(), (day(a), day(b)))]);
+        assert!(check_perf_windows(&w("a", 0, 30), &none, &ev, 60.0).is_ok());
+        assert!(check_perf_windows(&w("b", 0, 50), &none, &ev, 60.0).is_err());
+        assert!(check_perf_windows(&w("c", 99, 101), &none, &ev, 0.0).is_err());
+        assert!(check_perf_windows(&w("d", 101, 120), &none, &ev, 0.0).is_err());
+        assert!(check_perf_windows(&w("e", 5, 1), &none, &[], 0.0).is_err());
+        let fit = w("fit", 0, 1);
+        assert!(check_perf_windows(&w("fit", 0, 10), &fit, &ev, 0.0).is_err());
+    }
+
+    #[test]
+    fn entry_replies_list_our_entries_with_their_match() {
+        let mut ev = vec![his(0, EventKind::Entry, 3, 100.0, 1.0)];
+        leader::number_legs(&mut ev);
+        let v = scorer(ev).score(&trial("entry", json!({}))).unwrap();
+        let ours = v["our_entries"].as_array().unwrap();
+        assert_eq!(
+            ours.len() as u64,
+            v["counts"]["ours"].as_u64().unwrap(),
             "{v}"
         );
     }
