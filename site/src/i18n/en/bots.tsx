@@ -26,7 +26,7 @@ export const bots = {
       actual: "Actual",
       desired: "Desired",
       config: "Config",
-      runtime: "Runtime",
+      runtime: "Engine",
     },
     empty: "No bots yet. Add one to get started.",
     note:
@@ -44,11 +44,13 @@ export const bots = {
     desiredRuntime: (enabled: ReactNode, runtime: ReactNode) => (
       <>
         Desired {enabled}
-        {" · "}Runtime {runtime}
+        {" · "}Engine {runtime}
       </>
     ),
     taskObserved: (when: string) => `Task observed ${when}`,
     noTaskObserved: "No task observed yet",
+    imageLine: (image: string, digest: string | null, td: string) =>
+      `Image ${image}${digest ? ` @ ${digest}` : ""} · task definition ${td}`,
     stopBot: "Stop bot",
     restartBot: "Restart",
     runBot: "Run bot",

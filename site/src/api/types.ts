@@ -42,6 +42,17 @@ export type BotDetail = BotSummary & {
   observed_at: number | null;
   restarts: number | null;
   config: ConfigDescription | null;
+  /** What the current task runs; null when the bot has no live task or ECS could not say. */
+  image?: TaskImage | null;
+};
+
+export type TaskImage = {
+  /** `family:revision`. */
+  task_definition: string;
+  /** `repository:tag`, without the registry host. */
+  image: string;
+  /** The digest ECS resolved the tag to at launch; null until the container pulled it. */
+  digest: string | null;
 };
 
 export type Me = {

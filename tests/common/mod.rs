@@ -413,6 +413,10 @@ impl Harness {
                 clock.clone(),
             )),
             get_bot_runtime_usecase: Arc::new(GetBotRuntimeUseCase::new(runtimes_dyn.clone())),
+            get_task_image_usecase: Arc::new(GetTaskImageUseCase::new(
+                self.ecs.clone(),
+                CLUSTER_ARN.to_string(),
+            )),
             start_bot_usecase: start_bot_usecase.clone(),
             stop_bot_usecase: stop_bot_usecase.clone(),
             restart_bot_usecase: Arc::new(RestartBotUseCase::new(

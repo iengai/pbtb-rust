@@ -88,7 +88,7 @@ All under `/api/v1`. Bodies and responses are JSON; every response carries
 | `DELETE /me/telegram` | write | `/unlink` | releases the caller's bound Telegram id so another can be bound; the `workos` identity has no release route |
 | `GET /bots` | read | List | `{bots:[…]}`, each with observed `phase` |
 | `POST /bots` | write | Add bot | `{name, exchange?, api_key, secret_key, overwrite?}` (`exchange` is `bybit`, the default, or `hyperliquid`, where `api_key` is the account address and `secret_key` an API wallet's private key; malformed credentials are a 400) → 201 `added`; 409 `already_exists` unless `overwrite: true` (then 200 `overwritten`: keys rotated, id and desired state kept) |
-| `GET /bots/{id}` | read | State | bot + observed runtime + `config` described (or `null`) |
+| `GET /bots/{id}` | read | State | bot + observed runtime + `config` described (or `null`) + `image`: the live task's task definition, `repo:tag` (no registry host) and digest (or `null`) |
 | `DELETE /bots/{id}` | write | Delete API key | body `{confirm: "<id>"}`; drops the row, the config and the keys |
 | `POST /bots/{id}/start` | write | Run bot | claims the start lock; `started` / `already_running` / `already_starting`; 409 `stopping` (retry); 403 `quota_exceeded` past the level's ceiling |
 | `POST /bots/{id}/stop` | write | Stop bot | `stopped` / `not_running` / `already_stopping`; 409 `start_in_progress` (retry) |

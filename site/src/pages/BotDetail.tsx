@@ -29,7 +29,7 @@ import {
   relativeTime,
   templateTitle,
 } from "../components/ui";
-import { isPbtbEngine, runtimeLabel } from "../data/runtime";
+import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
 import { loadReturns } from "./returnsApi";
 import { PaperFillsCard } from "./PaperFills";
 import { useLang, useT } from "../i18n/locale";
@@ -135,6 +135,11 @@ export function BotDetail() {
                   ? ` · ${t.bots.detail.taskObserved(relativeTime(d.observed_at, lang))}`
                   : ` · ${t.bots.detail.noTaskObserved}`}
               </div>
+              {d.image && (
+                <div className="sub mono" style={{ marginTop: 2, fontSize: 12.5 }}>
+                  {t.bots.detail.imageLine(d.image.image, shortDigest(d.image.digest), d.image.task_definition)}
+                </div>
+              )}
             </div>
             <div className="btn-row">
               <button type="button" className="btn" onClick={() => setDialog("stop")} disabled={action.busy}>

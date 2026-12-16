@@ -23,7 +23,7 @@ export const bots: typeof en = {
       actual: "实际",
       desired: "期望",
       config: "配置",
-      runtime: "执行程序",
+      runtime: "引擎",
     },
     empty: "还没有机器人，添加一个即可开始。",
     note:
@@ -41,11 +41,13 @@ export const bots: typeof en = {
     desiredRuntime: (enabled, runtime) => (
       <>
         期望：{enabled}
-        {" · "}执行程序：{runtime}
+        {" · "}引擎：{runtime}
       </>
     ),
     taskObserved: (when) => `上次观测到任务：${when}`,
     noTaskObserved: "尚未观测到任务",
+    imageLine: (image: string, digest: string | null, td: string) =>
+      `镜像：${image}${digest ? ` @ ${digest}` : ""} · 任务定义：${td}`,
     stopBot: "停止机器人",
     restartBot: "重启",
     runBot: "启动机器人",
