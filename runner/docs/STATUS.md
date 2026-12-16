@@ -2,6 +2,23 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-16 -- line-9 candle refresh rotates candidates
+
+**Changed.** Symbols without exposure start their candle refresh where
+the previous cycle's trailing run of failed refreshes began, so a deadline
+spent on top-of-hour rate limits no longer starves the same coins (D44).
+
+**Verified.** Cursor unit test; `fakev9/hsl3` replay: inputs 166/173,
+plans 205/209 match.
+
+**Why.** 37 h after #296: 0 loop errors and 0 restarts on both paper bots,
+peak 229 MB, the daily HSL rebuild covered held coins; but ~880 candidate
+refreshes a day expired the 10 s deadline, always on the late-alphabet
+coins.
+
+**Next.** 1m websocket for flat candidates (passivbot's source) before
+line 9 goes live.
+
 ## 2026-12-15 -- paper accounts on line 8
 
 **Changed.** A line-8 bot with API key `paper` trades the simulated account
@@ -19,22 +36,6 @@ account on line 9.
 **Next.** Give line 8 paper bots an image and a task definition apart from
 `v810`, which the live `8rs` bots re-pull on every start; then start the
 first one.
-
-## 2026-12-16 -- line-9 candle refresh rotates candidates
-
-**Changed.** Symbols without exposure start their candle refresh at the
-first one the previous cycle missed, so a deadline spent on top-of-hour
-rate limits no longer starves the same coins (D44).
-
-**Verified.** Unit tests; `fakev9/hsl3`: inputs 166/173, plans 205/209.
-
-**Why.** 37 h after #296: 0 loop errors and 0 restarts on both paper bots,
-peak 229 MB, the daily HSL rebuild covered held coins; but ~880 candidate
-refreshes a day expired the 10 s deadline, always on the late-alphabet
-coins.
-
-**Next.** 1m websocket for flat candidates (passivbot's source) before
-line 9 goes live.
 
 ## 2026-12-14 -- line-9 OHLCV rate-limit retry
 

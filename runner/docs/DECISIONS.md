@@ -1812,9 +1812,9 @@ fill-confirmation state D32 lists is still not ported.
   the runner's own; passivbot forward-fills any lag. Flat pairs are
   projected as passivbot does: their PnL stops at the last fill.
 - The candle refresh fetches symbols with exposure first, so the shared
-  10 s deadline serves them before candidates. The candidates start at the
-  first one the previous cycle failed to refresh: over 37 h after the
-  retry, ~880 candidate refreshes a day expired the deadline, 75 % at
+  10 s deadline serves them before candidates. The candidates start where
+  the previous cycle's trailing run of failed refreshes began: over 37 h
+  after the retry, ~880 candidate refreshes a day expired the deadline, 75 % at
   minutes :00-:01, and in alphabetical order the same coins (UNI, TRX,
   XLM, SOL) missed their EMA inputs every hour. Passivbot takes flat
   candidates' 1m candles from the websocket instead of a REST page per
