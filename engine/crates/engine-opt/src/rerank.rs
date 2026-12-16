@@ -639,6 +639,8 @@ mod tests {
         assert_eq!(lower_quartile(&[1.0, 2.0, 3.0, 4.0, 5.0]), 2.0);
         assert!((lower_quartile(&[4.0, 1.0]) - 1.75).abs() < 1e-12);
         assert_eq!(lower_quartile(&[f64::INFINITY, 2.0, 1.0]), 1.5);
+        assert_eq!(lower_quartile(&[-1.0, f64::INFINITY]), -1.0);
+        assert_eq!(lower_quartile(&[2.0, f64::INFINITY, f64::INFINITY]), 2.0);
         assert_eq!(
             lower_quartile(&[f64::INFINITY, f64::INFINITY]),
             f64::INFINITY
