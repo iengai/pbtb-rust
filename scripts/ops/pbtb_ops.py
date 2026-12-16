@@ -39,7 +39,7 @@ Design notes (the reasons this is Python and not bash):
   - CloudWatch `get-log-events --output json` can contain bytes that break
     JSON parsers; codebuild-log decodes with errors="replace" and salvages.
   - The ECS container host is NOT SSM-managed and Container Insights is off,
-    so per-task memory comes from pb-runner's heartbeat (`mem_mb`), not
+    so per-task memory comes from the runners' heartbeat (`mem_mb`), not
     `docker stats`. The NAT host IS SSM-managed (telebot lives
     there as a systemd docker service, not in ECS).
 """
@@ -361,12 +361,13 @@ def cmd_bot_status(a):
             print(" -", w)
 
 
-HEARTBEAT_MEM = re.compile(r"\bheartbeat\b.*\bmem_mb=(-?\d+)")
+HEARTBEAT_MEM = re.compile(r"\bheartbeat\b.*\bmem_mb(?:=|\":)(-?\d+)")
 
 
 def heartbeat_mem(message: str) -> int | None:
-    """`mem_mb` from a pb-runner heartbeat line, or None when the line has none
-    or the runner could not read its cgroup (-1)."""
+    """`mem_mb` from a heartbeat line (pb-runner's `mem_mb=N`, the pbtb engine's
+    JSON `"mem_mb":N`), or None when the line has none or the runner could not
+    read its cgroup (-1)."""
     m = HEARTBEAT_MEM.search(message or "")
     return int(m.group(1)) if m and int(m.group(1)) >= 0 else None
 
@@ -374,11 +375,12 @@ def heartbeat_mem(message: str) -> int | None:
 def task_memory(t: dict, td_cache: dict, a):
     """(utilized_mb, limit_mb, why_missing) for one running task.
 
-    The per-task memory source is pb-runner's 60 s `heartbeat` line
-    (`mem_mb`, cgroup usage minus inactive file cache). Container Insights is
+    The per-task memory source is the runner's `heartbeat` line (`mem_mb`,
+    cgroup usage minus inactive file cache): pb-runner's every 60 s, the pbtb
+    engine's every hour, hence the 65 min look-back. Container Insights is
     off on the cluster and the ECS host is not SSM-managed, so a task whose
-    image does not write that line (the Python images, a pb-runner build
-    that predates `mem_mb`) has no memory figure at all, and says so."""
+    image does not write that line (the Python images, a build that predates
+    `mem_mb`) has no memory figure at all, and says so."""
     limit = int(t["memory"]) if t.get("memory") else None
     try:
         arn = t["taskDefinitionArn"]
@@ -392,7 +394,7 @@ def task_memory(t: dict, td_cache: dict, a):
             return None, limit, "no awslogs"
         stream = f"{prefix}/{cd['name']}/{t['taskArn'].split('/')[-1]}"
         msg = aws(["logs", "filter-log-events", "--log-group-name", group, "--log-stream-names", stream,
-                   "--start-time", str(since_to_ms("5m")), "--filter-pattern", '"heartbeat" "mem_mb="',
+                   "--start-time", str(since_to_ms("65m")), "--filter-pattern", '"heartbeat" "mem_mb"',
                    "--query", "events[-1].message"], a.profile, a.region)
     except Exception as e:  # noqa: BLE001 - a read error is a missing figure, not a crash
         return None, limit, f"read failed: {type(e).__name__}"
@@ -1354,7 +1356,7 @@ def main(argv=None):
 
     s = sub.add_parser("bot-status", help="desired vs observed state per bot")
     s.add_argument("bot", nargs="?", default="all")
-    s.add_argument("--memory", action="store_true", help="add each task's memory from pb-runner's heartbeat (mem_mb)")
+    s.add_argument("--memory", action="store_true", help="add each task's memory from the runner's heartbeat (mem_mb)")
     s.set_defaults(fn=cmd_bot_status)
 
     s = sub.add_parser("deploy-audit", help="deployed state vs main / terraform / ECR")
