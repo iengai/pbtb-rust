@@ -172,7 +172,7 @@ sampling.
 - **Rank.** The remaining groups are ranked by the lower quartile (linear
   interpolation) of Calmar over the bear windows, highest first. Toward an
   infinite Calmar it takes the lower value, so one window without drawdown
-  cannot hide a losing one. Non-bear
+  cannot hide a losing one. The worst bear window breaks ties. Non-bear
   windows are reported only. A group missing any answer is `incomplete`.
 - **Frozen and resumable.** The config and merged params are frozen like a
   study's. A rerun sends only the `(group, split)` pairs without a

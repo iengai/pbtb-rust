@@ -119,7 +119,7 @@ Every leader is replicated in two layers. The numbers are starting values, not m
    - The rest rank by the lower quartile of `calmar` over bear windows; the worst bear window breaks ties. Non-bear windows only reject.
    - One bear window is held out and run once on the pick (pass = no liquidation, drawdown under the cap), then the BC `test` split once; the pick must still be inside the band.
    - Rank by BC skill instead, and say so, when the candidates' differences are smaller than the spread between windows, or a window has fewer than 30 entries, or `entries_per_week` is more than 3 times or under a third of the rate on the record.
-   - Ranking across windows is `pbtb-opt rerank` (planned). Report the pick's BC skill beside the best aligned skill.
+   - Ranking across windows is `pbtb-opt rerank` (`docs/OPTIMIZER.md`, section Rerank); choosing BC skill instead stays a researcher's call. Report the pick's BC skill beside the best aligned skill.
 
 A good backtest never replaces a rule that does not align; layer 2 only chooses among aligned candidates, and never between segment versions (the newest segment decides the version).
 

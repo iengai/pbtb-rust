@@ -486,7 +486,7 @@ fn ranking(rr: &Rerank) -> Result<Value> {
         if !missing.is_empty() {
             row["status"] = "incomplete".into();
             row["missing"] = json!(missing);
-            rows.push((f64::NEG_INFINITY, 2, row));
+            rows.push((f64::NEG_INFINITY, f64::NEG_INFINITY, 2, row));
             continue;
         }
         let record = record.expect("checked");
@@ -505,20 +505,27 @@ fn ranking(rr: &Rerank) -> Result<Value> {
             })
             .collect();
         let score = lower_quartile(&bear);
+        let worst = bear.iter().copied().fold(f64::INFINITY, f64::min);
         row["bear_calmar_q25"] = num_or_inf(score);
+        row["bear_calmar_min"] = num_or_inf(worst);
         if v.is_empty() {
             row["status"] = "ranked".into();
-            rows.push((score, 0, row));
+            rows.push((score, worst, 0, row));
         } else {
             row["status"] = "vetoed".into();
             row["vetoes"] = json!(v);
-            rows.push((score, 1, row));
+            rows.push((score, worst, 1, row));
         }
     }
-    rows.sort_by(|a, b| a.1.cmp(&b.1).then(b.0.total_cmp(&a.0)));
+    // The worst bear window breaks ties in the quartile.
+    rows.sort_by(|a, b| {
+        a.2.cmp(&b.2)
+            .then(b.0.total_cmp(&a.0))
+            .then(b.1.total_cmp(&a.1))
+    });
     let mut out = Vec::new();
     let mut rank = 0;
-    for (_, class, mut row) in rows {
+    for (_, _, class, mut row) in rows {
         if class == 0 {
             rank += 1;
             row["rank"] = rank.into();
