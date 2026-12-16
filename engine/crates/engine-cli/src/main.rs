@@ -88,7 +88,9 @@ enum Cmd {
         balance: Vec<f64>,
         #[arg(long, default_value_t = 45.0)]
         warmup_days: f64,
-        /// Extra `SimParams` fields as JSON, e.g. `{"slippage": 0.0005}`.
+        /// Extra `SimParams` fields as JSON, e.g. `{"slippage": 0.0005}`, or
+        /// `@<path>` to read them from a file (a replay too long for a
+        /// command line).
         #[arg(long, default_value = "{}")]
         params: String,
         /// Writes `<out>/<balance>/{summary.json, equity.csv, fills.csv, missing_1m.csv}`.
@@ -217,6 +219,14 @@ fn main() -> Result<()> {
     }
 }
 
+/// `--params` as given, or the contents of the file after a leading `@`.
+fn params_text(arg: &str) -> Result<String> {
+    match arg.strip_prefix('@') {
+        Some(path) => fs::read_to_string(path).with_context(|| format!("read --params {path}")),
+        None => Ok(arg.to_string()),
+    }
+}
+
 /// `a-b` ranges and single seeds, comma-separated.
 fn parse_seeds(s: &str) -> Result<Vec<u64>> {
     let mut out = Vec::new();
@@ -265,7 +275,7 @@ fn backtest(
     if seeds.is_some() && cfg.entry.sessions.is_none() {
         bail!("--seeds needs entry.sessions in the config");
     }
-    let extra: Value = serde_json::from_str(params).context("--params")?;
+    let extra: Value = serde_json::from_str(&params_text(params)?).context("--params")?;
     let Some(extra_obj) = extra.as_object() else {
         bail!("--params must be a JSON object")
     };
@@ -575,6 +585,17 @@ fn fill(data: &DataArgs, start: Ms, end: Ms) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn params_come_inline_or_from_a_file() {
+        assert_eq!(params_text("{}").unwrap(), "{}");
+        let path = std::env::temp_dir().join(format!("pbtb-params-{}.json", std::process::id()));
+        fs::write(&path, r#"{"slippage": 0.001}"#).unwrap();
+        let got = params_text(&format!("@{}", path.display())).unwrap();
+        assert_eq!(got, r#"{"slippage": 0.001}"#);
+        fs::remove_file(&path).unwrap();
+        assert!(params_text("@/no/such/file").is_err());
+    }
 
     #[test]
     fn parses_seed_lists_and_ranges() {
