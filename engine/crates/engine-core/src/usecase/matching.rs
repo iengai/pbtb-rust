@@ -3,8 +3,13 @@
 //!
 //! Inside a candle the adverse path comes first: adds and stops fill, nearest
 //! the open first, before any take-profit, and a candle that filled an
-//! adverse order takes no profit. A gap through a level fills at the open.
-//! Fees and slippage are the caller's: `liquidity` says which rate applies.
+//! adverse order takes no profit. A resting limit fills at its own price as
+//! maker, also when the candle opens past it: perpetuals trade between
+//! candles, so the price moved through the level while it rested. An add,
+//! stop or take-profit already past the price it was placed at fills at that
+//! price as taker. Otherwise a stop fills as taker at its trigger, or at the
+//! open when the candle opens past it. Fees and slippage are the caller's:
+//! `liquidity` says which rate applies.
 
 use serde::{Deserialize, Serialize};
 
@@ -30,9 +35,11 @@ pub struct BarFill {
 }
 
 /// Fills of one symbol's `resting` orders in `bar`, given the position held
-/// when the candle opened. Opening orders below `min_notional` at their fill
-/// price are skipped. Without a position nothing fills: resting orders only
-/// ever manage an open position.
+/// when the candle opened. `placed_at` is the price the orders were placed
+/// at when `bar` is the first candle they meet, else `None` (they rested
+/// through earlier candles). Opening orders below `min_notional` at their
+/// fill price are skipped. Without a position nothing fills: resting orders
+/// only ever manage an open position.
 ///
 /// Stateless across candles: each fill consumes (all or part of) its order.
 /// A caller that keeps orders resting over several candles passes, for the
@@ -42,6 +49,7 @@ pub fn match_bar(
     resting: &[Order],
     position: Option<&Position>,
     bar: &Candle,
+    placed_at: Option<f64>,
     min_notional: f64,
 ) -> Vec<BarFill> {
     let Some(pos) = position else {
@@ -65,21 +73,36 @@ pub fn match_bar(
         let db = -side.sign() * (b.1 - bar.open);
         da.total_cmp(&db)
     });
+    // Past `level` from `price` in the direction that fills a `side` add or stop.
+    let beyond = |price: f64, level: f64| match side {
+        Side::Long => price < level,
+        Side::Short => price > level,
+    };
     let mut adverse_filled = false;
     for (i, level) in adverse {
-        let reached = match side {
-            Side::Long => bar.low <= level,
-            Side::Short => bar.high >= level,
-        };
-        if !reached || qty <= 0.0 {
+        if qty <= 0.0 {
             continue;
         }
-        let gapped = match side {
-            Side::Long => bar.open < level,
-            Side::Short => bar.open > level,
-        };
-        let at = if gapped { bar.open } else { level };
         let o = &resting[i];
+        let (at, liquidity) = match placed_at.filter(|&p| beyond(p, level)) {
+            Some(p) => (p, Liquidity::Taker),
+            None => {
+                let reached = match side {
+                    Side::Long => bar.low <= level,
+                    Side::Short => bar.high >= level,
+                };
+                if !reached {
+                    continue;
+                }
+                match o.kind {
+                    OrderKind::Stop { .. } if beyond(bar.open, level) => {
+                        (bar.open, Liquidity::Taker)
+                    }
+                    OrderKind::Stop { .. } => (level, Liquidity::Taker),
+                    _ => (level, Liquidity::Maker),
+                }
+            }
+        };
         match o.kind {
             // A stop closes the whole position, legs added earlier in the candle included.
             OrderKind::Stop { .. } => {
@@ -87,7 +110,7 @@ pub fn match_bar(
                     order: i,
                     qty,
                     price: at,
-                    liquidity: Liquidity::Taker,
+                    liquidity,
                 });
                 qty = 0.0;
             }
@@ -99,7 +122,7 @@ pub fn match_bar(
                     order: i,
                     qty: o.qty,
                     price: at,
-                    liquidity: Liquidity::Maker,
+                    liquidity,
                 });
                 qty += o.qty;
             }
@@ -113,21 +136,26 @@ pub fn match_bar(
         let (OrderKind::Limit { price }, Reason::TakeProfit) = (o.kind, o.reason) else {
             continue;
         };
+        // A take-profit fills on the favourable side: past it from below for a long.
+        let marketable = placed_at.filter(|&p| match side {
+            Side::Long => p > price,
+            Side::Short => p < price,
+        });
         let reached = match side {
             Side::Long => bar.high >= price,
             Side::Short => bar.low <= price,
         };
         let fill_qty = qty.min(o.qty);
-        if reached && fill_qty > 0.0 {
-            let gapped = match side {
-                Side::Long => bar.open > price,
-                Side::Short => bar.open < price,
-            };
+        if (marketable.is_some() || reached) && fill_qty > 0.0 {
             out.push(BarFill {
                 order: i,
                 qty: fill_qty,
-                price: if gapped { bar.open } else { price },
-                liquidity: Liquidity::Maker,
+                price: marketable.unwrap_or(price),
+                liquidity: if marketable.is_some() {
+                    Liquidity::Taker
+                } else {
+                    Liquidity::Maker
+                },
             });
             qty = if closes_position(qty, fill_qty) {
                 0.0
@@ -209,7 +237,7 @@ mod tests {
                 1.0,
             ),
         ];
-        let f = match_bar(&resting, Some(&p), &bar(100.0, 115.0, 90.0), 0.0);
+        let f = match_bar(&resting, Some(&p), &bar(100.0, 115.0, 90.0), None, 0.0);
         assert_eq!(
             f.iter()
                 .map(|x| (x.order, x.qty, x.price))
@@ -220,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn gap_fills_at_open_and_take_profit_without_adverse() {
+    fn a_gap_fills_a_resting_limit_at_its_price_and_a_stop_at_the_open() {
         let p = pos(Side::Long, 2.0, 100.0);
         let tp = [order(
             Side::Long,
@@ -228,17 +256,63 @@ mod tests {
             Reason::TakeProfit,
             5.0,
         )];
-        let f = match_bar(&tp, Some(&p), &bar(108.0, 109.0, 107.0), 0.0);
-        assert_eq!((f[0].qty, f[0].price), (2.0, 108.0));
+        let f = match_bar(&tp, Some(&p), &bar(108.0, 109.0, 107.0), None, 0.0);
+        assert_eq!((f[0].qty, f[0].price), (2.0, 105.0));
+        assert_eq!(f[0].liquidity, Liquidity::Maker);
         let add = [order(
             Side::Long,
             OrderKind::Limit { price: 95.0 },
             Reason::Add,
             1.0,
         )];
-        let f = match_bar(&add, Some(&p), &bar(90.0, 91.0, 89.0), 0.0);
-        assert_eq!((f[0].qty, f[0].price), (1.0, 90.0));
-        assert_eq!(f[0].order, 0);
+        let f = match_bar(&add, Some(&p), &bar(90.0, 91.0, 89.0), None, 0.0);
+        assert_eq!((f[0].qty, f[0].price, f[0].order), (1.0, 95.0, 0));
+        assert_eq!(f[0].liquidity, Liquidity::Maker);
+        let stop = [order(
+            Side::Long,
+            OrderKind::Stop { trigger: 95.0 },
+            Reason::StopLoss,
+            2.0,
+        )];
+        let f = match_bar(&stop, Some(&p), &bar(90.0, 91.0, 89.0), None, 0.0);
+        assert_eq!((f[0].qty, f[0].price), (2.0, 90.0));
+        assert_eq!(f[0].liquidity, Liquidity::Taker);
+    }
+
+    #[test]
+    fn an_order_marketable_when_placed_fills_at_that_price_as_taker() {
+        let p = pos(Side::Short, 1.0, 100.0);
+        let tp = [order(
+            Side::Short,
+            OrderKind::Limit { price: 97.0 },
+            Reason::TakeProfit,
+            1.0,
+        )];
+        // Placed at 96 with the price already below the target; the next
+        // candle never comes back to 97.
+        let f = match_bar(&tp, Some(&p), &bar(96.5, 96.8, 96.0), Some(96.0), 0.0);
+        assert_eq!((f[0].qty, f[0].price), (1.0, 96.0));
+        assert_eq!(f[0].liquidity, Liquidity::Taker);
+        // Not marketable when placed: rests and fills at its price.
+        let f = match_bar(&tp, Some(&p), &bar(98.0, 98.0, 96.0), Some(98.0), 0.0);
+        assert_eq!((f[0].price, f[0].liquidity), (97.0, Liquidity::Maker));
+        let add = [order(
+            Side::Short,
+            OrderKind::Limit { price: 103.0 },
+            Reason::Add,
+            1.0,
+        )];
+        let f = match_bar(&add, Some(&p), &bar(104.0, 104.0, 104.0), Some(104.0), 0.0);
+        assert_eq!((f[0].price, f[0].liquidity), (104.0, Liquidity::Taker));
+        let stop = [order(
+            Side::Short,
+            OrderKind::Stop { trigger: 105.0 },
+            Reason::StopLoss,
+            1.0,
+        )];
+        let f = match_bar(&stop, Some(&p), &bar(104.0, 104.0, 104.0), Some(106.0), 0.0);
+        assert_eq!((f[0].qty, f[0].price), (1.0, 106.0));
+        assert_eq!(f[0].liquidity, Liquidity::Taker);
     }
 
     #[test]
@@ -253,7 +327,7 @@ mod tests {
             )
         };
         let resting = [tp(101.0), tp(102.0), tp(103.0), tp(104.0)];
-        let f = match_bar(&resting, Some(&p), &bar(100.0, 105.0, 100.0), 0.0);
+        let f = match_bar(&resting, Some(&p), &bar(100.0, 105.0, 100.0), None, 0.0);
         let q: Vec<f64> = f.iter().map(|x| x.qty).collect();
         assert_eq!(q.len(), 4);
         assert!((q.iter().sum::<f64>() - 1.0).abs() < 1e-12 && q[3] > 0.09);
@@ -261,12 +335,13 @@ mod tests {
             &resting[..3],
             Some(&pos(Side::Long, 0.6 + 1e-13, 100.0)),
             &bar(100.0, 105.0, 100.0),
+            None,
             0.0,
         );
         assert_eq!(f.len(), 2);
         let resting5 = [tp(101.0), tp(102.0), tp(103.0), tp(104.0), tp(104.5)];
         assert_eq!(
-            match_bar(&resting5, Some(&p), &bar(100.0, 105.0, 100.0), 0.0).len(),
+            match_bar(&resting5, Some(&p), &bar(100.0, 105.0, 100.0), None, 0.0).len(),
             4
         );
     }
@@ -280,7 +355,7 @@ mod tests {
             Reason::Add,
             0.01,
         )];
-        assert!(match_bar(&add, Some(&p), &bar(100.0, 100.0, 90.0), 5.0).is_empty());
-        assert!(match_bar(&add, None, &bar(100.0, 100.0, 90.0), 0.0).is_empty());
+        assert!(match_bar(&add, Some(&p), &bar(100.0, 100.0, 90.0), None, 5.0).is_empty());
+        assert!(match_bar(&add, None, &bar(100.0, 100.0, 90.0), None, 0.0).is_empty());
     }
 }

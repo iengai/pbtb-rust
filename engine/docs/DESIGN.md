@@ -68,7 +68,11 @@ match resting orders against bar `t`'s range with `match_bar` (fees and
 slippage by its maker/taker tag); feed bar `t` to the indicators.
 Inside a bar the adverse path comes first: adds and stops fill before a
 take-profit, and a symbol that filled an adverse order does not also take
-profit in that bar. A gap through a level fills at the open. Intrabar equity
+profit in that bar. A resting limit fills at its own price as maker, also
+when the bar opens past it (the price moved through it between bars); an
+add, stop or take-profit already past the price it was placed at fills at
+that price as taker, on the first bar after placement; otherwise a stop the
+bar opens past fills at the open. Intrabar equity
 with every position at its bar's adverse extreme drives the worst drawdown and
 liquidation: the run ends when that equity falls to the maintenance margin
 of the positions at those prices (each instrument's risk-limit tiers, or
@@ -109,6 +113,11 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 
 ## Known limits
 
+- A 1m candle that reaches both an add and a take-profit fills the add and
+  holds the take-profit to the next minute. Against Binance aggTrades
+  (Top_Trading, 2026-09..12) that was right in 10 of 13 such minutes; the 3
+  misses (take-profit first, or add then the new take-profit) are not
+  visible in OHLC, and only trade data would resolve them.
 - Without `--minutes`, resting orders match on 1h bars: a ladder leg
   reached after a fill in the same bar waits for the next hour. With it,
   held symbols match on 1m candles, forced exits and risk checks run at

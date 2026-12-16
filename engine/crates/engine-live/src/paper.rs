@@ -117,6 +117,12 @@ impl Broker for PaperBroker<'_> {
             .filter(|o| o.reduce_only || !self.below_min_qty(o))
             .cloned()
             .collect();
+        self.state.placed_at = self
+            .state
+            .resting
+            .iter()
+            .filter_map(|o| Some((o.symbol.clone(), *self.prices.get(&o.symbol)?)))
+            .collect();
         self.state.resting_since_ms = now;
         Ok(fills)
     }
@@ -296,7 +302,12 @@ impl PaperTrader {
                 .filter(|o| !symbols.contains(&o.symbol))
                 .cloned(),
         );
-        self.submit_plan(state, &plan, now, prices)
+        let mut kept = state.placed_at.clone();
+        kept.retain(|s, _| !symbols.contains(s));
+        let fills = self.submit_plan(state, &plan, now, prices);
+        state.placed_at.retain(|s, _| symbols.contains(s));
+        state.placed_at.extend(kept);
+        fills
     }
 
     /// `entry.every_minute`: the plan's entries for `flat` symbols execute
@@ -317,8 +328,10 @@ impl PaperTrader {
         }
         plan.resting = state.resting.clone();
         let since = state.resting_since_ms;
+        let placed_at = state.placed_at.clone();
         let mut fills = self.submit_plan(state, &plan, close, &prices);
         state.resting_since_ms = since;
+        state.placed_at = placed_at;
         let opened: BTreeSet<String> = fills.iter().map(|f| f.symbol.clone()).collect();
         if !opened.is_empty() {
             fills.extend(self.replan_symbols(state, close, &prices, &BTreeSet::new(), &opened));
@@ -442,6 +455,7 @@ impl PaperTrader {
                 let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
                     continue;
                 };
+                let placed_at = state.placed_at.remove(symbol);
                 // Resting orders only manage an open position.
                 if state.account.positions.contains_key(symbol) {
                     checked.insert(symbol.clone());
@@ -454,6 +468,7 @@ impl PaperTrader {
                         &mine,
                         state.account.positions.get(symbol),
                         bar,
+                        placed_at,
                         self.params.min_notional,
                     );
                     if !hits.is_empty() {
@@ -824,6 +839,26 @@ mod tests {
         // The re-plan at that close left nothing for the flat symbol.
         assert!(state.resting.iter().all(|o| o.symbol != "A"));
         assert_eq!(state.resting_since_ms, 2 * MINUTE_MS);
+    }
+
+    #[test]
+    fn a_take_profit_already_reached_when_placed_fills_at_that_price_as_taker() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let mut trader = PaperTrader::new(cfg, PaperParams::default());
+        trader.prices.insert("A".into(), 100.0);
+        let mut state = short_with_take_profit();
+        assert_eq!(state.placed_at.get("A"), Some(&100.0));
+        // As if placed with the price at 95, under the short's target of 96.
+        state.placed_at.insert("A".into(), 95.0);
+        let bars = BTreeMap::from([("A".to_string(), vec![bar(0, 101.0, 97.0)])]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
+        assert_eq!(fills.len(), 1, "{fills:?}");
+        let p = PaperParams::default();
+        let price = 95.0 * (1.0 + p.slippage);
+        assert_eq!(fills[0].price, price);
+        assert!((fills[0].fee - price * p.taker_fee).abs() < 1e-12);
+        assert!(state.placed_at.get("A").is_none_or(|&p| p != 95.0));
     }
 
     #[test]

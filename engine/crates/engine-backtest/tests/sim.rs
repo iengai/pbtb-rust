@@ -102,7 +102,7 @@ fn short_entry_add_then_take_profit_at_new_average() {
 }
 
 #[test]
-fn gap_through_add_fills_at_open() {
+fn gap_through_a_resting_add_fills_at_its_price() {
     let c = cfg(
         json!({ "initial": { "quote": 100.0 }, "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 }),
         json!({}),
@@ -111,7 +111,7 @@ fn gap_through_add_fills_at_open() {
     let r = run(&c, &d, &params(2, 1000.0)).unwrap();
     assert_eq!(
         reasons(&r),
-        vec![(Reason::Entry, 100.0), (Reason::Add, 120.0)]
+        vec![(Reason::Entry, 100.0), (Reason::Add, 110.0)]
     );
 }
 
