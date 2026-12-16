@@ -740,28 +740,30 @@ impl LiveRunner9 {
             positions.iter().any(|p| p.symbol == s) || open_orders.iter().any(|o| o.symbol == s)
         };
         // Symbols with exposure go first: the phase shares one deadline. The
-        // rest start at the first one the last cycle failed to refresh, so a
-        // deadline spent on rate limits does not always miss the same ones.
+        // rest start where the last cycle's trailing run of failures began,
+        // so a deadline spent on rate limits does not always miss the same
+        // ones.
         let (exposed, mut rest): (Vec<&String>, Vec<&String>) =
             symbols.iter().partition(|s| has_exposure(s));
         let start = self.candle_cursor % rest.len().max(1);
         rest.rotate_left(start);
-        let mut first_failed = None;
+        let mut refreshed = Vec::with_capacity(rest.len());
         let candle_deadline = ohlcv_retry::phase_deadline();
         for (i, s) in exposed.iter().chain(&rest).enumerate() {
-            if let Err(e) = self.refresh_candles(s, now, candle_deadline).await {
+            let result = self.refresh_candles(s, now, candle_deadline).await;
+            if i >= exposed.len() {
+                refreshed.push(result.is_ok());
+            }
+            if let Err(e) = result {
                 if has_exposure(s) && self.candles.get(*s).is_none_or(|b| b.m1.is_empty()) {
                     return Err(e.context(format!(
                         "{s}: candles unavailable for a symbol with exposure"
                     )));
                 }
-                if i >= exposed.len() && first_failed.is_none() {
-                    first_failed = Some(i - exposed.len());
-                }
                 tracing::warn!(symbol = %s, error = %e, "[candle] refresh failed; planning on cached candles");
             }
         }
-        self.candle_cursor = start + first_failed.unwrap_or(0);
+        self.candle_cursor = next_candle_cursor(start, &refreshed);
 
         // Quotes.
         let tickers: BTreeMap<String, Ticker> = self
@@ -1471,6 +1473,19 @@ impl LiveRunner9 {
     }
 }
 
+/// Where the next candle refresh starts: at the trailing run of failed
+/// refreshes in this cycle's order from `start`, or at `start` when the last
+/// one succeeded. A symbol that fails on its own earlier in the order does
+/// not pin the rotation.
+fn next_candle_cursor(start: usize, refreshed: &[bool]) -> usize {
+    let ok = refreshed.iter().rposition(|&ok| ok).map_or(0, |i| i + 1);
+    if ok == refreshed.len() {
+        start
+    } else {
+        start + ok
+    }
+}
+
 /// Keep finalized rows up to `end`, newest `keep`, one per timestamp.
 fn merge(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, end: u64, keep: usize) {
     merge_rows(buf, finalized(rows, end), |c| c.ts, keep);
@@ -1867,6 +1882,18 @@ pub fn run_engine(input: &Value) -> Result<OrchestratorOutput> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candle_cursor_starts_at_the_trailing_failures() {
+        // The deadline ran out at the third candidate.
+        assert_eq!(next_candle_cursor(5, &[true, true, false, false]), 7);
+        // A lone failure earlier in the order does not pin the rotation.
+        assert_eq!(next_candle_cursor(5, &[false, true, true, false]), 8);
+        // Every refresh succeeded, or every one failed: keep the start.
+        assert_eq!(next_candle_cursor(5, &[true, true, true]), 5);
+        assert_eq!(next_candle_cursor(5, &[false, false]), 5);
+        assert_eq!(next_candle_cursor(5, &[]), 5);
+    }
 
     #[test]
     fn merge_replaces_overlaps_and_appends_newer_rows() {
