@@ -119,11 +119,17 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   may include prices from before the fill; without minutes it lands after
   the hour's resting orders matched.
 - Funding is paid only where the run has rates (`pbtb-bt backtest
-  --funding`), at the latest 1h close instead of the mark price. Paper does
-  not pay funding yet.
+  --funding`), at the latest 1h close instead of the mark price. Paper pays,
+  at each hourly step, every held symbol's settlements since the newest one
+  it paid (or since the position opened, never before the account's start
+  or, for an account saved before paper paid funding, its first resume), at
+  the latest price, so a position closed between a settlement and that step
+  skips it and a rate published late is paid at the next step.
 - Risk-limit tiers are Bybit's current table applied to the whole history;
   a symbol without tiers (no `--risk-limits`, or delisted since) uses
-  `maintenance_margin_rate`. Paper does not check liquidation.
+  `maintenance_margin_rate`. Paper checks liquidation once an hour, with
+  `paper.maintenance_margin_rate` (default 1%) and no tiers, and exits as
+  wiped out.
 - Each instrument's `minOrderQty` applies to opening orders, and `decide`
   rounds quantities to its `qtyStep`. Paper reads both from Bybit; the
   backtest data sources carry neither (0), so backtest quantities are

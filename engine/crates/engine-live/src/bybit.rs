@@ -207,6 +207,36 @@ impl BybitPublic {
         Ok(out)
     }
 
+    /// Funding settlements `(ts, rate)` with `from < ts <= to`, oldest
+    /// first (the endpoint returns up to 200, newest first).
+    pub async fn funding(
+        &self,
+        symbol: &str,
+        from: Ms,
+        to: Ms,
+    ) -> Result<Vec<(Ms, f64)>, PortError> {
+        let mut out = Vec::new();
+        let mut end = to;
+        while end > from {
+            let q = [
+                ("category", "linear".to_string()),
+                ("symbol", symbol.to_string()),
+                ("startTime", (from + 1).to_string()),
+                ("endTime", end.to_string()),
+                ("limit", "200".to_string()),
+            ];
+            let page = parse_funding(&self.get("/v5/market/funding/history", &q).await?);
+            let Some(oldest) = page.iter().map(|r| r.0).min() else {
+                break;
+            };
+            out.extend(page.into_iter().filter(|r| r.0 > from && r.0 <= to));
+            end = oldest - 1;
+        }
+        out.sort_by_key(|r| r.0);
+        out.dedup_by_key(|r| r.0);
+        Ok(out)
+    }
+
     /// Last traded price of every linear contract.
     pub async fn prices(&self) -> Result<BTreeMap<String, f64>, PortError> {
         let result = self
@@ -238,6 +268,18 @@ fn parse_instruments(result: &Value) -> Vec<Instrument> {
                 qty_step: num(&i["lotSizeFilter"]["qtyStep"]).unwrap_or(0.0),
                 margin_tiers: Vec::new(),
             })
+        })
+        .collect()
+}
+
+fn parse_funding(result: &Value) -> Vec<(Ms, f64)> {
+    result["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let ts = r["fundingRateTimestamp"].as_str()?.parse().ok()?;
+            Some((ts, num(&r["fundingRate"])?))
         })
         .collect()
 }
@@ -341,6 +383,15 @@ mod tests {
         );
         assert_eq!(got[1].turnover, 25.0);
         assert_eq!(got[1].close, 2.5);
+    }
+
+    #[test]
+    fn funding_rows_parse_and_skip_malformed() {
+        let v = serde_json::json!({"list": [
+            {"fundingRate": "0.0001", "fundingRateTimestamp": "1700000000000"},
+            {"fundingRate": "x", "fundingRateTimestamp": "1699971200000"}
+        ]});
+        assert_eq!(parse_funding(&v), vec![(1_700_000_000_000, 0.0001)]);
     }
 
     #[test]
