@@ -21,6 +21,10 @@ pub struct PaperState {
     /// When `resting` was placed: a 1m bar that opened before this cannot
     /// fill it.
     pub resting_since_ms: Ms,
+    /// Per symbol, the price its resting orders were placed at, until they
+    /// meet their first 1m bar.
+    #[serde(default)]
+    pub placed_at: BTreeMap<String, f64>,
     /// Open time of the last 1m bar matched against `resting`.
     pub matched_through_ms: Ms,
     /// Open time of the last 1h bar the strategy decided on.
@@ -35,6 +39,7 @@ impl PaperState {
             account: Account::new(balance),
             resting: Vec::new(),
             resting_since_ms: now,
+            placed_at: BTreeMap::new(),
             matched_through_ms: now,
             decided_through_ms: 0,
         }

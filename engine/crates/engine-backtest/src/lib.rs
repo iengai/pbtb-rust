@@ -186,6 +186,8 @@ pub enum BacktestError {
 struct Walk {
     symbol: String,
     orders: Vec<Order>,
+    /// The price `orders` were placed at, until they meet their first candle.
+    placed_at: Option<f64>,
     minutes: Vec<Candle>,
 }
 
@@ -622,6 +624,8 @@ impl Sim<'_> {
                     walk.push(Walk {
                         symbol: symbol.to_string(),
                         orders,
+                        // The plan was made on `live`, so its orders were placed at it.
+                        placed_at: live.get(symbol).copied(),
                         minutes,
                     });
                 }
@@ -641,7 +645,8 @@ impl Sim<'_> {
         // Replay fills of such a symbol come after its resting orders; a
         // position they open has no resting orders until the next hour.
         for (symbol, orders, bar) in hourly {
-            self.match_candle(&orders, &symbol, &bar, t);
+            let placed_at = live.get(&symbol).copied();
+            self.match_candle(&orders, &symbol, &bar, placed_at, t);
             self.apply_replay(t + HOUR_MS, Some(&symbol));
         }
         // Every fill has a bar at its hour, so the paths above take them
@@ -719,11 +724,19 @@ impl Sim<'_> {
     }
 
     /// Fills `orders` against one candle; returns whether anything filled.
-    fn match_candle(&mut self, orders: &[Order], symbol: &str, bar: &Candle, ts: Ms) -> bool {
+    fn match_candle(
+        &mut self,
+        orders: &[Order],
+        symbol: &str,
+        bar: &Candle,
+        placed_at: Option<f64>,
+        ts: Ms,
+    ) -> bool {
         let fills = match_bar(
             orders,
             self.acct.positions.get(symbol),
             bar,
+            placed_at,
             self.p.min_notional,
         );
         for f in &fills {
@@ -756,10 +769,11 @@ impl Sim<'_> {
         while ts < t + HOUR_MS {
             let close_ts = ts + MINUTE_MS;
             let mut filled = Vec::new();
-            for (k, w) in walk.iter().enumerate() {
+            for (k, w) in walk.iter_mut().enumerate() {
                 if let Some(m) = w.minutes.iter().find(|m| m.ts == ts) {
+                    let placed_at = w.placed_at.take();
                     if self.acct.positions.contains_key(&w.symbol) {
-                        if self.match_candle(&w.orders, &w.symbol, m, m.ts) {
+                        if self.match_candle(&w.orders, &w.symbol, m, placed_at, m.ts) {
                             filled.push(k);
                         }
                         if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {
@@ -800,6 +814,7 @@ impl Sim<'_> {
                     }
                 }
                 if filled.contains(&k) {
+                    w.placed_at = Some(px);
                     w.orders = self.tradable(
                         plan.resting
                             .iter()
@@ -861,6 +876,7 @@ impl Sim<'_> {
         }
         let plan = replan(&self.acct, prices, close_ts);
         for w in walk.iter_mut().filter(|w| opened.contains(&w.symbol)) {
+            w.placed_at = prices.get(&w.symbol).copied();
             w.orders = self.tradable(
                 plan.resting
                     .iter()

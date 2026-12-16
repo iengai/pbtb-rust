@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-16 -- gapped limits fill at their price; orders marketable when placed are taker
+
+**Changed.** `match_bar` takes `placed_at`, the price the orders were placed at when the candle is the first they meet. A limit already past that price fills there as taker; any other limit the candle reaches fills at its own price as maker, also when the candle opens past it; stops are unchanged (trigger, or the open when the candle opens past it). The backtest passes the plan's prices on the hour's first candle and a re-plan's closes on the next minute; paper keeps `PaperState.placed_at` per symbol until that symbol's next 1m bar. Why: the NautilusTrader cross-check found a gap filled at the open as maker, so two marketable take-profits paid maker fees and minute-to-minute crosses took the open instead of the limit; on perpetuals a resting limit fills at its price and a marketable one takes the book.
+
+**Verified.** Unit tests: gapped add and take-profit fill at their price as maker, a gapped stop at the open; marketable take-profit and add fill at the placement price as taker; paper fills a take-profit marketable when placed as taker. The backtest's gap test now expects the add at its level.
+
+**Next.** Same-minute add / take-profit order (10 of 13 right against aggTrades); rerun the cross-check.
+
 ## 2026-12-16 -- backtest params from a file
 
 **Changed.** `pbtb-bt backtest --params @<path>` reads the extra `SimParams` from a file. Why: Passive-Income's replay (624 fills) did not fit on a Windows command line.
