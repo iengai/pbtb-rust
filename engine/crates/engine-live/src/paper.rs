@@ -385,7 +385,9 @@ impl PaperTrader {
     /// one decision at the minute's close, on the latest closes: every held
     /// symbol with a bar this minute has its reduce-only market orders
     /// (stops, risk closes, trailing, max hold) executed at that close, and
-    /// the symbols that filled have their resting orders replaced.
+    /// the symbols that filled have their resting orders replaced. A flat
+    /// symbol's bar extends its range for pullback entries, and with
+    /// `entry.every_minute` the flat symbols with a bar may open at that close.
     pub fn on_minute_bars(
         &mut self,
         state: &mut PaperState,
@@ -925,7 +927,9 @@ mod tests {
                 .filter(|o| o.symbol == s)
                 .map(|o| o.reason)
                 .collect();
-            assert_eq!(reasons, vec![Reason::TakeProfit, Reason::Add], "{s}");
+            // The take-profit and the whole grid, legs 2 to 60.
+            assert_eq!(reasons[0], Reason::TakeProfit, "{s}");
+            assert_eq!(reasons[1..], [Reason::Add; 59], "{s}");
         }
     }
 }

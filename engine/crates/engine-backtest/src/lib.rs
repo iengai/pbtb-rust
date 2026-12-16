@@ -181,8 +181,9 @@ struct Sim<'a> {
 }
 
 /// The plan at `now` with the given latest prices; every walked symbol takes
-/// its reduce-only market orders from it, and a symbol that filled also
-/// takes its resting orders.
+/// its reduce-only market orders from it, a symbol that filled also takes its
+/// resting orders, and with `entry.every_minute` a flat walked symbol takes
+/// its entry.
 type Replan<'a> = dyn Fn(&Account, &BTreeMap<String, f64>, Ms) -> Plan + 'a;
 
 /// Matches resting orders on the 1h bars.

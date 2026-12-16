@@ -81,7 +81,8 @@ pub struct EntrySpec {
     /// A symbol is entered only once price has pulled back this fraction
     /// from its most favourable 1m extreme since its last position closed
     /// (since the first observation before any close): for a long, the
-    /// highest high; for a short, the lowest low. Needs `every_minute`.
+    /// highest high; for a short, the lowest low. Needs `every_minute`; the
+    /// range is observed on 1m candles only, so a 1h-only run never enters.
     #[serde(default)]
     pub pullback: Option<f64>,
     /// UTC hours (0-23) at which new positions may open; empty = any hour.
@@ -369,6 +370,11 @@ impl StrategyConfig {
             || self.symbols.values().any(|o| o.entry_pullback.is_some());
         if uses_pullback && !self.entry.every_minute {
             return err("entry pullback needs entry.every_minute".into());
+        }
+        if let Some(inc) = &self.universe.include
+            && let Some(s) = self.symbols.keys().find(|s| !inc.contains(s))
+        {
+            return err(format!("symbols.{s} is not in universe.include"));
         }
         let positive = |f: Option<f64>| f.is_none_or(|f| f.is_finite() && f > 0.0);
         if !positive(self.entry.pullback)

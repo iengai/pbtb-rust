@@ -65,7 +65,40 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
                 Reason::StopLoss,
             ));
         }
-        if let Some(add) = next_add(cfg, input, symbol, pos, equity, total_notional, price) {
+        let grid = cfg.ladder.add_mode == AddMode::Resting
+            && cfg.leg(pos.legs as usize - 1).map(|l| l.from) == Some(LegAnchor::FirstFill);
+        if grid {
+            // Every leg of a first-fill grid rests at once, as the exchange
+            // would hold them, so one candle can fill several.
+            let mut queued = 0.0;
+            for k in pos.legs..cfg.ladder.max_legs {
+                let Some(add) = next_add(
+                    cfg,
+                    input,
+                    symbol,
+                    pos,
+                    equity,
+                    total_notional,
+                    price,
+                    k,
+                    queued,
+                ) else {
+                    break;
+                };
+                queued += add.qty;
+                plan.resting.push(add);
+            }
+        } else if let Some(add) = next_add(
+            cfg,
+            input,
+            symbol,
+            pos,
+            equity,
+            total_notional,
+            price,
+            pos.legs,
+            0.0,
+        ) {
             match add.kind {
                 OrderKind::Market if scanning => {
                     total_notional += add.qty * price;
@@ -167,8 +200,11 @@ fn forced_exit(
     None
 }
 
-/// The next add: a resting limit at the trigger, or in scan mode a market
-/// order when price is already at or past it.
+/// The add that brings the position to `k + 1` fills: a resting limit at the
+/// trigger, or in scan mode a market order when price is already at or past
+/// it. `queued` is the quantity of the position's adds resting ahead of this
+/// one, counted against the exposure caps.
+#[allow(clippy::too_many_arguments)]
 fn next_add(
     cfg: &StrategyConfig,
     input: &DecisionInput,
@@ -177,26 +213,31 @@ fn next_add(
     equity: f64,
     total_notional: f64,
     price: f64,
+    k: u32,
+    queued: f64,
 ) -> Option<Order> {
     let ladder = &cfg.ladder;
-    if pos.legs >= ladder.max_legs
+    if k >= ladder.max_legs
         || ladder
             .max_cost_to_add
             .is_some_and(|cap| pos.qty * pos.avg_price >= cap)
     {
         return None;
     }
-    let leg = cfg.leg(pos.legs as usize - 1)?;
+    let leg = cfg.leg(k as usize - 1)?;
     let distance = cfg.leg_distance(symbol, leg);
     let mut trigger = match leg.from {
         LegAnchor::AvgPrice => pos.side.adverse(pos.avg_price, distance),
         LegAnchor::LastFill => pos.side.adverse(pos.last_fill_price, distance),
         LegAnchor::FirstFill if pos.first_fill_price > 0.0 => pos
             .side
-            .adverse(pos.first_fill_price, distance * f64::from(pos.legs)),
+            .adverse(pos.first_fill_price, distance * f64::from(k)),
         // Without its first fill the position cannot place the grid.
         LegAnchor::FirstFill => return None,
     };
+    if trigger <= 0.0 {
+        return None;
+    }
     if ladder.add_mode == AddMode::Scan {
         // Short: add once price >= trigger; long: once price <= trigger.
         if pos.side.sign() * (price - trigger) > 0.0 {
@@ -221,7 +262,7 @@ fn next_add(
     let target = match leg.from {
         LegAnchor::FirstFill => {
             pos.first_fill_qty
-                * (0..pos.legs as usize)
+                * (0..k as usize)
                     .filter_map(|n| cfg.leg(n))
                     .map(|l| l.qty_mult)
                     .product::<f64>()
@@ -233,14 +274,15 @@ fn next_add(
         return None;
     }
     let added = qty * trigger;
+    let held = (pos.qty + queued) * trigger;
     if let Some(cap) = cfg.risk.max_symbol_exposure
-        && pos.qty * trigger + added > cap * equity
+        && held + added > cap * equity
     {
         return None;
     }
     if let Some(cap) = cfg.risk.max_total_exposure {
         // Other positions at today's price, this one at the trigger.
-        if total_notional - pos.notional(price) + pos.qty * trigger + added > cap * equity {
+        if total_notional - pos.notional(price) + held + added > cap * equity {
             return None;
         }
     }
@@ -300,6 +342,15 @@ fn plan_entries(
             Sizing::EquityFraction(f) => equity * f,
             Sizing::Quote(q) => q,
         };
+        let (min_qty, step) = lot(input, symbol);
+        let mut qty = round_to_step(notional / price, step);
+        if cfg.ladder.round_up_to_min_qty && qty < min_qty {
+            qty = min_qty;
+        }
+        if qty <= 0.0 {
+            continue;
+        }
+        let notional = qty * price;
         if let Some(cap) = cfg.risk.max_total_exposure
             && total_notional + notional > cap * equity
         {
@@ -310,15 +361,7 @@ fn plan_entries(
         {
             continue;
         }
-        let (min_qty, step) = lot(input, symbol);
-        let mut qty = round_to_step(notional / price, step);
-        if cfg.ladder.round_up_to_min_qty && qty < min_qty {
-            qty = min_qty;
-        }
-        if qty <= 0.0 {
-            continue;
-        }
-        total_notional += qty * price;
+        total_notional += notional;
         slots -= 1;
         plan.market.push(Order {
             symbol: symbol.to_string(),
@@ -1054,5 +1097,8 @@ mod tests {
         assert!(with(&|v| v["universe"]["include"] = serde_json::json!(null)).is_err());
         assert!(with(&|v| v["entry"]["every_minute"] = serde_json::json!(false)).is_err());
         assert!(with(&|v| v["symbols"]["S1"]["take_profit"] = serde_json::json!(0.0)).is_err());
+        assert!(
+            with(&|v| v["symbols"]["S9"] = serde_json::json!({ "take_profit": 0.02 })).is_err()
+        );
     }
 }

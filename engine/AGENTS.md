@@ -64,6 +64,9 @@ decision), then the check.
 - **Config schema is versioned** (`CONFIG_VERSION`). Adding an optional field
   is compatible; renaming or changing a field's meaning bumps the version.
   An indicator's bar alignment is part of its `bar_hours` meaning.
+- **Docs follow timing.** A change to when backtest or paper decides,
+  enters or matches, or to how orders are sized, updates `docs/DESIGN.md`
+  (Decision step, Known limits) in the same PR.
 - **Generic risk caps** (stop, exposure, per-symbol loss) are config items
   with their own on/off, never hard-coded per strategy.
 

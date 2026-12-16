@@ -32,7 +32,9 @@ pandas analysis of `pbtb-bt` outputs, and lives outside this workspace.
 ## Decision step
 
 `decide(cfg, input) -> Plan` runs once per completed 1h bar (live: also right
-after market fills). For each held position it either forces an exit (max
+after market fills); with `--minutes` and in paper also at every 1m close,
+where held symbols take their exits and, with `entry.every_minute`, the
+`universe.include` symbols may open. For each held position it either forces an exit (max
 hold, per-symbol loss cap, trailing retrace) or emits the resting take-profit,
 stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
 of cross-sectional percentiles of the score features, takes the top N, keeps
@@ -107,12 +109,16 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   reached after a fill in the same bar waits for the next hour. With it,
   held symbols match on 1m candles, forced exits and risk checks run at
   every 1m close, and resting orders are replaced after a fill; entries
-  stay hourly. A result counts only
+  stay hourly unless `entry.every_minute`. A result counts only
   when its `missing_minutes` is 0.
 - A replay fill inside a minute lands after that minute's candle, which
   may include prices from before the fill; without minutes it lands after
   the hour's resting orders matched.
 - Funding payments are not modeled.
-- Each instrument's `minOrderQty` applies to opening orders; quantity steps
-  are not rounded. Bybit's 5 USDT minimum notional is not applied to our
+- Each instrument's `minOrderQty` applies to opening orders, and `decide`
+  rounds quantities to its `qtyStep`. Paper reads both from Bybit; the
+  backtest data sources carry neither (0), so backtest quantities are
+  unrounded and a backtest can differ from paper on small orders.
+- A ladder that is not a `first_fill` grid rests one add at a time: a leg
+  reached after another in the same candle waits for the next candle. Bybit's 5 USDT minimum notional is not applied to our
   broker-tagged orders (seen live), so `min_notional` defaults to 0.
