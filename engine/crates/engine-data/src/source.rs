@@ -225,6 +225,7 @@ impl HourlySource for NpyDir {
                 symbol: s,
                 listed_ms: listed,
                 min_qty: 0.0,
+                qty_step: 0.0,
             });
         }
         Ok(out)
@@ -290,6 +291,7 @@ impl<M: MinuteSource> HourlySource for MinuteToHourly<M> {
                     symbol: s,
                     listed_ms: t,
                     min_qty: 0.0,
+                    qty_step: 0.0,
                 });
             }
         }
@@ -329,6 +331,7 @@ impl HourlySource for Layered {
                 symbol,
                 listed_ms,
                 min_qty: 0.0,
+                qty_step: 0.0,
             })
             .collect())
     }

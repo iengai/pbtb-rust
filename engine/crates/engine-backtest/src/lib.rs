@@ -11,7 +11,8 @@
 //! Forced exits (stops, risk closes, trailing, max hold) are checked at every
 //! minute's close, and a fill re-plans its symbol's resting orders there the
 //! way a live runner does, so a take-profit follows the new average at once.
-//! Decisions on entries stay hourly. Hours the source lacks fall back to the
+//! Decisions on entries stay hourly, except for `entry.every_minute`
+//! symbols, which are walked every hour and may open at any minute's close. Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
 //!
 //! With [`SimParams::replay`] set, another trader's recorded entries (and,
@@ -174,6 +175,9 @@ struct Sim<'a> {
     /// Replay fills not yet applied, by `ts`.
     replay: Vec<ReplayFill>,
     blocks: Option<ReplayBlocks>,
+    /// Symbols walked every hour so their entries are decided at each 1m
+    /// close (`entry.every_minute`).
+    minute_entries: Vec<String>,
 }
 
 /// The plan at `now` with the given latest prices; every walked symbol takes
@@ -274,6 +278,7 @@ pub fn run_with(
             .collect(),
         replay,
         blocks: p.replay.as_ref().map(|r| r.blocks),
+        minute_entries: cfg.minute_entry_symbols().to_vec(),
     };
     let mut peak = p.starting_balance;
     let mut t = start;
@@ -526,6 +531,7 @@ impl Sim<'_> {
         // Symbols a replay fill opens this hour are walked too.
         let mut held: Vec<String> = self.acct.positions.keys().cloned().collect();
         held.extend(self.replay_symbols(t + HOUR_MS));
+        held.extend(self.minute_entries.iter().cloned());
         held.sort();
         held.dedup();
         for symbol in held.iter().map(String::as_str) {
@@ -687,6 +693,10 @@ impl Sim<'_> {
                         if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {
                             pos.observe(m.high, m.low);
                         }
+                    } else {
+                        // A position that closed in this minute starts its
+                        // range at the closing fill, not at the whole candle.
+                        self.acct.observe_flat(&w.symbol, m.high, m.low);
                     }
                     prices.insert(w.symbol.clone(), m.close);
                 }
@@ -727,7 +737,65 @@ impl Sim<'_> {
                     );
                 }
             }
+            if !self.minute_entries.is_empty() {
+                self.enter_at_close(&mut walk, ts, &prices, replan);
+            }
             ts = close_ts;
+        }
+    }
+
+    /// `entry.every_minute`: at the close of minute `ts`, the plan's entries
+    /// for walked symbols that are flat and had a candle this minute execute
+    /// at that close, and each position opened takes its resting orders at
+    /// once, so a take-profit and the reopening share a minute.
+    fn enter_at_close(
+        &mut self,
+        walk: &mut [Walk],
+        ts: Ms,
+        prices: &BTreeMap<String, f64>,
+        replan: &Replan,
+    ) {
+        let close_ts = ts + MINUTE_MS;
+        let flat_with_bar = |acct: &Account, w: &Walk| {
+            !acct.positions.contains_key(&w.symbol) && w.minutes.iter().any(|m| m.ts == ts)
+        };
+        let eligible: Vec<String> = walk
+            .iter()
+            .filter(|w| flat_with_bar(&self.acct, w))
+            .map(|w| w.symbol.clone())
+            .collect();
+        if eligible.is_empty() {
+            return;
+        }
+        let plan = replan(&self.acct, prices, close_ts);
+        let mut opened = Vec::new();
+        for o in plan
+            .market
+            .iter()
+            .filter(|o| o.reason == Reason::Entry && !o.reduce_only && eligible.contains(&o.symbol))
+        {
+            let Some(&px) = prices.get(&o.symbol) else {
+                continue;
+            };
+            if !self.allowed(o) || self.opening_too_small(o, px) {
+                continue;
+            }
+            let fill_px = self.slipped(o.order_side, px);
+            self.fill(o, o.qty, fill_px, self.p.taker_fee, close_ts);
+            opened.push(o.symbol.clone());
+        }
+        if opened.is_empty() {
+            return;
+        }
+        let plan = replan(&self.acct, prices, close_ts);
+        for w in walk.iter_mut().filter(|w| opened.contains(&w.symbol)) {
+            w.orders = self.tradable(
+                plan.resting
+                    .iter()
+                    .filter(|o| o.symbol == w.symbol)
+                    .cloned()
+                    .collect(),
+            );
         }
     }
 

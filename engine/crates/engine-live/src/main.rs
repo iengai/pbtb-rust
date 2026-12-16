@@ -12,7 +12,7 @@
 //! Without the three variables it runs locally:
 //! `pbtb-engine <config.json> <api-keys.json>`, keeping nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -293,7 +293,7 @@ async fn main() {
         if to > matched_to {
             match minute_window(
                 &market,
-                &state,
+                trader.watched(&state),
                 matched_to,
                 to,
                 now_ms() > hour + MATCH_DEADLINE_MS,
@@ -353,7 +353,7 @@ async fn main() {
     }
 }
 
-/// The `[from, to)` 1m bars of every watched symbol (held or with resting orders), or `None`
+/// The `[from, to)` 1m bars of every watched symbol, or `None`
 /// while a symbol's fetch keeps failing: a minute matched with one symbol
 /// missing would re-plan past it, and its orders would never meet that bar.
 /// A symbol the exchange refuses outright has no bars; so does every symbol
@@ -361,13 +361,13 @@ async fn main() {
 /// forever.
 async fn minute_window(
     market: &BybitPublic,
-    state: &PaperState,
+    watched: BTreeSet<String>,
     from: Ms,
     to: Ms,
     give_up: bool,
 ) -> Option<BTreeMap<String, Vec<Candle>>> {
     let mut out = BTreeMap::new();
-    for s in PaperTrader::watched(state) {
+    for s in watched {
         match retry(&s, || market.klines(&s, Interval::Minute, from, to)).await {
             Ok(bars) => {
                 out.insert(s, bars);

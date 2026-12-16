@@ -19,6 +19,14 @@ pub struct Position {
     pub legs: u32,
     pub last_fill_price: f64,
     pub last_fill_qty: f64,
+    /// Price of the fill that opened the position; 0 in state saved before
+    /// it was recorded.
+    #[serde(default)]
+    pub first_fill_price: f64,
+    /// Quantity of the fill that opened the position; 0 in state saved
+    /// before it was recorded.
+    #[serde(default)]
+    pub first_fill_qty: f64,
     pub opened_ms: Ms,
     /// Most favourable price seen since the last opening or add fill; drives
     /// trailing exits.
@@ -52,6 +60,11 @@ pub struct Account {
     pub last_exit_ms: BTreeMap<String, Ms>,
     /// Positions opened per UTC day number.
     pub opened_per_day: BTreeMap<i64, u32>,
+    /// Per flat symbol that is observed: the highest high and lowest low
+    /// since its last position closed (since the first observation before
+    /// any close). Drives pullback entries.
+    #[serde(default)]
+    pub flat_range: BTreeMap<String, (f64, f64)>,
 }
 
 /// One executed quantity at one price, for `Account::apply_fill`.
@@ -98,6 +111,19 @@ impl Account {
             .sum()
     }
 
+    /// Records a flat symbol's bar range; a held symbol is ignored.
+    pub fn observe_flat(&mut self, symbol: &str, high: f64, low: f64) {
+        if self.positions.contains_key(symbol) {
+            return;
+        }
+        let r = self
+            .flat_range
+            .entry(symbol.to_string())
+            .or_insert((high, low));
+        r.0 = r.0.max(high);
+        r.1 = r.1.min(low);
+    }
+
     /// Applies a fill. A fill on the side that opens `side` opens or adds; one
     /// on the other side reduces, and a reduce larger than the position closes
     /// it without reversing.
@@ -139,10 +165,13 @@ impl Account {
                             legs: 1,
                             last_fill_price: price,
                             last_fill_qty: qty,
+                            first_fill_price: price,
+                            first_fill_qty: qty,
                             opened_ms: ts,
                             best_price: price,
                         },
                     );
+                    self.flat_range.remove(symbol);
                     *self
                         .opened_per_day
                         .entry(ts.div_euclid(crate::domain::market::DAY_MS))
@@ -164,6 +193,7 @@ impl Account {
         if full {
             self.positions.remove(symbol);
             self.last_exit_ms.insert(symbol.to_string(), ts);
+            self.flat_range.insert(symbol.to_string(), (price, price));
             effect.closed = true;
         }
         effect

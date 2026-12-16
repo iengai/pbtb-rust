@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::domain::account::{Account, Position};
 use crate::domain::features::FeatureStore;
-use crate::domain::market::{DAY_MS, HOUR_MS, Instrument, Ms};
+use crate::domain::market::{DAY_MS, HOUR_MS, Instrument, Ms, Side};
 use crate::domain::order::{Order, OrderKind, Plan, Reason};
 use crate::domain::strategy::{AddMode, LegAnchor, MarketGate, Sizing, StrategyConfig, in_bounds};
 
@@ -47,7 +47,7 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
             continue;
         }
         kept += 1;
-        if let Some(tp) = cfg.exit.take_profit {
+        if let Some(tp) = cfg.take_profit(symbol) {
             let px = pos.side.favourable(pos.avg_price, tp);
             plan.resting.push(close_order(
                 symbol,
@@ -187,11 +187,16 @@ fn next_add(
         return None;
     }
     let leg = cfg.leg(pos.legs as usize - 1)?;
-    let anchor = match leg.from {
-        LegAnchor::AvgPrice => pos.avg_price,
-        LegAnchor::LastFill => pos.last_fill_price,
+    let distance = cfg.leg_distance(symbol, leg);
+    let mut trigger = match leg.from {
+        LegAnchor::AvgPrice => pos.side.adverse(pos.avg_price, distance),
+        LegAnchor::LastFill => pos.side.adverse(pos.last_fill_price, distance),
+        LegAnchor::FirstFill if pos.first_fill_price > 0.0 => pos
+            .side
+            .adverse(pos.first_fill_price, distance * f64::from(pos.legs)),
+        // Without its first fill the position cannot place the grid.
+        LegAnchor::FirstFill => return None,
     };
-    let mut trigger = pos.side.adverse(anchor, leg.distance);
     if ladder.add_mode == AddMode::Scan {
         // Short: add once price >= trigger; long: once price <= trigger.
         if pos.side.sign() * (price - trigger) > 0.0 {
@@ -213,7 +218,20 @@ fn next_add(
     if !conditions_hold {
         return None;
     }
-    let qty = pos.last_fill_qty * leg.qty_mult;
+    let target = match leg.from {
+        LegAnchor::FirstFill => {
+            pos.first_fill_qty
+                * (0..pos.legs as usize)
+                    .filter_map(|n| cfg.leg(n))
+                    .map(|l| l.qty_mult)
+                    .product::<f64>()
+        }
+        _ => pos.last_fill_qty * leg.qty_mult,
+    };
+    let qty = round_to_step(target, lot(input, symbol).1);
+    if qty <= 0.0 {
+        return None;
+    }
     let added = qty * trigger;
     if let Some(cap) = cfg.risk.max_symbol_exposure
         && pos.qty * trigger + added > cap * equity
@@ -275,7 +293,7 @@ fn plan_entries(
                 .value(symbol, &c.feature, price)
                 .is_some_and(|v| c.holds(v))
         });
-        if !ok {
+        if !ok || !pulled_back(cfg, input, symbol, price) {
             continue;
         }
         let notional = match cfg.ladder.initial {
@@ -292,18 +310,64 @@ fn plan_entries(
         {
             continue;
         }
-        total_notional += notional;
+        let (min_qty, step) = lot(input, symbol);
+        let mut qty = round_to_step(notional / price, step);
+        if cfg.ladder.round_up_to_min_qty && qty < min_qty {
+            qty = min_qty;
+        }
+        if qty <= 0.0 {
+            continue;
+        }
+        total_notional += qty * price;
         slots -= 1;
         plan.market.push(Order {
             symbol: symbol.to_string(),
             side: cfg.side,
             order_side: cfg.side.opening(),
-            qty: notional / price,
+            qty,
             kind: OrderKind::Market,
             reduce_only: false,
             reason: Reason::Entry,
         });
     }
+}
+
+/// The symbol's minimum order quantity and quantity step (0 when unknown).
+fn lot(input: &DecisionInput, symbol: &str) -> (f64, f64) {
+    input
+        .instruments
+        .iter()
+        .find(|i| i.symbol == symbol)
+        .map_or((0.0, 0.0), |i| (i.min_qty, i.qty_step))
+}
+
+/// `qty` rounded to the nearest multiple of `step`; unchanged when `step` is 0.
+pub fn round_to_step(qty: f64, step: f64) -> f64 {
+    if step > 0.0 {
+        let n = (qty / step).round();
+        // Printed the way the exchange states the step (0.1 x 3 = 0.30000000000000004).
+        let decimals = (-step.log10()).ceil().max(0.0) as i32 + 1;
+        let scale = 10f64.powi(decimals);
+        (n * step * scale).round() / scale
+    } else {
+        qty
+    }
+}
+
+/// Whether `price` has pulled back far enough for the symbol's entry
+/// pullback; true when it has none, false while its range is unobserved.
+fn pulled_back(cfg: &StrategyConfig, input: &DecisionInput, symbol: &str, price: f64) -> bool {
+    let Some(p) = cfg.entry_pullback(symbol) else {
+        return true;
+    };
+    input
+        .account
+        .flat_range
+        .get(symbol)
+        .is_some_and(|&(high, low)| match cfg.side {
+            Side::Long => price <= high * (1.0 - p),
+            Side::Short => price >= low * (1.0 + p),
+        })
 }
 
 /// Eligible symbols with their price, best score first. The score of a symbol
@@ -435,6 +499,7 @@ mod tests {
                 symbol: s,
                 listed_ms: 0,
                 min_qty: 0.0,
+                qty_step: 0.0,
             });
         }
         (inst, prices, store)
@@ -842,5 +907,152 @@ mod tests {
         let c = StrategyConfig::from_json(s).unwrap();
         assert_eq!(c.leg(0).unwrap().qty_mult, 1.0);
         assert_eq!(c.leg(7).unwrap().from, LegAnchor::LastFill);
+    }
+
+    fn grid_cfg() -> StrategyConfig {
+        let v = serde_json::json!({
+            "version": 1, "name": "t", "side": "long",
+            "features": { "ret": { "kind": "return", "hours": 1 } },
+            "universe": { "include": ["S0", "S1"] },
+            "score": { "terms": [ { "feature": "ret", "weight": 1.0 } ] },
+            "entry": { "top_n": 2, "every_minute": true },
+            "ladder": {
+                "initial": { "quote": 1.0 },
+                "repeat": { "distance": 0.01, "from": "first_fill", "qty_mult": 1.42 },
+                "max_legs": 60,
+                "round_up_to_min_qty": true
+            },
+            "exit": { "take_profit": 0.01 },
+            "risk": { "max_positions": 2 },
+            "symbols": { "S1": { "leg_distance": 0.02, "take_profit": 0.03, "entry_pullback": 0.05 } }
+        });
+        StrategyConfig::from_json(&v.to_string()).unwrap()
+    }
+
+    fn plan_for(
+        c: &StrategyConfig,
+        inst: &[Instrument],
+        prices: &BTreeMap<String, f64>,
+        store: &FeatureStore,
+        acct: &Account,
+    ) -> Plan {
+        decide(
+            c,
+            &DecisionInput {
+                now: HOUR_MS,
+                instruments: inst,
+                prices,
+                features: store,
+                account: acct,
+            },
+        )
+    }
+
+    #[test]
+    fn first_fill_grid_spaces_adds_and_sizes_them_from_the_first_quantity() {
+        let c = grid_cfg();
+        let (mut inst, prices, store) = world(2, &c);
+        inst[0].qty_step = 0.01;
+        let mut acct = Account::new(1000.0);
+        acct.apply_fill("S0", &x(Side::Long, OrderSide::Buy, 0.01, 100.0, 0.0, 0));
+        acct.apply_fill("S0", &x(Side::Long, OrderSide::Buy, 0.01, 99.0, 0.0, 1));
+        acct.apply_fill("S0", &x(Side::Long, OrderSide::Buy, 0.02, 98.0, 0.0, 2));
+        let plan = plan_for(&c, &inst, &prices, &store, &acct);
+        let add = plan
+            .resting
+            .iter()
+            .find(|o| o.reason == Reason::Add)
+            .unwrap();
+        // Add 3 rests 3 steps below the first fill, sized 0.01 x 1.42^3 = 0.0286.
+        assert_eq!(add.kind, OrderKind::Limit { price: 97.0 });
+        assert_eq!(add.qty, 0.03);
+        let tp = plan
+            .resting
+            .iter()
+            .find(|o| o.reason == Reason::TakeProfit)
+            .unwrap();
+        let avg = (1.0 + 0.99 + 1.96) / 0.04;
+        assert_eq!(tp.kind, OrderKind::Limit { price: avg * 1.01 });
+    }
+
+    #[test]
+    fn symbol_overrides_replace_leg_distance_and_take_profit() {
+        let c = grid_cfg();
+        let (inst, prices, store) = world(2, &c);
+        let mut acct = Account::new(1000.0);
+        acct.apply_fill("S1", &x(Side::Long, OrderSide::Buy, 1.0, 100.0, 0.0, 0));
+        let plan = plan_for(&c, &inst, &prices, &store, &acct);
+        let kinds: Vec<(Reason, OrderKind)> =
+            plan.resting.iter().map(|o| (o.reason, o.kind)).collect();
+        assert!(
+            kinds.contains(&(Reason::Add, OrderKind::Limit { price: 98.0 })),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.contains(&(Reason::TakeProfit, OrderKind::Limit { price: 103.0 })),
+            "{kinds:?}"
+        );
+    }
+
+    #[test]
+    fn pullback_entries_wait_for_the_pullback_from_the_observed_high() {
+        let c = grid_cfg();
+        let (inst, prices, store) = world(2, &c);
+        // S1 is priced 110: unobserved, then too close to its high, then pulled back.
+        let mut acct = Account::new(1000.0);
+        assert_eq!(
+            entries(&plan_for(&c, &inst, &prices, &store, &acct)),
+            vec!["S0"]
+        );
+        acct.observe_flat("S1", 114.0, 109.0);
+        assert_eq!(
+            entries(&plan_for(&c, &inst, &prices, &store, &acct)),
+            vec!["S0"]
+        );
+        acct.observe_flat("S1", 116.0, 109.0);
+        assert_eq!(
+            entries(&plan_for(&c, &inst, &prices, &store, &acct)),
+            vec!["S1", "S0"]
+        );
+        // A close restarts the range at the closing price.
+        acct.apply_fill("S1", &x(Side::Long, OrderSide::Buy, 1.0, 110.0, 0.0, 0));
+        acct.apply_fill("S1", &x(Side::Long, OrderSide::Sell, 1.0, 112.0, 0.0, 1));
+        assert_eq!(acct.flat_range["S1"], (112.0, 112.0));
+        assert_eq!(
+            entries(&plan_for(&c, &inst, &prices, &store, &acct)),
+            vec!["S0"]
+        );
+    }
+
+    #[test]
+    fn entries_round_to_the_step_and_up_to_the_minimum() {
+        let mut c = grid_cfg();
+        let (mut inst, prices, store) = world(1, &c);
+        inst[0].min_qty = 0.05;
+        inst[0].qty_step = 0.01;
+        let acct = Account::new(1000.0);
+        // 1 USDT at 100 = 0.01, below the 0.05 minimum.
+        let plan = plan_for(&c, &inst, &prices, &store, &acct);
+        assert_eq!(plan.market[0].qty, 0.05);
+        c.ladder.round_up_to_min_qty = false;
+        let plan = plan_for(&c, &inst, &prices, &store, &acct);
+        assert_eq!(plan.market[0].qty, 0.01);
+        assert_eq!(round_to_step(0.0286, 0.01), 0.03);
+        assert_eq!(round_to_step(2.6, 1.0), 3.0);
+        assert_eq!(round_to_step(0.123, 0.0), 0.123);
+    }
+
+    #[test]
+    fn every_minute_and_pullback_need_their_prerequisites() {
+        let base = serde_json::to_value(grid_cfg()).unwrap();
+        let with = |f: &dyn Fn(&mut serde_json::Value)| {
+            let mut v = base.clone();
+            f(&mut v);
+            StrategyConfig::from_json(&v.to_string())
+        };
+        assert!(with(&|_| {}).is_ok());
+        assert!(with(&|v| v["universe"]["include"] = serde_json::json!(null)).is_err());
+        assert!(with(&|v| v["entry"]["every_minute"] = serde_json::json!(false)).is_err());
+        assert!(with(&|v| v["symbols"]["S1"]["take_profit"] = serde_json::json!(0.0)).is_err());
     }
 }
