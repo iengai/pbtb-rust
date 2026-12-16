@@ -709,3 +709,19 @@ fn pullback_entries_wait_for_the_pullback_inside_the_hour() {
     assert_eq!(reasons(&r), vec![(Reason::Entry, 100.5)]);
     assert_eq!(r.fills[0].ts, 3 * HOUR_MS + 2 * MINUTE_MS);
 }
+
+#[test]
+fn one_candle_fills_several_grid_legs() {
+    let d = data(&[(100.0, 100.0, 97.5, 98.0)]);
+    let m = Minutes(vec![(100.0, 100.0, 97.5, 98.0)]);
+    let r = run_with(&minute_grid_cfg(None), &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 99.0),
+            (Reason::Add, 98.0)
+        ]
+    );
+    assert!(r.fills[1..].iter().all(|f| f.ts == 3 * HOUR_MS));
+}
