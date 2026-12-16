@@ -219,6 +219,33 @@ async fn record(store: &dyn ObjectStore, fills: &[Fill]) {
     }
 }
 
+/// Pays every held symbol's funding settled since the last payment up to
+/// `hour`, at the latest prices. When any symbol's history cannot be read,
+/// nothing is paid and the next hour asks again from the same point.
+async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut PaperState, hour: Ms) {
+    let from = if state.funding_through_ms > 0 {
+        state.funding_through_ms
+    } else {
+        state.started_ms
+    };
+    if hour <= from {
+        return;
+    }
+    let held: Vec<String> = state.account.positions.keys().cloned().collect();
+    let mut due = Vec::new();
+    for s in held {
+        match retry("funding", || market.funding(&s, from, hour)).await {
+            Ok(rates) => due.push((s, rates)),
+            Err(_) => return,
+        }
+    }
+    for (s, rates) in due.iter().filter(|(_, r)| !r.is_empty()) {
+        let paid = trader.settle_funding(state, s, rates);
+        tracing::info!(symbol = %s, settlements = rates.len(), paid, "funding");
+    }
+    state.funding_through_ms = hour;
+}
+
 async fn save(store: &dyn ObjectStore, state: &PaperState) {
     if let Err(e) = store::save_state(store, state).await {
         tracing::error!("saving the paper account: {e}");
@@ -342,6 +369,7 @@ async fn main() {
             let tickers = retry("tickers", || market.prices())
                 .await
                 .unwrap_or_default();
+            pay_funding(&market, &trader, &mut state, hour).await;
             // A plan made after its hour (a start or restart mid-hour, a held
             // window) rests from the next whole minute: the bars before it
             // were never in front of its orders.
@@ -363,12 +391,16 @@ async fn main() {
                 rss_mib,
                 peak_rss_mib,
                 balance = state.account.balance,
+                funding_paid = state.funding_paid,
                 positions = state.account.positions.len(),
                 resting = state.resting.len(),
                 "[heartbeat]"
             );
-            if equity <= 0.0 {
-                fail(EXIT_WIPED_OUT, "the paper account is wiped out");
+            if equity <= trader.maintenance_margin(&state) {
+                fail(
+                    EXIT_WIPED_OUT,
+                    "the paper account fell to its maintenance margin (liquidated)",
+                );
             }
             hour += HOUR_MS;
             continue;

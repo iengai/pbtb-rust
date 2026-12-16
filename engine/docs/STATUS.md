@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-16 -- paper pays funding and liquidates at the maintenance margin
+
+**Changed.** At each hourly step paper reads `/v5/market/funding/history` for every held symbol since `PaperState.funding_through_ms` (state saved before this pays from `started_ms`) and settles it at the latest price; `funding_paid` is kept in the state and logged on `[heartbeat]`. The account exits as wiped out when equity falls to `paper.maintenance_margin_rate` (default 0.01) of the open notional, where it was equity <= 0. Why: backtests pay funding since #330, and paper must price the same way to audit them.
+
+**Verified.** Unit tests: funding rows parse (malformed skipped); a short receives a positive rate and pays a negative one, the total is kept; maintenance margin at the latest price.
+
+**Next.** Rebuild the engine image and restart toptrading-paper (account kept); check the first `funding` log lines against Bybit.
+
 ## 2026-12-16 -- backtests pay funding and liquidate at the maintenance margin
 
 **Changed.** `BacktestData.funding` (per-symbol `(ts, rate)`) settles on the positions held at each rate's time, at the latest close; `Report.funding` is the net paid and counts in each position's win/loss. Liquidation is now equity at the bar's adverse extremes <= maintenance margin: `Instrument.margin_tiers` (Bybit risk-limit tiers, `notional * mmr - mm_deduction`) or `SimParams.maintenance_margin_rate` (default 0.01) without them, where it was equity <= 0. `engine-data::funding`: funding store (`<SYMBOL>.csv`), `/v5/market/funding/history` and `/v5/market/risk-limit` downloads; `pbtb-bt fill-funding`, `fetch-risk-limits`, `backtest --funding --risk-limits` (`summary.json` lists traded symbols without rates as `missing_funding`). Workspace version 0.2.0, so `pbtb-bc`'s `code_version` tells the two liquidation rules apart. Why: the owner asked how far the backtest can be trusted; Passive-Income's net losses were mostly funding (PUFFER paid 37.9 U on a price-winning short) and the old liquidation ignored the exchange's margin, so short and long-hold results were optimistic.

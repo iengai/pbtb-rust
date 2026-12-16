@@ -208,7 +208,8 @@ Bucket: {project}-{env}-bot-configs
   both behind.
 - `{user_id}/{bot_id}/engine_state.json` — a self-built engine bot's paper
   account (`engine/crates/engine-live`): the engine's `Account`, the resting
-  orders, and how far the 1h decisions and 1m matching have got, saved after
+  orders, how far the 1h decisions, 1m matching and funding payments have
+  got, and the net funding paid, saved after
   every pass and read back when the task restarts. Deleting the bot leaves it
   behind; delete it together with `engine_fills/` to start the account over.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
