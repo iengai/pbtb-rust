@@ -337,8 +337,9 @@ async fn main() {
             // A plan made after its hour (a start or restart mid-hour, a held
             // window) rests from the next whole minute: the bars before it
             // were never in front of its orders.
-            let placed = (now_ms().div_euclid(MINUTE_MS) + 1) * MINUTE_MS;
-            let fills = trader.on_hour(&mut state, hour, &tickers, placed, now_ms());
+            let now = now_ms();
+            let placed = (now.div_euclid(MINUTE_MS) + 1) * MINUTE_MS;
+            let fills = trader.on_hour(&mut state, hour, &tickers, placed, now);
             if placed > matched_to + MINUTE_MS {
                 matched_to = placed;
                 state.matched_through_ms = placed - MINUTE_MS;
