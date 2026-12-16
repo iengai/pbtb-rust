@@ -222,17 +222,14 @@ async fn record(store: &dyn ObjectStore, fills: &[Fill]) {
 /// Pays every held symbol's funding settled after its last paid settlement
 /// (or its opening) up to `hour`, at the latest prices. A symbol's cursor
 /// moves only to a settlement actually received, so one published late is
-/// paid at the next step. When any symbol's history cannot be read, nothing
-/// is paid and the next hour asks again.
+/// paid at the next step. A symbol whose history cannot be read is asked
+/// again the next hour.
 async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut PaperState, hour: Ms) {
     let held: Vec<(String, Ms)> = state
         .account
         .positions
         .iter()
-        .map(|(s, p)| {
-            let paid = state.funding_through.get(s).copied().unwrap_or(0);
-            (s.clone(), paid.max(p.opened_ms).max(state.started_ms))
-        })
+        .map(|(s, p)| (s.clone(), state.funding_from(s, p.opened_ms)))
         .collect();
     let mut due = Vec::new();
     for (s, from) in held {
@@ -242,8 +239,7 @@ async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut Pap
         match retry("funding", || market.funding(&s, from, hour)).await {
             Ok(rates) => due.push((s, rates)),
             Err(e) => {
-                tracing::warn!(symbol = %s, "funding: {e}; paying next hour");
-                return;
+                tracing::warn!(symbol = %s, "funding: {e}; asking again next hour");
             }
         }
     }
@@ -301,7 +297,10 @@ async fn main() {
     };
     let store = inputs.store.as_ref();
     let mut state = match store::load_state(store).await {
-        Ok(Some(s)) => {
+        Ok(Some(mut s)) => {
+            if s.funding_since_ms == 0 {
+                s.funding_since_ms = now_ms();
+            }
             tracing::info!(
                 balance = s.account.balance,
                 positions = s.account.positions.len(),

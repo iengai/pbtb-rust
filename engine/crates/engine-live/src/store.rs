@@ -25,11 +25,13 @@ pub struct PaperState {
     pub matched_through_ms: Ms,
     /// Open time of the last 1h bar the strategy decided on.
     pub decided_through_ms: Ms,
-    /// Per symbol, the newest funding settlement paid. A held symbol not
-    /// listed pays from its position's opening (and never before
-    /// `started_ms`).
+    /// Per symbol, the newest funding settlement paid.
     #[serde(default)]
     pub funding_through: BTreeMap<String, Ms>,
+    /// No settlement at or before this is paid: the account's start, or when
+    /// an account saved without funding first resumed (0 until then).
+    #[serde(default)]
+    pub funding_since_ms: Ms,
     /// Funding paid, net of funding received.
     #[serde(default)]
     pub funding_paid: f64,
@@ -46,8 +48,17 @@ impl PaperState {
             matched_through_ms: now,
             decided_through_ms: 0,
             funding_through: BTreeMap::new(),
+            funding_since_ms: now,
             funding_paid: 0.0,
         }
+    }
+
+    /// The settlement time after which `symbol`, held since `opened_ms`,
+    /// still owes funding: its newest paid settlement, else its opening,
+    /// never before `funding_since_ms`.
+    pub fn funding_from(&self, symbol: &str, opened_ms: Ms) -> Ms {
+        let paid = self.funding_through.get(symbol).copied().unwrap_or(0);
+        paid.max(opened_ms).max(self.funding_since_ms)
     }
 }
 
@@ -185,6 +196,30 @@ mod tests {
         let s = PaperState::new(300.0, 42);
         save_state(&store, &s).await.unwrap();
         assert_eq!(load_state(&store).await.unwrap(), Some(s));
+    }
+
+    #[test]
+    fn funding_is_owed_after_the_newest_paid_settlement_or_the_opening() {
+        let mut s = PaperState::new(300.0, 100);
+        assert_eq!(s.funding_from("A", 50), 100);
+        assert_eq!(s.funding_from("A", 500), 500);
+        s.funding_through.insert("A".into(), 900);
+        assert_eq!(s.funding_from("A", 500), 900);
+        assert_eq!(s.funding_from("A", 1_000), 1_000);
+    }
+
+    #[tokio::test]
+    async fn state_saved_without_funding_fields_loads() {
+        let store = MemoryStore::default();
+        let mut v = serde_json::to_value(PaperState::new(300.0, 42)).unwrap();
+        let o = v.as_object_mut().unwrap();
+        for k in ["funding_through", "funding_since_ms", "funding_paid"] {
+            o.remove(k);
+        }
+        store.put(STATE_OBJECT, v.to_string()).await.unwrap();
+        let s = load_state(&store).await.unwrap().unwrap();
+        assert!(s.funding_through.is_empty());
+        assert_eq!((s.funding_since_ms, s.funding_paid), (0, 0.0));
     }
 
     #[tokio::test]
