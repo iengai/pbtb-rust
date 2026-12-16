@@ -313,3 +313,15 @@ fn instrument_meta_reads_bybit_rows() {
     );
     assert_eq!(m.usdt_perps(), ["AUSDT"]);
 }
+
+#[test]
+fn lot_size_filter_gives_min_qty_and_step() {
+    let dir = Tmp::new("lot-size");
+    let m = meta(
+        &dir.0,
+        r#"[{"symbol": "A", "lotSizeFilter": {"minOrderQty": "0.1", "qtyStep": "0.01"}},
+            {"symbol": "B"}]"#,
+    );
+    assert_eq!((m.min_qty("A"), m.qty_step("A")), (0.1, 0.01));
+    assert_eq!((m.min_qty("B"), m.qty_step("B")), (0.0, 0.0));
+}
