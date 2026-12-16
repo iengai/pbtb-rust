@@ -99,7 +99,7 @@ cargo test --locked --workspace
 cargo build --release -p engine-cli            # binary target/release/pbtb-bt
 pbtb-bt backtest --config configs/passive_income.json --store <1h store> --instruments <instruments.json> \
     [--passivbot-root <passivbot>] --start 2026-08-16 --end 2026-12-13 --balance 300 --balance 1000 \
-    --warmup-days 32 --params '{"slippage": 0.0005}' --out <out>
+    --warmup-days 32 --params '{"slippage": 0.0005}' --out <out>   # or --params @params.json
 # Minute-level matching: alternate until summary.json shows missing_minutes 0
 pbtb-bt backtest ... --minutes <1m store> --out <out>
 pbtb-bt fill-1m --minutes <1m store> --passivbot-root <passivbot> --instruments <instruments.json> \
