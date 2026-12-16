@@ -27,6 +27,8 @@ export type ConfigDescription = {
   description: string | null;
   tuned_on: string | null;
   config_version: number | string | null;
+  /** The engine line the config launches on: `v8`, `v9`, or `pbtb1` for the self-built engine; null on an unreadable stamp. */
+  engine?: string | null;
   strategies: { name: string; side: string }[];
   sides: { long: boolean; short: boolean };
   risk: { long: number; short: number } | null;
