@@ -124,6 +124,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   bars only for the symbols a strategy names (`universe.include` and symbol
   gates) when it names them all, which keeps that gap to about a minute;
   a whole-market strategy fetches every symbol and waits longer.
+- Paper stamps the hourly step's market fills with the time they were
+  priced, the backtest with the whole hour, so a max hold or re-entry
+  cooldown measured from such a fill can trail the backtest by one step.
 - A ladder that is not a `first_fill` grid rests one add at a time: a leg
   reached after another in the same candle waits for the next candle. Bybit's 5 USDT minimum notional is not applied to our
   broker-tagged orders (seen live), so `min_notional` defaults to 0.
