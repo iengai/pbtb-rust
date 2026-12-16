@@ -10,7 +10,8 @@
 //! pbtb-bt fetch-risk-limits --out risk_limits.json
 //! ```
 //! `backtest --funding F` pays funding from the store that `fill-funding`
-//! keeps; `--risk-limits P` gives each instrument Bybit's maintenance-margin
+//! keeps and lists traded symbols the store has no rates for as
+//! `missing_funding` in `summary.json`; `--risk-limits P` gives each instrument Bybit's maintenance-margin
 //! tiers (today's table, applied to the whole run). Without them a run pays
 //! no funding and keeps `maintenance_margin_rate` of the notional.
 //! `--passivbot-root` layers a passivbot checkout's 1m caches under the
@@ -291,6 +292,7 @@ fn backtest(
     let bars = load_bars(&src, &instruments, lo, end)?;
     instruments.retain(|i| bars.contains_key(&i.symbol));
     let symbols: Vec<String> = instruments.iter().map(|i| i.symbol.clone()).collect();
+    let has_funding = funding.is_some();
     let funding = match funding {
         Some(dir) => FundingStore::new(dir).load(&symbols, lo, end)?,
         None => BTreeMap::new(),
@@ -336,7 +338,13 @@ fn backtest(
         });
         for r in results {
             let (b, seed, report) = r?;
-            let summary = summary(&report, start, end);
+            let mut summary = summary(&report, start, end);
+            if has_funding && let Some(o) = summary.as_object_mut() {
+                o.insert(
+                    "missing_funding".into(),
+                    json!(missing_funding(&report, &bt)),
+                );
+            }
             println!(
                 "{}",
                 serde_json::to_string(&json!({"balance": b, "seed": seed, "summary": summary}))?
@@ -351,6 +359,16 @@ fn backtest(
         }
     }
     Ok(())
+}
+
+/// Traded symbols the funding store had no settlement for inside the run.
+fn missing_funding(r: &Report, bt: &BacktestData) -> Vec<String> {
+    let traded: BTreeSet<&str> = r.fills.iter().map(|f| f.symbol.as_str()).collect();
+    traded
+        .into_iter()
+        .filter(|s| !bt.funding.contains_key(*s))
+        .map(str::to_string)
+        .collect()
 }
 
 fn summary(r: &Report, start: Ms, end: Ms) -> Value {

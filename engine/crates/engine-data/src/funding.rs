@@ -146,8 +146,9 @@ pub fn fetch_funding(
     Ok(out)
 }
 
-/// Fetches what `store` lacks after its last settlement (from `start` when
-/// empty) up to `end`; returns the number added.
+/// Fetches what `store` lacks in `[start, end)`: before its first
+/// settlement and after its last (all of it when empty); returns the number
+/// added. Gaps between stored settlements are not looked for.
 pub fn fill_funding(
     store: &FundingStore,
     client: &BybitKlines,
@@ -155,14 +156,19 @@ pub fn fill_funding(
     start: Ms,
     end: Ms,
 ) -> Result<usize> {
-    let from = store
-        .rates(symbol)?
-        .last()
-        .map_or(start, |r| (r.0 + 1).max(start));
-    if from >= end {
-        return Ok(0);
+    let have = store.rates(symbol)?;
+    let spans = match (have.first(), have.last()) {
+        (Some(first), Some(last)) => {
+            vec![(start, first.0.min(end)), ((last.0 + 1).max(start), end)]
+        }
+        _ => vec![(start, end)],
+    };
+    let mut new = Vec::new();
+    for (lo, hi) in spans {
+        if lo < hi {
+            new.extend(fetch_funding(client, symbol, lo, hi)?);
+        }
     }
-    let new = fetch_funding(client, symbol, from, end)?;
     store.merge(symbol, &new)
 }
 
@@ -172,8 +178,9 @@ pub fn fetch_risk_limits(client: &BybitKlines) -> Result<Vec<Value>> {
     let mut cursor = String::new();
     loop {
         let url = format!(
-            "{}/v5/market/risk-limit?category=linear&cursor={cursor}",
-            client.base_url
+            "{}/v5/market/risk-limit?category=linear&cursor={}",
+            client.base_url,
+            encode(&cursor)
         );
         let v = get_v5(client, &url)?;
         let Some(list) = v["result"]["list"].as_array() else {
@@ -190,6 +197,18 @@ pub fn fetch_risk_limits(client: &BybitKlines) -> Result<Vec<Value>> {
         sleep(client.pause);
     }
     Ok(rows)
+}
+
+/// Percent-encodes everything but unreserved URL characters.
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// Tier tables per symbol from saved risk-limit rows, ascending by limit.
