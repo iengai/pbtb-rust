@@ -113,6 +113,11 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 
 ## Known limits
 
+- A 1m candle that reaches both an add and a take-profit fills the add and
+  holds the take-profit to the next minute. Against Binance aggTrades
+  (Top_Trading, 2026-09..12) that was right in 10 of 13 such minutes; the 3
+  misses (take-profit first, or add then the new take-profit) are not
+  visible in OHLC, and only trade data would resolve them.
 - Without `--minutes`, resting orders match on 1h bars: a ladder leg
   reached after a fill in the same bar waits for the next hour. With it,
   held symbols match on 1m candles, forced exits and risk checks run at

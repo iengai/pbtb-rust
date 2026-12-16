@@ -8,7 +8,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Verified.** Unit tests: gapped add and take-profit fill at their price as maker, a gapped stop at the open; marketable take-profit, add and stop fill at the placement price as taker; paper fills a take-profit marketable when placed as taker. The backtest's gap test now expects the add at its level.
 
-**Next.** Same-minute add / take-profit order (10 of 13 right against aggTrades); rerun the cross-check.
+**Next.** Rerun the cross-check. The same-minute add / take-profit order stays adverse-first: of the 3 minutes it got wrong out of 13, two had the add nearer the open and one a falling-then-rising candle, so no OHLC rule fixes them without breaking others (DESIGN Known limits).
 
 ## 2026-12-16 -- backtest params from a file
 
