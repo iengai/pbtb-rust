@@ -2,6 +2,12 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-16 -- paper reports its own memory
+
+**Changed.** The paper runner logs `rss_mib` and `peak_rss_mib` (from `/proc/self/status` VmRSS/VmHWM) on "warmed up" and every `[heartbeat]`. Why: the owner asked how much memory the engine uses; the cluster has no Container Insights.
+
+**Verified.** Unit test for the parser.
+
 ## 2026-12-16 -- paper fetches only the symbols a strategy names
 
 **Changed.** When a strategy names all its symbols (`universe.include`, symbol gates, no breadth gate), paper keeps only those instruments (plus any held), so the hourly step fetches 3 symbols' 1h bars instead of ~846. The hourly step's market fills are stamped with the time they were priced, not the whole hour. Why: toptrading-paper's first hour took until 10:02:23Z, so 10:00-10:02 went unmatched and its first fills carried 09:00 stamps priced at 09:50.
