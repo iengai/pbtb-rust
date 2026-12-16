@@ -226,6 +226,7 @@ impl HourlySource for NpyDir {
                 listed_ms: listed,
                 min_qty: 0.0,
                 qty_step: 0.0,
+                margin_tiers: Vec::new(),
             });
         }
         Ok(out)
@@ -292,6 +293,7 @@ impl<M: MinuteSource> HourlySource for MinuteToHourly<M> {
                     listed_ms: t,
                     min_qty: 0.0,
                     qty_step: 0.0,
+                    margin_tiers: Vec::new(),
                 });
             }
         }
@@ -332,6 +334,7 @@ impl HourlySource for Layered {
                 listed_ms,
                 min_qty: 0.0,
                 qty_step: 0.0,
+                margin_tiers: Vec::new(),
             })
             .collect())
     }

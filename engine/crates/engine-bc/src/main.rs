@@ -156,13 +156,21 @@ fn serve(
             .filter(|i| bars.contains_key(&i.symbol))
             .cloned()
             .collect();
-        Ok(BacktestData { instruments, bars })
+        Ok(BacktestData {
+            instruments,
+            bars,
+            funding: BTreeMap::new(),
+        })
     };
     let minute_store = minutes.map(MinuteStore::new);
     let scorer = Scorer {
         base,
         leader,
-        data: BacktestData { instruments, bars },
+        data: BacktestData {
+            instruments,
+            bars,
+            funding: BTreeMap::new(),
+        },
         intrabar: minute_store.as_ref().map(|m| m as &dyn IntrabarSource),
         splits,
         data_end,

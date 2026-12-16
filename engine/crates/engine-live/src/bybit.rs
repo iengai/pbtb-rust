@@ -236,6 +236,7 @@ fn parse_instruments(result: &Value) -> Vec<Instrument> {
                 listed_ms: i["launchTime"].as_str()?.parse().ok()?,
                 min_qty: num(&i["lotSizeFilter"]["minOrderQty"]).unwrap_or(0.0),
                 qty_step: num(&i["lotSizeFilter"]["qtyStep"]).unwrap_or(0.0),
+                margin_tiers: Vec::new(),
             })
         })
         .collect()

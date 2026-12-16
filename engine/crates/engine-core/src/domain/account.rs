@@ -111,6 +111,17 @@ impl Account {
             .sum()
     }
 
+    /// Settles one funding payment on `symbol`'s position at `price`: a
+    /// positive `rate` moves `qty * price * rate` from longs to shorts.
+    /// Returns what the position paid (negative when it received), or `None`
+    /// when nothing is held.
+    pub fn apply_funding(&mut self, symbol: &str, price: f64, rate: f64) -> Option<f64> {
+        let p = self.positions.get(symbol)?;
+        let paid = p.side.sign() * p.qty * price * rate;
+        self.balance -= paid;
+        Some(paid)
+    }
+
     /// Records a flat symbol's bar range; a held symbol is ignored.
     pub fn observe_flat(&mut self, symbol: &str, high: f64, low: f64) {
         if self.positions.contains_key(symbol) {
@@ -241,6 +252,18 @@ pub(crate) mod tests {
         assert!((e.realized - 10.0).abs() < 1e-12);
         assert!((a.balance - 1009.0).abs() < 1e-12);
         assert_eq!(a.last_exit_ms["X"], 2);
+    }
+
+    #[test]
+    fn positive_funding_moves_from_longs_to_shorts() {
+        let mut a = Account::new(1000.0);
+        a.apply_fill("L", &x(Side::Long, OrderSide::Buy, 2.0, 100.0, 0.0, 0));
+        a.apply_fill("S", &x(Side::Short, OrderSide::Sell, 2.0, 100.0, 0.0, 0));
+        assert!((a.apply_funding("L", 110.0, 0.001).unwrap() - 0.22).abs() < 1e-12);
+        let got = a.apply_funding("S", 110.0, 0.001).unwrap();
+        assert!((got + 0.22).abs() < 1e-12);
+        assert_eq!(a.apply_funding("X", 110.0, 0.001), None);
+        assert!((a.balance - 1000.0).abs() < 1e-12);
     }
 
     #[test]

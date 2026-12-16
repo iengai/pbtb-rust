@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-16 -- backtests pay funding and liquidate at the maintenance margin
+
+**Changed.** `BacktestData.funding` (per-symbol `(ts, rate)`) settles on the positions held at each rate's time, at the latest close; `Report.funding` is the net paid and counts in each position's win/loss. Liquidation is now equity at the bar's adverse extremes <= maintenance margin: `Instrument.margin_tiers` (Bybit risk-limit tiers, `notional * mmr - mm_deduction`) or `SimParams.maintenance_margin_rate` (default 0.01) without them, where it was equity <= 0. `engine-data::funding`: funding store (`<SYMBOL>.csv`), `/v5/market/funding/history` and `/v5/market/risk-limit` downloads; `pbtb-bt fill-funding`, `fetch-risk-limits`, `backtest --funding --risk-limits`. Why: the owner asked how far the backtest can be trusted; Passive-Income's net losses were mostly funding (PUFFER paid 37.9 U on a price-winning short) and the old liquidation ignored the exchange's margin, so short and long-hold results were optimistic.
+
+**Verified.** Unit tests: tier lookup and past-the-table tier; funding direction; settlement before the run, at its start and twice while held; liquidation at 1% but not at 0.1% tiers; funding page parse, store merge/window, risk-limit rows to sorted tiers.
+
+**Next.** On the lab machine: `fill-funding` for the traded symbols since 2021-11 and `fetch-risk-limits`, then rerun Passive-Income's replay and compare funding paid with his recorded `cumFundingFee`. Paper funding and liquidation; funding in `pbtb-bc` perf windows.
+
 ## 2026-12-16 -- paper reports its own memory
 
 **Changed.** The paper runner logs `mem_mb` (cgroup usage minus inactive file cache, as pb-runner reports it) plus `rss_mib` and `peak_rss_mib` (process VmRSS/VmHWM) on "warmed up" and every `[heartbeat]`; `pbtb_ops.py bot-status --memory` reads the engine's JSON heartbeat too (65 min look-back, since it is hourly). Why: the owner asked how much memory the engine uses; the cluster has no Container Insights.

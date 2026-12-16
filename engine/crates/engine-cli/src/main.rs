@@ -6,7 +6,13 @@
 //! pbtb-bt fill --store D --instruments J [--passivbot-root R] [--symbols A,B]
 //!     --start 2021-11-01 [--end now]
 //! pbtb-bt fill-1m --minutes M [--passivbot-root R] --need O/1000/missing_1m.csv
+//! pbtb-bt fill-funding --funding F --instruments J [--symbols A,B] --start 2021-11-01
+//! pbtb-bt fetch-risk-limits --out risk_limits.json
 //! ```
+//! `backtest --funding F` pays funding from the store that `fill-funding`
+//! keeps; `--risk-limits P` gives each instrument Bybit's maintenance-margin
+//! tiers (today's table, applied to the whole run). Without them a run pays
+//! no funding and keeps `maintenance_margin_rate` of the notional.
 //! `--passivbot-root` layers a passivbot checkout's 1m caches under the
 //! engine's 1h store: hours the store lacks are read from passivbot, and
 //! `fill` downloads only hours neither has.
@@ -33,8 +39,8 @@ use engine_core::domain::market::{DAY_MS, Ms};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{HourlySource, IntrabarSource};
 use engine_data::{
-    BybitKlines, MinuteStore, PassivbotCache, fill_minutes, fill_missing, load_bars, now_ms,
-    parse_time,
+    BybitKlines, FundingStore, MinuteStore, PassivbotCache, fetch_risk_limits, fill_funding,
+    fill_minutes, fill_missing, load_bars, load_risk_limits, now_ms, parse_time,
 };
 use serde_json::{Value, json};
 
@@ -94,6 +100,33 @@ enum Cmd {
         /// `entry.sessions.seed`. Outputs go to `<out>/<balance>/seed<k>`.
         #[arg(long)]
         seeds: Option<String>,
+        /// Funding store (`<SYMBOL>.csv` rows `ts,rate`) from `fill-funding`.
+        #[arg(long)]
+        funding: Option<PathBuf>,
+        /// Risk-limit rows from `fetch-risk-limits`.
+        #[arg(long)]
+        risk_limits: Option<PathBuf>,
+    },
+    /// Download funding settlements the funding store lacks.
+    #[command(name = "fill-funding")]
+    FillFunding {
+        #[arg(long)]
+        funding: PathBuf,
+        /// Bybit instruments-info rows; every USDT perpetual unless `--symbols`.
+        #[arg(long)]
+        instruments: PathBuf,
+        #[arg(long, value_delimiter = ',')]
+        symbols: Vec<String>,
+        #[arg(long)]
+        start: String,
+        #[arg(long, default_value = "now")]
+        end: String,
+    },
+    /// Save Bybit's current linear risk-limit table.
+    #[command(name = "fetch-risk-limits")]
+    FetchRiskLimits {
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Put the symbol-hours listed in `missing_1m.csv` files into the 1m store.
     #[command(name = "fill-1m")]
@@ -134,6 +167,8 @@ fn main() -> Result<()> {
             out,
             minutes,
             seeds,
+            funding,
+            risk_limits,
         } => backtest(
             &config,
             &data,
@@ -144,7 +179,28 @@ fn main() -> Result<()> {
             out.as_deref(),
             minutes.as_deref(),
             seeds.as_deref().map(parse_seeds).transpose()?,
+            funding.as_deref(),
+            risk_limits.as_deref(),
         ),
+        Cmd::FillFunding {
+            funding,
+            instruments,
+            symbols,
+            start,
+            end,
+        } => fill_funding_cmd(
+            &funding,
+            &instruments,
+            &symbols,
+            parse_time(&start)?,
+            parse_time(&end)?,
+        ),
+        Cmd::FetchRiskLimits { out } => {
+            let rows = fetch_risk_limits(&BybitKlines::default())?;
+            fs::write(&out, serde_json::to_string(&rows)?)?;
+            println!("{} rows -> {}", rows.len(), out.display());
+            Ok(())
+        }
         Cmd::Fill { data, start, end } => fill(&data, parse_time(&start)?, parse_time(&end)?),
         Cmd::FillMinutes {
             minutes,
@@ -200,6 +256,8 @@ fn backtest(
     out: Option<&Path>,
     minutes: Option<&Path>,
     seeds: Option<Vec<u64>>,
+    funding: Option<&Path>,
+    risk_limits: Option<&Path>,
 ) -> Result<()> {
     let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
     let cfg = StrategyConfig::from_json(&text)?;
@@ -221,14 +279,27 @@ fn backtest(
     if !data.symbols.is_empty() {
         instruments.retain(|i| data.symbols.contains(&i.symbol));
     }
+    let tiers = risk_limits.map(load_risk_limits).transpose()?;
     for i in &mut instruments {
         i.min_qty = store.meta.min_qty(&i.symbol);
+        if let Some(t) = tiers.as_ref().and_then(|t| t.get(&i.symbol)) {
+            i.margin_tiers = t.clone();
+        }
     }
     let minute_store = minutes.map(MinuteStore::new);
     let intrabar = minute_store.as_ref().map(|m| m as &dyn IntrabarSource);
     let bars = load_bars(&src, &instruments, lo, end)?;
     instruments.retain(|i| bars.contains_key(&i.symbol));
-    let bt = BacktestData { instruments, bars };
+    let symbols: Vec<String> = instruments.iter().map(|i| i.symbol.clone()).collect();
+    let funding = match funding {
+        Some(dir) => FundingStore::new(dir).load(&symbols, lo, end)?,
+        None => BTreeMap::new(),
+    };
+    let bt = BacktestData {
+        instruments,
+        bars,
+        funding,
+    };
     let jobs: Vec<(f64, Option<u64>)> = balances
         .iter()
         .flat_map(|&b| match &seeds {
@@ -401,6 +472,40 @@ fn fill_1m(
                 r.downloaded,
                 r.still_missing
             ),
+            Err(e) => {
+                println!("{s}: failed: {e:#}");
+                failed.push(s.as_str());
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!("failed: {}", failed.join(","));
+    }
+    Ok(())
+}
+
+fn fill_funding_cmd(
+    dir: &Path,
+    instruments: &Path,
+    symbols: &[String],
+    start: Ms,
+    end: Ms,
+) -> Result<()> {
+    let meta = engine_data::InstrumentMeta::load(instruments)?;
+    let symbols = if symbols.is_empty() {
+        meta.usdt_perps()
+    } else {
+        symbols.to_vec()
+    };
+    let store = FundingStore::new(dir);
+    let client = BybitKlines::default();
+    let mut failed = Vec::new();
+    for s in &symbols {
+        let lo = start.max(meta.launch_ms(s));
+        let delivery = meta.delivery_ms(s);
+        let hi = if delivery > 0 { end.min(delivery) } else { end };
+        match fill_funding(&store, &client, s, lo, hi) {
+            Ok(n) => println!("{s}: +{n}"),
             Err(e) => {
                 println!("{s}: failed: {e:#}");
                 failed.push(s.as_str());
