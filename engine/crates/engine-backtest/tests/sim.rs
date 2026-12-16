@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use engine_backtest::{
     BacktestData, BacktestError, Replay, ReplayBlocks, ReplayFill, SimParams, run, run_with,
 };
-use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide, Side};
+use engine_core::domain::market::{
+    Candle, HOUR_MS, Instrument, MINUTE_MS, MarginTier, Ms, OrderSide, Side,
+};
 use engine_core::domain::order::Reason;
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{IntrabarSource, PortError};
@@ -45,8 +47,10 @@ fn data(path: &[(f64, f64, f64, f64)]) -> BacktestData {
             listed_ms: 0,
             min_qty: 0.0,
             qty_step: 0.0,
+            margin_tiers: Vec::new(),
         }],
         bars: BTreeMap::from([("A".to_string(), bars)]),
+        funding: BTreeMap::new(),
     }
 }
 
@@ -59,6 +63,7 @@ fn params(hours: i64, balance: f64) -> SimParams {
         taker_fee: 0.0,
         slippage: 0.0,
         min_notional: 0.0,
+        maintenance_margin_rate: 0.0,
         stale_close_hours: 24.0,
         replay: None,
     }
@@ -143,6 +148,65 @@ fn stop_loss_fills_at_trigger_with_slippage() {
     assert!((got[0].1 - 99.0).abs() < 1e-9);
     assert!((got[1].1 - 99.0 * 1.2 * 1.01).abs() < 1e-9);
     assert_eq!(r.losing_closes, 1);
+}
+
+#[test]
+fn liquidation_comes_at_the_maintenance_margin() {
+    let c = cfg(
+        json!({ "initial": { "equity_fraction": 5.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    // Short 5 at 100 on 100 of equity; at the 119 high 5 of equity remain,
+    // below 1% of the 595 notional but above 0.1%.
+    let path = [
+        (100.0, 101.0, 99.0, 100.0),
+        (100.0, 119.0, 99.0, 100.0),
+        (100.0, 100.0, 100.0, 100.0),
+    ];
+    let mut p = params(3, 100.0);
+    assert_eq!(run(&c, &data(&path), &p).unwrap().liquidated_at, None);
+    p.maintenance_margin_rate = 0.01;
+    assert_eq!(
+        run(&c, &data(&path), &p).unwrap().liquidated_at,
+        Some(4 * HOUR_MS)
+    );
+    // The instrument's own tiers replace the fallback rate.
+    let mut d = data(&path);
+    d.instruments[0].margin_tiers = vec![MarginTier {
+        risk_limit: 1e6,
+        mmr: 0.001,
+        mm_deduction: 0.0,
+    }];
+    assert_eq!(run(&c, &d, &p).unwrap().liquidated_at, None);
+}
+
+#[test]
+fn funding_settles_on_the_positions_held_at_its_time() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    let mut d = data(&[
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 100.0, 100.0, 110.0),
+        (110.0, 110.0, 110.0, 110.0),
+        (110.0, 110.0, 110.0, 110.0),
+    ]);
+    // Before the run, at its start (nothing held yet), then twice while
+    // short 1: at 110 a positive rate pays the short, a negative one charges it.
+    d.funding.insert(
+        "A".into(),
+        vec![
+            (HOUR_MS, 0.5),
+            (3 * HOUR_MS, 0.5),
+            (5 * HOUR_MS, 0.001),
+            (6 * HOUR_MS, -0.002),
+        ],
+    );
+    let r = run(&c, &d, &params(4, 1000.0)).unwrap();
+    assert!((r.funding - (-0.11 + 0.22)).abs() < 1e-9, "{}", r.funding);
+    let eq = r.final_equity;
+    assert!((eq - (1000.0 - 10.0 - 0.11)).abs() < 1e-9, "{eq}");
 }
 
 #[test]
@@ -341,6 +405,7 @@ fn minute_re_plans_do_not_see_whole_hour_fills_of_other_symbols() {
         listed_ms: 0,
         min_qty: 0.0,
         qty_step: 0.0,
+        margin_tiers: Vec::new(),
     });
     // A adds at 105 in minute 0 and closes there: a loss of 5. Against
     // equity 995 (B still at its open) that breaches 0.49%; against B's

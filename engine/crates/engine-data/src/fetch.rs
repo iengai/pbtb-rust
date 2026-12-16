@@ -50,29 +50,35 @@ impl BybitKlines {
             "{}/v5/market/kline?category=linear&symbol={symbol}&interval={interval_min}&start={lo}&end={hi}&limit=1000",
             self.base_url
         );
-        let mut last = None;
-        for attempt in 0..self.retries {
-            let got = self
-                .agent
-                .get(&url)
-                .call()
-                .map_err(anyhow::Error::from)
-                .and_then(|mut r| {
-                    r.body_mut()
-                        .read_json::<Value>()
-                        .map_err(anyhow::Error::from)
-                });
-            match got {
-                Ok(v) if v.get("retCode").and_then(Value::as_i64) == Some(0) => return Ok(v),
-                Ok(v) => last = Some(anyhow::anyhow!("retCode {}: {}", v["retCode"], v["retMsg"])),
-                Err(e) => last = Some(e),
-            }
-            if attempt + 1 < self.retries {
-                sleep(self.pause * 4 * 2u32.pow(attempt));
-            }
-        }
-        Err(last.unwrap_or_else(|| anyhow::anyhow!("no attempt")))
+        get_v5(self, &url)
     }
+}
+
+/// One Bybit v5 public GET with `client`'s retries and back-off; a reply
+/// counts only with `retCode` 0.
+pub(crate) fn get_v5(client: &BybitKlines, url: &str) -> Result<Value> {
+    let mut last = None;
+    for attempt in 0..client.retries {
+        let got = client
+            .agent
+            .get(url)
+            .call()
+            .map_err(anyhow::Error::from)
+            .and_then(|mut r| {
+                r.body_mut()
+                    .read_json::<Value>()
+                    .map_err(anyhow::Error::from)
+            });
+        match got {
+            Ok(v) if v.get("retCode").and_then(Value::as_i64) == Some(0) => return Ok(v),
+            Ok(v) => last = Some(anyhow::anyhow!("retCode {}: {}", v["retCode"], v["retMsg"])),
+            Err(e) => last = Some(e),
+        }
+        if attempt + 1 < client.retries {
+            sleep(client.pause * 4 * 2u32.pow(attempt));
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no attempt")))
 }
 
 impl Fetcher for BybitKlines {

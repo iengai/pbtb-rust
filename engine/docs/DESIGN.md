@@ -60,7 +60,9 @@ the position's cost reaches `ladder.max_cost_to_add` or price is more than
 
 ## Backtester
 
-Each hour `t`: decide on bars closed by `t`; market orders fill at bar `t`'s
+Each hour `t`: settle every funding rate due by `t` on the positions held
+then, at the latest close (a positive rate moves `qty * price * rate` from
+longs to shorts); decide on bars closed by `t`; market orders fill at bar `t`'s
 open (taker fee, slippage); re-decide on the new account for resting orders;
 match resting orders against bar `t`'s range with `match_bar` (fees and
 slippage by its maker/taker tag); feed bar `t` to the indicators.
@@ -68,7 +70,9 @@ Inside a bar the adverse path comes first: adds and stops fill before a
 take-profit, and a symbol that filled an adverse order does not also take
 profit in that bar. A gap through a level fills at the open. Intrabar equity
 with every position at its bar's adverse extreme drives the worst drawdown and
-liquidation (equity <= 0 ends the run). A held symbol with no bar for
+liquidation: the run ends when that equity falls to the maintenance margin
+of the positions at those prices (each instrument's risk-limit tiers, or
+`maintenance_margin_rate` of the notional, default 1%, without them). A held symbol with no bar for
 `stale_close_hours` is closed at its last price.
 
 With `replay`, recorded opening fills of another trader are applied at
@@ -114,7 +118,11 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 - A replay fill inside a minute lands after that minute's candle, which
   may include prices from before the fill; without minutes it lands after
   the hour's resting orders matched.
-- Funding payments are not modeled.
+- Funding is paid only where the run has rates (`pbtb-bt backtest
+  --funding`), at the latest 1h close instead of the mark price. Paper does
+  not pay funding yet.
+- Risk-limit tiers are Bybit's current table applied to the whole history;
+  a run without them uses one flat rate. Paper does not check liquidation.
 - Each instrument's `minOrderQty` applies to opening orders, and `decide`
   rounds quantities to its `qtyStep`. Paper reads both from Bybit; the
   backtest data sources carry neither (0), so backtest quantities are

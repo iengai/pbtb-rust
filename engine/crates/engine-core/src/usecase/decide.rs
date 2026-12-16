@@ -543,6 +543,7 @@ mod tests {
                 listed_ms: 0,
                 min_qty: 0.0,
                 qty_step: 0.0,
+                margin_tiers: Vec::new(),
             });
         }
         (inst, prices, store)

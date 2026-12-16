@@ -15,6 +15,12 @@
 //! symbols, which are walked every hour and may open at any minute's close. Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
 //!
+//! Funding settles at each rate's timestamp in [`BacktestData::funding`] on
+//! the positions held then, at the latest close. The run is liquidated when
+//! equity with every position at its bar's adverse extreme falls to the
+//! maintenance margin of those positions (each instrument's risk-limit
+//! tiers, or [`SimParams::maintenance_margin_rate`] without them).
+//!
 //! With [`SimParams::replay`] set, another trader's recorded entries (and,
 //! optionally, adds) are injected at their own time and price, and the
 //! strategy's orders of those reasons are dropped, so the strategy's
@@ -24,7 +30,9 @@ use std::collections::BTreeMap;
 
 use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
-use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide, Side};
+use engine_core::domain::market::{
+    Candle, HOUR_MS, Instrument, MINUTE_MS, MarginTier, Ms, OrderSide, Side, maintenance_margin,
+};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Fill, IntrabarSource};
@@ -38,6 +46,10 @@ use serde::{Deserialize, Serialize};
 pub struct BacktestData {
     pub instruments: Vec<Instrument>,
     pub bars: BTreeMap<String, Vec<Candle>>,
+    /// Funding settlements per symbol as `(ts, rate)`, sorted by `ts`; a
+    /// symbol without any pays none.
+    #[serde(default)]
+    pub funding: BTreeMap<String, Vec<(Ms, f64)>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +70,10 @@ pub struct SimParams {
     /// each instrument's `min_qty` still applies.
     #[serde(default)]
     pub min_notional: f64,
+    /// Maintenance margin as a fraction of notional for instruments without
+    /// risk-limit tiers.
+    #[serde(default = "default_maintenance_margin_rate")]
+    pub maintenance_margin_rate: f64,
     /// A held symbol with no bar for this long is closed at its last price.
     #[serde(default = "default_stale_hours")]
     pub stale_close_hours: f64,
@@ -108,6 +124,10 @@ fn default_taker_fee() -> f64 {
     0.00055
 }
 
+fn default_maintenance_margin_rate() -> f64 {
+    0.01
+}
+
 fn default_stale_hours() -> f64 {
     24.0
 }
@@ -129,6 +149,8 @@ pub struct Report {
     /// Positions closed because their symbol stopped printing bars.
     pub stale_closes: u64,
     pub fees: f64,
+    /// Funding paid, net of funding received.
+    pub funding: f64,
     /// Symbol-hours whose resting orders were matched on 1m candles (all 60 minutes held).
     pub minute_hours: u64,
     /// Symbol-hours that needed 1m candles the source lacks (matched on the 1h bar).
@@ -152,6 +174,8 @@ pub enum BacktestError {
     NoBalance,
     #[error("bars for {0} are not sorted by ts")]
     Unsorted(String),
+    #[error("funding for {0} is not sorted by ts")]
+    UnsortedFunding(String),
     #[error("1m data: {0}")]
     Minutes(String),
     #[error("replay fill {0}: {1}")]
@@ -172,6 +196,7 @@ struct Sim<'a> {
     /// Realized PnL of the position currently open per symbol.
     open_pnl: BTreeMap<String, f64>,
     min_qty: BTreeMap<String, f64>,
+    margin_tiers: BTreeMap<String, Vec<MarginTier>>,
     /// Replay fills not yet applied, by `ts`.
     replay: Vec<ReplayFill>,
     blocks: Option<ReplayBlocks>,
@@ -211,6 +236,11 @@ pub fn run_with(
     for (s, bars) in &data.bars {
         if bars.windows(2).any(|w| w[0].ts >= w[1].ts) {
             return Err(BacktestError::Unsorted(s.clone()));
+        }
+    }
+    for (s, rates) in &data.funding {
+        if rates.windows(2).any(|w| w[0].0 >= w[1].0) {
+            return Err(BacktestError::UnsortedFunding(s.clone()));
         }
     }
     let mut replay = p.replay.as_ref().map_or_else(Vec::new, |r| r.fills.clone());
@@ -263,6 +293,13 @@ pub fn run_with(
         }
         cursor.insert(s, n);
     }
+    // Settlements up to `start` are before the run; later ones are paid as
+    // the hours pass.
+    let mut funding_cursor: BTreeMap<&str, usize> = data
+        .funding
+        .iter()
+        .map(|(s, r)| (s.as_str(), r.partition_point(|&(ts, _)| ts <= start)))
+        .collect();
 
     let mut sim = Sim {
         p,
@@ -277,6 +314,11 @@ pub fn run_with(
             .iter()
             .map(|i| (i.symbol.clone(), i.min_qty))
             .collect(),
+        margin_tiers: data
+            .instruments
+            .iter()
+            .map(|i| (i.symbol.clone(), i.margin_tiers.clone()))
+            .collect(),
         replay,
         blocks: p.replay.as_ref().map(|r| r.blocks),
         minute_entries: cfg.minute_entry_symbols().to_vec(),
@@ -289,6 +331,7 @@ pub fn run_with(
             data.bars.get(s)?.get(i).filter(|b| b.ts == t).copied()
         };
 
+        sim.settle_funding(t, &data.funding, &mut funding_cursor, &prices);
         sim.close_stale(t, &prices, &last_bar_ts);
         // A symbol without the bar that closed at `t` (delisted or gapped)
         // cannot be entered this hour; held ones stay so they keep exits.
@@ -354,6 +397,7 @@ pub fn run_with(
 
         // Worst case inside the bar, then the bar closes.
         let mut worst = sim.acct.balance;
+        let mut maintenance = 0.0;
         for (s, pos) in &mut sim.acct.positions {
             let px = match bar_at(s) {
                 Some(b) => {
@@ -370,11 +414,16 @@ pub fn run_with(
                 None => prices.get(s).copied().unwrap_or(pos.avg_price),
             };
             worst += pos.unrealized(px);
+            maintenance += maintenance_margin(
+                sim.margin_tiers.get(s).map_or(&[][..], Vec::as_slice),
+                pos.notional(px),
+                p.maintenance_margin_rate,
+            );
         }
         peak = peak.max(sim.acct.equity(|s| prices.get(s).copied()));
         let dd = if peak > 0.0 { 1.0 - worst / peak } else { 1.0 };
         sim.report.worst_intrabar_drawdown = sim.report.worst_intrabar_drawdown.max(dd);
-        if worst <= 0.0 {
+        if worst <= maintenance {
             sim.report.liquidated_at = Some(t);
             sim.report.equity.push((t + HOUR_MS, 0.0));
             break;
@@ -414,6 +463,28 @@ pub fn run_with(
 }
 
 impl Sim<'_> {
+    /// Pays every settlement due by `t` on the positions held at `t`, priced
+    /// at the latest close.
+    fn settle_funding<'d>(
+        &mut self,
+        t: Ms,
+        funding: &'d BTreeMap<String, Vec<(Ms, f64)>>,
+        cursor: &mut BTreeMap<&'d str, usize>,
+        prices: &BTreeMap<String, f64>,
+    ) {
+        for (s, rates) in funding {
+            let i = cursor.entry(s.as_str()).or_default();
+            while let Some(&(_, rate)) = rates.get(*i).filter(|r| r.0 <= t) {
+                *i += 1;
+                let Some(&px) = prices.get(s) else { continue };
+                if let Some(paid) = self.acct.apply_funding(s, px, rate) {
+                    self.report.funding += paid;
+                    *self.open_pnl.entry(s.clone()).or_default() -= paid;
+                }
+            }
+        }
+    }
+
     fn fill(&mut self, o: &Order, qty: f64, price: f64, fee_rate: f64, ts: Ms) {
         let fee = qty * price * fee_rate;
         let effect = self.acct.apply_fill(

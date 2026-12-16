@@ -112,6 +112,9 @@ pbtb-opt run --study <dir> --config <study.json>
 pbtb-bc serve --spec <spec.json> --store <1h store> --instruments <instruments.json> --minutes <1m store>
 # Record live-only market data into a directory (the container writes to S3 via BUCKET/PREFIX)
 pbtb-rec <dir>
+# Funding history and today's risk-limit tiers for backtests (--funding F --risk-limits P):
+pbtb-bt fill-funding --funding <funding dir> --instruments <instruments.json> --start 2021-11-01
+pbtb-bt fetch-risk-limits --out <risk_limits.json>
 # Top up the 1h store; hours passivbot's caches already hold are not downloaded:
 pbtb-bt fill --store <1h store> --instruments <instruments.json> --passivbot-root <passivbot> --start 2021-11-01
 ```

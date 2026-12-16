@@ -893,6 +893,7 @@ mod tests {
             listed_ms: 0,
             min_qty: min,
             qty_step: min,
+            margin_tiers: Vec::new(),
         };
         trader.set_instruments(vec![inst("DOGEUSDT", 1.0), inst("HYPEUSDT", 0.01)]);
         for s in ["DOGEUSDT", "HYPEUSDT"] {
