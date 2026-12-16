@@ -293,6 +293,7 @@ async fn main() {
     let (rss_mib, peak_rss_mib) = memory::resident_mib().unzip();
     tracing::info!(
         symbols = trader.instruments().len(),
+        mem_mb = memory::container_mb(),
         rss_mib,
         peak_rss_mib,
         "warmed up"
@@ -358,6 +359,7 @@ async fn main() {
             tracing::info!(
                 hour,
                 equity,
+                mem_mb = memory::container_mb(),
                 rss_mib,
                 peak_rss_mib,
                 balance = state.account.balance,

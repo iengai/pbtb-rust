@@ -4,9 +4,9 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-16 -- paper reports its own memory
 
-**Changed.** The paper runner logs `rss_mib` and `peak_rss_mib` (from `/proc/self/status` VmRSS/VmHWM) on "warmed up" and every `[heartbeat]`. Why: the owner asked how much memory the engine uses; the cluster has no Container Insights.
+**Changed.** The paper runner logs `mem_mb` (cgroup usage minus inactive file cache, as pb-runner reports it) plus `rss_mib` and `peak_rss_mib` (process VmRSS/VmHWM) on "warmed up" and every `[heartbeat]`; `pbtb_ops.py bot-status --memory` reads the engine's JSON heartbeat too (65 min look-back, since it is hourly). Why: the owner asked how much memory the engine uses; the cluster has no Container Insights.
 
-**Verified.** Unit test for the parser.
+**Verified.** Unit tests for both parsers and for `heartbeat_mem` on an engine line.
 
 ## 2026-12-16 -- paper fetches only the symbols a strategy names
 

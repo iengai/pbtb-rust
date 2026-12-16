@@ -17,6 +17,12 @@ LINE = ("2026-12-02T09:00:00.000000Z  INFO pb_runner: heartbeat cycle=741085 cyc
 
 
 class HeartbeatMemTest(unittest.TestCase):
+    def test_reads_the_engine_json_heartbeat(self):
+        line = ('{"level":"INFO","fields":{"message":"[heartbeat]","hour":1,'
+                '"mem_mb":42,"rss_mib":30.5}}')
+        self.assertEqual(pbtb_ops.heartbeat_mem(line), 42)
+        self.assertIsNone(pbtb_ops.heartbeat_mem(line.replace('"mem_mb":42', '"mem_mb":-1')))
+
     def test_reads_mem_mb(self):
         self.assertEqual(pbtb_ops.heartbeat_mem(LINE.format(231)), 231)
 
