@@ -208,8 +208,21 @@ fn conflicting_params_and_missing_bear_window_are_refused() {
     fs::write(&p, c.to_string()).unwrap();
     let out = rerank(&d.join("rr"), Some(&p));
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("param"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("study twice"));
     assert!(!d.join("rr").exists());
+
+    // The same params from two copies of the study conflict on merge.
+    let copy = d.join("study_copy");
+    fs::create_dir_all(&copy).unwrap();
+    for f in ["study.json", "trials.jsonl"] {
+        fs::copy(s.join(f), copy.join(f)).unwrap();
+    }
+    let mut c1 = c.clone();
+    c1["groups"][0]["trials"][1]["study"] = json!(copy);
+    fs::write(&p, c1.to_string()).unwrap();
+    let out = rerank(&d.join("rr1"), Some(&p));
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("param"));
 
     let mut c2 = c.clone();
     c2["windows"] = json!([{"name": "b1", "bear": false}]);

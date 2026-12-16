@@ -156,7 +156,8 @@ sampling.
 
 - **Groups.** At most 10. A group is one searched trial per stage study.
   Their params are merged once, when the rerank starts, and stored in
-  `rerank.json`. Only non-test trials with a successful result are accepted.
+  `rerank.json`. Only non-test trials with a successful result are accepted,
+  and a study may appear once per group.
   A param set to two different values is refused.
 - **Requests.** Each request is a normal scorer request with the merged
   params. `split` is the record split, a window name or the holdout name, and
@@ -169,7 +170,9 @@ sampling.
 - **Veto.** A group is vetoed if it is liquidated on any split, or if a
   window's `max_dd` exceeds `veto_dd_ratio` times its record-split `max_dd`.
 - **Rank.** The remaining groups are ranked by the lower quartile (linear
-  interpolation) of Calmar over the bear windows, highest first. Non-bear
+  interpolation) of Calmar over the bear windows, highest first. Toward an
+  infinite Calmar it takes the lower value, so one window without drawdown
+  cannot hide a losing one. Non-bear
   windows are reported only. A group missing any answer is `incomplete`.
 - **Frozen and resumable.** The config and merged params are frozen like a
   study's. A rerun sends only the `(group, split)` pairs without a

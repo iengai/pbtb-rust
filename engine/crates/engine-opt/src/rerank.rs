@@ -98,8 +98,19 @@ impl RerankConfig {
         if ids.len() != self.groups.len() {
             bail!("group ids must be unique");
         }
-        if self.groups.iter().any(|g| g.trials.is_empty()) {
-            bail!("every group needs at least one trial");
+        for g in &self.groups {
+            if g.trials.is_empty() {
+                bail!("group {} needs at least one trial", g.id);
+            }
+            let mut studies: Vec<&Path> = g.trials.iter().map(|t| t.study.as_path()).collect();
+            studies.sort_unstable();
+            studies.dedup();
+            if studies.len() != g.trials.len() {
+                bail!(
+                    "group {} lists a study twice; take one trial per stage study",
+                    g.id
+                );
+            }
         }
         let mut names: Vec<&str> = self.windows.iter().map(|w| w.name.as_str()).collect();
         names.sort_unstable();
@@ -383,13 +394,16 @@ fn perf(resp: &Value) -> Result<Perf> {
     })
 }
 
-/// Lower quartile with linear interpolation between order statistics.
+/// Lower quartile with linear interpolation between order statistics, except
+/// toward an infinite upper neighbour, where the lower value is taken.
 pub fn lower_quartile(xs: &[f64]) -> f64 {
     let mut v = xs.to_vec();
     v.sort_by(|a, b| a.total_cmp(b));
     let h = 0.25 * (v.len() - 1) as f64;
     let (lo, frac) = (h.floor() as usize, h - h.floor());
-    if frac == 0.0 || v[lo] == v[lo + 1] {
+    // Interpolating toward +inf would hide a losing window behind one with no
+    // drawdown; the pessimistic statistic takes the lower value instead.
+    if frac == 0.0 || v[lo] == v[lo + 1] || !v[lo + 1].is_finite() {
         v[lo]
     } else {
         v[lo] + frac * (v[lo + 1] - v[lo])
