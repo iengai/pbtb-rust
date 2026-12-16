@@ -49,8 +49,10 @@ decision), then the check.
 - **One decision path.** Backtest, paper and live call `decide()` and
   `Account::apply_fill`; never copy or fork that logic in a caller.
 - **One matching model.** How resting orders fill against a candle (adverse
-  path first, a gapped limit fills at its price, an order marketable when placed fills there as taker, no take-profit in a bar that filled an
-  adverse order) lives in `usecase::matching::match_bar` and is shared by the 1h backtest, the 1m
+  path first, a gapped limit fills at its price, an order already past
+  the placement price fills at the placement price as taker, no
+  take-profit in a bar that filled an adverse order) lives in
+  `usecase::matching::match_bar` and is shared by the 1h backtest, the 1m
   refinement and paper trading; only the bar size differs. `engine-lab`'s
   TM-lite models passivbot, not this engine: it labels research data only
   and never produces engine results. Paper fills on

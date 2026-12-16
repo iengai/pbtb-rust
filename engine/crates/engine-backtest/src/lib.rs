@@ -624,7 +624,7 @@ impl Sim<'_> {
                     walk.push(Walk {
                         symbol: symbol.to_string(),
                         orders,
-                        // The plan was made on `live`, so its orders were placed at it.
+                        // Placed at the live prices, as in paper.
                         placed_at: live.get(symbol).copied(),
                         minutes,
                     });

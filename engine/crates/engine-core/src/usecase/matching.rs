@@ -5,10 +5,10 @@
 //! the open first, before any take-profit, and a candle that filled an
 //! adverse order takes no profit. A resting limit fills at its own price as
 //! maker, also when the candle opens past it: perpetuals trade between
-//! candles, so the price moved through the level while it rested. A limit
-//! already past the price it was placed at is marketable: it fills at that
-//! price as taker. A stop fills as taker at its trigger, or at the open when
-//! the candle opens past it. Fees and slippage are the caller's:
+//! candles, so the price moved through the level while it rested. An add,
+//! stop or take-profit already past the price it was placed at fills at that
+//! price as taker. Otherwise a stop fills as taker at its trigger, or at the
+//! open when the candle opens past it. Fees and slippage are the caller's:
 //! `liquidity` says which rate applies.
 
 use serde::{Deserialize, Serialize};
@@ -304,6 +304,15 @@ mod tests {
         )];
         let f = match_bar(&add, Some(&p), &bar(104.0, 104.0, 104.0), Some(104.0), 0.0);
         assert_eq!((f[0].price, f[0].liquidity), (104.0, Liquidity::Taker));
+        let stop = [order(
+            Side::Short,
+            OrderKind::Stop { trigger: 105.0 },
+            Reason::StopLoss,
+            1.0,
+        )];
+        let f = match_bar(&stop, Some(&p), &bar(104.0, 104.0, 104.0), Some(106.0), 0.0);
+        assert_eq!((f[0].qty, f[0].price), (1.0, 106.0));
+        assert_eq!(f[0].liquidity, Liquidity::Taker);
     }
 
     #[test]
