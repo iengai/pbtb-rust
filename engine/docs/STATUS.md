@@ -4,11 +4,11 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-16 -- backtest rounds quantities to the exchange step
 
-**Changed.** `InstrumentMeta::qty_step` reads `lotSizeFilter.qtyStep`, and `pbtb-bt` / `pbtb-bc` set `Instrument.qty_step` from it next to `min_qty`, so `decide` rounds backtest quantities as it does in paper. Why: the NautilusTrader cross-check (Top_Trading, 2026-09-14..12-14) found backtest quantities unrounded, the largest residual against it (+0.6 pp return).
+**Changed.** `InstrumentMeta::qty_step` reads `lotSizeFilter.qtyStep`, and `pbtb-bt` / `pbtb-bc` set `Instrument.qty_step` from it next to `min_qty`, so `decide` rounds backtest quantities as it does in paper. Workspace version 0.2.1, so `pbtb-bc`'s `code_version` tells rounded scores from unrounded ones. Why: the NautilusTrader cross-check (Top_Trading, 2026-09-14..12-14) found backtest quantities unrounded, the largest residual against it (+0.6 pp return).
 
 **Verified.** Unit test: `minOrderQty` and `qtyStep` read from `lotSizeFilter`, 0 when absent.
 
-**Next.** Fills that gap through a resting limit (maker at the limit) versus orders marketable when placed (taker).
+**Next.** Split fills that gap through a resting limit (maker at the limit) from orders already marketable when placed (taker at market).
 
 ## 2026-12-16 -- backtest params from a file
 

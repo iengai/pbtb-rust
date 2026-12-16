@@ -126,7 +126,7 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   `maintenance_margin_rate`. Paper does not check liquidation.
 - Each instrument's `minOrderQty` applies to opening orders, and `decide`
   rounds quantities to its `qtyStep`. Paper reads both from Bybit;
-  `pbtb-bt` and `pbtb-bc` read both from the store's `instruments.json`
+  `pbtb-bt` and `pbtb-bc` read both from the `--instruments` file
   (`lotSizeFilter`), and a symbol missing there is unrounded (0).
 - Paper's hourly plan rests from the minute after it was made, so the
   minutes between the hour and that plan are not matched. Paper fetches 1h
