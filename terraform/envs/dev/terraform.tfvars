@@ -118,9 +118,12 @@ passivbot_engines = {
   # engine-image workflow into the pb-runner repo under the moving tag
   # `pbtb1`). Launched for a config with `engine: {name: "pbtb", major: 1}`,
   # whatever the bot's runtime. It trades paper accounts only (API key
-  # `paper`) and exits 24 on a real key. 128 MiB holds the indicator state
-  # of ~500 symbols.
-  "pbtb1" = { image_tag = "pbtb1", memory = 128, family_suffix = "-pbtb1", image_repo = "pb_runner" }
+  # `paper`) and exits 24 on a real key. 48 MiB measured, not guessed: a
+  # strategy naming its symbols fetches only those, and toptrading-paper (3
+  # symbols) runs at 10 MB cgroup / 21.6 MiB peak RSS (heartbeat `mem_mb`,
+  # 2026-12-16), so 48 keeps 2x over the peak. A whole-market strategy (all
+  # ~846 perps warmed up) needs about 128 and does not fit this line.
+  "pbtb1" = { image_tag = "pbtb1", memory = 48, family_suffix = "-pbtb1", image_repo = "pb_runner" }
 }
 
 # pb-runner shadow runs (P5.2): dry-run tasks watching a live bot's account,
