@@ -25,10 +25,11 @@ pub struct PaperState {
     pub matched_through_ms: Ms,
     /// Open time of the last 1h bar the strategy decided on.
     pub decided_through_ms: Ms,
-    /// Funding settlements up to this time are paid; 0 in state saved
-    /// before funding was paid, which then pays from `started_ms`.
+    /// Per symbol, the newest funding settlement paid. A held symbol not
+    /// listed pays from its position's opening (and never before
+    /// `started_ms`).
     #[serde(default)]
-    pub funding_through_ms: Ms,
+    pub funding_through: BTreeMap<String, Ms>,
     /// Funding paid, net of funding received.
     #[serde(default)]
     pub funding_paid: f64,
@@ -44,7 +45,7 @@ impl PaperState {
             resting_since_ms: now,
             matched_through_ms: now,
             decided_through_ms: 0,
-            funding_through_ms: now,
+            funding_through: BTreeMap::new(),
             funding_paid: 0.0,
         }
     }

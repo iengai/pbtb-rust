@@ -161,11 +161,15 @@ impl PaperTrader {
         self.instruments = instruments;
     }
 
-    /// Feeds one completed 1h bar. Bars of one symbol must arrive in order.
     /// Pays `symbol`'s settlements on its position at the latest price;
     /// returns what it paid (negative when it received).
     pub fn settle_funding(&self, state: &mut PaperState, symbol: &str, rates: &[(Ms, f64)]) -> f64 {
-        let Some(&px) = self.prices.get(symbol) else {
+        let Some(px) = self
+            .prices
+            .get(symbol)
+            .copied()
+            .or_else(|| state.account.positions.get(symbol).map(|p| p.avg_price))
+        else {
             return 0.0;
         };
         let paid: f64 = rates
@@ -189,6 +193,7 @@ impl PaperTrader {
             .sum()
     }
 
+    /// Feeds one completed 1h bar. Bars of one symbol must arrive in order.
     pub fn on_hour_bar(&mut self, symbol: &str, bar: &Candle) {
         self.features.on_bar(symbol, bar);
         self.prices.insert(symbol.to_string(), bar.close);

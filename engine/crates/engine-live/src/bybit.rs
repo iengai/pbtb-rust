@@ -272,8 +272,6 @@ fn parse_instruments(result: &Value) -> Vec<Instrument> {
         .collect()
 }
 
-/// Bybit returns `[start, open, high, low, close, volume, turnover]` as
-/// strings, newest first.
 fn parse_funding(result: &Value) -> Vec<(Ms, f64)> {
     result["list"]
         .as_array()
@@ -286,6 +284,8 @@ fn parse_funding(result: &Value) -> Vec<(Ms, f64)> {
         .collect()
 }
 
+/// Bybit returns `[start, open, high, low, close, volume, turnover]` as
+/// strings, newest first.
 fn parse_klines(result: &Value) -> Vec<Candle> {
     let mut bars: Vec<Candle> = result["list"]
         .as_array()

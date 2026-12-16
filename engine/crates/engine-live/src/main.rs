@@ -219,31 +219,44 @@ async fn record(store: &dyn ObjectStore, fills: &[Fill]) {
     }
 }
 
-/// Pays every held symbol's funding settled since the last payment up to
-/// `hour`, at the latest prices. When any symbol's history cannot be read,
-/// nothing is paid and the next hour asks again from the same point.
+/// Pays every held symbol's funding settled after its last paid settlement
+/// (or its opening) up to `hour`, at the latest prices. A symbol's cursor
+/// moves only to a settlement actually received, so one published late is
+/// paid at the next step. When any symbol's history cannot be read, nothing
+/// is paid and the next hour asks again.
 async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut PaperState, hour: Ms) {
-    let from = if state.funding_through_ms > 0 {
-        state.funding_through_ms
-    } else {
-        state.started_ms
-    };
-    if hour <= from {
-        return;
-    }
-    let held: Vec<String> = state.account.positions.keys().cloned().collect();
+    let held: Vec<(String, Ms)> = state
+        .account
+        .positions
+        .iter()
+        .map(|(s, p)| {
+            let paid = state.funding_through.get(s).copied().unwrap_or(0);
+            (s.clone(), paid.max(p.opened_ms).max(state.started_ms))
+        })
+        .collect();
     let mut due = Vec::new();
-    for s in held {
+    for (s, from) in held {
+        if hour <= from {
+            continue;
+        }
         match retry("funding", || market.funding(&s, from, hour)).await {
             Ok(rates) => due.push((s, rates)),
-            Err(_) => return,
+            Err(e) => {
+                tracing::warn!(symbol = %s, "funding: {e}; paying next hour");
+                return;
+            }
         }
     }
-    for (s, rates) in due.iter().filter(|(_, r)| !r.is_empty()) {
+    for (s, rates) in &due {
+        let Some(&(last, _)) = rates.last() else {
+            continue;
+        };
         let paid = trader.settle_funding(state, s, rates);
         tracing::info!(symbol = %s, settlements = rates.len(), paid, "funding");
+        state.funding_through.insert(s.clone(), last);
     }
-    state.funding_through_ms = hour;
+    let held = &state.account.positions;
+    state.funding_through.retain(|s, _| held.contains_key(s));
 }
 
 async fn save(store: &dyn ObjectStore, state: &PaperState) {

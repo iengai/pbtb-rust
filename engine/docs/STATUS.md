@@ -4,7 +4,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-16 -- paper pays funding and liquidates at the maintenance margin
 
-**Changed.** At each hourly step paper reads `/v5/market/funding/history` for every held symbol since `PaperState.funding_through_ms` (state saved before this pays from `started_ms`) and settles it at the latest price; `funding_paid` is kept in the state and logged on `[heartbeat]`. The account exits as wiped out when equity falls to `paper.maintenance_margin_rate` (default 0.01) of the open notional, where it was equity <= 0. Why: backtests pay funding since #330, and paper must price the same way to audit them.
+**Changed.** At each hourly step paper reads `/v5/market/funding/history` for every held symbol since the newest settlement it paid (`PaperState.funding_through`, per symbol; else since the position opened, never before `started_ms`), so a rate published late is paid at the next step, and settles it at the latest price; `funding_paid` is kept in the state and logged on `[heartbeat]`. The account exits as wiped out when equity falls to `paper.maintenance_margin_rate` (default 0.01) of the open notional, where it was equity <= 0. Why: backtests pay funding since #330, and paper must price the same way to audit them.
 
 **Verified.** Unit tests: funding rows parse (malformed skipped); a short receives a positive rate and pays a negative one, the total is kept; maintenance margin at the latest price.
 
