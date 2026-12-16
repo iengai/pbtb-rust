@@ -169,6 +169,9 @@ pub struct LiveRunner9 {
     /// for each still end within `HSL_STALE_TAIL_MS` of the last finalized
     /// minute.
     hsl_failed: BTreeMap<String, bool>,
+    /// Where the next candle refresh starts among the symbols without
+    /// exposure.
+    candle_cursor: usize,
     /// Shared rate-limit backoff of every OHLCV page fetch.
     ohlcv_gate: ohlcv_retry::Gate,
     /// Per-symbol start of the 1h window (`pin_h1_start`).
@@ -245,6 +248,7 @@ impl LiveRunner9 {
             hsl: HslState::default(),
             hsl_m1: BTreeMap::new(),
             hsl_failed: BTreeMap::new(),
+            candle_cursor: 0,
             ohlcv_gate: ohlcv_retry::Gate::default(),
             h1_start: BTreeMap::new(),
             churn,
@@ -735,20 +739,29 @@ impl LiveRunner9 {
         let has_exposure = |s: &str| {
             positions.iter().any(|p| p.symbol == s) || open_orders.iter().any(|o| o.symbol == s)
         };
-        // Symbols with exposure go first: the phase shares one deadline.
-        let mut refresh_order: Vec<&String> = symbols.iter().collect();
-        refresh_order.sort_by_key(|s| !has_exposure(s));
+        // Symbols with exposure go first: the phase shares one deadline. The
+        // rest start at the first one the last cycle failed to refresh, so a
+        // deadline spent on rate limits does not always miss the same ones.
+        let (exposed, mut rest): (Vec<&String>, Vec<&String>) =
+            symbols.iter().partition(|s| has_exposure(s));
+        let start = self.candle_cursor % rest.len().max(1);
+        rest.rotate_left(start);
+        let mut first_failed = None;
         let candle_deadline = ohlcv_retry::phase_deadline();
-        for s in refresh_order {
+        for (i, s) in exposed.iter().chain(&rest).enumerate() {
             if let Err(e) = self.refresh_candles(s, now, candle_deadline).await {
-                if has_exposure(s) && self.candles.get(s).is_none_or(|b| b.m1.is_empty()) {
+                if has_exposure(s) && self.candles.get(*s).is_none_or(|b| b.m1.is_empty()) {
                     return Err(e.context(format!(
                         "{s}: candles unavailable for a symbol with exposure"
                     )));
                 }
+                if i >= exposed.len() && first_failed.is_none() {
+                    first_failed = Some(i - exposed.len());
+                }
                 tracing::warn!(symbol = %s, error = %e, "[candle] refresh failed; planning on cached candles");
             }
         }
+        self.candle_cursor = start + first_failed.unwrap_or(0);
 
         // Quotes.
         let tickers: BTreeMap<String, Ticker> = self
