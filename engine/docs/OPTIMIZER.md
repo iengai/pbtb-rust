@@ -131,6 +131,56 @@ Answer:
   - Count each tested trial once toward the program's multiple-testing
     threshold.
 
+## Rerank (second layer of a replication)
+
+A replication first has to match the leader's real fills; that overlap is the
+gate, searched per stage with `pbtb-opt run`. Among groups that pass it,
+`pbtb-opt rerank` prefers the one that also trades well on history outside
+the leader's record, which narrows the rules the fit leaves open. It does no
+sampling.
+
+```json
+{
+  "name": "pi-rerank-v1",
+  "scorer": {"cmd": ["pbtb-bc", "serve", "--spec", "…"], "workers": 3},
+  "record_split": "val",
+  "windows": [{"name": "y22", "bear": true}, {"name": "y25h2", "bear": true}, {"name": "y24", "bear": false}],
+  "holdout": "y26h1",
+  "veto_dd_ratio": 1.5,
+  "groups": [{"id": "g1", "trials": [{"study": "…/entry-v1", "trial": 412}, {"study": "…/exit-v1", "trial": 77}]}],
+  "require": {"minutes": true, "missing_minutes": 0},
+  "request_extra": {"stage": "perf"},
+  "ledger": "…/factor_lab/ledger.jsonl"
+}
+```
+
+- **Groups.** At most 10. A group is one searched trial per stage study.
+  Their params are merged once, when the rerank starts, and stored in
+  `rerank.json`. Only non-test trials with a successful result are accepted.
+  A param set to two different values is refused.
+- **Requests.** Each request is a normal scorer request with the merged
+  params. `split` is the record split, a window name or the holdout name, and
+  `fidelity` is null. The `perf` answer must carry
+  `objectives.perf.{ret, max_dd, calmar}` and a top-level `liquidated`.
+  `calmar` may be null only when `max_dd` is 0; it then counts as +inf for a
+  positive return and as 0 otherwise.
+- **Windows.** The researcher marks each window `bear` before the run; at
+  least one must be bear. Window time spans live in the scorer's spec.
+- **Veto.** A group is vetoed if it is liquidated on any split, or if a
+  window's `max_dd` exceeds `veto_dd_ratio` times its record-split `max_dd`.
+- **Rank.** The remaining groups are ranked by the lower quartile (linear
+  interpolation) of Calmar over the bear windows, highest first. Non-bear
+  windows are reported only. A group missing any answer is `incomplete`.
+- **Frozen and resumable.** The config and merged params are frozen like a
+  study's. A rerun sends only the `(group, split)` pairs without a
+  successful answer. Every answer and failure goes to `rerank.jsonl`.
+  `ranking.json` is rewritten after each run.
+- **Holdout once.** `pbtb-opt rerank-holdout --group <id>` takes up to three
+  ranked groups. It creates `holdout.lock` and writes the ledger line before
+  sending anything. A second call is refused.
+- **Ledger.** Every run appends a `rerank` line with its evaluation count.
+  The holdout appends a `rerank_holdout` line naming its groups.
+
 ## Commands
 
 ```
@@ -138,7 +188,9 @@ cargo build --release -p engine-opt                 # target/release/pbtb-opt
 pbtb-opt run --study <dir> --config <study.json>    # start or resume
 pbtb-opt summary --study <dir> [--top 10]
 pbtb-opt test --study <dir> --trial 412 [--trial 388]
-pbtb-opt mock-scorer                                # protocol check: objective `sphere`
+pbtb-opt rerank --dir <dir> --config <rerank.json>  # start or resume a rerank
+pbtb-opt rerank-holdout --dir <dir> --group g1      # once per rerank
+pbtb-opt mock-scorer                                # protocol check: objective `sphere`; stage `perf` answers too
 ```
 
 `summary.json` in the study directory holds the top plateaus with their

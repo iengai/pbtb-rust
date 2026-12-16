@@ -113,16 +113,8 @@ impl StudyConfig {
         Ok(())
     }
 
-    /// FNV-1a over the canonical JSON (serde_json maps are key-sorted).
     pub fn hash(&self) -> String {
-        let s = serde_json::to_string(&serde_json::to_value(self).expect("config serialises"))
-            .expect("value serialises");
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in s.bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-        format!("{h:016x}")
+        fnv_hash(self)
     }
 
     /// Orients a scorer response into the loss vector samplers minimise.
@@ -158,6 +150,18 @@ impl StudyConfig {
             })
             .collect()
     }
+}
+
+/// FNV-1a over the canonical JSON (serde_json maps are key-sorted).
+pub fn fnv_hash<T: Serialize>(x: &T) -> String {
+    let s = serde_json::to_string(&serde_json::to_value(x).expect("config serialises"))
+        .expect("value serialises");
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 fn lookup(root: Option<&Value>, key: &str) -> Option<f64> {
@@ -275,7 +279,7 @@ impl Study {
 
 /// One `write` per record, so concurrent appenders never interleave inside
 /// a line and a crash leaves at most one torn line at the end.
-fn write_line(f: &mut File, line: &str) -> Result<()> {
+pub(crate) fn write_line(f: &mut File, line: &str) -> Result<()> {
     let mut s = String::with_capacity(line.len() + 1);
     s.push_str(line);
     s.push('\n');
@@ -286,7 +290,7 @@ fn write_line(f: &mut File, line: &str) -> Result<()> {
 
 /// Cuts a log back to its last complete line. A crash mid-append leaves an
 /// unterminated tail; appending after it would glue the next record onto it.
-fn repair_tail(path: &Path) -> Result<()> {
+pub(crate) fn repair_tail(path: &Path) -> Result<()> {
     let Ok(bytes) = fs::read(path) else {
         return Ok(());
     };
