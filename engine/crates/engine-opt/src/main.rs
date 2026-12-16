@@ -9,6 +9,7 @@
 
 mod driver;
 mod pool;
+mod rerank;
 mod sampler;
 mod select;
 mod space;
@@ -54,6 +55,22 @@ enum Cmd {
         #[arg(long = "trial", required = true)]
         trials: Vec<u64>,
     },
+    /// Score frozen candidate groups on perf windows, veto, and rank by the
+    /// lower quartile of bear-window Calmar; start or resume.
+    Rerank {
+        #[arg(long)]
+        dir: PathBuf,
+        /// Rerank config; may be omitted when resuming.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Score up to 3 ranked groups on the holdout window; once per rerank.
+    RerankHoldout {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long = "group", required = true)]
+        groups: Vec<String>,
+    },
     /// A resident scorer for checking the driver: objective `sphere` is
     /// the squared distance of the numeric params from 0.3.
     MockScorer {
@@ -85,6 +102,16 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Test { study, trials } => driver::test(&study, &trials),
+        Cmd::Rerank { dir, config } => {
+            let cfg = config
+                .map(|p| -> Result<_> {
+                    serde_json::from_reader(File::open(&p)?)
+                        .with_context(|| format!("reading {}", p.display()))
+                })
+                .transpose()?;
+            rerank::run(&dir, cfg)
+        }
+        Cmd::RerankHoldout { dir, groups } => rerank::holdout(&dir, &groups),
         Cmd::MockScorer {
             delay_ms,
             die_above,
@@ -115,6 +142,11 @@ fn mock_scorer(delay_ms: u64, die_above: Option<f64>) -> Result<()> {
                     .sum()
             })
             .unwrap_or(f64::NAN);
+        if req["stage"] == "perf" {
+            writeln!(out, "{}", mock_perf(&req))?;
+            out.flush()?;
+            continue;
+        }
         let ans = json!({
             "trial_id": req["trial_id"],
             "objectives": {"sphere": sphere, "split_seen": req["split"]},
@@ -128,4 +160,26 @@ fn mock_scorer(delay_ms: u64, die_above: Option<f64>) -> Result<()> {
         out.flush()?;
     }
     Ok(())
+}
+
+/// Mock `perf` answer: return `a`, drawdown `b` scaled by the split name's
+/// length (so windows differ from the record split), liquidated above 0.9.
+fn mock_perf(req: &Value) -> Value {
+    let a = req["params"]["a"].as_f64().unwrap_or(0.0);
+    let b = req["params"]["b"].as_f64().unwrap_or(0.0);
+    let scale = req["split"].as_str().map_or(1.0, |s| s.len() as f64 / 3.0);
+    let dd = b * scale;
+    json!({
+        "trial_id": req["trial_id"],
+        "objectives": {"perf": {"ret": a, "max_dd": dd, "intrabar_dd": dd,
+            "calmar": if dd > 0.0 { json!(a / dd) } else { Value::Null },
+            "entries": 50, "entries_per_week": 2.0}},
+        "n_events": 50,
+        "liquidated": a > 0.9,
+        "minutes": true,
+        "missing_minutes": 0,
+        "wall_ms": 1,
+        "data_hash": "mock",
+        "code_version": env!("CARGO_PKG_VERSION"),
+    })
 }

@@ -2,6 +2,33 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-16 -- rerank of replication candidates (pbtb-opt rerank)
+
+**Changed.** `pbtb-opt rerank` and `pbtb-opt rerank-holdout`
+(docs/OPTIMIZER.md, section Rerank).
+- Up to 10 frozen candidate groups, each one searched trial per stage
+  study, are scored by a `perf` scorer on the record split and on windows
+  outside the leader's record.
+- A group is vetoed on liquidation, or on a window drawdown above 1.5 times
+  its record-split drawdown.
+- The rest are ranked by the lower quartile of Calmar over the bear windows.
+- The holdout window opens once, for at most 3 groups.
+- Every run is written to the ledger.
+
+Why: the owner's two-layer replication rule (2026-12-16). Layer 1 is the
+overlap with the leader's real fills, which is the gate. Layer 2 is the
+best low-drawdown performance outside the record, among the candidates
+that passed layer 1.
+
+**Verified.**
+- Unit tests: quartile interpolation, veto rules, and null Calmar handling.
+- End-to-end tests against the mock scorer's `perf` stage: ranking values
+  and order, rerun sends nothing, changed config refused, holdout once,
+  vetoed groups kept from the holdout, conflicting params and a missing
+  bear window refused.
+
+**Next.** Run the two-layer flow on Passive-Income with the `pbtb-bc` `perf` stage.
+
 ## 2026-12-16 -- pbtb-bc perf stage for out-of-record backtests
 
 **Changed.** `pbtb-bc` stage `perf`: the trial's parameters run alone (no
