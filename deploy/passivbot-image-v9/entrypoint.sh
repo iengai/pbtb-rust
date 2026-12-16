@@ -16,8 +16,9 @@ set -e
 # 22:00; empty disables it), passivbot is stopped with SIGTERM and started
 # again inside the same task from the files this task already prepared, so a
 # config change still takes a real restart. The task never stops, so no
-# second task can start beside it and the start lock is not involved. A process that has run for less than
-# PBTB_RESTART_MIN_UPTIME_S (default 3600) is left alone until the next day.
+# second task can start beside it and the start lock is not involved. A
+# process that has run for less than PBTB_RESTART_MIN_UPTIME_S (default 3600)
+# is left alone until the next day.
 # Any exit passivbot makes on its own still ends the task with its status.
 
 if [ -z "$BUCKET" ] || [ -z "$USER_ID" ] || [ -z "$BOT_ID" ]; then
@@ -39,6 +40,10 @@ RESTART_AT="${PBTB_DAILY_RESTART_UTC-22:00}"
 MIN_UPTIME_S="${PBTB_RESTART_MIN_UPTIME_S:-3600}"
 RESTART_FLAG="/tmp/pbtb_daily_restart"
 
+if ! [[ "$MIN_UPTIME_S" =~ ^[0-9]+$ ]]; then
+  echo "[entrypoint][WARN] PBTB_RESTART_MIN_UPTIME_S=${MIN_UPTIME_S} is not a number of seconds; using 3600" >&2
+  MIN_UPTIME_S=3600
+fi
 if [ -n "$RESTART_AT" ] && ! [[ "$RESTART_AT" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
   echo "[entrypoint][WARN] PBTB_DAILY_RESTART_UTC=${RESTART_AT} is not HH:MM; daily restart disabled" >&2
   RESTART_AT=""
@@ -173,6 +178,11 @@ while true; do
     wait "$BOT_PID"
     STATUS=$?
   done
+  # The process may have been reaped between the trap and the check above;
+  # bash still holds its status.
+  wait "$BOT_PID" 2>/dev/null
+  LAST=$?
+  [ "$LAST" != 127 ] && STATUS=$LAST
   [ -n "$TIMER_PID" ] && kill "$TIMER_PID" 2>/dev/null
   [ -n "$UPLOADER_PID" ] && kill "$UPLOADER_PID" 2>/dev/null
   upload_state

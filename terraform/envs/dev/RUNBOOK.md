@@ -402,6 +402,13 @@ Bump `<N>` per patch set; the line's `image_tag` names it. Patches:
 
 Same S3 contract as the v7/v8 image; what differs at launch:
 
+- **Daily restart.** The entrypoint stops passivbot with SIGTERM once a day
+  at `PBTB_DAILY_RESTART_UTC` (HH:MM UTC, default `22:00`; empty = off) and
+  starts it again inside the same task from the already-prepared files (log
+  lines `daily restart: ...`; ~3.5 min without planning, resting orders stay
+  on Bybit). v9.0.0's loop slows from ~8 s to ~21 s within a day on 0.5 vCPU
+  and late signed requests then fail as InvalidNonce. Not a task stop: no
+  lambda, no start lock, no Telegram notice.
 - v9 refuses unknown config keys, so `pbtb_prepare.py` drops the top-level
   `pbtb` and `lab` blocks from the task's local copy (S3 keeps them).
 - The telebot writes v9 paths for v9 configs (`live.account.user`,
