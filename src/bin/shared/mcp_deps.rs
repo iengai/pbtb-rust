@@ -126,6 +126,10 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         launch_targets,
         container_name,
     ));
+    let get_task_image_usecase = Arc::new(GetTaskImageUseCase::new(
+        task_controller.clone(),
+        cluster_arn.clone(),
+    ));
     let stop_bot_usecase = Arc::new(StopBotUseCase::new(
         bots.clone(),
         runtimes.clone(),
@@ -166,6 +170,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
             clock.clone(),
         )),
         get_bot_runtime_usecase: Arc::new(GetBotRuntimeUseCase::new(runtimes.clone())),
+        get_task_image_usecase,
         start_bot_usecase,
         stop_bot_usecase,
         restart_bot_usecase,

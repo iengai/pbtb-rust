@@ -12,7 +12,7 @@ use crate::domain::bot::Bot;
 use crate::domain::botconfig::BotConfig;
 use crate::domain::configtemplate::Audience;
 use crate::domain::paperfill::PaperFill;
-use crate::usecase::{TemplateListing, TemplatePreview};
+use crate::usecase::{TaskImage, TemplateListing, TemplatePreview};
 
 /// A bot as every listing shows it. No `api_key` or `secret_key`: they are
 /// never part of a response.
@@ -27,6 +27,20 @@ pub(crate) fn bot(bot: &Bot, phase: Option<String>) -> Value {
         "phase": phase,
         "created_at": bot.created_at,
         "updated_at": bot.updated_at,
+    })
+}
+
+/// What a bot's task runs. The image is named by repository and tag alone: the
+/// registry host carries the AWS account id, which is no member's business.
+pub(crate) fn task_image(image: &TaskImage) -> Value {
+    let reference = image
+        .image
+        .rsplit_once('/')
+        .map_or(image.image.as_str(), |(_, r)| r);
+    json!({
+        "task_definition": image.task_definition,
+        "image": reference,
+        "digest": image.digest,
     })
 }
 
@@ -140,6 +154,19 @@ pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_image_drops_the_registry_host() {
+        let out = task_image(&TaskImage {
+            task_definition: "p-passivbot-pbtb1:1".into(),
+            image: "123456789012.dkr.ecr.ap-northeast-1.amazonaws.com/pb-runner:pbtb1".into(),
+            digest: Some("sha256:abc".into()),
+        });
+        assert_eq!(out["image"], "pb-runner:pbtb1");
+        assert_eq!(out["task_definition"], "p-passivbot-pbtb1:1");
+        assert_eq!(out["digest"], "sha256:abc");
+        assert!(!out.to_string().contains("123456789012"));
+    }
 
     fn fill(ts_ms: i64, pnl: Option<f64>) -> PaperFill {
         PaperFill {
