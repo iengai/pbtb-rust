@@ -436,8 +436,8 @@ impl LiveRunner9 {
         Ok(())
     }
 
-    /// Take the public kline stream's closed bars as the candle source
-    /// (D46).
+    /// Use `feed` as the candle source between REST refreshes; REST still
+    /// covers startup, gaps and reconnects (D46).
     pub fn set_candle_feed(&mut self, feed: KlineFeed) {
         self.candle_feed = Some(feed);
     }
@@ -1549,7 +1549,8 @@ fn next_candle_cursor(start: usize, refreshed: &[bool]) -> usize {
 }
 
 /// Append the `bars` (ascending) that continue `rows` one `period` at a
-/// time through `end`, keeping the newest `keep`; stop at the first gap.
+/// time through `end`, keeping the newest `keep`; bars at or before the last
+/// row are skipped, and the first gap ends the append.
 /// An empty buffer takes nothing. Returns how many were appended.
 fn extend_contiguous(
     rows: &mut Vec<Candle>,
