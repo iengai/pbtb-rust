@@ -128,6 +128,24 @@ pub fn liquidation_topics(perps: &[String]) -> Vec<String> {
         .collect()
 }
 
+#[derive(Deserialize)]
+struct Push<'a> {
+    #[serde(borrow)]
+    topic: &'a str,
+    #[serde(borrow)]
+    data: &'a RawValue,
+}
+
+/// What identifies a pushed message across connections: its topic and data,
+/// without the push time, which each connection may stamp on its own.
+/// Unparsable text is its own key.
+pub fn message_key(text: &str) -> String {
+    match serde_json::from_str::<Push>(text) {
+        Ok(p) => format!("{}|{}", p.topic, p.data.get()),
+        Err(_) => text.to_owned(),
+    }
+}
+
 /// A pushed data message, as opposed to a subscribe or ping reply.
 fn is_data(text: &str) -> bool {
     text.contains("\"topic\"")
@@ -217,6 +235,16 @@ mod tests {
         let last = r#"{"list":[],"nextPageCursor":""}"#;
         assert_eq!(parse_page(last, &mut perps).unwrap(), None);
         assert_eq!(urlencode("a+b=="), "a%2Bb%3D%3D");
+    }
+
+    #[test]
+    fn the_message_key_ignores_the_push_time() {
+        let a = r#"{"topic":"allLiquidation.A","type":"snapshot","ts":1,"data":[{"T":5,"s":"A"}]}"#;
+        let b = r#"{"topic":"allLiquidation.A","type":"snapshot","ts":2,"data":[{"T":5,"s":"A"}]}"#;
+        let c = r#"{"topic":"allLiquidation.A","type":"snapshot","ts":2,"data":[{"T":6,"s":"A"}]}"#;
+        assert_eq!(message_key(a), message_key(b));
+        assert_ne!(message_key(b), message_key(c));
+        assert_eq!(message_key("x"), "x");
     }
 
     #[test]

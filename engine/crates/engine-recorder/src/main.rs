@@ -13,11 +13,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use engine_recorder::dedup::Recent;
 use engine_recorder::health::{self, UPLOAD_GRACE_MS};
 use engine_recorder::sink::{self, Batch, MINUTE_MS, Ms, Sinks};
 use engine_recorder::store::{DirPut, Put, S3Put};
 use engine_recorder::{bybit, dataset, hl};
-use futures::future::{FutureExt, select_all};
+use futures::future::{FutureExt, join_all};
 use tokio::sync::watch;
 
 type Shared = Arc<Mutex<Sinks>>;
@@ -29,6 +30,11 @@ const RETRY: Ms = 5 * MINUTE_MS;
 /// Liquidation topics per WebSocket connection; Bybit caps one connection's
 /// subscription arguments by length.
 const TOPICS_PER_CONNECTION: usize = 300;
+/// Connections per topic group, each subscribed to the whole group.
+const LIQUIDATION_REPLICAS: usize = 2;
+/// Liquidation messages remembered to drop the twin connection's copy; far
+/// more than arrive while one copy can lag the other.
+const LIQUIDATION_SEEN: usize = 20_000;
 /// Leaderboard rows kept per ranking, and accounts whose positions are
 /// polled.
 const LEADERBOARD_KEEP: usize = 1_000;
@@ -58,11 +64,6 @@ fn record(shared: &Shared, name: &'static str, line: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(name, now, &sink::row(now, line));
-}
-
-fn record_gap(shared: &Shared, name: &str, last_data: Option<Ms>, error: &str) {
-    let gap = serde_json::json!({ "dataset": name, "last_data": last_data, "error": error });
-    record(shared, dataset::GAPS, &gap.to_string());
 }
 
 /// Runs `f` at `offset` past every multiple of `period`.
@@ -107,10 +108,56 @@ async fn instruments_loop(
     }
 }
 
-/// Keeps every perpetual's liquidation topic subscribed, reconnecting all
-/// connections when one fails or the instrument list changes.
-async fn liquidation_loop(shared: Shared, mut perps: watch::Receiver<Vec<String>>) {
+/// One connection of one topic group, reconnected on its own whenever it
+/// fails; each drop is recorded as a gap of that connection (the group's
+/// other replica may have covered it).
+async fn liquidation_connection(
+    shared: Shared,
+    seen: Arc<Mutex<Recent>>,
+    topics: Vec<String>,
+    group: usize,
+    replica: usize,
+) {
     let mut failures = 0u32;
+    loop {
+        let mut last_data: Option<Ms> = None;
+        let opened = now_ms();
+        let err = bybit::stream(bybit::WS, &topics, |text| {
+            last_data = Some(now_ms());
+            let new = seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .first(&bybit::message_key(text));
+            if new {
+                record(&shared, dataset::BYBIT_LIQUIDATION, text);
+            }
+        })
+        .await
+        .err()
+        .map_or_else(|| "ended".to_owned(), |e| format!("{e:#}"));
+        tracing::warn!(error = %err, group, replica, "bybit liquidation connection dropped");
+        let gap = serde_json::json!({
+            "dataset": dataset::BYBIT_LIQUIDATION,
+            "last_data": last_data,
+            "error": err,
+            "group": group,
+            "replica": replica,
+        });
+        record(&shared, dataset::GAPS, &gap.to_string());
+        if now_ms() - opened > RETRY {
+            failures = 0;
+        }
+        tokio::time::sleep(Duration::from_millis(health::backoff_ms(failures) as u64)).await;
+        failures += 1;
+    }
+}
+
+/// Keeps every perpetual's liquidation topic subscribed on
+/// `LIQUIDATION_REPLICAS` connections per topic group, so one dropped
+/// connection loses nothing while its twin stays up; a message both
+/// deliver is recorded once. A changed instrument list resubscribes all.
+async fn liquidation_loop(shared: Shared, mut perps: watch::Receiver<Vec<String>>) {
+    let seen = Arc::new(Mutex::new(Recent::new(LIQUIDATION_SEEN)));
     loop {
         let topics = bybit::liquidation_topics(&perps.borrow_and_update());
         if topics.is_empty() {
@@ -119,38 +166,35 @@ async fn liquidation_loop(shared: Shared, mut perps: watch::Receiver<Vec<String>
             }
             continue;
         }
-        let last_data: Arc<Mutex<Option<Ms>>> = Arc::default();
-        let conns = topics.chunks(TOPICS_PER_CONNECTION).map(|chunk| {
-            let shared = shared.clone();
-            let last_data = last_data.clone();
-            async move {
-                bybit::stream(bybit::WS, chunk, |text| {
-                    record(&shared, dataset::BYBIT_LIQUIDATION, text);
-                    *last_data.lock().unwrap_or_else(|e| e.into_inner()) = Some(now_ms());
-                })
-                .await
-            }
-            .boxed_local()
-        });
-        let opened = now_ms();
-        tracing::info!(topics = topics.len(), "bybit liquidation stream");
+        let conns = topics
+            .chunks(TOPICS_PER_CONNECTION)
+            .enumerate()
+            .flat_map(|(group, chunk)| {
+                (0..LIQUIDATION_REPLICAS).map(move |replica| (group, replica, chunk.to_vec()))
+            })
+            .map(|(group, replica, chunk)| {
+                liquidation_connection(shared.clone(), seen.clone(), chunk, group, replica)
+                    .boxed_local()
+            });
+        tracing::info!(
+            topics = topics.len(),
+            replicas = LIQUIDATION_REPLICAS,
+            "bybit liquidation stream"
+        );
         tokio::select! {
-            (res, _, _) = select_all(conns) => {
-                let err = res.err().map_or_else(|| "ended".to_owned(), |e| format!("{e:#}"));
-                let last = *last_data.lock().unwrap_or_else(|e| e.into_inner());
-                tracing::warn!(error = %err, "bybit liquidation stream dropped");
-                record_gap(&shared, dataset::BYBIT_LIQUIDATION, last, &err);
-                if now_ms() - opened > RETRY {
-                    failures = 0;
-                }
-                tokio::time::sleep(Duration::from_millis(health::backoff_ms(failures) as u64)).await;
-                failures += 1;
-            }
+            // Connections run until the instrument list changes.
+            _ = join_all(conns) => return,
             changed = perps.changed() => {
                 if changed.is_err() {
                     return;
                 }
                 tracing::info!("bybit instrument list changed; resubscribing");
+                let gap = serde_json::json!({
+                    "dataset": dataset::BYBIT_LIQUIDATION,
+                    "last_data": null,
+                    "error": "resubscribe",
+                });
+                record(&shared, dataset::GAPS, &gap.to_string());
             }
         }
     }
