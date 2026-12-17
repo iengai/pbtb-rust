@@ -1874,6 +1874,10 @@ fill-confirmation state D32 lists is still not ported.
   fills but no buffer). After the rollout the top-of-hour candle refresh
   failed 0 times, but an HSL read of XRP still hit the rate limit and made
   every pair unavailable for one cycle.
+- On a paper account the runner publishes its closed 1m bars, unnarrowed,
+  into the paper exchange's `MinuteTap`; a sweep whose minutes the tap
+  covers reads no REST (top-of-hour `[paper] candles unavailable` could
+  miss a fill on an order cancelled before the retry).
 - `live.enable_forager_ws_candles: false` turns the stream off, as in
   passivbot. `pb-mockrun9` has no stream, so replays are unchanged.
 - rustls uses ring through an explicit provider: aws-lc-rs is compiled in

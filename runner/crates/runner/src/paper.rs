@@ -19,6 +19,10 @@
 //!   fill at the last price as taker.
 //! - no funding, no liquidation, no partial fills.
 //!
+//! The closed 1m candles come from the runner's [`MinuteTap`] when it holds
+//! every minute a sweep needs (line 9 publishes its REST and kline-stream
+//! bars there), else from Bybit's REST kline endpoint.
+//!
 //! The account is saved through a [`PaperStore`] after every change, so a
 //! restarted task resumes it. Its JSON is the runner's own: a Python paper
 //! account (`paper_state.json`) is not read, and the runner keeps its own
@@ -38,6 +42,55 @@ pub const DEFAULT_BALANCE: f64 = 1000.0;
 const ONE_MIN_MS: u64 = 60_000;
 /// Resting orders are checked against closed candles at most this often.
 const SWEEP_INTERVAL_MS: u64 = 10_000;
+/// Closed 1m bars a [`MinuteTap`] keeps per symbol.
+const TAP_ROWS: usize = 30;
+
+/// Closed 1m bars the runner already read (REST or the kline stream), at
+/// full precision, shared with the paper sweep: a sweep whose window they
+/// cover needs no REST read.
+#[derive(Clone, Default)]
+pub struct MinuteTap(Arc<Mutex<HashMap<String, Vec<pb_exchange_bybit::Candle>>>>);
+
+impl MinuteTap {
+    /// Add closed bars of `symbol`, keeping the newest `TAP_ROWS`; a bar
+    /// replaces a kept one at the same minute.
+    pub fn publish(&self, symbol: &str, rows: &[pb_exchange_bybit::Candle]) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut map = self.0.lock().expect("tap");
+        let kept = map.entry(symbol.to_string()).or_default();
+        let mut by_ts: BTreeMap<u64, pb_exchange_bybit::Candle> =
+            kept.iter().map(|c| (c[0] as u64, *c)).collect();
+        by_ts.extend(rows.iter().map(|c| (c[0] as u64, *c)));
+        let skip = by_ts.len().saturating_sub(TAP_ROWS);
+        *kept = by_ts.into_values().skip(skip).collect();
+    }
+
+    /// The bars of `symbol` for every minute from `since` through
+    /// `last_closed`, or `None` when one is missing.
+    fn covering(
+        &self,
+        symbol: &str,
+        since: u64,
+        last_closed: u64,
+    ) -> Option<Vec<pb_exchange_bybit::Candle>> {
+        let map = self.0.lock().expect("tap");
+        let rows: Vec<pb_exchange_bybit::Candle> = map
+            .get(symbol)?
+            .iter()
+            .filter(|c| (since..=last_closed).contains(&(c[0] as u64)))
+            .copied()
+            .collect();
+        let want = ((last_closed - since) / ONE_MIN_MS + 1) as usize;
+        let whole = rows.len() == want
+            && rows
+                .iter()
+                .enumerate()
+                .all(|(i, c)| c[0] as u64 == since + i as u64 * ONE_MIN_MS);
+        whole.then_some(rows)
+    }
+}
 
 /// `pbtb_prepare.py`'s match: a key typed `Paper` on a phone is still one.
 pub fn is_paper_key(key: &str) -> bool {
@@ -374,6 +427,7 @@ pub struct PaperExchange {
     buffer: f64,
     wall: Arc<dyn Fn() -> u64 + Send + Sync>,
     last_sweep_ms: Mutex<u64>,
+    tap: MinuteTap,
 }
 
 impl PaperExchange {
@@ -414,7 +468,13 @@ impl PaperExchange {
             buffer: buffer.max(0.0),
             wall,
             last_sweep_ms: Mutex::new(0),
+            tap: MinuteTap::default(),
         })
+    }
+
+    /// The tap the runner publishes its closed 1m bars into.
+    pub fn minute_tap(&self) -> MinuteTap {
+        self.tap.clone()
     }
 
     pub async fn state(&self) -> PaperState {
@@ -470,16 +530,19 @@ impl PaperExchange {
             if since > last_closed {
                 continue;
             }
-            let candles = match self
-                .public
-                .fetch_ohlcv(&symbol, "1m", Some(since), 1000)
-                .await
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::warn!(%symbol, error = %e, "[paper] candles unavailable");
-                    continue;
-                }
+            let candles = match self.tap.covering(&symbol, since, last_closed) {
+                Some(c) => c,
+                None => match self
+                    .public
+                    .fetch_ohlcv(&symbol, "1m", Some(since), 1000)
+                    .await
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::warn!(%symbol, error = %e, "[paper] candles unavailable");
+                        continue;
+                    }
+                },
             };
             changed |= st.sweep_symbol(&symbol, &candles, last_closed, self.buffer, &spec);
         }
@@ -1043,6 +1106,74 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again.state().await, ex.state().await);
+    }
+
+    #[test]
+    fn the_tap_covers_only_whole_minute_runs() {
+        let bar = |m: u64, low: f64| [(m * ONE_MIN_MS) as f64, 100.0, 100.0, low, 100.0, 1.0];
+        let tap = MinuteTap::default();
+        tap.publish("A", &[bar(1, 100.0), bar(2, 100.0), bar(4, 100.0)]);
+        // A later bar for a held minute replaces it.
+        tap.publish("A", &[bar(2, 99.0)]);
+        let lows = |r: Option<Vec<pb_exchange_bybit::Candle>>| {
+            r.map(|r| r.iter().map(|c| c[3]).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            lows(tap.covering("A", ONE_MIN_MS, 2 * ONE_MIN_MS)),
+            Some(vec![100.0, 99.0])
+        );
+        // Minute 3 is missing; another symbol has nothing.
+        assert_eq!(tap.covering("A", ONE_MIN_MS, 4 * ONE_MIN_MS), None);
+        assert_eq!(tap.covering("B", ONE_MIN_MS, ONE_MIN_MS), None);
+        // Only the newest TAP_ROWS are kept.
+        let many: Vec<_> = (10..10 + TAP_ROWS as u64 + 5)
+            .map(|m| bar(m, 100.0))
+            .collect();
+        tap.publish("A", &many);
+        let last = 10 + TAP_ROWS as u64 + 4;
+        assert!(tap
+            .covering(
+                "A",
+                (last - TAP_ROWS as u64 + 1) * ONE_MIN_MS,
+                last * ONE_MIN_MS
+            )
+            .is_some());
+        assert_eq!(
+            tap.covering(
+                "A",
+                (last - TAP_ROWS as u64) * ONE_MIN_MS,
+                last * ONE_MIN_MS
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_covering_tap_fills_without_rest() {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(30_000));
+        let clock = now.clone();
+        let wall: Arc<dyn Fn() -> u64 + Send + Sync> =
+            Arc::new(move || clock.load(std::sync::atomic::Ordering::Relaxed));
+        // REST shows no dip at all; only the tap's minute-1 bar dips.
+        let public = Arc::new(Public {
+            now: now.clone(),
+            dip_ms: u64::MAX,
+        });
+        let ex = PaperExchange::open(public, Arc::new(MemoryStore::default()), 500.0, 0.0, wall)
+            .await
+            .unwrap();
+        ex.load_markets().await.unwrap();
+        ex.fetch_tickers().await.unwrap();
+        let r = ex
+            .create_orders(&[new_order(Side::Buy, PositionSide::Long, 99.8, false)])
+            .await;
+        assert!(r[0].is_ok());
+        ex.minute_tap().publish(
+            "A/USDT:USDT",
+            &[[ONE_MIN_MS as f64, 100.0, 100.0, 99.5, 100.0, 1.0]],
+        );
+        now.store(150_000, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(ex.fetch_positions().await.unwrap()[0].size, 1.0);
     }
 
     /// The line-8 runner on a paper account: the entry it plans rests there,

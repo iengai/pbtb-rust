@@ -2,6 +2,21 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-17 -- line-9 paper fills from the runner's own bars
+
+**Changed.** A line-9 paper account's fill sweep reads the closed 1m bars
+the runner already fetched or streamed (`paper::MinuteTap`, full
+precision) and falls back to REST only when a minute is missing (D46).
+
+**Verified.** Unit tests (tap coverage; a fill from the tap where REST
+shows no dip); `fakev9/hsl3` replay: inputs 166/173, plans 205/209 match.
+
+**Why.** After #341 the top of the hour still had 1-2 `[paper] candles
+unavailable` per bot; an order cancelled before the retry could lose its
+fill, skewing the rs/Python comparison.
+
+**Next.** Paper rollout; count `[paper] candles unavailable` per hour.
+
 ## 2026-12-17 -- line-9 refetches tickers that lack a held symbol
 
 **Changed.** When the tickers response lacks a symbol with exposure, the

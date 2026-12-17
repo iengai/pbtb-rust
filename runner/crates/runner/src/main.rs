@@ -171,7 +171,8 @@ async fn run_live(args: &Args, config_text: &str) -> Result<()> {
     let recv_window_ms = raw
         .pointer("/live/recv_window_ms")
         .and_then(serde_json::Value::as_u64);
-    let (client, paper) = connect(args, &user, recv_window_ms, &raw).await?;
+    let (client, tap) = connect(args, &user, recv_window_ms, &raw).await?;
+    let paper = tap.is_some();
     let max_restarts = raw
         .pointer("/live/max_n_restarts_per_day")
         .and_then(serde_json::Value::as_u64)
@@ -505,7 +506,7 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
         .live_value("recv_window_ms")
         .ok()
         .and_then(serde_json::Value::as_u64);
-    let (client, paper) = connect(args, &user, recv_window_ms, cfg.config()).await?;
+    let (client, tap) = connect(args, &user, recv_window_ms, cfg.config()).await?;
     let max_restarts = cfg
         .live_value("max_n_restarts_per_day")
         .ok()
@@ -513,7 +514,7 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
         .unwrap_or(10) as usize;
     let mut restarts: Vec<u64> = Vec::new();
     loop {
-        match run_bot_v9(args, cfg.clone(), client.clone(), paper).await {
+        match run_bot_v9(args, cfg.clone(), client.clone(), tap.clone()).await {
             BotExit::Stop => return Ok(()),
             BotExit::Restart(reason) => tracing::warn!(reason = %reason, "restarting bot..."),
         }
@@ -548,7 +549,10 @@ async fn connect(
     user: &str,
     recv_window_ms: Option<u64>,
     config: &serde_json::Value,
-) -> Result<(std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>, bool)> {
+) -> Result<(
+    std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
+    Option<pb_runner::paper::MinuteTap>,
+)> {
     use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
     use std::sync::Arc;
 
@@ -581,8 +585,11 @@ async fn connect(
     );
     let bybit: Arc<dyn pb_exchange_bybit::ExchangeClient> = Arc::new(BybitClient::new(bybit_cfg)?);
     Ok(match paper {
-        None => (bybit, false),
-        Some(balance) => (paper_exchange(config, bybit, balance).await?, true),
+        None => (bybit, None),
+        Some(balance) => {
+            let (exchange, tap) = paper_exchange(config, bybit, balance).await?;
+            (exchange, Some(tap))
+        }
     })
 }
 
@@ -594,7 +601,10 @@ async fn paper_exchange(
     config: &serde_json::Value,
     public: std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
     balance: f64,
-) -> Result<std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>> {
+) -> Result<(
+    std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
+    pb_runner::paper::MinuteTap,
+)> {
     use pb_runner::paper::{MemoryStore, PaperExchange, PaperStore, S3Store};
     use std::sync::Arc;
 
@@ -632,7 +642,8 @@ async fn paper_exchange(
         buffer,
         "[paper] trading a simulated account on live market data"
     );
-    Ok(Arc::new(exchange))
+    let tap = exchange.minute_tap();
+    Ok((Arc::new(exchange), tap))
 }
 
 /// One line-9 bot lifetime: warmup, hedge mode (live), then plan every
@@ -644,14 +655,14 @@ async fn run_bot_v9(
     args: &Args,
     cfg: pb_runner::v9::bot_params::ConfigV9,
     client: std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
-    paper: bool,
+    paper: Option<pb_runner::paper::MinuteTap>,
 ) -> BotExit {
     use pb_runner::startup::now_ms;
     use pb_runner::v9::live::{executor, release_after_execute, LiveRunner9};
     use std::sync::Arc;
 
     // A paper account always trades: its orders reach no exchange.
-    let dry_run = !args.live && !paper;
+    let dry_run = !args.live && paper.is_none();
     let delay = cfg
         .live_value("execution_delay_seconds")
         .ok()
@@ -678,6 +689,9 @@ async fn run_bot_v9(
         runner.set_candle_feed(pb_exchange_bybit::bybit::ws::KlineFeed::spawn(
             pb_exchange_bybit::bybit::ws::MAINNET_PUBLIC_LINEAR,
         ));
+    }
+    if let Some(tap) = paper {
+        runner.set_paper_tap(tap);
     }
     if let Err(e) = runner.warmup().await {
         tracing::error!(error = %format!("{e:#}"), "warmup failed");
