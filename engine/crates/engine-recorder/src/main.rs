@@ -18,7 +18,7 @@ use engine_recorder::health::{self, UPLOAD_GRACE_MS};
 use engine_recorder::sink::{self, Batch, MINUTE_MS, Ms, Sinks};
 use engine_recorder::store::{DirPut, Put, S3Put};
 use engine_recorder::{bybit, dataset, hl};
-use futures::future::{FutureExt, select_all};
+use futures::future::{FutureExt, join_all};
 use tokio::sync::watch;
 
 type Shared = Arc<Mutex<Sinks>>;
@@ -182,12 +182,19 @@ async fn liquidation_loop(shared: Shared, mut perps: watch::Receiver<Vec<String>
             "bybit liquidation stream"
         );
         tokio::select! {
-            _ = select_all(conns) => return,
+            // Connections run until the instrument list changes.
+            _ = join_all(conns) => return,
             changed = perps.changed() => {
                 if changed.is_err() {
                     return;
                 }
                 tracing::info!("bybit instrument list changed; resubscribing");
+                let gap = serde_json::json!({
+                    "dataset": dataset::BYBIT_LIQUIDATION,
+                    "last_data": null,
+                    "error": "resubscribe",
+                });
+                record(&shared, dataset::GAPS, &gap.to_string());
             }
         }
     }

@@ -21,7 +21,8 @@ impl Recent {
         }
     }
 
-    /// Whether `key` is new; remembers it either way.
+    /// Whether `key` is new; a new key is remembered until `cap` newer keys
+    /// arrive.
     pub fn first(&mut self, key: &str) -> bool {
         let mut h = DefaultHasher::new();
         key.hash(&mut h);
