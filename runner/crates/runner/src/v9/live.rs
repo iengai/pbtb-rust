@@ -838,21 +838,22 @@ impl LiveRunner9 {
         }
         self.candle_cursor = next_candle_cursor(start, &refreshed);
 
-        // Quotes. A response that lacks a symbol with exposure is fetched
-        // once more before the cycle gives up on it.
+        // Quotes. A bulk response can omit symbols; when it omits one with
+        // exposure, tickers are fetched once more and merged over it, as
+        // passivbot's missing-symbol retry, before the cycle gives up.
         let quoted = |t: &BTreeMap<String, Ticker>, s: &String| {
             t.get(s).is_some_and(|t| t.last.is_finite() && t.last > 0.0)
         };
-        let mut tickers = BTreeMap::new();
+        let mut tickers: BTreeMap<String, Ticker> = BTreeMap::new();
         for attempt in 1..=QUOTE_ATTEMPTS {
-            tickers = self
-                .client
-                .fetch_tickers()
-                .await
-                .context("fetch_tickers")?
-                .into_iter()
-                .map(|t| (t.symbol.clone(), t))
-                .collect::<BTreeMap<String, Ticker>>();
+            tickers.extend(
+                self.client
+                    .fetch_tickers()
+                    .await
+                    .context("fetch_tickers")?
+                    .into_iter()
+                    .map(|t| (t.symbol.clone(), t)),
+            );
             let missing: Vec<&String> = symbols
                 .iter()
                 .filter(|s| has_exposure(s) && !quoted(&tickers, s))
