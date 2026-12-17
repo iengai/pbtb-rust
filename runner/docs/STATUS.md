@@ -2,6 +2,20 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-17 -- paper positions stay on the quantity step
+
+**Changed.** A paper fill keeps the position size on the market's quantity
+step, and a resumed account drops float-dust positions.
+
+**Verified.** Unit test (0.8 + 0.9 + 1.6 then a 3.3 close leaves no
+position).
+
+**Why.** On v9rs-paper-4101-sp the XRP buys summed to 3.3000000000000003;
+the 3.3 close left 4.4e-16 from 06:26Z, which held a slot, kept XRP out of
+the ranking and made its entries partial ones.
+
+**Next.** Paper rollout; sp resumes without the XRP dust.
+
 ## 2026-12-17 -- line-9 paper fills from the runner's own bars
 
 **Changed.** A line-9 paper account's fill sweep reads the closed 1m bars

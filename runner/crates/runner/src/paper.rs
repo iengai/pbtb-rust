@@ -309,7 +309,10 @@ impl PaperState {
             .max()
     }
 
-    /// `_fill_order` (fake.py): netting, pnl, fee, balance, one trade.
+    /// `_fill_order` (fake.py): netting, pnl, fee, balance, one trade. The
+    /// size is kept on the market's quantity step, as an exchange keeps it:
+    /// float sums of steps (0.8 + 0.9 + 1.6) would otherwise leave a dust
+    /// position after the close that holds a slot.
     pub fn fill(
         &mut self,
         order: &PaperOrder,
@@ -337,14 +340,14 @@ impl PaperState {
             } else {
                 (pos.entry_price * pos.size + price * qty) / new_size
             };
-            pos.size = new_size;
+            pos.size = on_step(new_size, spec.qty_step);
         } else {
             let close_qty = pos.size.min(qty);
             pnl = match order.pside {
                 PositionSide::Long => (price - pos.entry_price) * close_qty * c_mult,
                 PositionSide::Short => (pos.entry_price - price) * close_qty * c_mult,
             };
-            pos.size = (pos.size - close_qty).max(0.0);
+            pos.size = on_step((pos.size - close_qty).max(0.0), spec.qty_step);
             if pos.size == 0.0 {
                 pos.entry_price = 0.0;
             }
@@ -417,6 +420,21 @@ impl PaperState {
     }
 }
 
+/// `x` on the nearest multiple of `step`, printed as the step's decimals
+/// print it; `x` itself when `step` is not positive.
+fn on_step(x: f64, step: f64) -> f64 {
+    if !(step > 0.0 && step.is_finite()) {
+        return x;
+    }
+    let decimals = (-step.log10()).ceil().clamp(0.0, 12.0) as i32;
+    let scale = 10f64.powi(decimals);
+    ((x / step).round() * step * scale).round() / scale
+}
+
+/// Below this a stored position size is float dust from before sizes were
+/// kept on the quantity step; no market's step is this small.
+const DUST_SIZE: f64 = 1e-9;
+
 /// The paper exchange: public Bybit data, simulated account.
 pub struct PaperExchange {
     public: Arc<dyn ExchangeClient>,
@@ -444,7 +462,9 @@ impl PaperExchange {
                 // Exact float parsing: the workspace's serde_json is built
                 // without `float_roundtrip` (D8), so a plain parse would move
                 // the balance by an ulp on every restart.
-                let s: PaperState = serde_json::from_value(crate::jsonexact::parse_exact(&text)?)?;
+                let mut s: PaperState =
+                    serde_json::from_value(crate::jsonexact::parse_exact(&text)?)?;
+                s.positions.retain(|p| p.size.abs() >= DUST_SIZE);
                 tracing::info!(
                     balance = s.balance_total,
                     positions = s.positions.len(),
@@ -1106,6 +1126,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again.state().await, ex.state().await);
+    }
+
+    #[test]
+    fn sizes_stay_on_the_quantity_step() {
+        assert_eq!(on_step(0.8 + 0.9 + 1.6, 0.1), 3.3);
+        assert_eq!(on_step(3.3 - 3.3000000000000003, 0.1), 0.0);
+        assert_eq!(on_step(83.0, 1.0), 83.0);
+        assert_eq!(on_step(0.41 + 0.2, 0.01), 0.61);
+        assert_eq!(on_step(1.234, 0.0), 1.234);
+        // Three buys and a close of the summed size leave no position.
+        let mut st = PaperState::new(1000.0, 0);
+        for q in [0.8, 0.9, 1.6] {
+            st.fill(
+                &order(Side::Buy, PositionSide::Long, q, 1.0, 0),
+                1.0,
+                true,
+                &spec(),
+                0,
+            );
+        }
+        assert_eq!(st.position_size("A/USDT:USDT", PositionSide::Long), 3.3);
+        st.fill(
+            &order(Side::Sell, PositionSide::Long, 3.3, 1.0, 0),
+            1.0,
+            true,
+            &spec(),
+            0,
+        );
+        assert!(st.positions.is_empty());
     }
 
     #[test]
