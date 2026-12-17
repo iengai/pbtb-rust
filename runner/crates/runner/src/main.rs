@@ -668,6 +668,17 @@ async fn run_bot_v9(
             return BotExit::Restart(format!("init: {e:#}"));
         }
     };
+    if runner
+        .config()
+        .live_value("enable_forager_ws_candles")
+        .ok()
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true)
+    {
+        runner.set_candle_feed(pb_exchange_bybit::bybit::ws::KlineFeed::spawn(
+            pb_exchange_bybit::bybit::ws::MAINNET_PUBLIC_LINEAR,
+        ));
+    }
     if let Err(e) = runner.warmup().await {
         tracing::error!(error = %format!("{e:#}"), "warmup failed");
         return BotExit::Restart(format!("warmup: {e:#}"));

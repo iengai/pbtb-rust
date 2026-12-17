@@ -6,6 +6,7 @@
 
 pub mod parse;
 pub mod sign;
+pub mod ws;
 
 use crate::{
     Balance, CancelAck, Candle, ClosedPnl, ExchangeClient, ExchangeError, Fill, MarginMode,

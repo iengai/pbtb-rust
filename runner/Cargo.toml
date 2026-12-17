@@ -37,6 +37,11 @@ strum = "0.26"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-s3 = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "http2"] }
+# Public kline stream (D46). rustls with ring, built explicitly: aws-lc-rs is
+# also compiled in, so rustls has no process-default provider.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "__rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 # --- Pinned upstream engines (Phase 1 enables these; see docs/PLAN.md) -------
 # passivbot strategy engine. MUST stay pinned to the tag the live strategies

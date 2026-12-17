@@ -2,6 +2,21 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-17 -- line-9 candles from the public kline stream
+
+**Changed.** Line 9 subscribes Bybit's public 1m and 1h kline stream for
+every live symbol and appends closed bars that continue a buffer; REST
+fills startup, gaps and reconnects (D46).
+
+**Verified.** Unit tests incl. a local stream server; `fakev9/hsl3` replay:
+inputs 166/173, plans 205/209 match.
+
+**Why.** The top-of-hour REST burst still expired the candle deadline ~880
+times a day after the rotation.
+
+**Next.** Paper rollout; compare top-of-hour `[candle] refresh failed`
+counts with 12-16.
+
 ## 2026-12-16 -- line-9 candle refresh rotates candidates
 
 **Changed.** Symbols without exposure start their candle refresh where
