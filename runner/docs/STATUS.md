@@ -2,6 +2,23 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-17 -- line-9 HSL sources read the candle buffer first
+
+**Changed.** Each HSL 1m source continues from the minutes the candle
+buffer (REST or the kline stream) already holds; REST reads only the rest
+(D46).
+
+**Verified.** Unit test; `fakev9/hsl3` replay: inputs 166/173, plans
+205/209 match.
+
+**Why.** First top of the hour after the stream: candle refresh failures
+0/0 (was ~24/21 an hour), but the HSL read of XRP hit the rate limit, every
+HSL pair went `hsl_current_balance_unavailable` for a cycle and a DOGE entry
+was cancelled and re-placed.
+
+**Next.** Paper rollout; 24 h failure counts; log the forager ranking to
+explain the rs/Python coin divergence (XLM vs DOGE since 12-13).
+
 ## 2026-12-17 -- line-9 candles from the public kline stream
 
 **Changed.** Line 9 subscribes Bybit's public 1m and 1h kline stream for

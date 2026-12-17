@@ -1868,6 +1868,12 @@ fill-confirmation state D32 lists is still not ported.
   with the REST refresh, which then finds most buffers current and sends no
   request. Passivbot proves a bar closed by a fresh successor because ccxt
   drops Bybit's `confirm` flag; the flag is the exchange's own proof.
+- The HSL 1m sources (D44) take the minutes the candle buffer already
+  holds before reading REST, as passivbot's HSL reads go through its candle
+  cache; REST reads only what the buffer lacks (a cold window, a symbol with
+  fills but no buffer). After the rollout the top-of-hour candle refresh
+  failed 0 times, but an HSL read of XRP still hit the rate limit and made
+  every pair unavailable for one cycle.
 - `live.enable_forager_ws_candles: false` turns the stream off, as in
   passivbot. `pb-mockrun9` has no stream, so replays are unchanged.
 - rustls uses ring through an explicit provider: aws-lc-rs is compiled in
