@@ -2,6 +2,23 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-17 -- line-9 logs the forager ranking
+
+**Changed.** Each cycle's engine forager selection is logged as
+`[forager] <side> selection | ...` with the top candidates' scores and
+components, hysteresis events and exclusions: on a changed selection (a
+swap with no incumbent or hysteresis at most once a minute), a new
+replacement, and every 5 min while a ranking exists.
+
+**Verified.** Unit test; `fakev9/hsl3` replay: inputs 166/173, plans
+205/209 match.
+
+**Why.** rs and Python hold different coins since 12-13 (XLM vs DOGE);
+Python logged its ranking, rs did not, so the first divergence can't be
+explained.
+
+**Next.** Paper rollout; compare rankings with SisyphusProtocol.
+
 ## 2026-12-17 -- line-9 HSL sources read the candle buffer first
 
 **Changed.** Each HSL 1m source continues from the minutes the candle
