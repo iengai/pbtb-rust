@@ -63,6 +63,7 @@ use crate::exchange_config::ExchangeConfigurator;
 use crate::execute::Executor;
 use crate::execute::WaveReport;
 use crate::market_filter::{MarketFilter, MarketSnapshot, SnapshotProvider};
+use crate::paper::MinuteTap;
 use crate::reconcile::{
     self, cancel_first_barrier, cap_cancels, pb_order_type_from_custom_id, CloseUnavailable,
     OrderRec, PbMode, Plan, PlannedOrder, RecentExecution, ReconcileParams,
@@ -182,6 +183,8 @@ pub struct LiveRunner9 {
     candle_cursor: usize,
     /// Closed 1m and 1h bars from the public kline stream (D46).
     candle_feed: Option<KlineFeed>,
+    /// A paper account's sweep, sharing the closed 1m bars read here.
+    paper_tap: Option<MinuteTap>,
     /// Per side (long, short): what the last `[forager] selection` line
     /// showed and when it went out.
     forager_log: [Option<(SelectionKey, u64)>; 2],
@@ -262,6 +265,7 @@ impl LiveRunner9 {
             hsl_m1: BTreeMap::new(),
             hsl_failed: BTreeMap::new(),
             candle_feed: None,
+            paper_tap: None,
             forager_log: [None, None],
             candle_cursor: 0,
             ohlcv_gate: ohlcv_retry::Gate::default(),
@@ -453,6 +457,11 @@ impl LiveRunner9 {
         self.candle_feed = Some(feed);
     }
 
+    /// Publish the closed 1m bars read here into a paper account's `tap`.
+    pub fn set_paper_tap(&mut self, tap: MinuteTap) {
+        self.paper_tap = Some(tap);
+    }
+
     /// Rows each candle buffer of `symbol` keeps at `end_m1`: (1m, 1h).
     fn candle_keep(&self, symbol: &str, end_m1: u64) -> Result<(usize, usize)> {
         let (m1_need, h1_span) = candle_needs(&self.cfg, symbol)?;
@@ -506,6 +515,9 @@ impl LiveRunner9 {
             };
             let fresh: Vec<[f64; 6]> = group.iter().map(|b| b.candle).collect();
             applied += extend_contiguous(rows, &fresh, period, end, keep);
+            if let (Some(tap), ONE_MIN_MS) = (&self.paper_tap, period) {
+                tap.publish(symbol, &closed(&fresh, end));
+            }
         }
         tracing::debug!(received = bars.len(), applied, "[candle] kline stream bars");
         Ok(())
@@ -538,6 +550,9 @@ impl LiveRunner9 {
             let rows = self
                 .fetch_range(symbol, "1m", since, end_m1, ONE_MIN_MS, deadline)
                 .await?;
+            if let Some(tap) = &self.paper_tap {
+                tap.publish(symbol, &closed(&rows, end_m1));
+            }
             let (keep, _) = self.candle_keep(symbol, end_m1)?;
             let buf = self.candles.get_mut(symbol).expect("buffer");
             merge(&mut buf.m1, rows, end_m1, keep);
@@ -1818,6 +1833,14 @@ fn extend_contiguous(
     let n = next.len();
     merge(rows, next, end, keep);
     n
+}
+
+/// The rows at or before `end`, at full precision.
+fn closed(rows: &[[f64; 6]], end: u64) -> Vec<[f64; 6]> {
+    rows.iter()
+        .filter(|c| c[0] as u64 <= end)
+        .copied()
+        .collect()
 }
 
 /// Keep finalized rows up to `end`, newest `keep`, one per timestamp.
