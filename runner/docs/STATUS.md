@@ -5,10 +5,13 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 ## 2026-12-17 -- line-9 refetches tickers that lack a held symbol
 
 **Changed.** When the tickers response lacks a symbol with exposure, the
-cycle fetches tickers once more before it gives up; the warning and the
-error carry how many tickers came back.
+cycle fetches tickers once more and merges the answer over the first
+before it gives up; the warning and the error carry how many tickers are
+held.
 
-**Verified.** `fakev9/hsl3` replay: inputs 166/173, plans 205/209 match.
+**Verified.** `fakev9/hsl3` replay: inputs 166/173, plans 205/209 match
+(complete responses only: the mock exchange never omits a symbol, so the
+retry path itself is unverified offline).
 
 **Why.** 07:23Z on the sp paper bot one response lacked DOGE, XLM and XRP
 (all managed) and the whole cycle was abandoned; the next cycle, 8 s
