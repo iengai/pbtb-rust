@@ -2,6 +2,20 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-17 -- line-9 refetches tickers that lack a held symbol
+
+**Changed.** When the tickers response lacks a symbol with exposure, the
+cycle fetches tickers once more before it gives up; the warning and the
+error carry how many tickers came back.
+
+**Verified.** `fakev9/hsl3` replay: inputs 166/173, plans 205/209 match.
+
+**Why.** 07:23Z on the sp paper bot one response lacked DOGE, XLM and XRP
+(all managed) and the whole cycle was abandoned; the next cycle, 8 s
+later, was fine.
+
+**Next.** Paper rollout with the next image.
+
 ## 2026-12-17 -- line-9 logs the forager ranking
 
 **Changed.** Each cycle's engine forager selection is logged as
