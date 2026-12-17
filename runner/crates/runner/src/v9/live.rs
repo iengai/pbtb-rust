@@ -68,7 +68,9 @@ use crate::reconcile::{
     OrderRec, PbMode, Plan, PlannedOrder, RecentExecution, ReconcileParams,
 };
 use anyhow::{anyhow, bail, Context, Result};
-use passivbot_rust::orchestrator::{OrchestratorInput, OrchestratorOutput};
+use passivbot_rust::orchestrator::{
+    ForagerSelectionDiagnostic, OrchestratorInput, OrchestratorOutput,
+};
 use passivbot_rust::types::TrailingPriceBundle;
 use pb_exchange_bybit::bybit::ws::KlineFeed;
 use pb_exchange_bybit::{
@@ -92,6 +94,9 @@ const CANDLE_MARGIN_ROWS: u64 = 120;
 /// candle phase normally keeps the tail current, and a longer gap is a cold
 /// window filled oldest-first.
 const HSL_STALE_TAIL_MS: u64 = 60 * ONE_MIN_MS;
+/// An unchanged forager selection is logged again after this long, as
+/// passivbot's score-detail line (`_forager_selection_debug_interval_ms`).
+const FORAGER_LOG_EVERY_MS: u64 = 5 * ONE_MIN_MS;
 
 fn pside_name(p: PositionSide) -> &'static str {
     match p {
@@ -175,6 +180,9 @@ pub struct LiveRunner9 {
     candle_cursor: usize,
     /// Closed 1m and 1h bars from the public kline stream (D46).
     candle_feed: Option<KlineFeed>,
+    /// Per side (long, short): what the last `[forager] selection` line
+    /// showed and when it went out.
+    forager_log: [Option<(SelectionKey, u64)>; 2],
     /// Shared rate-limit backoff of every OHLCV page fetch.
     ohlcv_gate: ohlcv_retry::Gate,
     /// Per-symbol start of the 1h window (`pin_h1_start`).
@@ -252,6 +260,7 @@ impl LiveRunner9 {
             hsl_m1: BTreeMap::new(),
             hsl_failed: BTreeMap::new(),
             candle_feed: None,
+            forager_log: [None, None],
             candle_cursor: 0,
             ohlcv_gate: ohlcv_retry::Gate::default(),
             h1_start: BTreeMap::new(),
@@ -1135,6 +1144,7 @@ impl LiveRunner9 {
             input = self.builder.build(&self.cfg, &account, &states)?;
         }
         let output = run_engine(&input)?;
+        self.log_forager_selections(&output.diagnostics.forager_selections, &symbols, now);
         let orders = output
             .orders
             .iter()
@@ -1470,6 +1480,58 @@ impl LiveRunner9 {
         })
     }
 
+    /// Log each side's forager selection when `forager_log_reason` says so.
+    fn log_forager_selections(
+        &mut self,
+        selections: &[ForagerSelectionDiagnostic],
+        symbols: &[String],
+        now: u64,
+    ) {
+        for sel in selections {
+            let Ok(side) = pside_of(&sel.pside) else {
+                continue;
+            };
+            let (k, pside) = match side {
+                PositionSide::Long => (0, "long"),
+                PositionSide::Short => (1, "short"),
+            };
+            let mut selected: Vec<String> = sel
+                .selected_symbol_indices
+                .iter()
+                .map(|&i| coin_of(symbols, i))
+                .collect();
+            selected.sort();
+            let quiet = sel.incumbent_symbol_indices.is_empty() && sel.hysteresis_events.is_empty();
+            let key = SelectionKey {
+                slots: if selected.is_empty() {
+                    0
+                } else {
+                    sel.slots_to_fill
+                },
+                selected,
+                replaced: sel
+                    .hysteresis_events
+                    .iter()
+                    .filter(|e| !e.kept_incumbent)
+                    .map(|e| {
+                        (
+                            coin_of(symbols, e.incumbent_symbol_idx),
+                            coin_of(symbols, e.challenger_symbol_idx),
+                        )
+                    })
+                    .collect(),
+            };
+            let ranked = !sel.top_scores.is_empty();
+            let Some(reason) =
+                forager_log_reason(self.forager_log[k].as_ref(), &key, ranked, quiet, now)
+            else {
+                continue;
+            };
+            tracing::info!("{}", forager_line(sel, symbols, pside, reason));
+            self.forager_log[k] = Some((key, now));
+        }
+    }
+
     /// `schedule_sources`: the symbols held or filled since the HSL history
     /// start, each with its 1m rows from the minute before that start (the
     /// left edge's close) through the last finalized minute. Minutes the 1m
@@ -1558,6 +1620,140 @@ fn minutes_from(m1: &[Candle], since: u64, end: u64) -> Vec<hsl::MinuteClose> {
         .take_while(|(c, ts)| c.ts == *ts)
         .map(|(c, _)| hsl::MinuteClose::from(c))
         .collect()
+}
+
+/// What a `[forager] selection` line reports that makes a new line go out
+/// when it changes: the selected coins, the open slots (0 when nothing is
+/// selected, as passivbot's `info_key`) and the hysteresis replacements.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SelectionKey {
+    selected: Vec<String>,
+    slots: usize,
+    replaced: Vec<(String, String)>,
+}
+
+/// The coin of a `BASE/QUOTE:SETTLE` symbol, or the `idx:<n>` of an index
+/// outside `symbols`.
+fn coin_of(symbols: &[String], idx: usize) -> String {
+    symbols.get(idx).map_or_else(
+        || format!("idx:{idx}"),
+        |s| s.split('/').next().unwrap_or(s).to_string(),
+    )
+}
+
+/// The engine's forager ranking as one line, as passivbot's score-detail
+/// line: each top candidate's rank, score and components (volume, EMA
+/// readiness, log range, RMS directionality), and the hysteresis events.
+fn forager_line(
+    sel: &ForagerSelectionDiagnostic,
+    symbols: &[String],
+    pside: &str,
+    reason: &str,
+) -> String {
+    let coins = |idx: &[usize]| {
+        if idx.is_empty() {
+            "-".to_string()
+        } else {
+            idx.iter()
+                .map(|&i| coin_of(symbols, i))
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+    };
+    let top: Vec<String> = sel
+        .top_scores
+        .iter()
+        .map(|t| {
+            let marks = match (t.selected, t.incumbent) {
+                (true, true) => "(sel,inc)",
+                (true, false) => "(sel)",
+                (false, true) => "(inc)",
+                (false, false) => "",
+            };
+            format!(
+                "{}:{}={:.6}{marks}[vol={:.3},ema={:.3},vlt={:.3},rms={:.3}]",
+                t.rank,
+                coin_of(symbols, t.symbol_idx),
+                t.score,
+                t.volume_component,
+                t.ema_readiness_component,
+                t.log_range_component,
+                t.rms_directionality_component,
+            )
+        })
+        .collect();
+    let events: Vec<String> = sel
+        .hysteresis_events
+        .iter()
+        .map(|e| {
+            format!(
+                "{}:{}<->{} gap={:.6}",
+                if e.kept_incumbent { "kept" } else { "replaced" },
+                coin_of(symbols, e.incumbent_symbol_idx),
+                coin_of(symbols, e.challenger_symbol_idx),
+                e.score_gap,
+            )
+        })
+        .collect();
+    let excluded: Vec<String> = sel
+        .excluded_candidates
+        .iter()
+        .map(|x| {
+            let reason = serde_json::to_value(x.reason)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            format!("{}:{reason}", coin_of(symbols, x.symbol_idx))
+        })
+        .collect();
+    let or_dash = |v: Vec<String>| {
+        if v.is_empty() {
+            "-".to_string()
+        } else {
+            v.join(",")
+        }
+    };
+    format!(
+        "[forager] {pside} selection | slots={} selected={} incumbents={} eligible={}/{} hyst={:.6} reason={reason} top={} events={} excluded={}",
+        sel.slots_to_fill,
+        coins(&sel.selected_symbol_indices),
+        coins(&sel.incumbent_symbol_indices),
+        sel.eligible_count,
+        sel.candidate_count,
+        sel.score_hysteresis_margin,
+        or_dash(top),
+        or_dash(events),
+        or_dash(excluded),
+    )
+}
+
+/// Why a selection is logged this cycle, if it is: a new replacement, a
+/// changed selection, or `FORAGER_LOG_EVERY_MS` since the last line while
+/// there is a ranking to show. A `quiet` change (no incumbents, no
+/// hysteresis events, something selected) has no margin holding it, so
+/// near-tied candidates can swap every cycle: it is logged at most once a
+/// minute, where passivbot logs it at DEBUG only.
+fn forager_log_reason(
+    last: Option<&(SelectionKey, u64)>,
+    key: &SelectionKey,
+    ranked: bool,
+    quiet: bool,
+    now: u64,
+) -> Option<&'static str> {
+    let Some((prev, at)) = last else {
+        return Some("first");
+    };
+    let since = now.saturating_sub(*at);
+    let changed = key.selected != prev.selected || key.slots != prev.slots;
+    if !key.replaced.is_empty() && key.replaced != prev.replaced {
+        Some("hysteresis_replacement")
+    } else if changed && (!quiet || key.selected.is_empty() || since >= ONE_MIN_MS) {
+        Some("selection_changed")
+    } else if ranked && since >= FORAGER_LOG_EVERY_MS {
+        Some("periodic")
+    } else {
+        None
+    }
 }
 
 /// Where the next candle refresh starts: at the trailing run of failed
@@ -2026,6 +2222,101 @@ mod tests {
             vec![13, 14]
         );
         assert!(minutes_from(&[], 9 * ONE_MIN_MS, 20 * ONE_MIN_MS).is_empty());
+    }
+
+    #[test]
+    fn forager_selection_line_and_throttle() {
+        let symbols: Vec<String> = ["DOGE/USDT:USDT", "XLM/USDT:USDT", "ADA/USDT:USDT"]
+            .map(String::from)
+            .to_vec();
+        let sel: ForagerSelectionDiagnostic = serde_json::from_value(serde_json::json!({
+            "pside": "long", "slots_to_fill": 1, "ranking_required": true,
+            "candidate_count": 3, "eligible_count": 2,
+            "excluded_candidates": [{"symbol_idx": 2, "feature": "volume", "reason": "missing_volume"}],
+            "deferral_reason": null, "score_hysteresis_margin": 0.05,
+            "selected_symbol_indices": [0], "incumbent_symbol_indices": [],
+            "top_scores": [
+                {"symbol_idx": 0, "rank": 1, "score": 0.722, "volume_component": 0.5,
+                 "ema_readiness_component": 0.2, "log_range_component": 0.022,
+                 "rms_directionality_component": 0.0, "selected": true, "incumbent": false},
+                {"symbol_idx": 1, "rank": 2, "score": 0.656, "volume_component": 0.4,
+                 "ema_readiness_component": 0.2, "log_range_component": 0.056,
+                 "rms_directionality_component": 0.0, "selected": false, "incumbent": false}
+            ],
+            "hysteresis_events": [{"incumbent_symbol_idx": 1, "incumbent_score": 0.6,
+                "challenger_symbol_idx": 0, "challenger_score": 0.7, "score_gap": 0.1,
+                "kept_incumbent": false}]
+        }))
+        .unwrap();
+        assert_eq!(
+            forager_line(&sel, &symbols, "long", "first"),
+            "[forager] long selection | slots=1 selected=DOGE incumbents=- eligible=2/3 \
+             hyst=0.050000 reason=first \
+             top=1:DOGE=0.722000(sel)[vol=0.500,ema=0.200,vlt=0.022,rms=0.000],\
+             2:XLM=0.656000[vol=0.400,ema=0.200,vlt=0.056,rms=0.000] \
+             events=replaced:XLM<->DOGE gap=0.100000 excluded=ADA:missing_volume"
+        );
+        assert_eq!(coin_of(&symbols, 9), "idx:9");
+
+        let key = |sel: &[&str], replaced: &[(&str, &str)]| SelectionKey {
+            selected: sel.iter().map(|s| s.to_string()).collect(),
+            slots: 1,
+            replaced: replaced
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+        };
+        let t0 = 1_000 * ONE_MIN_MS;
+        let last = (key(&["DOGE"], &[]), t0);
+        assert_eq!(
+            forager_log_reason(None, &last.0, true, false, t0),
+            Some("first")
+        );
+        assert_eq!(
+            forager_log_reason(Some(&last), &last.0, true, false, t0 + ONE_MIN_MS),
+            None
+        );
+        assert_eq!(
+            forager_log_reason(Some(&last), &key(&["XLM"], &[]), true, false, t0 + 1),
+            Some("selection_changed")
+        );
+        assert_eq!(
+            forager_log_reason(
+                Some(&last),
+                &key(&["DOGE"], &[("XLM", "DOGE")]),
+                true,
+                false,
+                t0 + 1
+            ),
+            Some("hysteresis_replacement")
+        );
+        let later = t0 + FORAGER_LOG_EVERY_MS;
+        assert_eq!(
+            forager_log_reason(Some(&last), &last.0, true, false, later),
+            Some("periodic")
+        );
+        assert_eq!(
+            forager_log_reason(Some(&last), &last.0, false, false, later),
+            None
+        );
+        // A quiet swap waits a minute; emptying the selection does not.
+        let swapped = key(&["XLM"], &[]);
+        assert_eq!(
+            forager_log_reason(Some(&last), &swapped, true, true, t0 + 1),
+            None
+        );
+        assert_eq!(
+            forager_log_reason(Some(&last), &swapped, true, true, t0 + ONE_MIN_MS),
+            Some("selection_changed")
+        );
+        let empty = SelectionKey {
+            slots: 0,
+            ..key(&[], &[])
+        };
+        assert_eq!(
+            forager_log_reason(Some(&last), &empty, true, true, t0 + 1),
+            Some("selection_changed")
+        );
     }
 
     #[test]
