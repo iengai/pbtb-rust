@@ -1475,8 +1475,8 @@ impl LiveRunner9 {
     /// left edge's close) through the last finalized minute. Minutes the 1m
     /// candle buffer already holds (REST or the kline stream, D46) extend a
     /// source first, as passivbot's HSL reads go through its candle cache;
-    /// only the rest is read from REST. Each symbol has
-    /// its own deadline (`_read_sources`). A read that fails is logged and
+    /// only the rest is read from REST, with a deadline per symbol
+    /// (`_read_sources`). A read that fails is logged and
     /// the symbol's source is the rows held so far, including the pages that
     /// arrived before the failure, as passivbot falls back to its candle
     /// cache (`hsl_candles.acquire`); a cold window (~130 requests) fills
@@ -1511,6 +1511,7 @@ impl LiveRunner9 {
             let since = local.last().map_or(since, |c| c.ts + ONE_MIN_MS);
             let buf = self.hsl_m1.entry(symbol.clone()).or_default();
             merge_rows(buf, local, |c| c.ts, keep);
+            buf.retain(|c| c.ts >= floor);
             if since > end {
                 continue;
             }
