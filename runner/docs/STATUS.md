@@ -10,12 +10,15 @@ precision) and falls back to REST only when a minute is missing (D46).
 
 **Verified.** Unit tests (tap coverage; a fill from the tap where REST
 shows no dip); `fakev9/hsl3` replay: inputs 166/173, plans 205/209 match.
+The runner side (publishing stream and REST bars) has no offline test:
+`pb-mockrun9` has no stream.
 
 **Why.** After #341 the top of the hour still had 1-2 `[paper] candles
 unavailable` per bot; an order cancelled before the retry could lose its
 fill, skewing the rs/Python comparison.
 
-**Next.** Paper rollout; count `[paper] candles unavailable` per hour.
+**Next.** Paper rollout; count `[paper] candles unavailable` per hour
+(the stream's bar for a minute can still arrive after the first sweep).
 
 ## 2026-12-17 -- line-9 refetches tickers that lack a held symbol
 
