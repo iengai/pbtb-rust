@@ -420,19 +420,24 @@ impl PaperState {
     }
 }
 
-/// `x` on the nearest multiple of `step`, printed as the step's decimals
-/// print it; `x` itself when `step` is not positive.
+/// `x` on the nearest multiple of `step`, rounded to the step's own decimal
+/// places (0.25 has two); `x` itself when `step` is not positive.
 fn on_step(x: f64, step: f64) -> f64 {
     if !(step > 0.0 && step.is_finite()) {
         return x;
     }
-    let decimals = (-step.log10()).ceil().clamp(0.0, 12.0) as i32;
-    let scale = 10f64.powi(decimals);
+    let scale = (0..=12)
+        .map(|d| 10f64.powi(d))
+        .find(|scale| {
+            let scaled = step * scale;
+            (scaled - scaled.round()).abs() <= 1e-9 * scaled.max(1.0)
+        })
+        .unwrap_or(1e12);
     ((x / step).round() * step * scale).round() / scale
 }
 
-/// Below this a stored position size is float dust from before sizes were
-/// kept on the quantity step; no market's step is this small.
+/// A stored size below this is float dust, not a position; no market's
+/// step is this small.
 const DUST_SIZE: f64 = 1e-9;
 
 /// The paper exchange: public Bybit data, simulated account.
@@ -1135,6 +1140,9 @@ mod tests {
         assert_eq!(on_step(83.0, 1.0), 83.0);
         assert_eq!(on_step(0.41 + 0.2, 0.01), 0.61);
         assert_eq!(on_step(1.234, 0.0), 1.234);
+        assert_eq!(on_step(0.75, 0.25), 0.75);
+        assert_eq!(on_step(0.0075, 0.0025), 0.0075);
+        assert_eq!(on_step(13.0, 5.0), 15.0);
         // Three buys and a close of the summed size leave no position.
         let mut st = PaperState::new(1000.0, 0);
         for q in [0.8, 0.9, 1.6] {
@@ -1155,6 +1163,30 @@ mod tests {
             0,
         );
         assert!(st.positions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resumed_account_drops_dust_positions() {
+        let mut st = PaperState::new(500.0, 0);
+        st.fill(
+            &order(Side::Buy, PositionSide::Long, 1.0, 1.0, 0),
+            1.0,
+            true,
+            &spec(),
+            0,
+        );
+        let mut text = serde_json::to_value(&st).unwrap();
+        text["positions"][0]["size"] = serde_json::json!(4.4e-16);
+        let store = Arc::new(MemoryStore::default());
+        store.save(text.to_string()).await.unwrap();
+        let public = Arc::new(Public {
+            now: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            dip_ms: u64::MAX,
+        });
+        let ex = PaperExchange::open(public, store, 500.0, 0.0, Arc::new(|| 0))
+            .await
+            .unwrap();
+        assert!(ex.state().await.positions.is_empty());
     }
 
     #[test]

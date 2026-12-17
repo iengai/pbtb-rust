@@ -7,8 +7,9 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 **Changed.** A paper fill keeps the position size on the market's quantity
 step, and a resumed account drops float-dust positions.
 
-**Verified.** Unit test (0.8 + 0.9 + 1.6 then a 3.3 close leaves no
-position).
+**Verified.** Unit tests (0.8 + 0.9 + 1.6 then a 3.3 close leaves no
+position; steps like 0.25; a stored 4.4e-16 position is dropped on
+resume).
 
 **Why.** On v9rs-paper-4101-sp the XRP buys summed to 3.3000000000000003;
 the 3.3 close left 4.4e-16 from 06:26Z, which held a slot, kept XRP out of
