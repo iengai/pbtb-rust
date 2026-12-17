@@ -94,6 +94,8 @@ const CANDLE_MARGIN_ROWS: u64 = 120;
 /// candle phase normally keeps the tail current, and a longer gap is a cold
 /// window filled oldest-first.
 const HSL_STALE_TAIL_MS: u64 = 60 * ONE_MIN_MS;
+/// Ticker fetches per cycle when a response lacks a symbol with exposure.
+const QUOTE_ATTEMPTS: u32 = 2;
 /// An unchanged forager selection is logged again after this long, as
 /// passivbot's score-detail line (`_forager_selection_debug_interval_ms`).
 const FORAGER_LOG_EVERY_MS: u64 = 5 * ONE_MIN_MS;
@@ -836,27 +838,44 @@ impl LiveRunner9 {
         }
         self.candle_cursor = next_candle_cursor(start, &refreshed);
 
-        // Quotes.
-        let tickers: BTreeMap<String, Ticker> = self
-            .client
-            .fetch_tickers()
-            .await
-            .context("fetch_tickers")?
-            .into_iter()
-            .map(|t| (t.symbol.clone(), t))
-            .collect();
+        // Quotes. A response that lacks a symbol with exposure is fetched
+        // once more before the cycle gives up on it.
+        let quoted = |t: &BTreeMap<String, Ticker>, s: &String| {
+            t.get(s).is_some_and(|t| t.last.is_finite() && t.last > 0.0)
+        };
+        let mut tickers = BTreeMap::new();
+        for attempt in 1..=QUOTE_ATTEMPTS {
+            tickers = self
+                .client
+                .fetch_tickers()
+                .await
+                .context("fetch_tickers")?
+                .into_iter()
+                .map(|t| (t.symbol.clone(), t))
+                .collect::<BTreeMap<String, Ticker>>();
+            let missing: Vec<&String> = symbols
+                .iter()
+                .filter(|s| has_exposure(s) && !quoted(&tickers, s))
+                .collect();
+            if missing.is_empty() || attempt == QUOTE_ATTEMPTS {
+                break;
+            }
+            tracing::warn!(
+                ?missing,
+                returned = tickers.len(),
+                attempt,
+                "[quote] tickers lack symbols with exposure; fetching again"
+            );
+        }
         let quoted_ms = (self.wall)();
         let fetched: Vec<Ticker> = tickers.values().cloned().collect();
         self.snapshots.ingest(&fetched, quoted_ms, None);
         let symbols: Vec<String> = symbols
             .into_iter()
             .filter(|s| {
-                let ok = tickers
-                    .get(s)
-                    .is_some_and(|t| t.last.is_finite() && t.last > 0.0)
-                    && self.markets.contains_key(s);
+                let ok = quoted(&tickers, s) && self.markets.contains_key(s);
                 if !ok && has_exposure(s) {
-                    tracing::error!(symbol = %s, "managed symbol absent from the quote cohort");
+                    tracing::error!(symbol = %s, returned = tickers.len(), "managed symbol absent from the quote cohort");
                 }
                 ok
             })
