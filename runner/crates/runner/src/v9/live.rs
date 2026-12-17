@@ -1472,7 +1472,10 @@ impl LiveRunner9 {
 
     /// `schedule_sources`: the symbols held or filled since the HSL history
     /// start, each with its 1m rows from the minute before that start (the
-    /// left edge's close) through the last finalized minute. Each symbol has
+    /// left edge's close) through the last finalized minute. Minutes the 1m
+    /// candle buffer already holds (REST or the kline stream, D46) extend a
+    /// source first, as passivbot's HSL reads go through its candle cache;
+    /// only the rest is read from REST. Each symbol has
     /// its own deadline (`_read_sources`). A read that fails is logged and
     /// the symbol's source is the rows held so far, including the pages that
     /// arrived before the failure, as passivbot falls back to its candle
@@ -1496,19 +1499,27 @@ impl LiveRunner9 {
         );
         self.hsl_m1.retain(|s, _| symbols.contains(s));
         self.hsl_failed.clear();
+        let keep = ((end.saturating_sub(floor)) / ONE_MIN_MS + 1) as usize;
         for symbol in symbols {
             let since = match self.hsl_m1.get(&symbol).and_then(|r| r.last()) {
                 Some(c) if c.ts >= end => continue,
                 Some(c) => c.ts + ONE_MIN_MS,
                 None => floor,
             };
+            let m1 = self.candles.get(&symbol).map_or(&[][..], |b| &b.m1[..]);
+            let local = minutes_from(m1, since, end);
+            let since = local.last().map_or(since, |c| c.ts + ONE_MIN_MS);
+            let buf = self.hsl_m1.entry(symbol.clone()).or_default();
+            merge_rows(buf, local, |c| c.ts, keep);
+            if since > end {
+                continue;
+            }
             let deadline = Instant::now() + ohlcv_retry::HSL_SOURCE_BUDGET;
             let mut rows = Vec::new();
             let fetched = self
                 .fetch_range_into(&mut rows, &symbol, "1m", since, end, ONE_MIN_MS, deadline)
                 .await;
             let buf = self.hsl_m1.entry(symbol.clone()).or_default();
-            let keep = ((end.saturating_sub(floor)) / ONE_MIN_MS + 1) as usize;
             let fresh = finalized(rows, end)
                 .iter()
                 .map(hsl::MinuteClose::from)
@@ -1533,6 +1544,19 @@ impl LiveRunner9 {
         }
         Ok(())
     }
+}
+
+/// The 1m candle rows that continue an HSL source one minute at a time from
+/// `since` through `end`, as `hsl::MinuteClose`; the first gap ends them.
+fn minutes_from(m1: &[Candle], since: u64, end: u64) -> Vec<hsl::MinuteClose> {
+    let first = m1.partition_point(|c| c.ts < since);
+    m1[first..]
+        .iter()
+        .take_while(|c| c.ts <= end)
+        .zip((since..).step_by(ONE_MIN_MS as usize))
+        .take_while(|(c, ts)| c.ts == *ts)
+        .map(|(c, _)| hsl::MinuteClose::from(c))
+        .collect()
 }
 
 /// Where the next candle refresh starts: at the trailing run of failed
@@ -1975,6 +1999,33 @@ pub fn run_engine(input: &Value) -> Result<OrchestratorOutput> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hsl_minutes_continue_from_the_candle_buffer() {
+        let bar = |m: u64| Candle::new([(m * ONE_MIN_MS) as f64, 1.0, 2.0, 0.5, m as f64, 3.0]);
+        let m1: Vec<Candle> = [8, 9, 10, 11, 13, 14].into_iter().map(bar).collect();
+        let mins = |v: Vec<hsl::MinuteClose>| -> Vec<u64> {
+            v.iter().map(|c| c.ts / ONE_MIN_MS).collect()
+        };
+        // From 9 up to the gap at 12; REST reads the rest.
+        assert_eq!(
+            mins(minutes_from(&m1, 9 * ONE_MIN_MS, 20 * ONE_MIN_MS)),
+            vec![9, 10, 11]
+        );
+        // Nothing past the last finalized minute.
+        assert_eq!(
+            mins(minutes_from(&m1, 9 * ONE_MIN_MS, 10 * ONE_MIN_MS)),
+            vec![9, 10]
+        );
+        // The buffer starts after `since`, or the minute is missing: nothing.
+        assert!(minutes_from(&m1, 7 * ONE_MIN_MS, 20 * ONE_MIN_MS).is_empty());
+        assert!(minutes_from(&m1, 12 * ONE_MIN_MS, 20 * ONE_MIN_MS).is_empty());
+        assert_eq!(
+            mins(minutes_from(&m1, 13 * ONE_MIN_MS, 20 * ONE_MIN_MS)),
+            vec![13, 14]
+        );
+        assert!(minutes_from(&[], 9 * ONE_MIN_MS, 20 * ONE_MIN_MS).is_empty());
+    }
 
     #[test]
     fn stream_bars_only_continue_the_buffer() {
