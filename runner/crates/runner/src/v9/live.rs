@@ -70,6 +70,7 @@ use crate::reconcile::{
 use anyhow::{anyhow, bail, Context, Result};
 use passivbot_rust::orchestrator::{OrchestratorInput, OrchestratorOutput};
 use passivbot_rust::types::TrailingPriceBundle;
+use pb_exchange_bybit::bybit::ws::KlineFeed;
 use pb_exchange_bybit::{
     ClosedPnl, ExchangeClient, ExchangeError, Fill, MarketSpec, OpenOrder, Position, PositionSide,
     Side, Ticker,
@@ -172,6 +173,8 @@ pub struct LiveRunner9 {
     /// Where the next candle refresh starts among the symbols without
     /// exposure.
     candle_cursor: usize,
+    /// Closed 1m and 1h bars from the public kline stream (D46).
+    candle_feed: Option<KlineFeed>,
     /// Shared rate-limit backoff of every OHLCV page fetch.
     ohlcv_gate: ohlcv_retry::Gate,
     /// Per-symbol start of the 1h window (`pin_h1_start`).
@@ -248,6 +251,7 @@ impl LiveRunner9 {
             hsl: HslState::default(),
             hsl_m1: BTreeMap::new(),
             hsl_failed: BTreeMap::new(),
+            candle_feed: None,
             candle_cursor: 0,
             ohlcv_gate: ohlcv_retry::Gate::default(),
             h1_start: BTreeMap::new(),
@@ -432,6 +436,70 @@ impl LiveRunner9 {
         Ok(())
     }
 
+    /// Take the public kline stream's closed bars as the candle source
+    /// (D46).
+    pub fn set_candle_feed(&mut self, feed: KlineFeed) {
+        self.candle_feed = Some(feed);
+    }
+
+    /// Rows each candle buffer of `symbol` keeps at `end_m1`: (1m, 1h).
+    fn candle_keep(&self, symbol: &str, end_m1: u64) -> Result<(usize, usize)> {
+        let (m1_need, h1_span) = candle_needs(&self.cfg, symbol)?;
+        let m1_rows = m1_need as u64 + CANDLE_MARGIN_ROWS;
+        let h1_rows = (2.0 * h1_span).ceil() as u64;
+        let m1 = match self.candles.get(symbol).and_then(|b| b.trailing_floor) {
+            Some(floor) => (end_m1.saturating_sub(floor) / ONE_MIN_MS + 1)
+                .min(self.m1_cap())
+                .max(m1_rows),
+            None => m1_rows,
+        };
+        Ok((m1 as usize, (h1_rows + CANDLE_MARGIN_ROWS) as usize))
+    }
+
+    /// Append the stream's closed bars to the candle buffers. A bar extends
+    /// a buffer only when it is the next one after the buffer's last row:
+    /// history before the first row and any gap stay with the REST refresh,
+    /// which fetches from the buffer's last row on.
+    fn apply_stream_candles(&mut self, now: u64) -> Result<()> {
+        let Some(feed) = &self.candle_feed else {
+            return Ok(());
+        };
+        let mut bars = feed.take();
+        if bars.is_empty() {
+            return Ok(());
+        }
+        bars.sort_by(|a, b| {
+            (&a.symbol, a.period_ms)
+                .cmp(&(&b.symbol, b.period_ms))
+                .then(a.candle[0].total_cmp(&b.candle[0]))
+        });
+        let end_m1 = now / ONE_MIN_MS * ONE_MIN_MS - ONE_MIN_MS;
+        let end_h1 = now / ONE_HOUR_MS * ONE_HOUR_MS - ONE_HOUR_MS;
+        let mut applied = 0usize;
+        for group in bars.chunk_by(|a, b| a.symbol == b.symbol && a.period_ms == b.period_ms) {
+            let (symbol, period) = (&group[0].symbol, group[0].period_ms);
+            if !self.candles.contains_key(symbol) {
+                continue;
+            }
+            let (keep_m1, keep_h1) = self.candle_keep(symbol, end_m1)?;
+            let (end, keep) = match period {
+                ONE_MIN_MS => (end_m1, keep_m1),
+                ONE_HOUR_MS => (end_h1, keep_h1),
+                _ => continue,
+            };
+            let buf = self.candles.get_mut(symbol).expect("buffer");
+            let rows = if period == ONE_MIN_MS {
+                &mut buf.m1
+            } else {
+                &mut buf.h1
+            };
+            let fresh: Vec<[f64; 6]> = group.iter().map(|b| b.candle).collect();
+            applied += extend_contiguous(rows, &fresh, period, end, keep);
+        }
+        tracing::debug!(received = bars.len(), applied, "[candle] kline stream bars");
+        Ok(())
+    }
+
     /// Fetch the finalized 1m and 1h candles a symbol is missing.
     async fn refresh_candles(&mut self, symbol: &str, now: u64, deadline: Instant) -> Result<()> {
         let (m1_need, h1_span) = candle_needs(&self.cfg, symbol)?;
@@ -459,27 +527,17 @@ impl LiveRunner9 {
             let rows = self
                 .fetch_range(symbol, "1m", since, end_m1, ONE_MIN_MS, deadline)
                 .await?;
-            let cap = self.m1_cap();
+            let (keep, _) = self.candle_keep(symbol, end_m1)?;
             let buf = self.candles.get_mut(symbol).expect("buffer");
-            let keep = match buf.trailing_floor {
-                Some(floor) => (end_m1.saturating_sub(floor) / ONE_MIN_MS + 1)
-                    .min(cap)
-                    .max(m1_rows),
-                None => m1_rows,
-            };
-            merge(&mut buf.m1, rows, end_m1, keep as usize);
+            merge(&mut buf.m1, rows, end_m1, keep);
         }
         if let Some(since) = h1_since {
             let rows = self
                 .fetch_range(symbol, "1h", since, end_h1, ONE_HOUR_MS, deadline)
                 .await?;
+            let (_, keep) = self.candle_keep(symbol, end_m1)?;
             let buf = self.candles.get_mut(symbol).expect("buffer");
-            merge(
-                &mut buf.h1,
-                rows,
-                end_h1,
-                (h1_rows + CANDLE_MARGIN_ROWS) as usize,
-            );
+            merge(&mut buf.h1, rows, end_h1, keep);
         }
         Ok(())
     }
@@ -736,6 +794,10 @@ impl LiveRunner9 {
         self.tracked.extend(symbols.iter().cloned());
 
         // Candles; a symbol with exposure must have them.
+        if let Some(feed) = &self.candle_feed {
+            feed.set_symbols(&symbols);
+        }
+        self.apply_stream_candles(now)?;
         let has_exposure = |s: &str| {
             positions.iter().any(|p| p.symbol == s) || open_orders.iter().any(|o| o.symbol == s)
         };
@@ -1486,6 +1548,36 @@ fn next_candle_cursor(start: usize, refreshed: &[bool]) -> usize {
     }
 }
 
+/// Append the `bars` (ascending) that continue `rows` one `period` at a
+/// time through `end`, keeping the newest `keep`; stop at the first gap.
+/// An empty buffer takes nothing. Returns how many were appended.
+fn extend_contiguous(
+    rows: &mut Vec<Candle>,
+    bars: &[[f64; 6]],
+    period: u64,
+    end: u64,
+    keep: usize,
+) -> usize {
+    let Some(mut last) = rows.last().map(|c| c.ts) else {
+        return 0;
+    };
+    let mut next = Vec::new();
+    for bar in bars {
+        let ts = bar[0] as u64;
+        if ts <= last {
+            continue;
+        }
+        if ts != last + period || ts > end {
+            break;
+        }
+        next.push(*bar);
+        last = ts;
+    }
+    let n = next.len();
+    merge(rows, next, end, keep);
+    n
+}
+
 /// Keep finalized rows up to `end`, newest `keep`, one per timestamp.
 fn merge(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, end: u64, keep: usize) {
     merge_rows(buf, finalized(rows, end), |c| c.ts, keep);
@@ -1882,6 +1974,44 @@ pub fn run_engine(input: &Value) -> Result<OrchestratorOutput> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_bars_only_continue_the_buffer() {
+        let bar = |m: u64| [(m * ONE_MIN_MS) as f64, 1.0, 2.0, 0.5, 1.5, 3.0];
+        let mut rows: Vec<Candle> = (10..=12).map(|m| Candle::new(bar(m))).collect();
+        // A repeat of a held minute is skipped, 13 and 14 continue, 16 after
+        // the missing 15 stays with REST.
+        let end = 20 * ONE_MIN_MS;
+        assert_eq!(
+            extend_contiguous(
+                &mut rows,
+                &[bar(12), bar(13), bar(14), bar(16)],
+                ONE_MIN_MS,
+                end,
+                100
+            ),
+            2
+        );
+        assert_eq!(rows.last().map(|c| c.ts), Some(14 * ONE_MIN_MS));
+        // Nothing past the last finalized minute; the keep trims the front.
+        assert_eq!(
+            extend_contiguous(&mut rows, &[bar(15)], ONE_MIN_MS, 14 * ONE_MIN_MS, 100),
+            0
+        );
+        assert_eq!(
+            extend_contiguous(&mut rows, &[bar(15)], ONE_MIN_MS, end, 3),
+            1
+        );
+        let ts: Vec<u64> = rows.iter().map(|c| c.ts / ONE_MIN_MS).collect();
+        assert_eq!(ts, vec![13, 14, 15]);
+        // No REST basis yet: the stream starts nothing.
+        let mut empty = Vec::new();
+        assert_eq!(
+            extend_contiguous(&mut empty, &[bar(15)], ONE_MIN_MS, end, 100),
+            0
+        );
+        assert!(empty.is_empty());
+    }
 
     #[test]
     fn candle_cursor_starts_at_the_trailing_failures() {

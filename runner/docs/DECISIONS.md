@@ -1847,3 +1847,31 @@ fill-confirmation state D32 lists is still not ported.
 - Evidence: `paper::tests::line_8_trades_a_paper_account` (entry rests,
   fills, close rests; a 31-day-old position after a restart); a local run of
   a 15-coin grid config with key `paper` on live Bybit data.
+
+## D46 (2026-12-17) Line-9 candles from Bybit's public kline stream
+
+- After the rotation of D44, ~880 candle refreshes a day still expired the
+  10 s deadline, 75 % at minutes :00-:01: every live symbol polls REST for
+  its closed 1m bar each minute and its 1h bar each hour, and the NAT IP is
+  rate limited at the top of the hour. Passivbot v9 takes flat candidates'
+  1m bars from the websocket (`live/candle_ws.py`) with REST as fallback.
+- `pb_exchange_bybit::bybit::ws::KlineFeed` holds one connection to
+  `wss://stream.bybit.com/v5/public/linear`, subscribed to `kline.1` and
+  `kline.60` of every live symbol (held ones too: a subscription costs no
+  request, and REST still refreshes a held symbol the stream has not
+  covered). It pings every 20 s, reconnects after 60 s of silence with
+  `candle_ws.reconnect_delay_seconds` (1, 2, 4, 8 s, then 300 s), and keeps
+  only bars with `confirm: true`.
+- Each cycle appends the stream's bars to a candle buffer only where a bar
+  is the next one after the buffer's last row and not after the last
+  finalized minute/hour. Startup history, gaps and reconnect recovery stay
+  with the REST refresh, which then finds most buffers current and sends no
+  request. Passivbot proves a bar closed by a fresh successor because ccxt
+  drops Bybit's `confirm` flag; the flag is the exchange's own proof.
+- `live.enable_forager_ws_candles: false` turns the stream off, as in
+  passivbot. `pb-mockrun9` has no stream, so replays are unchanged.
+- rustls uses ring through an explicit provider: aws-lc-rs is compiled in
+  too, so rustls has no process default.
+- Evidence: unit tests (closed-bar parsing, a local stream server with
+  subscribe/collect/reconnect, contiguous append); `fakev9/hsl3` replay:
+  inputs 166/173, plans 205/209.
