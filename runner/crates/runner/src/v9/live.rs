@@ -749,6 +749,11 @@ impl LiveRunner9 {
                 self.markets_loaded_ms = now;
             }
         }
+        // A paper account sweeps its fills on the first account read: the
+        // stream's newest closed bars reach its tap first.
+        if self.paper_tap.is_some() {
+            self.apply_stream_candles(now)?;
+        }
         let account_ms = (self.wall)();
         let balance = self.client.fetch_balance().await.context("fetch_balance")?;
         let positions: Vec<Position> = self
