@@ -118,9 +118,13 @@ pub struct KlineFeed {
 
 impl KlineFeed {
     pub fn spawn(url: impl Into<String>) -> Self {
+        Self::spawn_with(url.into(), SILENCE_LIMIT)
+    }
+
+    fn spawn_with(url: String, silence: Duration) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let changed = Arc::new(Notify::new());
-        let task = tokio::spawn(run(url.into(), shared.clone(), changed.clone()));
+        let task = tokio::spawn(run(url, silence, shared.clone(), changed.clone()));
         Self {
             shared,
             changed,
@@ -159,10 +163,10 @@ impl Drop for KlineFeed {
     }
 }
 
-async fn run(url: String, shared: Arc<Mutex<Shared>>, changed: Arc<Notify>) {
+async fn run(url: String, silence: Duration, shared: Arc<Mutex<Shared>>, changed: Arc<Notify>) {
     let mut failures = 0u32;
     loop {
-        let received = match session(&url, &shared, &changed).await {
+        let received = match session(&url, silence, &shared, &changed).await {
             Ok(received) => received,
             Err((received, e)) => {
                 tracing::warn!(error = %e, "[candle] kline stream failed; REST covers its symbols");
@@ -191,6 +195,7 @@ fn tls() -> tokio_tungstenite::Connector {
 /// One connection, until it fails. Returns whether any closed bar arrived.
 async fn session(
     url: &str,
+    silence_limit: Duration,
     shared: &Mutex<Shared>,
     changed: &Notify,
 ) -> Result<bool, (bool, String)> {
@@ -204,6 +209,8 @@ async fn session(
     let mut received = false;
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut resubscribe = true;
+    let silence = tokio::time::sleep(silence_limit);
+    tokio::pin!(silence);
     loop {
         if resubscribe {
             resubscribe = false;
@@ -243,14 +250,19 @@ async fn session(
                     .await
                     .map_err(|e| (received, format!("ping: {e}")))?;
             }
-            next = tokio::time::timeout(SILENCE_LIMIT, ws.next()) => {
+            _ = &mut silence => return Err((received, format!("silent for {silence_limit:?}"))),
+            next = ws.next() => {
                 let text = match next {
-                    Err(_) => return Err((received, "silent for 60 s".into())),
-                    Ok(None) => return Err((received, "closed".into())),
-                    Ok(Some(Err(e))) => return Err((received, format!("read: {e}"))),
-                    Ok(Some(Ok(Message::Text(t)))) => t,
-                    Ok(Some(Ok(Message::Close(_)))) => return Err((received, "closed by server".into())),
-                    Ok(Some(Ok(_))) => continue,
+                    None => return Err((received, "closed".into())),
+                    Some(Err(e)) => return Err((received, format!("read: {e}"))),
+                    Some(Ok(frame)) => {
+                        silence.as_mut().reset(tokio::time::Instant::now() + silence_limit);
+                        match frame {
+                            Message::Text(t) => t,
+                            Message::Close(_) => return Err((received, "closed by server".into())),
+                            _ => continue,
+                        }
+                    }
                 };
                 let bars = parse_kline_message(&text);
                 if bars.is_empty() {
@@ -320,6 +332,41 @@ mod tests {
         let secs: Vec<u64> = (1..=6).map(|f| reconnect_delay(f).as_secs()).collect();
         assert_eq!(secs, vec![1, 2, 4, 8, 300, 300]);
         assert_eq!(reconnect_delay(0).as_secs(), 1);
+    }
+
+    /// A server that accepts, takes the subscription and then says nothing
+    /// (pings keep arriving): the feed drops it after the silence limit and
+    /// connects again.
+    #[tokio::test]
+    async fn silence_reconnects() {
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<tokio::time::Instant>();
+        tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                tx.send(tokio::time::Instant::now()).unwrap();
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    while let Some(Ok(_)) = ws.next().await {}
+                });
+            }
+        });
+        let limit = Duration::from_millis(500);
+        let feed = KlineFeed::spawn_with(format!("ws://{addr}"), limit);
+        feed.set_symbols(&["ADA/USDT:USDT".to_string()]);
+        let first = rx.recv().await.unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("no reconnect after silence")
+            .unwrap();
+        let gap = second - first;
+        // The silence limit, then the 1 s reconnect delay.
+        assert!(
+            gap >= limit + Duration::from_secs(1) && gap < Duration::from_secs(5),
+            "{gap:?}"
+        );
     }
 
     /// A local stream server: the feed subscribes the wanted symbols' 1m and
