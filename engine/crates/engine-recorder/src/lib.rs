@@ -2,6 +2,7 @@
 //! that cannot be downloaded later, as gzip JSON lines in S3.
 
 pub mod bybit;
+pub mod dedup;
 pub mod health;
 pub mod hl;
 pub mod sink;

@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-17 -- recorder: two connections per liquidation group, reconnected one by one
+
+**Changed.** `pbtb-rec` subscribes each group of 300 `allLiquidation` topics on two connections; a message both deliver is recorded once (key = topic + data, without the push time; last 20 000 kept). A dropped connection reconnects on its own with backoff and writes a `gaps` row with its `group` and `replica`, where a drop used to tear down and reconnect every connection. Why: the first two days in the cloud had 5 server-side resets (12-16 17:12-20:43Z), each blanking all 910 symbols for 1-22 s, and liquidations cannot be fetched afterwards.
+
+**Verified.** Unit tests: the message key ignores the push time; repeats are dropped until they age out.
+
+**Next.** Rebuild the recorder image (recorder-image workflow) and redeploy the service; check the log for 8 connections and that `bybit/liquidation` row counts per day stay level.
+
 ## 2026-12-16 -- gapped limits fill at their price; orders marketable when placed are taker
 
 **Changed.** `match_bar` takes `placed_at`, the price the orders were placed at when the candle is the first they meet. A limit already past that price fills there as taker; the same holds for a stop already past its trigger at placement (it waited for the candle before). Any other limit the candle reaches fills at its own price as maker, also when the candle opens past it; any other stop fills at its trigger, or the open when the candle opens past it, as before. The backtest passes the plan's prices on the hour's first candle and a re-plan's closes on the next minute; paper keeps `PaperState.placed_at` per symbol until that symbol's next 1m bar. Why: the NautilusTrader cross-check found a gap filled at the open as maker, so two marketable take-profits paid maker fees and minute-to-minute crosses took the open instead of the limit; on perpetuals a resting limit fills at its price and a marketable one takes the book. Workspace version 0.2.2, so `pbtb-bc`'s `code_version` separates the two fill models.
