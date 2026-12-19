@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::domain::account::{Account, Position};
 use crate::domain::features::FeatureStore;
-use crate::domain::market::{DAY_MS, HOUR_MS, Instrument, Ms, Side};
+use crate::domain::market::{Candle, DAY_MS, HOUR_MS, Instrument, Ms, Side};
 use crate::domain::order::{Order, OrderKind, Plan, Reason};
 use crate::domain::strategy::{AddMode, LegAnchor, MarketGate, Sizing, StrategyConfig, in_bounds};
 
@@ -411,6 +411,35 @@ fn pulled_back(cfg: &StrategyConfig, input: &DecisionInput, symbol: &str, price:
             Side::Long => price <= high * (1.0 - p),
             Side::Short => price >= low * (1.0 + p),
         })
+}
+
+/// Where a flat symbol's pullback entry triggers inside `bar`, its latest
+/// 1m candle, already observed into the flat range: the pullback level
+/// from the range's extreme, crossed inside the candle. `None` when the
+/// symbol has no pullback, the level was not reached, the candle opened past
+/// it (the price was there before the entry gates were checked at this
+/// close), or the candle itself set the extreme (the order of its high and
+/// low is unknown); the close rule then applies.
+/// Executors fill the entry there instead of at the close, as a trailing
+/// entry resting on the exchange would.
+pub fn pullback_trigger(
+    cfg: &StrategyConfig,
+    account: &Account,
+    symbol: &str,
+    bar: &Candle,
+) -> Option<f64> {
+    let p = cfg.entry_pullback(symbol)?;
+    let &(high, low) = account.flat_range.get(symbol)?;
+    match cfg.side {
+        Side::Long => {
+            let level = high * (1.0 - p);
+            (bar.high < high && bar.open > level && bar.low <= level).then_some(level)
+        }
+        Side::Short => {
+            let level = low * (1.0 + p);
+            (bar.low > low && bar.open < level && bar.high >= level).then_some(level)
+        }
+    }
 }
 
 /// Eligible symbols with their price, best score first. The score of a symbol
@@ -1035,6 +1064,45 @@ mod tests {
         assert!(
             kinds.contains(&(Reason::TakeProfit, OrderKind::Limit { price: 103.0 })),
             "{kinds:?}"
+        );
+    }
+
+    #[test]
+    fn a_pullback_triggers_inside_the_candle_at_its_level() {
+        let c = grid_cfg();
+        // S1's pullback is 5% (see grid_cfg); its range high is 116.
+        let mut acct = Account::new(1000.0);
+        acct.observe_flat("S1", 116.0, 109.0);
+        let bar = |open, high, low| Candle {
+            ts: 0,
+            open,
+            high,
+            low,
+            close: open,
+            turnover: 0.0,
+        };
+        let level = 116.0 * 0.95;
+        assert_eq!(
+            pullback_trigger(&c, &acct, "S1", &bar(112.0, 112.5, 110.0)),
+            Some(level)
+        );
+        assert_eq!(
+            pullback_trigger(&c, &acct, "S1", &bar(109.0, 109.5, 108.0)),
+            None
+        );
+        assert_eq!(
+            pullback_trigger(&c, &acct, "S1", &bar(112.0, 112.5, 111.0)),
+            None
+        );
+        // The candle that set the high: its low may have come first.
+        acct.observe_flat("S1", 118.0, 100.0);
+        assert_eq!(
+            pullback_trigger(&c, &acct, "S1", &bar(112.0, 118.0, 100.0)),
+            None
+        );
+        assert_eq!(
+            pullback_trigger(&c, &acct, "S0", &bar(112.0, 112.5, 1.0)),
+            None
         );
     }
 

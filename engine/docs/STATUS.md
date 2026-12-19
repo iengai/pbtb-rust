@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-19 -- pullback entries trigger inside the minute
+
+**Changed.** `decide::pullback_trigger`: a flat symbol with an entry pullback whose 1m candle reaches the level (range extreme x (1 -/+ pullback)) enters at that level; a candle that opened past it keeps the close rule, since the price was there before the gates were checked. The backtest's and paper's `every_minute` entry step price that symbol there instead of at the close. A candle that set the extreme itself keeps the close rule, since the order of its high and low is unknown. `configs/top_trading.json` HYPE pullback 1.1% -> 1%. Why: Top_Trading's HYPE re-entries came 1.03-1.24% under the high since the last close (cycles 1093-1097, 12-16..12-19). A close-only check entered late or missed (cycle 1095: he 19:21, paper 21:02 JST).
+
+**Verified.** Unit tests: trigger at the level, none on a gapped open, not reached, not on the candle that set the high, none without a pullback; backtest and paper enter at the level.
+
+**Next.** Rebuild the engine image and restart toptrading-paper (account kept); recount HYPE re-entry overlap after a few days.
+
 ## 2026-12-17 -- recorder: two connections per liquidation group, reconnected one by one
 
 **Changed.** `pbtb-rec` subscribes each group of 300 `allLiquidation` topics on two connections; a message both deliver is recorded once (key = topic + data, without the push time; last 20 000 kept). A dropped connection reconnects on its own with backoff and writes a `gaps` row with its `group` and `replica` (a resubscribe after an instrument-list change writes one with `"error":"resubscribe"`), where a drop used to tear down and reconnect every connection. Why: the first two days in the cloud had 5 server-side resets (12-16 17:12-20:43Z), each blanking all 910 symbols for 1-22 s, and liquidations cannot be fetched afterwards.

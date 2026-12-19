@@ -34,7 +34,11 @@ pandas analysis of `pbtb-bt` outputs, and lives outside this workspace.
 `decide(cfg, input) -> Plan` runs once per completed 1h bar (live: also right
 after market fills); with `--minutes` and in paper also at every 1m close,
 where held symbols take their exits and, with `entry.every_minute`, the
-`universe.include` symbols may open. For each held position it either forces an exit (max
+`universe.include` symbols may open. A symbol with an entry pullback opens
+when the minute crosses the pullback level from the range's extreme, at that
+level, like a trailing entry resting on the exchange (`pullback_trigger`); a
+minute that set the extreme itself or opened past the level opens only at its
+close, if the close is past the level. For each held position it either forces an exit (max
 hold, per-symbol loss cap, trailing retrace) or emits the resting take-profit,
 stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
 of cross-sectional percentiles of the score features, takes the top N, keeps
@@ -113,6 +117,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 
 ## Known limits
 
+- A pullback entry priced inside the minute is stamped at the minute's
+  close, its gates are those at the close, and its take-profit and adds
+  match from the next minute, so a move later in that minute is not seen.
 - A 1m candle that reaches both an add and a take-profit fills the add and
   holds the take-profit to the next minute. Against Binance aggTrades
   (Top_Trading, 2026-09..12) that was right in 10 of 13 such minutes; the 3
