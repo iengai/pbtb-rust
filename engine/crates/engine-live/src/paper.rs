@@ -14,7 +14,7 @@ use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, Or
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
-use engine_core::usecase::decide::{DecisionInput, decide};
+use engine_core::usecase::decide::{DecisionInput, decide, pullback_trigger};
 use engine_core::usecase::matching::{Liquidity, match_bar};
 
 use crate::envelope::PaperParams;
@@ -318,8 +318,15 @@ impl PaperTrader {
         state: &mut PaperState,
         close: Ms,
         flat: &BTreeSet<String>,
+        bars: &BTreeMap<String, &Candle>,
     ) -> Vec<Fill> {
-        let prices = self.prices.clone();
+        // A pullback reached inside the minute enters at its level.
+        let mut prices = self.prices.clone();
+        for (s, bar) in bars.iter().filter(|(s, _)| flat.contains(s.as_str())) {
+            if let Some(px) = pullback_trigger(&self.cfg, &state.account, s, bar) {
+                prices.insert(s.clone(), px);
+            }
+        }
         let mut plan = self.plan(state, close, &prices);
         plan.market
             .retain(|o| o.reason == Reason::Entry && !o.reduce_only && flat.contains(&o.symbol));
@@ -517,7 +524,13 @@ impl PaperTrader {
                 .cloned()
                 .collect();
             if !flat.is_empty() {
-                fills.extend(self.enter_at_close(state, close, &flat));
+                let minute_bars: BTreeMap<String, &Candle> = flat
+                    .iter()
+                    .filter_map(|s| {
+                        Some((s.clone(), bars.get(s)?.iter().find(|b| b.ts == minute)?))
+                    })
+                    .collect();
+                fills.extend(self.enter_at_close(state, close, &flat, &minute_bars));
             }
         }
         fills
@@ -1003,12 +1016,14 @@ mod tests {
             .map(|f| (f.symbol.as_str(), f.ts, f.price, f.qty))
             .collect();
         // DOGE: 0.6 USDT rounds to 0, raised to its 1-unit minimum. HYPE waits
-        // for a close 1.1% under its high: 100.5 is not, 99 is.
+        // for a pullback of 1% under its high of 101: the first minute's low
+        // of 100 is not one, the second's low of 98 passes 99.99 and enters
+        // there.
         assert_eq!(
             got,
             vec![
                 ("DOGEUSDT", t + MINUTE_MS, 100.0, 1.0),
-                ("HYPEUSDT", t + 2 * MINUTE_MS, 99.0, 0.01),
+                ("HYPEUSDT", t + 2 * MINUTE_MS, 101.0 * 0.99, 0.01),
             ]
         );
         for s in ["DOGEUSDT", "HYPEUSDT"] {

@@ -770,8 +770,9 @@ fn pullback_entries_wait_for_the_pullback_inside_the_hour() {
         Some(&m),
     )
     .unwrap();
-    // 100.5 <= 103 x 0.98; the hour's open had no observed high yet.
-    assert_eq!(reasons(&r), vec![(Reason::Entry, 100.5)]);
+    // The second minute's low reaches 103 x 0.98 and enters at that level;
+    // the hour's open had no observed high yet.
+    assert_eq!(reasons(&r), vec![(Reason::Entry, 103.0 * 0.98)]);
     assert_eq!(r.fills[0].ts, 3 * HOUR_MS + 2 * MINUTE_MS);
 }
 

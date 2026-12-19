@@ -36,7 +36,7 @@ use engine_core::domain::market::{
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Fill, IntrabarSource};
-use engine_core::usecase::decide::{DecisionInput, decide};
+use engine_core::usecase::decide::{DecisionInput, decide, pullback_trigger};
 use engine_core::usecase::matching::{Liquidity, match_bar};
 use serde::{Deserialize, Serialize};
 
@@ -192,6 +192,7 @@ struct Walk {
 }
 
 struct Sim<'a> {
+    cfg: &'a StrategyConfig,
     p: &'a SimParams,
     acct: Account,
     report: Report,
@@ -304,6 +305,7 @@ pub fn run_with(
         .collect();
 
     let mut sim = Sim {
+        cfg,
         p,
         acct: Account::new(p.starting_balance),
         report: Report {
@@ -854,6 +856,17 @@ impl Sim<'_> {
         if eligible.is_empty() {
             return;
         }
+        // A pullback reached inside the minute enters at its level.
+        let mut prices = prices.clone();
+        for w in walk.iter().filter(|w| eligible.contains(&w.symbol)) {
+            let Some(m) = w.minutes.iter().find(|m| m.ts == ts) else {
+                continue;
+            };
+            if let Some(px) = pullback_trigger(self.cfg, &self.acct, &w.symbol, m) {
+                prices.insert(w.symbol.clone(), px);
+            }
+        }
+        let prices = &prices;
         let plan = replan(&self.acct, prices, close_ts);
         let mut opened = Vec::new();
         for o in plan

@@ -34,7 +34,11 @@ pandas analysis of `pbtb-bt` outputs, and lives outside this workspace.
 `decide(cfg, input) -> Plan` runs once per completed 1h bar (live: also right
 after market fills); with `--minutes` and in paper also at every 1m close,
 where held symbols take their exits and, with `entry.every_minute`, the
-`universe.include` symbols may open. For each held position it either forces an exit (max
+`universe.include` symbols may open. A symbol with an entry pullback opens
+when the minute's low (high, short) reaches the pullback level from the
+range's extreme, at that level or the open past it, like a trailing entry
+resting on the exchange (`pullback_trigger`); a minute that itself set the
+extreme only opens at its close, if the close is past the level. For each held position it either forces an exit (max
 hold, per-symbol loss cap, trailing retrace) or emits the resting take-profit,
 stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
 of cross-sectional percentiles of the score features, takes the top N, keeps
