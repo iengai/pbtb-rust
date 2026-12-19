@@ -311,7 +311,8 @@ impl PaperTrader {
     }
 
     /// `entry.every_minute`: the plan's entries for `flat` symbols execute
-    /// at the minute's close, as in the backtest, and each position opened
+    /// at the minute's close (a pullback crossed inside the minute: at its
+    /// level, `pullback_trigger`), as in the backtest, and each position opened
     /// takes its resting orders at once; other symbols keep theirs.
     fn enter_at_close(
         &mut self,
@@ -442,7 +443,8 @@ impl PaperTrader {
     /// (stops, risk closes, trailing, max hold) executed at that close, and
     /// the symbols that filled have their resting orders replaced. A flat
     /// symbol's bar extends its range for pullback entries, and with
-    /// `entry.every_minute` the flat symbols with a bar may open at that close.
+    /// `entry.every_minute` the flat symbols with a bar may open at that close
+    /// or at a pullback level crossed inside the minute.
     pub fn on_minute_bars(
         &mut self,
         state: &mut PaperState,

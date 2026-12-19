@@ -4,9 +4,9 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-19 -- pullback entries trigger inside the minute
 
-**Changed.** `decide::pullback_trigger`: a flat symbol with an entry pullback whose 1m candle reaches the level (range extreme x (1 -/+ pullback)) enters at that level, or at the open if it opened past it. The backtest's and paper's `every_minute` entry step price that symbol there instead of at the close. A candle that set the extreme itself keeps the close rule, since the order of its high and low is unknown. `configs/top_trading.json` HYPE pullback 1.1% -> 1%. Why: Top_Trading's HYPE re-entries came 1.03-1.24% under the high since the last close (cycles 1093-1097, 12-16..12-19). A close-only check entered late or missed (cycle 1095: he 19:21, paper 21:02 JST).
+**Changed.** `decide::pullback_trigger`: a flat symbol with an entry pullback whose 1m candle reaches the level (range extreme x (1 -/+ pullback)) enters at that level; a candle that opened past it keeps the close rule, since the price was there before the gates were checked. The backtest's and paper's `every_minute` entry step price that symbol there instead of at the close. A candle that set the extreme itself keeps the close rule, since the order of its high and low is unknown. `configs/top_trading.json` HYPE pullback 1.1% -> 1%. Why: Top_Trading's HYPE re-entries came 1.03-1.24% under the high since the last close (cycles 1093-1097, 12-16..12-19). A close-only check entered late or missed (cycle 1095: he 19:21, paper 21:02 JST).
 
-**Verified.** Unit tests: trigger at the level, at a gapped open, not reached, not on the candle that set the high, none without a pullback; backtest and paper enter at the level.
+**Verified.** Unit tests: trigger at the level, none on a gapped open, not reached, not on the candle that set the high, none without a pullback; backtest and paper enter at the level.
 
 **Next.** Rebuild the engine image and restart toptrading-paper (account kept); recount HYPE re-entry overlap after a few days.
 

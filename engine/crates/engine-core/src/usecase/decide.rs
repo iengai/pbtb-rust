@@ -415,9 +415,11 @@ fn pulled_back(cfg: &StrategyConfig, input: &DecisionInput, symbol: &str, price:
 
 /// Where a flat symbol's pullback entry triggers inside `bar`, its latest
 /// 1m candle, already observed into the flat range: the pullback level
-/// from the range's extreme, or the open if the candle opened past it.
-/// `None` when the symbol has no pullback, the level was not reached, or the
-/// candle itself set the extreme (the order of its high and low is unknown).
+/// from the range's extreme, crossed inside the candle. `None` when the
+/// symbol has no pullback, the level was not reached, the candle opened past
+/// it (the price was there before the entry gates were checked at this
+/// close), or the candle itself set the extreme (the order of its high and
+/// low is unknown); the close rule then applies.
 /// Executors fill the entry there instead of at the close, as a trailing
 /// entry resting on the exchange would.
 pub fn pullback_trigger(
@@ -431,11 +433,11 @@ pub fn pullback_trigger(
     match cfg.side {
         Side::Long => {
             let level = high * (1.0 - p);
-            (bar.high < high && bar.low <= level).then_some(level.min(bar.open))
+            (bar.high < high && bar.open > level && bar.low <= level).then_some(level)
         }
         Side::Short => {
             let level = low * (1.0 + p);
-            (bar.low > low && bar.high >= level).then_some(level.max(bar.open))
+            (bar.low > low && bar.open < level && bar.high >= level).then_some(level)
         }
     }
 }
@@ -1086,7 +1088,7 @@ mod tests {
         );
         assert_eq!(
             pullback_trigger(&c, &acct, "S1", &bar(109.0, 109.5, 108.0)),
-            Some(109.0)
+            None
         );
         assert_eq!(
             pullback_trigger(&c, &acct, "S1", &bar(112.0, 112.5, 111.0)),

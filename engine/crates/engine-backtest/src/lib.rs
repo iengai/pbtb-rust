@@ -12,7 +12,9 @@
 //! minute's close, and a fill re-plans its symbol's resting orders there the
 //! way a live runner does, so a take-profit follows the new average at once.
 //! Decisions on entries stay hourly, except for `entry.every_minute`
-//! symbols, which are walked every hour and may open at any minute's close. Hours the source lacks fall back to the
+//! symbols, which are walked every hour and may open at any minute's close
+//! (a pullback crossed inside the minute: at its level, `pullback_trigger`).
+//! Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
 //!
 //! Funding settles at each rate's timestamp in [`BacktestData::funding`] on
@@ -835,7 +837,8 @@ impl Sim<'_> {
 
     /// `entry.every_minute`: at the close of minute `ts`, the plan's entries
     /// for walked symbols that are flat and had a candle this minute execute
-    /// at that close, and each position opened takes its resting orders at
+    /// at that close (a pullback crossed inside the minute: at its level),
+    /// and each position opened takes its resting orders at
     /// once, so a take-profit and the reopening share a minute.
     fn enter_at_close(
         &mut self,
