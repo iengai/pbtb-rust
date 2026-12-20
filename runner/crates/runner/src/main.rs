@@ -512,9 +512,18 @@ async fn run_v9(args: &Args, cfg: pb_runner::v9::bot_params::ConfigV9) -> Result
         .ok()
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(10) as usize;
+    let watchdog = pb_runner::watchdog::PlanWatchdog::from_env();
     let mut restarts: Vec<u64> = Vec::new();
     loop {
-        match run_bot_v9(args, cfg.clone(), client.clone(), tap.clone()).await {
+        match run_bot_v9(
+            args,
+            cfg.clone(),
+            client.clone(),
+            tap.clone(),
+            watchdog.as_ref(),
+        )
+        .await
+        {
             BotExit::Stop => return Ok(()),
             BotExit::Restart(reason) => tracing::warn!(reason = %reason, "restarting bot..."),
         }
@@ -656,6 +665,7 @@ async fn run_bot_v9(
     cfg: pb_runner::v9::bot_params::ConfigV9,
     client: std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
     paper: Option<pb_runner::paper::MinuteTap>,
+    watchdog: Option<&pb_runner::watchdog::PlanWatchdog>,
 ) -> BotExit {
     use pb_runner::startup::now_ms;
     use pb_runner::v9::live::{executor, release_after_execute, LiveRunner9};
@@ -776,6 +786,11 @@ async fn run_bot_v9(
                         "heartbeat"
                     );
                 }
+                if dry_run || !active {
+                    if let Some(dog) = watchdog {
+                        dog.accepted();
+                    }
+                }
                 if dry_run {
                     for o in &plan.cancels {
                         tracing::info!(symbol = %o.symbol, side = ?o.side, pside = ?o.pside, qty = o.qty, price = o.price, order_type = %o.pb_order_type, "dry-run cancel");
@@ -787,6 +802,9 @@ async fn run_bot_v9(
                     match exec.execute(&plan, now).await {
                         Ok(r) => {
                             runner.record_sent_creates(r.creates_sent);
+                            if let Some(dog) = watchdog {
+                                dog.accepted();
+                            }
                             tracing::info!(
                                 cycle = runner.cycles,
                                 cancels_ok = r.cancels_ok,

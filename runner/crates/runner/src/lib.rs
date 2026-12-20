@@ -39,3 +39,4 @@ pub mod snapshot;
 pub mod startup;
 #[cfg(feature = "engine-v9")]
 pub mod v9;
+pub mod watchdog;
