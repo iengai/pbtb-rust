@@ -5,14 +5,15 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 ## 2026-12-20 -- line-9 plan-stall exit
 
 **Changed.** `watchdog::PlanWatchdog`: a line-9 process with no accepted
-plan for `PASSIVBOT_PLAN_STALL_EXIT_S` seconds (default 1800, 0 = off)
-exits 31, which the task-state Lambda relaunches and reports, as for the
+plan for `PASSIVBOT_PLAN_STALL_EXIT_S` seconds (default 1800, at least
+600, three times that before the first plan, 0 = off) exits 31, which the task-state Lambda relaunches and reports, as for the
 Python line-9 image. A plan is accepted when the cycle planned and either
 had nothing to send, was a dry run, or its wave executed. The check runs
-on its own thread; the clock is not reset by an in-process restart.
+on its own thread over a monotonic clock; it is not reset by an
+in-process restart.
 
-**Verified.** Unit tests (limit parsing, the stall comparison); clippy.
-The exit itself has no offline test.
+**Verified.** Unit tests (limit parsing and floor, the first-plan grace,
+the clock reset); clippy. The exit itself has no offline test.
 
 **Why.** Go-live prep (L9.5): a request or lock that never returns stops
 the loop without charging the error budget, leaving orders resting

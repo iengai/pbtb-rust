@@ -18,8 +18,10 @@ pub struct StopInfo {
 /// pb-runner's exit once `live.max_n_restarts_per_day` is exceeded
 /// (pb-runner docs/CONTRACT.md, "Restarts").
 const EXIT_RESTART_LIMIT: i32 = 30;
-/// The line 9 image's exit when no ordinary plan was accepted for
-/// `PASSIVBOT_PLAN_STALL_EXIT_S` (iengai/passivbot `live/plan_watchdog.py`).
+/// A line 9 bot's exit when no ordinary plan was accepted for
+/// `PASSIVBOT_PLAN_STALL_EXIT_S`: the Python image's
+/// (iengai/passivbot `live/plan_watchdog.py`) and pb-runner's
+/// (`runner/crates/runner/src/watchdog.rs`).
 const EXIT_PLAN_STALLED: i32 = 31;
 
 impl StopInfo {
