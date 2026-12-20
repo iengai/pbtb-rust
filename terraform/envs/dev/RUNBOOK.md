@@ -588,7 +588,7 @@ py runtime; once that bot runs rs it is retired. The order:
    destroy`, the task definition only.
 
 Retention expires the events but never deletes the group, so a retired shadow
-leaves an empty, unmanaged group named `/ecs/scalable-cluster-dev/passivbot-v8-rs-shadow-<key>`.
+leaves an empty, unmanaged group named `/ecs/scalable-cluster-dev/passivbot-v<major>-rs-shadow-<key>`.
 Those outside state today: `abot`, `dollardigger_v8ref`, `xxbot`. Re-adding a
 shadow under one of those keys fails to create its group: `terraform import`
 the group first, or delete it once its evidence is no longer needed.
