@@ -198,7 +198,7 @@ def family_engine(family: str, prefix: str):
 
 
 def is_shadow_family(family: str, prefix: str) -> bool:
-    """A dry-run pb-runner shadow: '…-passivbot-v8-rs-shadow-<key>'.
+    """A dry-run pb-runner shadow: '…-passivbot-v<major>-rs-shadow-<key>'.
 
     Shadows are deliberately not engine lines (terraform/envs/dev/passivbot-shadow.tf):
     they are launched by family name, never through the engine table, so a shadow
