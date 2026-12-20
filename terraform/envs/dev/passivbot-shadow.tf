@@ -39,17 +39,23 @@
 variable "passivbot_shadows" {
   description = <<-EOT
     Dry-run pb-runner shadows, keyed by a short name used in the family and log
-    group (`...-passivbot-v8-rs-shadow-<key>`). `bot_id` is the LIVE bot being
-    shadowed: the shadow reads that bot's own config and api-keys objects from
-    S3, so the two are identical by construction rather than by copying.
-    Only engine line 8 configs work -- this image is built `engine-v8`, and a
-    v7 config is refused at startup ("config targets engine line 7").
+    group (`...-passivbot-v<major>-rs-shadow-<key>`). `bot_id` is the LIVE bot
+    being shadowed: the shadow reads that bot's own config and api-keys objects
+    from S3, so the two are identical by construction rather than by copying.
+    `line` is the pb-runner engine line whose image the shadow runs ("8rs" or
+    "9rs"); the bot's config must target that line, or the runner refuses it
+    at startup. `memory` defaults to the line's own limit.
   EOT
   type = map(object({
     user_id = string
     bot_id  = string
-    memory  = optional(number, 64)
+    line    = optional(string, "8rs")
+    memory  = optional(number)
   }))
+  validation {
+    condition     = alltrue([for s in values(var.passivbot_shadows) : contains(["8rs", "9rs"], s.line)])
+    error_message = "A shadow's line is \"8rs\" or \"9rs\"."
+  }
   default = {}
 }
 
@@ -67,15 +73,16 @@ module "passivbot_shadow" {
   log_retention_days = var.log_retention_days
   s3_bucket_name     = module.s3_bucket.bucket_name
 
-  # The same image the `8rs` line runs, so the shadow and the runtime under
-  # test never drift apart. `v810` moves with each build (D23 in pb-runner):
-  # a restart of the shadow picks up whatever that line would deploy.
-  container_image = "${module.ecr.repository_urls[var.passivbot_engines["8rs"].image_repo]}:${var.passivbot_engines["8rs"].image_tag}"
+  # The same image its line runs, so the shadow and the runtime under test
+  # never drift apart. `v810` and `v900` move with each build (D23 in
+  # pb-runner): a restart of the shadow picks up whatever that line would
+  # deploy.
+  container_image = "${module.ecr.repository_urls[var.passivbot_engines[each.value.line].image_repo]}:${var.passivbot_engines[each.value.line].image_tag}"
   # No command: dry run. Never ["--live"] here.
   command = null
 
-  family_suffix = "-v8-rs-shadow-${each.key}"
-  memory        = each.value.memory
+  family_suffix = "-v${trimsuffix(each.value.line, "rs")}-rs-shadow-${each.key}"
+  memory        = coalesce(each.value.memory, var.passivbot_engines[each.value.line].memory)
   user_id       = each.value.user_id
   bot_id        = each.value.bot_id
 }
