@@ -18,7 +18,9 @@ rule that a script can decide lives here so no session has to remember it.
     chain by `pbtb_ops.py engine-table-check
     --deregister <that revision>`
   aws ecs run-task / stop-task                 launching or stopping a live
-                                               trading task is a human's call
+    (except run-task of one dry-run shadow     trading task is a human's call; a
+    family, without overrides, count 1)        shadow never sends orders and, run
+                                               without overrides, no launcher sees it
   gh auth token|login|logout|switch|refresh|   the person's keyring, or a way to
     setup-git|git-credential, gh auth status   print or swap the agent's token
     --show-token, git credential, the agent's
@@ -52,6 +54,12 @@ import sys
 from pathlib import Path
 
 TERRAFORM = r"\bterraform\b(?:\s+-\S+)*\s+"
+ECS_TASK_REASON = (
+    "aws ecs run-task / stop-task start or stop a live trading task; that stays with a human. "
+    "Read state with describe-tasks / list-tasks or scripts/ops/pbtb_ops.py bot-status. "
+    "Only a dry-run shadow (terraform/envs/dev/passivbot-shadow.tf) may be run here: "
+    "--task-definition <prefix>-passivbot-v<major>-rs-shadow-<key>, --count 1, no --overrides."
+)
 GH = r"(?:^|[\s;&|('\"`])(?:[^\s'\"`]*[\\/])?gh(?:\.exe)?['\"`]?"
 GIT = r"\bgit(?:\.exe)?(?:\s+-[Cc]\s+\S+)*"
 IDENTITY_VARS = r"(?i:GH_CONFIG_DIR|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GIT_ASKPASS|GIT_CONFIG_\w+)"
@@ -70,9 +78,8 @@ RULES: list[tuple[re.Pattern[str], str]] = [
         "Scope it: terraform apply -target=<address> …; see AGENTS.md § Terraform / NAT egress.",
     ),
     (
-        re.compile(r"\baws\b(?:\s+\S+)*?\s+ecs\s+(run-task|stop-task)\b"),
-        "aws ecs run-task / stop-task start or stop a live trading task; that stays with a human. "
-        "Read state with describe-tasks / list-tasks or scripts/ops/pbtb_ops.py bot-status.",
+        re.compile(r"\baws\b(?:\s+\S+)*?\s+ecs\s+stop-task\b"),
+        ECS_TASK_REASON,
     ),
     (
         re.compile(GH + r"\s+auth\s+(token|login|logout|switch|refresh|setup-git|git-credential)\b"
@@ -110,6 +117,42 @@ DEREGISTER_REASON = (
     "--deregister <family>:<rev> && aws ecs deregister-task-definition --task-definition <family>:<rev>"
 )
 TERRAFORM_APPLY = re.compile(TERRAFORM + r"apply\b")
+RUN_TASK = re.compile(r"\baws\b(?:\s+\S+)*?\s+ecs\s+run-task\b")
+SHADOW_FAMILY = re.compile(r"(?:arn:aws:ecs:[^\s:]+:\d+:task-definition/)?[\w-]*-passivbot-v\d+-rs-shadow-[\w-]+(?::\d+)?")
+
+
+def is_shadow_run(segment: str) -> bool:
+    """Whether a run-task starts one dry-run shadow and nothing else.
+
+    A shadow's task definition carries no `--live` and bakes USER_ID/BOT_ID
+    into its env (passivbot-shadow.tf): run without overrides it cannot send
+    orders, and the task-state Lambda, which reads a bot only from overrides,
+    never relaunches it. Overrides could add `--live` or name a bot, and a
+    count above 1 doubles the shadow, so either keeps the command a human's.
+    """
+    words = [w.strip("'\"`") for w in segment.split()]
+    if any(w == "--overrides" or w.startswith("--overrides=") or w.startswith("--cli-input")
+           for w in words):
+        return False
+    defs, counts = [], []
+    for i, w in enumerate(words):
+        for flag, into in (("--task-definition", defs), ("--count", counts)):
+            if w == flag and i + 1 < len(words):
+                into.append(words[i + 1])
+            elif w.startswith(flag + "="):
+                into.append(w.split("=", 1)[1])
+    return (len(defs) == 1 and SHADOW_FAMILY.fullmatch(defs[0]) is not None
+            and all(c == "1" for c in counts))
+
+
+def unshadowed_run_task(command: str) -> bool:
+    """Whether any run-task in the command is not a single shadow run."""
+    joined = re.sub(r"\\\r?\n", " ", command)
+    for seg in re.split(r"\n|;|&&|\|\|?|(?<!&)&(?!&)", joined):
+        flat = " ".join(seg.split())
+        if RUN_TASK.search(flat) and not is_shadow_run(flat):
+            return True
+    return False
 
 # Only while the session lacks the identity env: then these act as the person.
 NO_IDENTITY_RULE = (
@@ -244,6 +287,8 @@ def verdict(command: str, identity: bool = True, branch: str | None = None) -> s
     for pattern, reason in rules:
         if pattern.search(flat):
             return reason
+    if RUN_TASK.search(flat) and unshadowed_run_task(command):
+        return ECS_TASK_REASON
     bad = badly_named_push(command, branch)
     if bad:
         return (f"'{bad}' is not named for its change (docs/conventions.md § Branch Naming): "
@@ -349,6 +394,20 @@ CASES: list[tuple[str, bool, bool]] = [
     ("aws ecs list-tasks --cluster c", True, True),
     ("python scripts/ops/pbtb_ops.py bot-status all --memory", True, True),
     ("aws ecs run-task --cluster c --task-definition td", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs", False, False),
+    ("aws ecs run-task --profile dev --region ap-northeast-1 --cluster scalable-cluster-dev-cluster "
+     "--task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus --count 1", True, True),
+    ("aws ecs run-task --cluster c --task-definition=scalable-cluster-dev-passivbot-v8-rs-shadow-paper2:1", True, True),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--count 2", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--overrides '{\"containerOverrides\":[]}'", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--cli-input-json file://x.json", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus && "
+     "aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-x "
+     "--task-definition scalable-cluster-dev-passivbot-v9", False, False),
     ("PYTHONUTF8=1 aws --profile dev ecs stop-task --cluster c --task t", False, False),
     ("aws lambda invoke --function-name f out.json", True, True),
     ("echo 'terraform applying is fun'", True, True),
