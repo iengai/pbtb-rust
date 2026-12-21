@@ -184,11 +184,13 @@ def unshadowed_run_task(command: str) -> bool:
     The exemption is judged on the whole command, never on a piece of it: a
     separator inside quotes or a substitution would let the shell hand `aws`
     words from beyond the piece the check read. So the command, with only
-    bash's backslash line continuations joined, may hold no quote, glob,
-    separator, substitution or redirection at all.
+    bash's backslash line continuations joined, may hold only letters,
+    digits, `_ . / : = -` and plain spaces: no quote, glob, separator,
+    substitution or redirection in bash, and no comma, which PowerShell
+    turns into separate arguments.
     """
     joined = re.sub(r"\\\r?\n", " ", command)
-    if re.search(r"[;&|\n'\"*?\[\]$`@(){}<>\\]", joined):
+    if not re.fullmatch(r"[A-Za-z0-9_./:=-]+(?: +[A-Za-z0-9_./:=-]+)* *", joined.strip(" ")):
         return True
     return not is_shadow_run(" ".join(joined.split()))
 
@@ -472,6 +474,13 @@ CASES: list[tuple[str, bool, bool]] = [
      "--task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus", False, False),
     ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
      "--query 'tasks[0].taskArn'", False, False),
+    ("aws ecs run-task --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--cluster scalable-cluster-dev-cluster,--overrides,file://o.json", False, False),
+    ("aws ecs run-task --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--cluster c,--task-definition,scalable-cluster-dev-passivbot-v9", False, False),
+    ("aws ecs run-task --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--query x,--count,5", False, False),
+    ("aws ecs run-task --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus\r--count 5", False, False),
     ("MSYS_NO_PATHCONV=1 aws --profile dev ecs run-task --cluster scalable-cluster-dev-cluster \\\n"
      "  --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus --count 1 --no-cli-pager", True, True),
     ("PYTHONUTF8=1 aws --profile dev ecs stop-task --cluster c --task t", False, False),
