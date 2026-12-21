@@ -134,8 +134,8 @@ passivbot_engines = {
 # passivbot-shadow.tf for why they are not engine entries and must be launched
 # without RunTask overrides.
 #
-# Only line-8 bots can be shadowed: the image is built `engine-v8` and refuses
-# a v7 config at startup. A shadow is only worth running beside a bot on the py
+# A shadow runs the pb-runner image of its `line` ("8rs" default, or "9rs"),
+# which refuses a config of another line at startup. A shadow is only worth running beside a bot on the py
 # runtime; once that bot runs rs, its shadow is rs-against-rs and comes out of
 # this map.
 passivbot_shadows = {
