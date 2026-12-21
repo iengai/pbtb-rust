@@ -144,6 +144,9 @@ passivbot_shadows = {
   # paper2's account is small (~42 USDT), so its orders sit near the exchange
   # minimum. That is a property of the account, not of either runtime.
   paper2 = { user_id = "5351347639", bot_id = "467146583" }
+  # rs line 9 beside the live Python v9 bot SisyphusProtocol (runner PLAN
+  # L9.5): a dry run on that bot's own config and key.
+  sisyphus = { user_id = "5351347639", bot_id = "SisyphusProtocol", line = "9rs" }
 }
 
 log_retention_days = 30
