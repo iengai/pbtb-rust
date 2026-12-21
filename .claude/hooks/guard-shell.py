@@ -121,6 +121,8 @@ RUN_TASK = re.compile(r"\baws\b(?:\s+\S+)*?\s+ecs\s+run-task\b")
 SHADOW_FAMILY = re.compile(r"(?:arn:aws:ecs:[^\s:]+:\d+:task-definition/)?[\w-]*-passivbot-v\d+-rs-shadow-[\w-]+(?::\d+)?")
 
 
+# The only variables a shadow run-task may set before `aws`.
+SHADOW_ENV = r"(?:MSYS_NO_PATHCONV|PYTHONUTF8|PYTHONIOENCODING|AWS_PROFILE|AWS_REGION)=[\w.-]*"
 SHADOW_GLOBAL_OPTS = {"--profile": True, "--region": True, "--output": True, "--no-cli-pager": False}
 SHADOW_RUN_OPTS = {"--cluster": True, "--task-definition": True, "--count": True,
                    "--profile": True, "--region": True, "--output": True, "--query": True,
@@ -157,13 +159,10 @@ def is_shadow_run(segment: str) -> bool:
 
     Only a plain `aws ecs run-task` with the options listed above, each
     spelled out in full, passes: the AWS CLI takes any unique prefix of an
-    option (`--override`), and a variable, substitution or splat could carry
-    one, so anything else is refused.
+    option (`--override`), so anything else is refused.
     """
-    if re.search(r"[$`@(){}<>\\]", segment):
-        return False
-    words = [w.strip("'\"") for w in segment.split()]
-    while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0]):
+    words = segment.split()
+    while words and re.fullmatch(SHADOW_ENV, words[0]):
         words = words[1:]
     if not words or words[0] != "aws" or "ecs" not in words:
         return False
@@ -180,17 +179,18 @@ def is_shadow_run(segment: str) -> bool:
 
 
 def unshadowed_run_task(command: str) -> bool:
-    """Whether any run-task in the command is not a single shadow run.
+    """Whether the command is anything but one plain shadow run-task.
 
-    Both bash (a backslash) and PowerShell (a backtick) continue a line at its end,
-    so either joins the next line before the command is split.
+    The exemption is judged on the whole command, never on a piece of it: a
+    separator inside quotes or a substitution would let the shell hand `aws`
+    words from beyond the piece the check read. So the command, with only
+    bash's backslash line continuations joined, may hold no quote, glob,
+    separator, substitution or redirection at all.
     """
-    joined = re.sub(r"[\\`]\r?\n", " ", command)
-    for seg in re.split(r"\n|;|&&|\|\|?|(?<!&)&(?!&)", joined):
-        flat = " ".join(seg.split())
-        if RUN_TASK.search(flat) and not is_shadow_run(flat):
-            return True
-    return False
+    joined = re.sub(r"\\\r?\n", " ", command)
+    if re.search(r"[;&|\n'\"*?\[\]$`@(){}<>\\]", joined):
+        return True
+    return not is_shadow_run(" ".join(joined.split()))
 
 # Only while the session lacks the identity env: then these act as the person.
 NO_IDENTITY_RULE = (
@@ -462,6 +462,16 @@ CASES: list[tuple[str, bool, bool]] = [
      "@a", False, False),
     ("echo --overrides x | xargs aws ecs run-task --task-definition "
      "scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--count 1 --query \"x;\" --overrides 'containerOverrides=[]' --count 3", False, False),
+    ("aws ecs run-task --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--cluster `\ntrue\necho c --overrides x`", False, False),
+    ("aws() { command aws \"$@\" --overrides x; }; aws ecs run-task --cluster c "
+     "--task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus", False, False),
+    ("PATH=/tmp/evil aws ecs run-task --cluster c "
+     "--task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--query 'tasks[0].taskArn'", False, False),
     ("MSYS_NO_PATHCONV=1 aws --profile dev ecs run-task --cluster scalable-cluster-dev-cluster \\\n"
      "  --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus --count 1 --no-cli-pager", True, True),
     ("PYTHONUTF8=1 aws --profile dev ecs stop-task --cluster c --task t", False, False),
