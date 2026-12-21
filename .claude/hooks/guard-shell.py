@@ -121,6 +121,31 @@ RUN_TASK = re.compile(r"\baws\b(?:\s+\S+)*?\s+ecs\s+run-task\b")
 SHADOW_FAMILY = re.compile(r"(?:arn:aws:ecs:[^\s:]+:\d+:task-definition/)?[\w-]*-passivbot-v\d+-rs-shadow-[\w-]+(?::\d+)?")
 
 
+SHADOW_GLOBAL_OPTS = {"--profile": True, "--region": True, "--output": True, "--no-cli-pager": False}
+SHADOW_RUN_OPTS = {"--cluster": True, "--task-definition": True, "--count": True,
+                   "--profile": True, "--region": True, "--output": True, "--query": True,
+                   "--no-cli-pager": False}
+
+
+def _options(words: list[str], allowed: dict[str, bool]) -> list[tuple[str, str]] | None:
+    """`words` as (option, value) pairs, or None when any word is not an allowed option spelled out."""
+    pairs, i = [], 0
+    while i < len(words):
+        name, eq, value = words[i].partition("=")
+        if name not in allowed:
+            return None
+        if allowed[name] and not eq:
+            if i + 1 >= len(words):
+                return None
+            value = words[i + 1]
+            i += 1
+        elif not allowed[name] and eq:
+            return None
+        pairs.append((name, value))
+        i += 1
+    return pairs
+
+
 def is_shadow_run(segment: str) -> bool:
     """Whether a run-task starts one dry-run shadow and nothing else.
 
@@ -129,25 +154,38 @@ def is_shadow_run(segment: str) -> bool:
     orders, and the task-state Lambda, which reads a bot only from overrides,
     never relaunches it. Overrides could add `--live` or name a bot, and a
     count above 1 doubles the shadow, so either keeps the command a human's.
+
+    Only a plain `aws ecs run-task` with the options listed above, each
+    spelled out in full, passes: the AWS CLI takes any unique prefix of an
+    option (`--override`), and a variable, substitution or splat could carry
+    one, so anything else is refused.
     """
-    words = [w.strip("'\"`") for w in segment.split()]
-    if any(w == "--overrides" or w.startswith("--overrides=") or w.startswith("--cli-input")
-           for w in words):
+    if re.search(r"[$`@(){}<>\\]", segment):
         return False
-    defs, counts = [], []
-    for i, w in enumerate(words):
-        for flag, into in (("--task-definition", defs), ("--count", counts)):
-            if w == flag and i + 1 < len(words):
-                into.append(words[i + 1])
-            elif w.startswith(flag + "="):
-                into.append(w.split("=", 1)[1])
+    words = [w.strip("'\"") for w in segment.split()]
+    while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0]):
+        words = words[1:]
+    if not words or words[0] != "aws" or "ecs" not in words:
+        return False
+    ecs = words.index("ecs")
+    if words[ecs + 1:ecs + 2] != ["run-task"] or _options(words[1:ecs], SHADOW_GLOBAL_OPTS) is None:
+        return False
+    pairs = _options(words[ecs + 2:], SHADOW_RUN_OPTS)
+    if pairs is None:
+        return False
+    defs = [v for k, v in pairs if k == "--task-definition"]
+    counts = [v for k, v in pairs if k == "--count"]
     return (len(defs) == 1 and SHADOW_FAMILY.fullmatch(defs[0]) is not None
             and all(c == "1" for c in counts))
 
 
 def unshadowed_run_task(command: str) -> bool:
-    """Whether any run-task in the command is not a single shadow run."""
-    joined = re.sub(r"\\\r?\n", " ", command)
+    """Whether any run-task in the command is not a single shadow run.
+
+    Both bash (a backslash) and PowerShell (a backtick) continue a line at its end,
+    so either joins the next line before the command is split.
+    """
+    joined = re.sub(r"[\\`]\r?\n", " ", command)
     for seg in re.split(r"\n|;|&&|\|\|?|(?<!&)&(?!&)", joined):
         flat = " ".join(seg.split())
         if RUN_TASK.search(flat) and not is_shadow_run(flat):
@@ -408,6 +446,24 @@ CASES: list[tuple[str, bool, bool]] = [
      "aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9", False, False),
     ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-x "
      "--task-definition scalable-cluster-dev-passivbot-v9", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus `\n"
+     "  --overrides '{}'", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus `\n"
+     "  --count 5", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--override '{}'", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--cou 3", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "--task-def scalable-cluster-dev-passivbot-v9", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "$ARGS", False, False),
+    ("aws ecs run-task --cluster c --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus "
+     "@a", False, False),
+    ("echo --overrides x | xargs aws ecs run-task --task-definition "
+     "scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus", False, False),
+    ("MSYS_NO_PATHCONV=1 aws --profile dev ecs run-task --cluster scalable-cluster-dev-cluster \\\n"
+     "  --task-definition scalable-cluster-dev-passivbot-v9-rs-shadow-sisyphus --count 1 --no-cli-pager", True, True),
     ("PYTHONUTF8=1 aws --profile dev ecs stop-task --cluster c --task t", False, False),
     ("aws lambda invoke --function-name f out.json", True, True),
     ("echo 'terraform applying is fun'", True, True),
