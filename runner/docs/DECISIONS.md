@@ -1752,7 +1752,7 @@ fill-confirmation state D32 lists is still not ported.
   cycle count and only shrinks ~3x. Dropping repeated observations is exact
   only if no fill ever arrives late, which the engine does not enforce.
 - `HslState::evaluate` drops a scope owner that is at least
-  `RECYCLE_AFTER_MS` (one day) old and whose decision this cycle is flat,
+  `RECYCLE_AFTER_MS` old (one day; six hours since D47) and whose decision this cycle is flat,
   `normal` and outside any cooldown, together with its budget observations.
   This is the path Python takes for a scope dormant past its horizon: the
   next capture creates a new owner that the engine bootstraps from the
@@ -1767,7 +1767,7 @@ fill-confirmation state D32 lists is still not ported.
 - Under D42 a scope held for days keeps every account observation: on
   `v9rs-paper-4101` two positions open since 2026-12-10 grew the process by
   ~2.4 MB/h and pushed it to 227 MB of 256 MiB.
-- A held scope is now also rebuilt once its owner is a day old, when its
+- A held scope is now also rebuilt once its owner is `RECYCLE_AFTER_MS` old (D47), when its
   decision is `normal`, outside cooldown, and both drawdown signals (raw
   and EMA) are below half its threshold. The rebuilt owner bootstraps the
   current position from the snapshot and re-derives the signals from fills
@@ -1892,12 +1892,16 @@ fill-confirmation state D32 lists is still not ported.
   passivbot reads it; Bybit values it in USD) changes nearly every cycle, so
   `BudgetObservations` adds one row per scope per cycle where a paper
   account adds one per fill. The dry-run shadow of SisyphusProtocol grew
-  ~9.5 MB/h (`retained_budgets` +4.8k/h, `retained_positions` +4.9k/h)
-  against ~3.4 MB/h on the paper bot with the same config, and would reach
-  its 384 MiB limit before the one-day rebuild of D42/D43.
+  ~9.5 MB/h in all (`retained_budgets` +4.8k/h, `retained_positions`
+  +4.9k/h) against ~3.4 MB/h on the paper bot with the same config, whose
+  budgets stayed flat, and would reach its 384 MiB limit before the
+  one-day rebuild of D42/D43.
 - Python v9 captures the same rows from the same balance; it is not a port
   difference, and Python's task runs at 1536 MiB.
 - `RECYCLE_AFTER_MS` is six hours: same rebuild rules (idle, or held and
   calm with the half-threshold margin), four times as often. D42/D43 ran
   the replay with rebuilds every minute with unchanged inputs and plans.
+- A scope that never becomes recyclable (held with a drawdown signal at or
+  above half its threshold, panicking, halted or in cooldown) still keeps
+  every observation until it does; an OOM stop (exit 137) is relaunched.
 

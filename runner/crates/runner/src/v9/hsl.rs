@@ -1612,9 +1612,9 @@ impl HslState {
 /// path a scope takes when it goes dormant past its horizon: the next capture
 /// creates a new owner whose initializer the native replay bootstraps from
 /// the retained fills and prices, as after a process restart. On a real
-/// account the raw balance (valued in USD) changes nearly every cycle, so
-/// each scope also adds a budget observation per cycle (~9.5 MB/h over 17
-/// scopes); six hours bounds that below the line's task memory (D47).
+/// account the raw balance (valued in USD) changes nearly every cycle, so a
+/// held scope also adds a budget observation per cycle; six hours bounds
+/// that growth for every scope that becomes recyclable (D47).
 pub const RECYCLE_AFTER_MS: i64 = 6 * 3_600_000;
 
 /// A scope is rebuilt only while `normal` and outside any cooldown, so no
