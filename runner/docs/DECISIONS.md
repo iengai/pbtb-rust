@@ -1885,3 +1885,19 @@ fill-confirmation state D32 lists is still not ported.
 - Evidence: unit tests (closed-bar parsing, a local stream server with
   subscribe/collect/reconnect, contiguous append); `fakev9/hsl3` replay:
   inputs 166/173, plans 205/209.
+
+## D47 (2026-12-22) Line-9 HSL owners are rebuilt after six hours
+
+- On a real account the raw balance (`totalEquity - totalPerpUPL`, as
+  passivbot reads it; Bybit values it in USD) changes nearly every cycle, so
+  `BudgetObservations` adds one row per scope per cycle where a paper
+  account adds one per fill. The dry-run shadow of SisyphusProtocol grew
+  ~9.5 MB/h (`retained_budgets` +4.8k/h, `retained_positions` +4.9k/h)
+  against ~3.4 MB/h on the paper bot with the same config, and would reach
+  its 384 MiB limit before the one-day rebuild of D42/D43.
+- Python v9 captures the same rows from the same balance; it is not a port
+  difference, and Python's task runs at 1536 MiB.
+- `RECYCLE_AFTER_MS` is six hours: same rebuild rules (idle, or held and
+  calm with the half-threshold margin), four times as often. D42/D43 ran
+  the replay with rebuilds every minute with unchanged inputs and plans.
+

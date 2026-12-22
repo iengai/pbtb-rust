@@ -2,6 +2,21 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-22 -- line-9 HSL owners rebuilt after six hours
+
+**Changed.** `hsl::RECYCLE_AFTER_MS` one day -> six hours (D47).
+
+**Verified.** `fakev9/hsl3` replay: inputs 166/173, plans 205/209
+(unchanged; the run is shorter than six hours, so the rebuild evidence is
+D42/D43's run with rebuilds every minute); unit tests.
+
+**Why.** The SisyphusProtocol dry-run shadow (real account) grew
+~9.5 MB/h from budget observations: its raw balance changes nearly every
+cycle. At that rate it would pass 384 MiB before the one-day rebuild.
+
+**Next.** v900 rebuild; paper bots and the shadow restarted; watch mem_mb
+and `retained_budgets` drop at each six-hour rebuild.
+
 ## 2026-12-20 -- line-9 plan-stall exit
 
 **Changed.** `watchdog::PlanWatchdog`: a line-9 process with no accepted
