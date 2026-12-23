@@ -2,6 +2,19 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-23 -- line 8's trailing backfill resumes after a rate limit
+
+**Changed.** `ensure_trailing_candles` fills the first gap after the anchor
+and resumes 10 s after an error (D50).
+
+**Verified.** Unit tests with a client that rate-limits part-way.
+
+**Why.** Restarting the live line-8 bots onto a32cf3f left two of them with
+held positions and no orders: their backfills were rate-limited, one of them
+half-way, which the old check took as done.
+
+**Next.** Line-8 image and those bots' restart; then PositionExploder.
+
 ## 2026-12-23 -- line 9 holds entries while an acknowledged one is missing
 
 **Changed.** `v9/entry_confirm.rs` (D49, passivbot #2521): an acknowledged

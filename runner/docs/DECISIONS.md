@@ -1942,3 +1942,19 @@ fill-confirmation state D32 lists is still not ported.
   settles once the fills, read again before the next plan, hold at least
   what its open order last showed as filled.
 - Line 8 keeps the 15 s guard only. The tracking is per process.
+
+## D50 (2026-12-23) A trailing backfill is done only when it has no gap
+
+- Line 8's anchor backfill (D21) took "the buffer's first row reaches the
+  anchor" as done. A rate limit part-way through merges the first pages and
+  leaves a gap before the warmup rows; the strict trailing window then stays
+  empty, the side plans no order, and nothing refetches until a restart. The
+  live bot 436713564 held its ADA position that way after its restart on
+  2026-12-23.
+- The backfill now looks for the first missing minute between the anchor and
+  the newest row and fetches from there, one page at a time, keeping the
+  pages it got. After an error it resumes 10 s later, not 5 min: the side has
+  no orders meanwhile. The 5 min wait stays for a gap the exchange answers
+  without filling. Amends D21 item 3.
+- Line 9 drops an interrupted backfill whole and starts over next cycle, so
+  it leaves no gap (`v9/live.rs` `backfill_m1`).

@@ -67,6 +67,15 @@ pub const MARKETS_RELOAD_INTERVAL_MS: u64 = 60 * 60 * 1000;
 /// `start_time - 1h`, exchanges/bybit.py:317).
 pub const FILLS_REFETCH_OVERLAP_MS: u64 = 60 * 60 * 1000;
 
+/// Pages one trailing backfill attempt walks at most (1000 candles each).
+const BACKFILL_MAX_PAGES: usize = 200;
+/// Wait after a backfill attempt an error interrupted: the held side has no
+/// orders until it completes, and Bybit's kline limit clears within seconds.
+const BACKFILL_ERROR_RETRY_MS: u64 = 10_000;
+/// Wait after an attempt the exchange answered in full without closing the
+/// gap.
+const BACKFILL_UNFILLED_RETRY_MS: u64 = 5 * 60_000;
+
 #[derive(Debug, Default)]
 struct CandleBuffer {
     m1: Vec<Candle>,
@@ -118,9 +127,9 @@ pub struct LiveRunner {
     /// (SNAPSHOT_SPEC 4.1 step 3, D21): a position's anchor can be far older
     /// than the warmup window, and the buffer must not be trimmed past it.
     trailing_floor_ms: BTreeMap<String, u64>,
-    /// When the last backfill for a symbol ran. An anchor the exchange cannot
-    /// serve (a symbol listed after it, a persistent fetch failure) must not
-    /// re-walk hundreds of kline pages every 2.5 s cycle.
+    /// When the next backfill for a symbol may run. An anchor the exchange
+    /// cannot serve (a symbol listed after it, a persistent fetch failure)
+    /// must not re-walk hundreds of kline pages every 2.5 s cycle.
     trailing_backfill_ms: BTreeMap<String, u64>,
     /// `init_markets_last_update_ms`: hourly market reload (SPEC: finding 2).
     markets_loaded_ms: u64,
@@ -485,8 +494,9 @@ impl LiveRunner {
     /// that side: the position keeps its exposure, its close orders are
     /// cancelled, and nothing ever refetches the missing history (D21).
     ///
-    /// Non-fatal: a failed or short backfill leaves the side unavailable, the
-    /// same state as before, with `trailing_bundle` logging why.
+    /// Non-fatal: the side stays unavailable while any minute since the
+    /// anchor is missing, since `trailing_bundle` folds a gapless window, and
+    /// the backfill resumes at the first missing minute.
     async fn ensure_trailing_candles(&mut self, positions: &[Position], now: u64) {
         let Ok(builder) = SnapshotBuilder::new(&self.cfg) else {
             return;
@@ -517,67 +527,83 @@ impl LiveRunner {
         self.trailing_floor_ms.retain(|s, _| need.contains_key(s));
         for (symbol, first) in need {
             self.trailing_floor_ms.insert(symbol.clone(), first);
-            let have_from = self
-                .candles
-                .get(&symbol)
-                .and_then(|b| b.m1.first())
-                .map(|c| c[0] as u64);
-            if have_from.is_some_and(|h| h <= first) {
+            let hole = |r: &Self| {
+                let rows = r.candles.get(&symbol).map_or(&[][..], |b| &b.m1);
+                // Minutes after the newest row are `refresh_candles`'s.
+                let end = rows
+                    .last()
+                    .map_or(now / ONE_MIN_MS * ONE_MIN_MS, |c| c[0] as u64 + ONE_MIN_MS);
+                first_hole(rows, first, end)
+            };
+            let Some((start, until)) = hole(self) else {
+                self.trailing_backfill_ms.remove(&symbol);
                 continue;
-            }
-            // Retry a backfill that did not reach the anchor at most every
-            // 5 minutes; the side stays unavailable in between.
+            };
             if self
                 .trailing_backfill_ms
                 .get(&symbol)
-                .is_some_and(|t| now.saturating_sub(*t) < 5 * 60_000)
+                .is_some_and(|retry_at| now < *retry_at)
             {
                 continue;
             }
-            self.trailing_backfill_ms.insert(symbol.clone(), now);
-            let until = have_from.unwrap_or(now);
-            let mut since = first;
+            // Pages are kept as they arrive: a rate limit part-way leaves a
+            // shorter hole, which the next attempt resumes.
+            let mut since = start;
             let mut fetched: Vec<Candle> = Vec::new();
-            // `fetch_ohlcv` walks at most 5 pages of 1000 candles per call, so
-            // an anchor further back than that needs several calls.
-            for _ in 0..40 {
+            let mut wait_ms = BACKFILL_UNFILLED_RETRY_MS;
+            for _ in 0..BACKFILL_MAX_PAGES {
                 match self
                     .client
-                    .fetch_ohlcv(&symbol, "1m", Some(since), 1000)
+                    .fetch_ohlcv_page(&symbol, "1m", since, 1000)
                     .await
                 {
-                    Ok(page) if page.is_empty() => break,
                     Ok(page) => {
-                        let last = page[page.len() - 1][0] as u64;
-                        fetched.extend(page);
-                        if last >= until.saturating_sub(ONE_MIN_MS) || last <= since {
+                        let Some(last) = page.last().map(|c| c[0] as u64) else {
+                            break;
+                        };
+                        fetched.extend(page.into_iter().filter(|c| (c[0] as u64) < until));
+                        if last + ONE_MIN_MS >= until || last < since {
                             break;
                         }
                         since = last + ONE_MIN_MS;
                     }
                     Err(e) => {
+                        wait_ms = BACKFILL_ERROR_RETRY_MS;
                         tracing::warn!(
                             symbol = %symbol,
                             error = %e,
-                            "[trailing] backfill of the anchor candles failed; the side stays unavailable"
+                            rows = fetched.len(),
+                            "[trailing] backfill of the anchor candles interrupted; the side stays unavailable until it resumes"
                         );
                         break;
                     }
                 }
             }
+            self.trailing_backfill_ms
+                .insert(symbol.clone(), now + wait_ms);
             if fetched.is_empty() {
                 continue;
             }
             let keep = self.m1_keep(&symbol, now);
             let buf = self.candles.entry(symbol.clone()).or_default();
             merge_candles(&mut buf.m1, fetched, keep);
-            tracing::info!(
-                symbol = %symbol,
-                anchor_ms = first,
-                m1 = buf.m1.len(),
-                m1_first_ms = buf.m1.first().map(|c| c[0]),
-                "[trailing] backfilled the candles the position anchor needs"
-            );
+            let m1 = buf.m1.len();
+            match hole(self) {
+                None => tracing::info!(
+                    symbol = %symbol,
+                    anchor_ms = first,
+                    m1,
+                    "[trailing] backfilled the candles the position anchor needs"
+                ),
+                Some((from, to)) => tracing::warn!(
+                    symbol = %symbol,
+                    anchor_ms = first,
+                    m1,
+                    missing_from_ms = from,
+                    missing_minutes = (to - from) / ONE_MIN_MS,
+                    "[trailing] the candles the position anchor needs still have a gap"
+                ),
+            }
         }
     }
 
@@ -1654,6 +1680,23 @@ fn last_increase_fill_ts(
         .map(|f| f.timestamp_ms)
 }
 
+/// The first run of minutes in `[first, end)` missing from the sorted
+/// `rows`, as `(start, end)`.
+fn first_hole(rows: &[Candle], first: u64, end: u64) -> Option<(u64, u64)> {
+    let mut want = first;
+    for c in &rows[rows.partition_point(|c| (c[0] as u64) < first)..] {
+        let ts = c[0] as u64;
+        if ts >= end {
+            break;
+        }
+        if ts > want {
+            return Some((want, ts));
+        }
+        want = ts + ONE_MIN_MS;
+    }
+    (want < end).then_some((want, end))
+}
+
 fn merge_candles(buf: &mut Vec<Candle>, new: Vec<Candle>, keep: usize) {
     for c in new {
         match buf.binary_search_by(|x| x[0].partial_cmp(&c[0]).unwrap()) {
@@ -1800,6 +1843,9 @@ mod tests {
     struct Klines {
         starts: std::sync::Mutex<Vec<u64>>,
         time_syncs: std::sync::atomic::AtomicUsize,
+        /// Calls answered before every later one is rate-limited; `None`
+        /// answers all.
+        answers: std::sync::Mutex<Option<usize>>,
     }
 
     #[async_trait::async_trait]
@@ -1831,6 +1877,14 @@ mod tests {
             since: Option<u64>,
             limit: usize,
         ) -> Result<Vec<Candle>, ExchangeError> {
+            if let Some(left) = self.answers.lock().unwrap().as_mut() {
+                if *left == 0 {
+                    return Err(ExchangeError::RateLimited {
+                        retry_after_ms: 1000,
+                    });
+                }
+                *left -= 1;
+            }
             let start = since.unwrap_or(0);
             self.starts.lock().unwrap().push(start);
             let n = limit.clamp(1, 1000) as u64;
@@ -1950,6 +2004,77 @@ mod tests {
         );
         // The widened buffer survives the next refresh trim.
         assert!(r.m1_keep(symbol, now) >= 500);
+    }
+
+    /// D50: a rate limit part-way through leaves the anchor's first rows and
+    /// a gap before the warmup rows. The next attempt resumes at the gap; an
+    /// anchor row alone does not count as covered.
+    #[tokio::test]
+    async fn an_interrupted_backfill_resumes_at_the_gap() {
+        let symbol = "XRP/USDT:USDT";
+        let now = 1_800_000_000_000 / ONE_MIN_MS * ONE_MIN_MS;
+        let anchor = now - 5_000 * ONE_MIN_MS;
+        let first = anchor + ONE_MIN_MS;
+        let client = Arc::new(Klines::default());
+        *client.answers.lock().unwrap() = Some(2);
+        let mut r = LiveRunner::new(trailing_cfg(), client.clone()).unwrap();
+        r.warmup_1m_minutes = 100;
+        r.candles.entry(symbol.to_string()).or_default().m1 = (0..100)
+            .map(|i| {
+                let ts = (now - (100 - i) * ONE_MIN_MS) as f64;
+                [ts, 1.0, 1.5, 0.5, 1.0, 1.0]
+            })
+            .collect();
+        let positions = vec![Position {
+            symbol: symbol.into(),
+            pside: PositionSide::Long,
+            size: 1.0,
+            entry_price: 1.0,
+            leverage: None,
+            margin_mode: None,
+            updated_ms: Some(anchor),
+        }];
+        let available =
+            |r: &LiveRunner| trailing_bundle(&r.candles[symbol].m1, anchor, now).is_some();
+
+        r.ensure_trailing_candles(&positions, now).await;
+        assert_eq!(r.candles[symbol].m1.len(), 2_100);
+        assert!(!available(&r));
+
+        *client.answers.lock().unwrap() = None;
+        r.ensure_trailing_candles(&positions, now + BACKFILL_ERROR_RETRY_MS - 1)
+            .await;
+        assert!(!available(&r), "waits out the rate limit");
+        r.ensure_trailing_candles(&positions, now + BACKFILL_ERROR_RETRY_MS)
+            .await;
+        assert!(available(&r));
+        let starts = client.starts.lock().unwrap().clone();
+        assert_eq!(
+            starts,
+            [0, 1_000, 2_000, 3_000, 4_000].map(|i| first + i * ONE_MIN_MS)
+        );
+        // Covered: no further request.
+        r.ensure_trailing_candles(&positions, now + 60 * ONE_MIN_MS)
+            .await;
+        assert_eq!(client.starts.lock().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn first_hole_finds_the_first_missing_minutes() {
+        let rows: Vec<Candle> = [0, 1, 2, 5, 6, 9]
+            .map(|i| [(i * ONE_MIN_MS) as f64, 1.0, 1.0, 1.0, 1.0, 1.0])
+            .to_vec();
+        let hole = |first: u64, end: u64| {
+            first_hole(&rows, first * ONE_MIN_MS, end * ONE_MIN_MS)
+                .map(|(a, b)| (a / ONE_MIN_MS, b / ONE_MIN_MS))
+        };
+        assert_eq!(hole(0, 10), Some((3, 5)));
+        assert_eq!(hole(5, 10), Some((7, 9)));
+        assert_eq!(hole(4, 10), Some((4, 5)));
+        assert_eq!(hole(0, 3), None);
+        assert_eq!(hole(9, 12), Some((10, 12)));
+        assert_eq!(hole(12, 10), None);
+        assert_eq!(first_hole(&[], 0, ONE_MIN_MS), Some((0, ONE_MIN_MS)));
     }
 
     /// D22: the hourly maintenance re-syncs the exchange clock before the

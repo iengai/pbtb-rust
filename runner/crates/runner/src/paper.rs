@@ -759,6 +759,18 @@ impl ExchangeClient for PaperExchange {
             .await
     }
 
+    async fn fetch_ohlcv_page(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        since_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<pb_exchange_bybit::Candle>, ExchangeError> {
+        self.public
+            .fetch_ohlcv_page(symbol, timeframe, since_ms, limit)
+            .await
+    }
+
     async fn fetch_fills(
         &self,
         symbol: Option<&str>,
