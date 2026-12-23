@@ -1,4 +1,4 @@
-//! Where a paper bot keeps what must outlive its task: the account, the
+//! Where a bot keeps what must outlive its task: the account, a paper bot's
 //! resting orders and the fill log.
 
 use std::collections::BTreeMap;
@@ -64,6 +64,45 @@ impl PaperState {
     pub fn funding_from(&self, symbol: &str, opened_ms: Ms) -> Ms {
         let paid = self.funding_through.get(symbol).copied().unwrap_or(0);
         paid.max(opened_ms).max(self.funding_since_ms)
+    }
+}
+
+/// What a live bot must remember between tasks. The exchange holds the money
+/// and the orders; this holds what it does not say: which leg the ladder is
+/// on, when the position opened, its best price.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveState {
+    pub starting_balance: f64,
+    pub started_ms: Ms,
+    pub account: Account,
+    /// Executions are read from shortly before this.
+    pub fills_through_ms: Ms,
+    /// Executions already applied, by id, with their times.
+    pub seen_fills: BTreeMap<String, Ms>,
+    /// Per held symbol, the order that made the latest opening or add fill.
+    pub opening_order: BTreeMap<String, String>,
+    /// Per symbol, when its position was last taken over from the exchange:
+    /// executions up to then are part of it.
+    pub adopted: BTreeMap<String, Ms>,
+    /// Close time of the last 1m bar observed.
+    pub observed_to_ms: Ms,
+    /// Close time of the last minute decided.
+    pub decided_to_ms: Ms,
+}
+
+impl LiveState {
+    pub fn new(balance: f64, now: Ms) -> Self {
+        Self {
+            starting_balance: balance,
+            started_ms: now,
+            account: Account::new(balance),
+            fills_through_ms: now,
+            seen_fills: BTreeMap::new(),
+            opening_order: BTreeMap::new(),
+            adopted: BTreeMap::new(),
+            observed_to_ms: 0,
+            decided_to_ms: 0,
+        }
     }
 }
 
@@ -148,11 +187,18 @@ impl ObjectStore for MemoryStore {
 }
 
 pub const STATE_OBJECT: &str = "engine_state.json";
+/// A live bot's state, apart from a paper account the same bot had.
+pub const LIVE_STATE_OBJECT: &str = "engine_live_state.json";
 
-/// The day's fill log: one JSON fill per line, the backtest report's `Fill`
+/// The paper account's fill log, and a real account's, apart because the
+/// console replays the paper one from an empty account.
+pub const FILLS_LOG: &str = "engine_fills";
+pub const LIVE_FILLS_LOG: &str = "engine_live_fills";
+
+/// The day's object of a fill log: one JSON fill per line, the backtest report's `Fill`
 /// shape, rewritten whole on each new fill of that UTC day.
-pub fn fills_object(day: &str) -> String {
-    format!("engine_fills/{day}.jsonl")
+pub fn fills_object(log: &str, day: &str) -> String {
+    format!("{log}/{day}.jsonl")
 }
 
 /// `YYYY-MM-DD` of a UTC millisecond timestamp.
@@ -171,15 +217,32 @@ pub fn utc_day(ms: Ms) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-pub async fn load_state(store: &dyn ObjectStore) -> anyhow::Result<Option<PaperState>> {
-    match store.get(STATE_OBJECT).await? {
+async fn load<T: serde::de::DeserializeOwned>(
+    store: &dyn ObjectStore,
+    name: &str,
+) -> anyhow::Result<Option<T>> {
+    match store.get(name).await? {
         None => Ok(None),
         Some(text) => Ok(Some(serde_json::from_str(&text)?)),
     }
 }
 
+pub async fn load_state(store: &dyn ObjectStore) -> anyhow::Result<Option<PaperState>> {
+    load(store, STATE_OBJECT).await
+}
+
 pub async fn save_state(store: &dyn ObjectStore, state: &PaperState) -> anyhow::Result<()> {
     store.put(STATE_OBJECT, serde_json::to_string(state)?).await
+}
+
+pub async fn load_live_state(store: &dyn ObjectStore) -> anyhow::Result<Option<LiveState>> {
+    load(store, LIVE_STATE_OBJECT).await
+}
+
+pub async fn save_live_state(store: &dyn ObjectStore, state: &LiveState) -> anyhow::Result<()> {
+    store
+        .put(LIVE_STATE_OBJECT, serde_json::to_string(state)?)
+        .await
 }
 
 #[cfg(test)]

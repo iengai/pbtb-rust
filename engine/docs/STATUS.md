@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-23 -- real accounts
+
+**Changed.** Workspace 0.2.7. `engine-live` trades a real Bybit account (`docs/DESIGN.md`, Real accounts) through `runner/crates/exchange-bybit`, the client the rs bots trade with. Off unless the bot has a real key and the config sets `live.real_money`. `Account::extend_fill` counts the parts of one order as one leg. Both engine images now build with `runner/` as a second context. Why: the owner wants a small high-risk tier of copied strategies on real money, and all but one run on this engine.
+
+**Verified.** Unit tests against an exchange in memory: ladder, partial fills, refused and lost orders, forced exits, liquidation, restart. Not verified against Bybit: that needs an account.
+
+**Next.** Build the image; the first real start is the owner's, on a small account.
+
 ## 2026-12-23 -- signals on intraday bars
 
 **Changed.** Workspace 0.2.6, new optional strategy fields (none changes an existing config): `entry.signals` and per symbol `entry_signals`, `entry.min_gap_minutes`, `entry.sell_off_pause`, `exit.signal`, a minute step, offset and minimum profit on `exit.trailing`, the ladder anchor `first_fill_absolute`, and an empty `score.terms`, which ranks by the order of `universe.include` (`docs/DESIGN.md`, Decision step). `Account.last_opened_ms` is new in the saved account and defaults to 0; `Account.highs` is rebuilt, not saved. Paper now runs the close decisions of the minutes between an hour and its late plan, which it dropped before: a rule tied to one minute was lost there every hour. Why: three copied Bybit leaders (Father Investcoin, Eco lifestyle, Iron Edge) open on 1m or 5m indicators. Their fitted values stay in the bots' runtime configs.

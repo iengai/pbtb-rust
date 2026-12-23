@@ -60,22 +60,31 @@ impl Default for PaperParams {
     }
 }
 
+/// `live.real_money`: the config's own consent to trade a real exchange key.
+/// A config without it runs on a paper key only, so a paper template put on
+/// a real bot refuses to start.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RealMoney {
+    /// Cross leverage set on every symbol, capped at the exchange's maximum.
+    /// It decides the margin the resting ladder locks up, not the exposure.
+    pub leverage: u32,
+}
+
 /// What the runner reads out of the bot's config.
 #[derive(Clone, Debug)]
 pub struct BotConfig {
     pub user: String,
     pub strategy: StrategyConfig,
     pub paper: PaperParams,
+    pub real_money: Option<RealMoney>,
 }
 
 /// How the bot trades, from its API-key entry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Mode {
-    Paper {
-        balance: f64,
-    },
-    /// A real exchange key. This build has no live broker and refuses it.
-    Live,
+    Paper { balance: f64 },
+    Live { key: String, secret: String },
 }
 
 pub fn parse_config(text: &str) -> Result<BotConfig, EnvelopeError> {
@@ -110,10 +119,24 @@ pub fn parse_config(text: &str) -> Result<BotConfig, EnvelopeError> {
         Some(v) => serde_json::from_value(v.clone())
             .map_err(|e| EnvelopeError::Config(format!("paper: {e}")))?,
     };
+    let real_money = match doc.pointer("/live/real_money") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let r: RealMoney = serde_json::from_value(v.clone())
+                .map_err(|e| EnvelopeError::Config(format!("live.real_money: {e}")))?;
+            if r.leverage == 0 {
+                return Err(EnvelopeError::Config(
+                    "live.real_money.leverage must be > 0".into(),
+                ));
+            }
+            Some(r)
+        }
+    };
     Ok(BotConfig {
         user,
         strategy,
         paper,
+        real_money,
     })
 }
 
@@ -127,13 +150,31 @@ pub fn parse_mode(keys_text: &str, user: &str) -> Result<Mode, EnvelopeError> {
         .get(user)
         .ok_or_else(|| EnvelopeError::Keys(format!("no entry for {user:?}")))?;
     let key = entry.get("key").and_then(Value::as_str).unwrap_or_default();
-    if !key.trim().eq_ignore_ascii_case(PAPER_API_KEY) {
-        return Ok(Mode::Live);
-    }
-    let balance = entry
+    let secret = entry
         .get("secret")
         .and_then(Value::as_str)
-        .and_then(|s| s.trim().parse::<f64>().ok())
+        .unwrap_or_default()
+        .trim();
+    if !key.trim().eq_ignore_ascii_case(PAPER_API_KEY) {
+        if key.trim().is_empty() || secret.is_empty() {
+            return Err(EnvelopeError::Keys(format!(
+                "{user:?} has no key or no secret"
+            )));
+        }
+        let exchange = entry.get("exchange").and_then(Value::as_str);
+        if exchange.is_some_and(|e| e != "bybit") {
+            return Err(EnvelopeError::Keys(format!(
+                "{user:?} is not a bybit account"
+            )));
+        }
+        return Ok(Mode::Live {
+            key: key.trim().to_string(),
+            secret: secret.to_string(),
+        });
+    }
+    let balance = secret
+        .parse::<f64>()
+        .ok()
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(DEFAULT_PAPER_BALANCE);
     Ok(Mode::Paper { balance })
@@ -183,19 +224,42 @@ mod tests {
     #[test]
     fn paper_key_and_balance() {
         let keys = r#"{"bot1": {"exchange": "bybit", "key": " Paper ", "secret": "300"}}"#;
-        assert_eq!(
-            parse_mode(keys, "bot1").unwrap(),
-            Mode::Paper { balance: 300.0 }
-        );
+        assert!(parse_mode(keys, "bot1").unwrap() == Mode::Paper { balance: 300.0 });
         let keys = r#"{"bot1": {"key": "paper", "secret": "x"}}"#;
-        assert_eq!(
-            parse_mode(keys, "bot1").unwrap(),
-            Mode::Paper {
-                balance: DEFAULT_PAPER_BALANCE
-            }
-        );
+        let default = Mode::Paper {
+            balance: DEFAULT_PAPER_BALANCE,
+        };
+        assert!(parse_mode(keys, "bot1").unwrap() == default);
         let keys = r#"{"bot1": {"key": "abc", "secret": "def"}}"#;
-        assert_eq!(parse_mode(keys, "bot1").unwrap(), Mode::Live);
+        let live = Mode::Live {
+            key: "abc".into(),
+            secret: "def".into(),
+        };
+        assert!(parse_mode(keys, "bot1").unwrap() == live);
         assert!(parse_mode(keys, "other").is_err());
+        for bad in [
+            r#"{"b": {"key": "abc", "secret": ""}}"#,
+            r#"{"b": {"key": "", "secret": "def"}}"#,
+            r#"{"b": {"exchange": "hyperliquid", "key": "abc", "secret": "def"}}"#,
+        ] {
+            assert!(parse_mode(bad, "b").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn real_money_is_off_unless_the_config_says_so() {
+        assert_eq!(
+            parse_config(&envelope(strategy())).unwrap().real_money,
+            None
+        );
+        let with = |v: Value| {
+            let mut doc: Value = serde_json::from_str(&envelope(strategy())).unwrap();
+            doc["live"]["real_money"] = v;
+            parse_config(&doc.to_string())
+        };
+        let on = with(serde_json::json!({"leverage": 25})).unwrap();
+        assert_eq!(on.real_money, Some(RealMoney { leverage: 25 }));
+        assert!(with(serde_json::json!({"leverage": 0})).is_err());
+        assert!(with(serde_json::json!(true)).is_err());
     }
 }

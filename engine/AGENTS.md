@@ -24,7 +24,7 @@ decision), then the check.
 | domain | `engine-core/src/domain/`: market types, indicators, strategy config, account, orders | nothing else in the engine |
 | usecase | `engine-core/src/usecase/`: `decide()`, `match_bar()` and future steps | domain |
 | ports | `engine-core/src/ports.rs`: `MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `IntrabarSource` | domain |
-| infra | `engine-backtest`, `engine-data`, future live/paper crates: implement ports, do I/O | `engine-core` only |
+| infra | `engine-backtest`, `engine-data`, `engine-live` (paper and real accounts): implement ports, do I/O | `engine-core` only |
 | interface | `engine-cli` (`pbtb-bt`), `engine-bc` (`pbtb-bc`), future live binaries: parse input, wire infra into usecases | any of the above |
 | interface (standalone) | `engine-opt` (`pbtb-opt`): parameter search over resident scorer processes (`docs/OPTIMIZER.md`) | no engine crate; it reaches strategies only through a scorer process |
 | interface (research) | `engine-lab` (`pbtb-lab`): factor-lab tools such as the TM-lite label panel (`docs/LAB.md`); never feeds `decide()` | `engine-data` |
@@ -92,7 +92,9 @@ decision), then the check.
 - Data from other tools (passivbot caches) is read-only; map its names from
   the exchange's instrument list, never from a directory listing.
 - Never trade from here without an explicit instruction in the current
-  session; there is no live `Broker`.
+  session. `engine-live` trades a real Bybit account only when the bot has a
+  real key and its config sets `live.real_money`; an agent never adds that
+  field to a bot, or starts one that has it.
 - Every S3 object an engine runtime writes gets its entry in pbtb-rust's
   `docs/data-model.md` in the same PR.
 

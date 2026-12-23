@@ -133,6 +133,33 @@ run on the trader's positions. A fill that does not fit the strategy's
 position (an add after its exit, an entry while one is open, the other
 side) is skipped and counted.
 
+## Real accounts
+
+`engine-live` trades a real key when the config sets `live.real_money:
+{"leverage": N}`; without it a real key exits 24. `LiveTrader` shares
+`decide()` and `Account` with the backtest and paper; only fills differ:
+
+- Every pass (3 s) reads executions, positions, balance and open orders.
+  Executions go through `Account::apply_fill`, parts of one order as one leg;
+  the balance is the exchange's (equity less unrealised PnL), so funding and
+  fees are in it.
+- While a position differs from the exchange's nothing is ordered; after
+  30 s the exchange's is taken (a liquidation is not a trade execution).
+- Each closed minute is decided once: forced exits (orders cancelled first,
+  retried for a minute) and, within 30 s of the close, entries at the market.
+  Resting orders are compared every pass and only the difference is sent; a
+  refused one waits 5 minutes.
+- A new bot needs a flat account. What the exchange does not say (ladder leg,
+  opening time, best price) is in `engine_live_state.json`.
+- Refused at start: `exit.stop_loss`, `ladder.add_mode: scan`, an entry band
+  or pullback, a strategy that does not name its symbols.
+
+Differences from paper: a take-profit moves up to about 3 s after an add
+fills; between a full take-profit and the next pass the remaining adds still
+rest; market orders pay the real spread; the whole ladder rests at once and
+locks notional / leverage as margin, so a leverage too low for the ladder gets
+its last adds refused.
+
 ## Behaviour overlap
 
 `usecase::overlap` scores how closely one trader's positions reproduce

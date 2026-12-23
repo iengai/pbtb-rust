@@ -145,6 +145,8 @@ Bucket: {project}-{env}-bot-configs
         ├── paper_state.json # Paper bot's simulated account (v9 image)
         ├── paper_state_rs.json # Paper bot's simulated account (rs runner, lines 8 and 9)
         ├── engine_state.json   # Paper account of a self-built engine bot (pbtb1)
+        ├── engine_live_state.json # The same bot's memory when it trades a real key
+        ├── engine_live_fills/  # Its fills on the real account, one object per UTC day
         └── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
 ```
 
@@ -218,6 +220,12 @@ Bucket: {project}-{env}-bot-configs
   reconciling paper against a backtest of the same period. The console's
   trade history replays the whole log from an empty account to give each
   fill its PnL, so a log that outlives its account misprices what follows.
+- `{user_id}/{bot_id}/engine_live_state.json` and `engine_live_fills/` — a
+  self-built engine bot trading a real key: what the exchange does not report
+  (ladder leg, opening time, best price, executions already applied), saved
+  every minute and after every fill, and its fills in the same shape. No other
+  service reads them. Without the state a bot refuses to start on an account
+  that is not flat.
 
 ## S3 (market data)
 

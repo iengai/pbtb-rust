@@ -65,7 +65,7 @@ jobs:
       - name: Compute source hash
         id: hash
         run: |
-          H='${{ hashFiles('engine/crates/engine-core/**', 'engine/crates/engine-live/**', 'engine/Cargo.toml', 'engine/Cargo.lock') }}'
+          H='${{ hashFiles('engine/crates/engine-core/**', 'engine/crates/engine-live/**', 'runner/crates/exchange-bybit/**', 'runner/Cargo.toml', 'engine/Cargo.toml', 'engine/Cargo.lock') }}'
           [ -n "$H" ] || { echo "hashFiles matched nothing - refusing to build a bogus tag" >&2; exit 1; }
           echo "src_tag=src-${{ steps.line.outputs.line_tag }}-$H" >> "$GITHUB_OUTPUT"
 
@@ -148,6 +148,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: engine
+          build-contexts: |
+            runner=runner
           file: engine/crates/engine-live/Dockerfile
           platforms: linux/arm64
           build-args: |
