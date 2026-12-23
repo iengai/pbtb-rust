@@ -425,6 +425,39 @@ async fn a_position_that_grew_unexplained_takes_no_adds() {
 }
 
 #[tokio::test]
+async fn an_adopted_position_restarts_the_trailing_run_only_if_it_grew() {
+    let exit = json!({"exit": {
+        "take_profit": 0.5,
+        "trailing": {"threshold": 0.01, "retracement": 0.005}
+    }});
+    for (side, qty, exits) in [("pbtb1-a", 0.2, false), ("pbtb1-p", 0.04, true)] {
+        let fake = exchange();
+        let mut t = holding(&fake, exit.clone()).await;
+        minute(&mut t, T0 + 2 * MINUTE_MS, 102.0, 2_000).await;
+        fake.book().late = true;
+        let at = T0 + 2 * MINUTE_MS + 3_000;
+        fake.fill(side, qty, at);
+        pass(&mut t, at + 1_000).await;
+        pass(&mut t, at + 1_000 + ADOPT_AFTER_MS).await;
+        log(&fake);
+        // The bar the add filled in: its high may be from before the add.
+        let bar = Candle {
+            ts: T0 + 2 * MINUTE_MS,
+            open: 102.0,
+            high: 102.0,
+            low: 98.0,
+            close: 101.0,
+            turnover: 1.0,
+        };
+        let to = T0 + 3 * MINUTE_MS;
+        t.observe(&BTreeMap::from([(SYM.to_string(), vec![bar])]), to);
+        pass(&mut t, to + 2_000).await;
+        let sent = log(&fake).iter().any(|x| x.starts_with("t "));
+        assert_eq!(sent, exits, "{side}");
+    }
+}
+
+#[tokio::test]
 async fn a_restart_refuses_a_config_that_does_not_trade_what_is_held() {
     let fake = exchange();
     let t = holding(&fake, json!({})).await;
