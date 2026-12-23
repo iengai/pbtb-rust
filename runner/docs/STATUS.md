@@ -2,6 +2,18 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-23 -- line 9 holds entries while an acknowledged one is missing
+
+**Changed.** `v9/entry_confirm.rs` (D49, passivbot #2521): an acknowledged
+entry that leaves the open orders without its fill in the ledger and the
+position holds its side's new entries, for at most 5 min.
+
+**Verified.** Unit tests; `fakev9/hsl3` replay: REPLAY_RESULT.
+No live occurrence has been observed.
+
+**Next.** v900 rebuild and paper restart. Then the pre-create filter's
+all-or-nothing skip.
+
 ## 2026-12-23 -- insufficient-margin entries no longer restart the bot
 
 **Changed.** `110007` on an entry holds that symbol and side's entries for
@@ -17,7 +29,7 @@ rejection has been observed with it.
 what stopped the abot runner in November.
 
 **Next.** v900 rebuild and paper restart; the line-8 image needs the owner's
-approval. Then the missing-acknowledged-entry hold (passivbot #2521), and the
+approval. Then the missing-acknowledged-entry hold (D49) and the
 pre-create filter's all-or-nothing skip: v9.0.0 drops only the symbols
 without a quote, the runner drops the whole create list.
 

@@ -801,7 +801,7 @@ async fn run_bot_v9(
                 } else if active {
                     match exec.execute(&plan, now).await {
                         Ok(r) => {
-                            runner.record_sent_creates(r.creates_sent);
+                            runner.record_wave(&cycle, &r);
                             if let Some(dog) = watchdog {
                                 dog.accepted();
                             }
@@ -821,9 +821,12 @@ async fn run_bot_v9(
                                     cancels = release.cancels.len(),
                                     "[order] releasing cancels postponed by close-first"
                                 );
-                                if let Err(e) = exec.execute(&release, now).await {
-                                    tracing::error!(error = %e, "restart requested");
-                                    return BotExit::Restart(e.to_string());
+                                match exec.execute(&release, now).await {
+                                    Ok(r) => runner.record_wave(&cycle, &r),
+                                    Err(e) => {
+                                        tracing::error!(error = %e, "restart requested");
+                                        return BotExit::Restart(e.to_string());
+                                    }
                                 }
                             }
                         }

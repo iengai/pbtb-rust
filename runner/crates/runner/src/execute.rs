@@ -33,6 +33,11 @@ pub struct WaveReport {
     pub creates_sent: usize,
     pub creates_ok: usize,
     pub failures: usize,
+    /// Acknowledged creates, with their exchange ids.
+    pub created: Vec<OrderRec>,
+    /// Ids of the orders whose cancel was acknowledged, those already gone
+    /// excluded: such an order may have filled.
+    pub cancelled: Vec<String>,
     /// A cancel went out: the next cycle must refresh every surface before
     /// creating in its scope (cancel-first barrier, the loop refreshes all
     /// surfaces at the start of every cycle anyway).
@@ -183,6 +188,8 @@ impl Executor {
                                 // (executor.py:1420-1440): the symbol is
                                 // state-dirty for this wave.
                                 dirty.insert(symbol.clone());
+                            } else {
+                                report.cancelled.push(id.clone());
                             }
                         }
                         Err(e) => {
@@ -289,6 +296,7 @@ impl Executor {
                             report.creates_ok += 1;
                             let mut done = (*o).clone();
                             done.id = Some(ack.id.clone());
+                            report.created.push(done.clone());
                             self.recent.push(RecentExecution {
                                 order: done,
                                 timestamp_ms: now_ms,
@@ -519,6 +527,9 @@ mod tests {
         };
         let r = rt(ex.execute(&plan, 1_000)).unwrap();
         assert_eq!(r.cancels_ok, 2); // already-gone counts as success
+        assert_eq!(r.cancelled, vec!["c1".to_string()]);
+        assert_eq!(r.created.len(), 1);
+        assert_eq!(r.created[0].id.as_deref(), Some("n0"));
         assert_eq!(r.failures, 1);
         assert_eq!(r.dirty_symbols, vec!["A".to_string(), "B".to_string()]);
         assert_eq!(r.skipped_dirty, 2);

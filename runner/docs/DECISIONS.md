@@ -1925,3 +1925,20 @@ fill-confirmation state D32 lists is still not ported.
   create of a cycle that lacks a valid quote, that close included.
 - The hold is per process: a restart forgets it, and the first rejection
   after it starts a new one.
+
+## D49 (2026-12-23) Line 9 waits for an acknowledged entry that goes missing
+
+- An entry the exchange acknowledged can leave the open orders before its
+  fill and position arrive. The 15 s recent-execution guard then ends first
+  and the next plan places the entry again on top of the first one. Line 9
+  holds new entries on that symbol and side (both sides in one-way mode)
+  until the order rests again, or it is complete (filled in full, or its
+  cancel acknowledged) and the position has its fills, for at most 5 min.
+  passivbot #2521, after v9.0.0; `v9/entry_confirm.rs`.
+- An order the exchange drops without a fill, such as a late post-only
+  rejection, waits the full 5 min, as in passivbot: the private reads the
+  runner makes cannot tell it from a late fill.
+- Bybit's cancel acknowledgment carries no quantity. A cancelled entry
+  settles once the fills, read again before the next plan, hold at least
+  what its open order last showed as filled.
+- Line 8 keeps the 15 s guard only. The tracking is per process.
