@@ -16,6 +16,7 @@ import {
 } from "../chart/returnCurve";
 import { Play, Restart, Stop, Trash } from "../components/icons";
 import {
+  AccountBadge,
   Badge,
   Chips,
   Crumbs,
@@ -122,7 +123,7 @@ export function BotDetail() {
                 <h1 className="lg">{d.name}</h1>
                 <PhasePill phase={d.phase} enabled={d.enabled} />
                 <Badge>{d.exchange.toUpperCase()}</Badge>
-                {d.paper && <Badge>{t.bots.paperFills.badge}</Badge>}
+                <AccountBadge paper={d.paper} />
               </div>
               <div className="sub" style={{ marginTop: 4 }}>
                 {t.bots.detail.desiredRuntime(

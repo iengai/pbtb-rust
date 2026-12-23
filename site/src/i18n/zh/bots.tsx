@@ -6,6 +6,8 @@ export const bots: typeof en = {
   long: "多",
   short: "空",
   continueLabel: "继续",
+  liveBadge: "实盘",
+  paperBadge: "虚拟盘",
 
   // --- Bots：列表页 ---
   list: {
@@ -86,7 +88,6 @@ export const bots: typeof en = {
   // --- BotDetail：虚拟盘成交记录 ---
   paperFills: {
     title: "交易记录（虚拟盘）",
-    badge: "虚拟盘",
     hint: "模拟成交，不会发到交易所，所以交易所里查不到，只记录在这里。",
     loading: "交易记录",
     none: "还没有成交。",

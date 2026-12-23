@@ -11,7 +11,7 @@ export type BotSummary = {
   enabled: boolean;
   runtime: Runtime;
   /** A paper bot: simulated fills on public market data, no exchange account behind it. */
-  paper?: boolean;
+  paper: boolean;
   phase: Phase | null;
   created_at: number;
   updated_at: number;
