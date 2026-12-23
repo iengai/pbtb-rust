@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-23 -- moving-average bands, timed exits, entry cadence
+
+**Changed.** Workspace 0.2.4, new optional strategy fields (none changes an existing config): `intraday.bar_minutes`, `entry.band`, `entry.cadence_minutes`, `exit.timed` with `exit.timed_step_minutes`, and per symbol `leg_distances`, `entry_band`, `timed_exits` (`docs/DESIGN.md`, Decision step). `Position.last_fill_ms` and `Account.closes` are new in the saved account and default when absent. Why: two copied Bybit leaders need them. Ever-Gain rests entries at a fraction under a 15m average, takes a smaller profit as the position ages and finally closes at another 15m average; Husky-Hamsters reopens at 5-minute marks. Their fitted values stay in the bots' runtime configs.
+
+**Verified.** Unit tests in core, backtest and paper. Backtest on Binance 1m, 2026-09-23..12-22, against the leaders' own fills (same symbol, within 30 min and 0.5%, F1 of entry / add / exit): Ever-Gain on 16 symbols with parameters fitted on the first 60% of each symbol's trades, 0.76 / 0.57 / 0.58 on the rest; Husky-Hamsters on HYPE 0.78 / 0.82 / 0.79 on its last 40%.
+
+**Next.** Rebuild the engine image, start one paper bot per leader, and recount the overlap on fills made after 12-23.
+
 ## 2026-12-19 -- pullback entries trigger inside the minute
 
 **Changed.** `decide::pullback_trigger`: a flat symbol with an entry pullback whose 1m candle reaches the level (range extreme x (1 -/+ pullback)) enters at that level; a candle that opened past it keeps the close rule, since the price was there before the gates were checked. The backtest's and paper's `every_minute` entry step price that symbol there instead of at the close. A candle that set the extreme itself keeps the close rule, since the order of its high and low is unknown. `configs/top_trading.json` HYPE pullback 1.1% -> 1%. Why: Top_Trading's HYPE re-entries came 1.03-1.24% under the high since the last close (cycles 1093-1097, 12-16..12-19). A close-only check entered late or missed (cycle 1095: he 19:21, paper 21:02 JST).

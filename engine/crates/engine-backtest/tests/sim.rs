@@ -791,3 +791,30 @@ fn one_candle_fills_several_grid_legs() {
     );
     assert!(r.fills[1..].iter().all(|f| f.ts == 3 * HOUR_MS));
 }
+
+#[test]
+fn a_band_entry_fills_at_its_level_and_the_exit_moves_to_the_average_at_a_mark() {
+    let mut v = serde_json::to_value(minute_grid_cfg(None)).unwrap();
+    v["intraday"] = json!({ "bar_minutes": 5 });
+    v["entry"]["band"] = json!({ "length": 1, "offset": -0.02 });
+    v["exit"] = json!({
+        "take_profit": 0.05,
+        "timed_step_minutes": 5,
+        "timed": [{ "after_minutes": 3, "target": { "ma": { "length": 1, "offset": 0.0 } } }]
+    });
+    let c = StrategyConfig::from_json(&v.to_string()).unwrap();
+    let d = data(&[(100.0, 100.0, 97.5, 99.0)]);
+    let mut m = vec![(100.0, 100.0, 100.0, 100.0); 5];
+    // The bar closing at :05 puts the band at 98, reached in the next minute.
+    m.push((99.0, 99.0, 97.5, 98.5));
+    m.extend([(98.5, 98.5, 98.5, 98.5); 4]);
+    // At :10 the exit rests at that bar's close, 98.5, where the next minute opens.
+    m.push((98.5, 99.0, 98.5, 99.0));
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&Minutes(m))).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 98.0), (Reason::TakeProfit, 98.5)]
+    );
+    assert_eq!(r.fills[0].ts, 3 * HOUR_MS + 6 * MINUTE_MS);
+    assert_eq!(r.fills[1].ts, 3 * HOUR_MS + 10 * MINUTE_MS);
+}

@@ -13,7 +13,7 @@
 //! way a live runner does, so a take-profit follows the new average at once.
 //! Decisions on entries stay hourly, except for `entry.every_minute`
 //! symbols, which are walked every hour and may open at any minute's close
-//! (a pullback crossed inside the minute: at its level, `pullback_trigger`).
+//! (a pullback or band reached inside the minute: there, `entry_trigger`).
 //! Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
 //!
@@ -38,7 +38,7 @@ use engine_core::domain::market::{
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Fill, IntrabarSource};
-use engine_core::usecase::decide::{DecisionInput, decide, pullback_trigger};
+use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger};
 use engine_core::usecase::matching::{Liquidity, match_bar};
 use serde::{Deserialize, Serialize};
 
@@ -759,8 +759,8 @@ impl Sim<'_> {
     /// symbol. Each minute: match each symbol's resting orders, then record
     /// the minute's extremes and close; then one plan at the minute's close:
     /// every walked symbol's reduce-only market orders (stops, risk closes,
-    /// trailing exits) execute there, and symbols that filled take its
-    /// resting orders.
+    /// trailing exits) execute there, and symbols that filled, or whose timed
+    /// exits may move there, take its resting orders.
     fn match_minutes(
         &mut self,
         t: Ms,
@@ -769,6 +769,7 @@ impl Sim<'_> {
         replan: &Replan,
     ) {
         let mut prices = live.clone();
+        let history = self.cfg.intraday_history();
         let mut ts = t;
         while ts < t + HOUR_MS {
             let close_ts = ts + MINUTE_MS;
@@ -789,6 +790,16 @@ impl Sim<'_> {
                         self.acct.observe_flat(&w.symbol, m.high, m.low);
                     }
                     prices.insert(w.symbol.clone(), m.close);
+                    if let Some((width, keep)) = history {
+                        // The level in force during a minute reads the bar before.
+                        self.acct
+                            .observe_close(&w.symbol, close_ts, m.close, width, keep + 1);
+                    }
+                    if self.acct.positions.contains_key(&w.symbol)
+                        && self.cfg.exits_move_at(&w.symbol, close_ts)
+                    {
+                        filled.push(k);
+                    }
                 }
                 // A replay fill inside this minute lands after the minute's
                 // candle, which may hold prices from before it, and before
@@ -798,8 +809,8 @@ impl Sim<'_> {
                 }
             }
             // Exits and risk checks are evaluated at every minute's close,
-            // like a live runner polling; only symbols that filled get new
-            // resting orders.
+            // like a live runner polling; only symbols that filled, or
+            // whose timed exits may move at this close, get new resting orders.
             let plan = replan(&self.acct, &prices, close_ts);
             for (k, w) in walk.iter_mut().enumerate() {
                 if !self.acct.positions.contains_key(&w.symbol) {
@@ -837,7 +848,7 @@ impl Sim<'_> {
 
     /// `entry.every_minute`: at the close of minute `ts`, the plan's entries
     /// for walked symbols that are flat and had a candle this minute execute
-    /// at that close (a pullback crossed inside the minute: at its level),
+    /// at that close (a pullback or band reached inside the minute: there),
     /// and each position opened takes its resting orders at
     /// once, so a take-profit and the reopening share a minute.
     fn enter_at_close(
@@ -859,13 +870,13 @@ impl Sim<'_> {
         if eligible.is_empty() {
             return;
         }
-        // A pullback reached inside the minute enters at its level.
+        // A pullback or band reached inside the minute enters there.
         let mut prices = prices.clone();
         for w in walk.iter().filter(|w| eligible.contains(&w.symbol)) {
             let Some(m) = w.minutes.iter().find(|m| m.ts == ts) else {
                 continue;
             };
-            if let Some(px) = pullback_trigger(self.cfg, &self.acct, &w.symbol, m) {
+            if let Some(px) = entry_trigger(self.cfg, &self.acct, &w.symbol, m) {
                 prices.insert(w.symbol.clone(), px);
             }
         }
@@ -883,8 +894,12 @@ impl Sim<'_> {
             if !self.allowed(o) || self.opening_too_small(o, px) {
                 continue;
             }
-            let fill_px = self.slipped(o.order_side, px);
-            self.fill(o, o.qty, fill_px, self.p.taker_fee, close_ts);
+            // An entry already reached at its level fills there as maker.
+            let (fill_px, fee_rate) = match o.kind {
+                OrderKind::Limit { price } => (price, self.p.maker_fee),
+                _ => (self.slipped(o.order_side, px), self.p.taker_fee),
+            };
+            self.fill(o, o.qty, fill_px, fee_rate, close_ts);
             opened.push(o.symbol.clone());
         }
         if opened.is_empty() {

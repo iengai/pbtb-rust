@@ -41,7 +41,8 @@ pub struct Order {
     pub reason: Reason,
 }
 
-/// `market` orders execute now; `resting` is the complete set of working
+/// `market` orders execute now, at the market or, when one is a limit, at its
+/// price, which the market has just reached; `resting` is the complete set of working
 /// orders the strategy wants, replacing whatever was resting before.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {

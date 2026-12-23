@@ -14,14 +14,15 @@ use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, Or
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
-use engine_core::usecase::decide::{DecisionInput, decide, pullback_trigger};
+use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger};
 use engine_core::usecase::matching::{Liquidity, match_bar};
 
 use crate::envelope::PaperParams;
 use crate::store::PaperState;
 
 /// A [`Broker`] over the paper account. Market orders fill at the price the
-/// trader last set for the symbol, as taker with slippage.
+/// trader last set for the symbol, as taker with slippage; a limit among them
+/// was just reached and fills at its price, as maker.
 pub struct PaperBroker<'a> {
     pub state: &'a mut PaperState,
     pub params: &'a PaperParams,
@@ -105,8 +106,12 @@ impl Broker for PaperBroker<'_> {
             if qty <= 0.0 {
                 continue;
             }
-            let price = self.slipped(o.order_side, px);
-            fills.push(self.execute(o, qty, price, self.params.taker_fee, now));
+            // An entry already reached at its level fills there as maker.
+            let (price, fee_rate) = match o.kind {
+                OrderKind::Limit { price } => (price, self.params.maker_fee),
+                _ => (self.slipped(o.order_side, px), self.params.taker_fee),
+            };
+            fills.push(self.execute(o, qty, price, fee_rate, now));
         }
         // The matcher skips an opening order too small at its fill price; an
         // add below the symbol's minimum quantity the exchange would reject.
@@ -220,12 +225,67 @@ impl PaperTrader {
             .collect()
     }
 
+    /// The watched symbols whose moving averages lack a close completed by
+    /// `at`, with the start of the 1m bars that [`Self::fill_closes`] needs
+    /// for them: after a start, or minutes that were never matched.
+    pub fn missing_closes(&self, state: &PaperState, at: Ms) -> Option<(Ms, BTreeSet<String>)> {
+        let (width, length) = self.cfg.intraday_history()?;
+        // The level in force during a minute reads the bar before.
+        let keep = length + 1;
+        let missing: BTreeSet<String> = self
+            .watched(state)
+            .into_iter()
+            .filter(|s| {
+                let acct = &state.account;
+                acct.average_close(s, at, width, keep).is_none()
+            })
+            .collect();
+        let from = (at.div_euclid(width) - keep as Ms) * width;
+        (!missing.is_empty()).then_some((from, missing))
+    }
+
+    /// Rebuilds the intraday closes of each symbol from its 1m bars up to
+    /// `at`, and replaces the resting orders of the held ones, whose exits
+    /// may rest at an average.
+    pub fn fill_closes(
+        &mut self,
+        state: &mut PaperState,
+        at: Ms,
+        bars: &BTreeMap<String, Vec<Candle>>,
+    ) {
+        let Some((width, length)) = self.cfg.intraday_history() else {
+            return;
+        };
+        for (symbol, bars) in bars {
+            state.account.closes.remove(symbol);
+            for b in bars {
+                state
+                    .account
+                    .observe_close(symbol, b.ts + MINUTE_MS, b.close, width, length + 1);
+            }
+        }
+        let held: BTreeSet<String> = bars
+            .keys()
+            .filter(|s| state.account.positions.contains_key(*s))
+            .filter(|s| !self.cfg.timed_exits(s).is_empty())
+            .cloned()
+            .collect();
+        if !held.is_empty() {
+            let since = state.resting_since_ms;
+            let prices = self.prices.clone();
+            self.replan_symbols(state, at, &prices, &BTreeSet::new(), &held);
+            state.resting_since_ms = since;
+        }
+    }
+
     /// The hourly step at `t` (a whole hour): close held symbols with no bar
     /// for `stale_close_hours`, decide, execute market orders at `prices`,
     /// re-decide on the new account for the resting set, as the backtester
     /// does at each hour. The resting set meets 1m bars from `placed` on
     /// (never before `t`): a plan made late cannot fill on earlier prices.
-    /// Market fills are stamped `now`, when `tickers` priced them.
+    /// Market fills are stamped `now`, when `tickers` priced them. A symbol
+    /// that enters by the minute never opens here: `now` may be long past
+    /// `t`, and its entries are decided at each minute's close.
     pub fn on_hour(
         &mut self,
         state: &mut PaperState,
@@ -249,7 +309,9 @@ impl PaperTrader {
             })
             .map(|(s, &px)| (s.clone(), px))
             .collect();
-        let plan = self.plan(state, t, &live);
+        let mut plan = self.plan(state, t, &live);
+        plan.market
+            .retain(|o| o.reduce_only || !self.cfg.enters_by_the_minute(&o.symbol));
         let mut broker = PaperBroker {
             state,
             params: &self.params,
@@ -311,8 +373,8 @@ impl PaperTrader {
     }
 
     /// `entry.every_minute`: the plan's entries for `flat` symbols execute
-    /// at the minute's close (a pullback crossed inside the minute: at its
-    /// level, `pullback_trigger`), as in the backtest, and each position opened
+    /// at the minute's close (a pullback or band reached inside the minute:
+    /// there, `entry_trigger`), as in the backtest, and each position opened
     /// takes its resting orders at once; other symbols keep theirs.
     fn enter_at_close(
         &mut self,
@@ -321,10 +383,10 @@ impl PaperTrader {
         flat: &BTreeSet<String>,
         bars: &BTreeMap<String, &Candle>,
     ) -> Vec<Fill> {
-        // A pullback reached inside the minute enters at its level.
+        // A pullback or band reached inside the minute enters there.
         let mut prices = self.prices.clone();
         for (s, bar) in bars.iter().filter(|(s, _)| flat.contains(s.as_str())) {
-            if let Some(px) = pullback_trigger(&self.cfg, &state.account, s, bar) {
+            if let Some(px) = entry_trigger(&self.cfg, &state.account, s, bar) {
                 prices.insert(s.clone(), px);
             }
         }
@@ -441,10 +503,11 @@ impl PaperTrader {
     /// one decision at the minute's close, on the latest closes: every held
     /// symbol with a bar this minute has its reduce-only market orders
     /// (stops, risk closes, trailing, max hold) executed at that close, and
-    /// the symbols that filled have their resting orders replaced. A flat
-    /// symbol's bar extends its range for pullback entries, and with
-    /// `entry.every_minute` the flat symbols with a bar may open at that close
-    /// or at a pullback level crossed inside the minute.
+    /// the symbols that filled, or whose timed exits may move at that close,
+    /// have their resting orders replaced. A flat symbol's bar extends its
+    /// range for pullback entries, and with `entry.every_minute` the flat
+    /// symbols with a bar may open at that close, or at a pullback or band
+    /// level reached inside the minute.
     pub fn on_minute_bars(
         &mut self,
         state: &mut PaperState,
@@ -452,6 +515,7 @@ impl PaperTrader {
     ) -> Vec<Fill> {
         let minutes: BTreeSet<Ms> = bars.values().flatten().map(|b| b.ts).collect();
         let mut fills = Vec::new();
+        let history = self.cfg.intraday_history();
         for minute in minutes {
             if minute < state.resting_since_ms {
                 continue;
@@ -508,6 +572,18 @@ impl PaperTrader {
                     state.account.observe_flat(symbol, bar.high, bar.low);
                 }
                 self.prices.insert(symbol.clone(), bar.close);
+                if let Some((width, keep)) = history {
+                    // The level in force during a minute reads the bar before.
+                    state
+                        .account
+                        .observe_close(symbol, close, bar.close, width, keep + 1);
+                }
+                if checked.contains(symbol)
+                    && state.account.positions.contains_key(symbol)
+                    && self.cfg.exits_move_at(symbol, close)
+                {
+                    filled.insert(symbol.clone());
+                }
             }
             if !checked.is_empty() {
                 let prices = self.prices.clone();
@@ -1039,5 +1115,98 @@ mod tests {
             assert_eq!(reasons[0], Reason::TakeProfit, "{s}");
             assert_eq!(reasons[1..], [Reason::Add; 59], "{s}");
         }
+    }
+
+    #[test]
+    fn closes_are_rebuilt_then_a_band_entry_rests_and_exits_by_age() {
+        let cfg = StrategyConfig::from_json(
+            &serde_json::json!({
+                "version": 1, "name": "t", "side": "long",
+                "features": { "ret": { "kind": "return", "hours": 1 } },
+                "universe": { "include": ["A"] },
+                "score": { "terms": [ { "feature": "ret", "weight": 1.0 } ] },
+                "intraday": { "bar_minutes": 15 },
+                "entry": {
+                    "top_n": 1, "every_minute": true,
+                    "band": { "length": 2, "offset": -0.02 }
+                },
+                "ladder": { "initial": { "quote": 98.0 }, "max_legs": 1 },
+                "exit": {
+                    "take_profit": 0.05, "timed_step_minutes": 15,
+                    "timed": [
+                        { "after_minutes": 10, "target": { "ma": { "length": 2, "offset": 0.0 } } }
+                    ]
+                },
+                "risk": { "max_positions": 1 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut trader = PaperTrader::new(cfg, params());
+        trader.set_instruments(vec![Instrument {
+            symbol: "A".into(),
+            listed_ms: 0,
+            min_qty: 0.0,
+            qty_step: 0.0,
+            margin_tiers: Vec::new(),
+        }]);
+        trader.on_hour_bar("A", &bar(0, 100.0, 100.0));
+        trader.on_hour_bar("A", &bar(HOUR_MS, 100.0, 100.0));
+        let mut state = PaperState::new(1000.0, 0);
+        let t = 2 * HOUR_MS;
+        let minutes = |from: Ms, n: i64, high: f64, low: f64| {
+            let bars = (0..n)
+                .map(|i| bar(from + i * MINUTE_MS, high, low))
+                .collect();
+            BTreeMap::from([("A".to_string(), bars)])
+        };
+
+        let (from, symbols) = trader.missing_closes(&state, t).unwrap();
+        assert_eq!(from, t - 45 * MINUTE_MS);
+        assert_eq!(symbols, BTreeSet::from(["A".to_string()]));
+        trader.fill_closes(&mut state, t, &minutes(from, 45, 100.0, 100.0));
+        assert_eq!(trader.missing_closes(&state, t), None);
+
+        // An hourly step made late has no say on a band entry.
+        let late = t + 41 * MINUTE_MS;
+        let tickers = BTreeMap::from([("A".to_string(), 97.0)]);
+        assert!(trader.on_hour(&mut state, t, &tickers, t, late).is_empty());
+        state.resting_since_ms = t;
+
+        // The band at 98 fills there as maker, without slippage.
+        let fills = trader.on_minute_bars(&mut state, &minutes(t, 1, 100.0, 97.0));
+        assert_eq!(fills.len(), 1);
+        assert_eq!((fills[0].price, fills[0].ts), (98.0, t + MINUTE_MS));
+        assert!((fills[0].fee - 98.0 * trader.params.maker_fee).abs() < 1e-9);
+        let resting = |s: &PaperState| s.resting.iter().map(|o| o.kind).collect::<Vec<_>>();
+        let tp = 98.0 * 1.05;
+        assert_eq!(resting(&state), vec![OrderKind::Limit { price: tp }]);
+
+        // At the 15-minute mark the closing limit moves to the average.
+        let next = t + MINUTE_MS;
+        trader.on_minute_bars(&mut state, &minutes(next, 13, 99.0, 99.0));
+        assert_eq!(resting(&state), vec![OrderKind::Limit { price: tp }]);
+        trader.on_minute_bars(&mut state, &minutes(t + 14 * MINUTE_MS, 1, 99.0, 99.0));
+        assert_eq!(resting(&state), vec![OrderKind::Limit { price: 99.5 }]);
+
+        // Lost closes leave no exit; loading them puts it back.
+        let at = t + 15 * MINUTE_MS;
+        let closes = std::mem::take(&mut state.account.closes);
+        let prices = trader.prices.clone();
+        trader.replan(&mut state, at, &prices);
+        assert_eq!(resting(&state), vec![]);
+        let (from, _) = trader.missing_closes(&state, at).unwrap();
+        let mut bars = minutes(from, 30, 100.0, 100.0);
+        bars.get_mut("A")
+            .unwrap()
+            .extend(minutes(t, 15, 99.0, 99.0).remove("A").unwrap());
+        trader.fill_closes(&mut state, at, &bars);
+        assert_eq!(state.account.closes, closes);
+        assert_eq!(resting(&state), vec![OrderKind::Limit { price: 99.5 }]);
+        let fills = trader.on_minute_bars(&mut state, &minutes(t + 15 * MINUTE_MS, 1, 100.0, 99.0));
+        assert_eq!(
+            (fills[0].price, fills[0].reason),
+            (99.5, Reason::TakeProfit)
+        );
     }
 }
