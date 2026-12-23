@@ -481,6 +481,29 @@ async fn an_exit_waits_for_its_own_symbol_only() {
 }
 
 #[tokio::test]
+async fn a_refused_exit_is_tried_in_every_minute_it_is_due() {
+    let fake = exchange();
+    let exit = json!({"exit": {
+        "take_profit": 0.5,
+        "trailing": {"threshold": 0.01, "retracement": 0.005}
+    }});
+    let mut t = holding(&fake, exit).await;
+    minute(&mut t, T0 + 2 * MINUTE_MS, 102.0, 2_000).await;
+    log(&fake);
+    fake.book().refuse = Some(ExchangeError::Rejected {
+        code: "110007".into(),
+        msg: "ab not enough".into(),
+    });
+    for (i, late) in [(3, 2_000), (4, 4_000), (5, 1_000), (6, 5_000)] {
+        let to = T0 + i * MINUTE_MS;
+        minute(&mut t, to, 101.0, late).await;
+        assert_eq!(log(&fake).last().unwrap(), "t 0.1 @ 0", "minute {i}");
+        pass(&mut t, to + 50_000).await;
+        assert_eq!(log(&fake).last().unwrap(), "t 0.1 @ 0", "minute {i}, later");
+    }
+}
+
+#[tokio::test]
 async fn a_held_symbol_without_a_price_keeps_its_orders() {
     let fake = exchange();
     let t = holding(&fake, json!({})).await;

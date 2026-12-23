@@ -81,6 +81,13 @@ struct Working {
     lost_since: Option<Ms>,
 }
 
+/// A forced exit being done: the minute it is due in and when it was decided.
+struct Exit {
+    reason: Reason,
+    minute: Ms,
+    decided_ms: Ms,
+}
+
 /// Drives the strategy on a real account.
 pub struct LiveTrader {
     pub cfg: StrategyConfig,
@@ -102,8 +109,8 @@ pub struct LiveTrader {
     unsettled: BTreeSet<String>,
     /// Since when a symbol's position has differed from the exchange's.
     differs_since: BTreeMap<String, Ms>,
-    /// Forced exits still to be done, with the time they were decided.
-    exits: BTreeMap<String, (Reason, Ms)>,
+    /// Forced exits still to be done.
+    exits: BTreeMap<String, Exit>,
     /// Refused orders and when each may be tried again.
     refused: BTreeMap<(String, String), Ms>,
     next_id: u64,
@@ -509,7 +516,15 @@ impl LiveTrader {
         for o in plan.market {
             if o.reduce_only {
                 if undecided && !self.unsettled.contains(&o.symbol) {
-                    self.exits.entry(o.symbol).or_insert((o.reason, now));
+                    // The same minute never extends its own retry.
+                    if self.exits.get(&o.symbol).is_none_or(|e| e.minute < at) {
+                        let exit = Exit {
+                            reason: o.reason,
+                            minute: at,
+                            decided_ms: now,
+                        };
+                        self.exits.insert(o.symbol, exit);
+                    }
                 } else {
                     due.insert(o.symbol);
                 }
@@ -522,7 +537,7 @@ impl LiveTrader {
         }
         let positions = &self.state.account.positions;
         self.exits
-            .retain(|s, (_, t)| positions.contains_key(s) && now - *t <= EXIT_RETRY_MS);
+            .retain(|s, e| positions.contains_key(s) && now - e.decided_ms <= EXIT_RETRY_MS);
         self.refused.retain(|_, until| *until > now);
 
         let desired: Vec<ex::NewOrder> = plan
@@ -556,7 +571,7 @@ impl LiveTrader {
             .exits
             .iter()
             .filter(|(s, _)| !self.unsettled.contains(*s))
-            .filter_map(|(s, (reason, _))| {
+            .filter_map(|(s, exit)| {
                 let p = self.state.account.positions.get(s)?;
                 Some(Order {
                     symbol: s.clone(),
@@ -565,7 +580,7 @@ impl LiveTrader {
                     qty: p.qty,
                     kind: OrderKind::Market,
                     reduce_only: true,
-                    reason: *reason,
+                    reason: exit.reason,
                 })
             })
             .chain(entries)
