@@ -16,6 +16,16 @@ export const common = {
     stopped: "Stopped",
     unknown: "Unknown",
   },
+  // The words of the water pictures: 0% is the surface.
+  sea: {
+    surface: "Surface 0%",
+    surfaceZero: "Surface 0",
+    period: "Period",
+    days: (n: number) => `${n} ${n === 1 ? "day" : "days"}`,
+    lastDays: (n: number) => `last ${n} days`,
+    replay: (n: number) => `Replay ${n} days`,
+    stopReplay: "Stop replay",
+  },
   retry: "Retry",
   dismiss: "Dismiss",
   cancel: "Cancel",

@@ -1,106 +1,87 @@
-import { exchangeLabel } from "../data/exchange";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useLoad } from "../api/hooks";
-import { ChartCaption, RangeSelector, ReturnChart, useRangeLabel } from "../chart/ReturnChart";
-import { DEFAULT_RANGE, fmtDate, fmtPct, fmtSignedPct, selectWindow } from "../chart/returnCurve";
-import { asSeries, headline } from "../chart/showcase";
-import { Badge, Crumbs, ErrorBanner, Loading } from "../components/ui";
+import { ChartCaption, ConfigStrip, CurveSea, periodUnder, useRangeLabel } from "../chart/ReturnSea";
+import { DEFAULT_RANGE, fmtDate, selectWindow } from "../chart/returnCurve";
+import { asSeries } from "../chart/showcase";
+import { useScrub } from "../chart/useReplay";
+import { signed } from "../chart/water";
+import { BackLink, Facts } from "../components/Sea";
+import { Badge, ErrorBanner, Loading } from "../components/ui";
+import { exchangeLabel } from "../data/exchange";
 import { staticData } from "../data/static";
 import { useT } from "../i18n/locale";
 
-// One showcase bot's curve, from its public file: the owner's chart with the
-// config periods, and no money tiles because the public series carries none.
+// One showcase bot's curve, from its public file: the owner's picture with the
+// config periods, and no money figures because the public series carries none.
 export function ShowcaseBot() {
   const { pid = "" } = useParams();
   const t = useT();
   const rangeLabel = useRangeLabel();
   const [range, setRange] = useState(DEFAULT_RANGE);
+  const scrub = useScrub();
   const { data, error, loading, reload } = useLoad(() => staticData.showcaseBot(pid), `showcase:${pid}`);
-  const win = data ? selectWindow(asSeries(data), range) : null;
+  const win = useMemo(() => (data ? selectWindow(asSeries(data), range) : null), [data, range]);
   const ok = win?.kind === "ok" ? win : null;
-  const head = data ? headline(data) : null;
+
+  if (!data) {
+    return (
+      <div className="wrap">
+        <ErrorBanner error={error} onRetry={reload} />
+        {loading && <Loading what={t.showcase.loadingBot} />}
+        {!loading && !error && (
+          <div className="msg">
+            {t.showcase.notFound} <Link to="/p">{t.showcase.title}</Link>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <>
-      <Crumbs items={[{ to: "/p", label: t.showcase.title }, { label: data?.name ?? <span className="mono">{pid}</span> }]} />
-      <ErrorBanner error={error} onRetry={reload} />
-      {loading && !data && <Loading what={t.showcase.loadingBot} />}
-      {!loading && !error && !data && (
-        <div className="msg">
-          {t.showcase.notFound} <Link to="/p">{t.showcase.title}</Link>
-        </div>
-      )}
-      {data && (
-        <>
-          <div className="page-head top">
-            <div style={{ minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <h1>{data.name}</h1>
-                <Badge>{data.exchange.toUpperCase()}</Badge>
-              </div>
-              <div className="sub" style={{ marginTop: 4 }}>
-                {head && (
-                  <>
-                    {t.returns.tile.return(rangeLabel(head.label))}: {fmtSignedPct(head.ret)} ·{" "}
-                  </>
-                )}
-                {t.showcase.updated(fmtDate(data.generated_at))}
-              </div>
-            </div>
-            {data.public_url && (
-              <a className="btn" href={data.public_url} target="_blank" rel="noopener noreferrer">
-                {t.showcase.onExchange(exchangeLabel(data.exchange))} ↗
-              </a>
-            )}
+      <CurveSea
+        win={win}
+        loading={false}
+        paper={false}
+        running
+        range={range}
+        onRange={setRange}
+        scrub={scrub}
+        title={
+          <div className="title">
+            <BackLink to="/p" label={t.common.backToShowcase} />
+            <h1>{data.name}</h1>
+            <Badge>{exchangeLabel(data.exchange)}</Badge>
           </div>
-          <div style={{ display: "flex", justifyContent: "flex-end", margin: "0 0 16px" }}>
-            <RangeSelector value={range} onChange={setRange} />
-          </div>
+        }
+      />
+      <div className="wrap">
+        <ErrorBanner error={error} onRetry={reload} />
+        <div className="facts-row">
           {ok && (
-            <div className="tiles">
-              <div className="tile">
-                <div className="k">{t.returns.tile.return(rangeLabel(ok.stats.label))}</div>
-                <div className="v">{fmtPct(ok.stats.ret)}</div>
-              </div>
-              <div className="tile">
-                <div className="k">{t.returns.tile.peak}</div>
-                <div className="v">{fmtPct(ok.stats.peak)}</div>
-              </div>
-              <div className="tile">
-                <div className="k">{t.bots.detail.maxDrawdownTile(rangeLabel(ok.stats.label))}</div>
-                <div className="v">{fmtPct(ok.stats.maxDrawdown)}</div>
-              </div>
-              <div className="tile">
-                <div className="k">{t.returns.tile.days}</div>
-                <div className="v">{ok.stats.days}</div>
-              </div>
-            </div>
+            <Facts
+              items={[
+                { k: t.returns.tile.return(rangeLabel(ok.stats.label)), v: signed(ok.stats.ret) },
+                { k: t.returns.tile.peak, v: signed(ok.stats.peak) },
+                { k: t.bots.detail.maxDrawdownTile(rangeLabel(ok.stats.label)), v: signed(ok.stats.maxDrawdown) },
+                { k: t.returns.tile.days, v: ok.stats.days },
+              ]}
+            />
           )}
-          <div className="card tight">
-            {win && <ReturnChart window={win} />}
-            <div className="legend">
-              <span>
-                <i className="swatch" style={{ background: "var(--pnl)" }} /> {t.returns.legend.cumulative}
-              </span>
-              <span>
-                <i className="swatch dot" /> {t.returns.legend.configSwitch}
-              </span>
-            </div>
-            <div className="hint" style={{ marginTop: 6 }}>
-              {t.bots.detail.switchDot}
-            </div>
-          </div>
-          <div className="note" style={{ fontSize: 12 }}>
-            {ok?.caption && (
-              <>
-                <ChartCaption caption={ok.caption} /> ·{" "}
-              </>
-            )}
-            {t.showcase.disclaimer}
-          </div>
-        </>
-      )}
+          {data.public_url && (
+            <a className="btn primary" href={data.public_url} target="_blank" rel="noopener noreferrer">
+              {t.showcase.onExchange(exchangeLabel(data.exchange))} ↗
+            </a>
+          )}
+        </div>
+        {ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />}
+        <div className="note">
+          {ok?.caption ? <ChartCaption caption={ok.caption} /> : t.showcase.updated(fmtDate(data.generated_at))}
+          <br />
+          {t.showcase.disclaimer}
+        </div>
+      </div>
     </>
   );
 }

@@ -5,15 +5,24 @@ app served from GitHub Pages at `https://iengai.github.io/pbtb-rust/`. It drives
 the REST surface in [`docs/web-api.md`](../docs/web-api.md), which is also where
 the per-bot return curves come from: each account sees its own.
 
-No UI kit and no chart library: the charts are the dependency-free SVG code of
-the original return-curve page, moved into `src/chart/`.
+No UI kit and no chart library: the charts are dependency-free SVG in
+`src/chart/`. The one design asset beyond the code is the Hanken Grotesk
+typeface (`@fontsource-variable/hanken-grotesk`), served from the bundle.
+
+Every page opens with the same picture (`components/Sea.tsx`): 0% is the
+surface of the water, a gain stands above it and a loss sinks below. A solid
+line or bead is real money, a dashed or hollow one simulated fills; coral is a
+loss or an alarm and nothing else. A light and a dark theme follow the system's
+setting, as tokens at the top of `src/styles.css`; motion stops under
+`prefers-reduced-motion`.
 
 The pages work down to phone width, with one breakpoint at 760px in
 `src/styles.css`: the header's links fold onto a row of their own that scrolls
-sideways, and the grids drop to one or two columns. A chart is drawn at its
-container's measured width, one viewBox unit to a CSS pixel (`chart/frame.ts`,
-`chart/useWidth.ts`), so its text does not shrink on a small screen. It reads
-by touch as well as by mouse.
+sideways, and the grids drop to one or two columns. The config page's chart is
+drawn at its container's measured width, one viewBox unit to a CSS pixel
+(`chart/frame.ts`, `chart/useWidth.ts`), so its text does not shrink on a small
+screen; the other curves are stretched sideways as SVG, with their text and
+marks as HTML over them. Charts read by touch as well as by mouse.
 
 ## Layout
 
@@ -25,13 +34,14 @@ site/
     App.tsx             routes
     auth/               PKCE + OAuth (public client), session in sessionStorage
     api/                /api/v1 client, response types, load/action hooks, dev mock
-    chart/              return curve (windowing, re-basing, SVG), the showcase's runs, the config page's
-                        combined chart (backtest + live runs over a chosen period, presets and a brush)
-    components/         nav, pills/badges/tiles, banners, modal, icons
-    data/               static JSON access (templates/, the showcase)
+    chart/              return curve (windowing, re-basing), the water pictures' geometry (water.ts) and
+                        curves (ReturnSea), replay and pointer reading, the showcase's runs, the config
+                        page's combined chart (backtest + live runs over a chosen period, presets and a brush)
+    components/         nav, the sea and its beads, badges, banners, modal, icons, the sign-in scene
+    data/               static JSON access (templates/, the showcase), a bot's status in one word
     i18n/               English + Simplified Chinese catalogs (see Languages below)
-    pages/              Login, Callback, Bots, BotDetail, AddBot, Configs, ConfigDetail (+ ConfigChart), Account,
-                        Returns, Showcase, ShowcaseBot
+    pages/              Login, Signup, Callback, Bots, BotDetail, AddBot, Configs, ConfigDetail (+ ConfigChart),
+                        Account, Returns, Showcase (+ ShowcaseManage), ShowcaseBot
   templates/            strategy-template backtests (committed; see below)
   dist/                 build output (gitignored)
 ```
@@ -59,9 +69,9 @@ word order differs from English); rich text with inline markup (`<b>`, `<span>`)
 returning `ReactNode`, which is why catalog files are `.tsx`. Components read `t.<area>.<key>` via
 `useT()`.
 
-The pure modules — `chart/returnCurve.ts`, `chart/showcase.ts`, `chart/combo.ts`, `pages/metrics.ts` — stay
-language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
-sentences, and the React side (`ReturnChart.tsx`, `ComboChart.tsx`, the pages) resolves it through
+The pure modules — `chart/returnCurve.ts`, `chart/showcase.ts`, `chart/combo.ts`, `chart/water.ts`,
+`pages/metrics.ts` — stay language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
+sentences, and the React side (`ReturnSea.tsx`, `ComboChart.tsx`, the pages) resolves it through
 `t`.
 
 The language is stored in `localStorage["pbtb.lang"]`; absent that, it defaults from
@@ -128,12 +138,10 @@ of verifying a JWT. What is left to lose to XSS is bounded by what the token
 is: five minutes, `aud` fixed to this API, `bots:read`/`bots:write`, and a
 refresh token that rotates — and an XSS on this origin could call the API as
 the user with or without a readable token. The bundle carries no third-party
-script, and the two `innerHTML` sites are the return chart and its tooltip,
-which interpolate numbers and `escapeXml` every string that comes from data
-(labels, titles, the `data-href` attribute); the config page's chart is JSX.
+script and sets no `innerHTML`: every chart and tooltip is JSX.
 
 `/configs`, `/configs/:name`, `/p` and `/p/bots/:id` render without a token (static
-data). A `/configs` card names the bots that hold its template now: the
+data). A `/configs` row names the bots that hold its template now: the
 showcase's, by each public file's latest switch, for everyone but the operator
 (whose own bots they are), and with a token the account's own, from `GET /bots`
 and one `GET /bots/{id}` per bot. Every other page requires a token; `/bots/:id` polls the API every 15 s. Return curves
@@ -168,7 +176,7 @@ figure and is rounded to one significant digit; there is no realized
 PnL and no balance. `capital_resets` dates a wipe-out-and-refund. The S3
 layout is in docs/data-model.md.
 
-Which bots are shown is the operator's choice on `/p/manage` (`GET
+Which bots are shown is the operator's choice on `/p/manage`, the showcase with its switchboard open (`GET
 /api/v1/showcase`, `PUT /api/v1/bots/{id}/showcase`), reachable from the
 showcase page when `GET /me` says the session is the operator's. A switch
 writes or removes the bot's file and rebuilds `index.json` at once, and the
@@ -190,13 +198,13 @@ into `dist/` after `vite build`. The build also copies `index.html` to
   `multi` (whether the template holds one position at a time or several; the
   Configs list splits on it, read off the config by `backtest_templates.position_class`
   and held in no S3 object or `pbtb` block), `traded` is `[{coin, share}]`, the
-  coins the backtest's fills went to in percent of the fill count (a card shows
-  it instead of `coins` when present: a template that holds one position trades
+  coins the backtest's fills went to in percent of the fill count (the picked
+  template shows it instead of `coins` when present: a template that holds one position trades
   far fewer coins than its basket names), `profile` is the strategy lab's risk
   tier (`guard` … `extreme`, docs/config-transfer.md; null on an artifact
   not rerun since it was added), `capital_drawdown` is `{median,
-  worst}` over the template's capital profile or null without one (a card names
-  the worst under its own drawdown), `starting_balance` is the least
+  worst}` over the template's capital profile or null without one (the picked
+  template names the worst under its own drawdown), `starting_balance` is the least
   capital the template is offered for (the Configs list sorts by it and the
   template's page names it), `params_sha` is the sha of the strategy without
   its `backtest` block (what `transfer_config_to_s3.py` refuses a second
@@ -217,7 +225,7 @@ into `dist/` after `vite build`. The build also copies `index.html` to
   A template the snapshot holds no backtest of (not rerun since its upload, or
   on an engine line `backtest_templates.py` has no checkout for) is listed
   from the overlay's `templates` (the operator's, from `GET /api/v1/templates`)
-  as a card without numbers, marked "no backtest yet", and its page shows the
+  as a row without numbers, marked "no backtest yet", and its page shows the
   same head with the switch and the apply. The list filters by engine line
   (`v7`, `v8`, `v9`, the major of a backtest's `engine` or the overlay's) once
   it holds more than one. How the overlay is kept is in docs/data-model.md. `templates/<name>.json` — the same

@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
 import { AuthProvider } from "./auth/AuthProvider";
 import { LocaleProvider } from "./i18n/locale";
+import "@fontsource-variable/hanken-grotesk";
 import "./styles.css";
 
 // `/pbtb-rust/` on GitHub Pages, `/` in dev; the router wants it without the

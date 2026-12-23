@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
 import { useAuth } from "../auth/AuthProvider";
+import { Facts, Sea, Seg, type Tick } from "../components/Sea";
 import {
   Badge,
   Chips,
@@ -10,11 +11,14 @@ import {
   type HolderBot,
   HolderBots,
   Loading,
-  Sparkline,
   TemplateTags,
+  Toast,
   templateTitle,
 } from "../components/ui";
-import { currentTemplate } from "../chart/showcase";
+import { currentTemplate, fmtCap } from "../chart/showcase";
+import { useReplay } from "../chart/useReplay";
+import { useNarrow, useRoom } from "../chart/useWidth";
+import { depth, rangeOf, yOf } from "../chart/water";
 import { exchangeLabel } from "../data/exchange";
 import {
   type OverlayTemplate,
@@ -25,6 +29,7 @@ import {
   type TemplateSummary,
 } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
+import { ApplyDialog, AudienceDialog } from "./TemplateDialogs";
 import { SORTS, SORT_KEYS, type SortKey, fmtGain, fmtMetric, sortTemplates, tradedLabels, wipedOut } from "./metrics";
 
 // The two classes of the catalogue: published (offered to everyone) and
@@ -54,9 +59,12 @@ export function Configs() {
   const [exchange, setExchange] = useState<string>("all");
   // The engine line (`v8`, `v9`): a template runs on the line it was proven on.
   const [engine, setEngine] = useState<string>("all");
-  // The key the list is sorted by, and whether its own direction is reversed:
-  // a second press on the chosen key turns the list around.
+  // The key the list is sorted by, and whether its own direction is reversed.
   const [sort, setSort] = useState<{ key: SortKey; flip: boolean }>({ key: "gain", flip: false });
+  const [picked, setPicked] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"apply" | "audience" | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const navigate = useNavigate();
   const catalogue: Catalogue = operator ? tab : "published";
   // Each template's audience: the operator's tabs read it live from the API,
   // so a retire or publish shows at once; everyone else's list reads the public
@@ -178,7 +186,6 @@ export function Configs() {
     }
     return by;
   }, [mine.data, showcase.data, operator, session, me.loading]);
-  const exchanges = Array.from(new Set(shown.map((tpl) => tpl.exchange))).join(", ");
   const resetFilters = () => {
     setPositions("all");
     setExchange("all");
@@ -186,149 +193,383 @@ export function Configs() {
   };
   // The list is drawn once what decides it has answered: which templates it
   // holds (the role, then the live audience or the overlay) and the showcase
-  // bots a visitor's cards name, up to the slow-edge deadline. Drawn from the
+  // bots a visitor's rows name, up to the slow-edge deadline. Drawn from the
   // snapshot first, a retired template would show and then leave, moving every
-  // card after it. The account's own bots are not waited on; their row fills
-  // in under the cards.
+  // one after it. The account's own bots are not waited on; they fill in where
+  // their template is.
   const settled =
     data != null &&
     (!session || !me.loading) &&
     (operator ? !live.loading : !overlay.loading) &&
     (operator || !showcase.loading || showcaseLate);
 
+  const selected = shown.find((tpl) => tpl.name === picked) ?? shown[0] ?? null;
+  const count = shown.length + pendingShown.length;
+  const direction = SORTS[sort.key].desc !== sort.flip ? "desc" : "asc";
+
+  const filters = (
+    <div className="controls">
+      {operator && (
+        <Seg
+          label={t.configs.list.catalogue}
+          options={(["published", "retired"] as const).map((v) => ({ v, label: t.configs.list.tabs[v] }))}
+          value={tab}
+          onChange={(v) => {
+            setTab(v);
+            resetFilters();
+          }}
+        />
+      )}
+      <Seg
+        label={t.configs.detail.positions}
+        options={[
+          { v: "all", label: t.configs.list.allPositions },
+          ...classes.map((c) => ({ v: c as string, label: t.configs.positions[c] })),
+        ]}
+        value={positions}
+        onChange={setPositions}
+      />
+      {offeredExchanges.length > 1 && (
+        <select
+          className="pillbtn frost"
+          aria-label={t.configs.list.exchange}
+          value={exchange}
+          onChange={(e) => setExchange(e.target.value)}
+        >
+          <option value="all">{t.configs.list.allExchanges}</option>
+          {offeredExchanges.map((e) => (
+            <option key={e} value={e}>
+              {exchangeLabel(e)}
+            </option>
+          ))}
+        </select>
+      )}
+      {offeredEngines.length > 1 && (
+        <select
+          className="pillbtn frost"
+          aria-label={t.configs.detail.engine}
+          value={engine}
+          onChange={(e) => setEngine(e.target.value)}
+        >
+          <option value="all">{t.configs.list.allEngines}</option>
+          {offeredEngines.map((e) => (
+            <option key={e} value={e}>
+              {e}
+            </option>
+          ))}
+        </select>
+      )}
+      <select
+        className="pillbtn frost"
+        aria-label={t.configs.list.sortBy}
+        value={sort.key}
+        onChange={(e) => setSort({ key: e.target.value as SortKey, flip: false })}
+      >
+        {SORT_KEYS.map((key) => (
+          <option key={key} value={key}>
+            {t.configs.list.sorts[key]}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="pillbtn frost"
+        aria-label={t.configs.list.direction[direction]}
+        title={t.configs.list.direction[direction]}
+        onClick={() => setSort({ key: sort.key, flip: !sort.flip })}
+      >
+        {direction === "desc" ? "↓" : "↑"}
+      </button>
+    </div>
+  );
+
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>{t.configs.list.title}</h1>
-          <div className="sub">{settled
-              ? t.configs.list.lead(shown.length + pendingShown.length, offered.length + pending.length, exchanges)
-              : " "}</div>
-        </div>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          {operator && (
-            <div className="ranges" role="tablist">
-              {(["published", "retired"] as const).map((c) => (
+      {settled && <Reef templates={shown} selected={selected?.name ?? null} onPick={setPicked} filters={filters} />}
+      <div className="wrap">
+        <ErrorBanner error={error} onRetry={reload} />
+        {notice && <Toast text={notice} onClose={() => setNotice(null)} />}
+        {(loading || (data && !settled)) && <Loading what={t.configs.list.templates} />}
+        {settled && selected && (
+          <Selected
+            key={selected.name}
+            tpl={selected}
+            holders={holders.get(selected.name)}
+            actions={
+              <>
+                {operator && liveRetired.has(selected.name) && (
+                  <button type="button" className="btn" onClick={() => setDialog("audience")}>
+                    {catalogue === "retired" ? t.configs.audience.publish : t.configs.audience.retire}
+                  </button>
+                )}
                 <button
-                  key={c}
                   type="button"
-                  role="tab"
-                  aria-selected={tab === c}
-                  className={`range${tab === c ? " on" : ""}`}
-                  onClick={() => {
-                    setTab(c);
-                    resetFilters();
-                  }}
+                  className="btn primary"
+                  onClick={() => (session ? setDialog("apply") : navigate("/"))}
                 >
-                  {t.configs.list.tabs[c]}
+                  {t.configs.detail.applyCta}
                 </button>
-              ))}
+              </>
+            }
+          />
+        )}
+        {settled && (
+          <section>
+            <div className="sec-head">
+              <div>
+                <h2>{t.configs.list.all[catalogue]}</h2>
+                <span>{t.configs.list.lead(count, offered.length + pending.length)}</span>
+              </div>
             </div>
-          )}
-          {offeredExchanges.length > 1 && (
-            <div className="ranges">
-              <button
-                type="button"
-                className={`range${exchange === "all" ? " on" : ""}`}
-                onClick={() => setExchange("all")}
-              >
-                {t.configs.list.allExchanges}
-              </button>
-              {offeredExchanges.map((e) => (
-                <button
-                  key={e}
-                  type="button"
-                  className={`range${exchange === e ? " on" : ""}`}
-                  onClick={() => setExchange(e)}
-                >
-                  {exchangeLabel(e)}
-                </button>
-              ))}
-            </div>
-          )}
-          {offeredEngines.length > 1 && (
-            <div className="ranges">
-              <button
-                type="button"
-                className={`range${engine === "all" ? " on" : ""}`}
-                onClick={() => setEngine("all")}
-              >
-                {t.configs.list.allEngines}
-              </button>
-              {offeredEngines.map((e) => (
-                <button
-                  key={e}
-                  type="button"
-                  className={`range${engine === e ? " on" : ""}`}
-                  onClick={() => setEngine(e)}
-                >
-                  {e}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="ranges">
-            <button
-              type="button"
-              className={`range${positions === "all" ? " on" : ""}`}
-              onClick={() => setPositions("all")}
-            >
-              {t.configs.list.allPositions}
-            </button>
-            {classes.map((c) => (
-              <button
-                key={c}
-                type="button"
-                className={`range${positions === c ? " on" : ""}`}
-                onClick={() => setPositions(c)}
-              >
-                {t.configs.positions[c]}
-              </button>
-            ))}
-          </div>
-          <div className="ranges" role="group" aria-label={t.configs.list.sortBy}>
-            {SORT_KEYS.map((key) => {
-              const on = sort.key === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={on}
-                  className={`range${on ? " on" : ""}`}
-                  onClick={() => setSort({ key, flip: on && !sort.flip })}
-                >
-                  {t.configs.list.sorts[key]}
-                  {on && (SORTS[key].desc !== sort.flip ? " ↓" : " ↑")}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+            {count === 0 ? (
+              <p className="lede">
+                {offered.length + pending.length === 0 ? t.configs.list.empty[catalogue] : t.configs.list.noMatch}
+              </p>
+            ) : (
+              <div className="rows templates">
+                <div className="th">
+                  <div>{t.configs.detail.templateCol}</div>
+                  <div>{t.configs.metric.gain}</div>
+                  <div>{t.configs.list.maxDd}</div>
+                  <div>{t.configs.metric.sharpe_ratio}</div>
+                  <div>{t.configs.detail.minCapital}</div>
+                  <div>{t.configs.list.usedBy}</div>
+                </div>
+                {shown.map((tpl) => (
+                  <TemplateRow key={tpl.name} tpl={tpl} holders={holders.get(tpl.name)} />
+                ))}
+                {pendingShown.map((tpl) => (
+                  <PendingRow key={tpl.name} tpl={tpl} holders={holders.get(tpl.name)} />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+        {dialog === "apply" && selected && (
+          <ApplyDialog
+            template={selected}
+            onClose={() => setDialog(null)}
+            onDone={(msg) => {
+              setDialog(null);
+              setNotice(msg);
+              mine.reload();
+            }}
+          />
+        )}
+        {dialog === "audience" && selected && (
+          <AudienceDialog
+            template={selected}
+            retire={catalogue === "published"}
+            onClose={() => setDialog(null)}
+            onDone={(msg) => {
+              setDialog(null);
+              setNotice(msg);
+              live.reload();
+            }}
+          />
+        )}
       </div>
-      <ErrorBanner error={error} onRetry={reload} />
-      {(loading || (data && !settled)) && <Loading what={t.configs.list.templates} />}
-      {settled && (
-        <div className="cards">
-          {shown.map((tpl) => (
-            <TemplateCard key={tpl.name} tpl={tpl} holders={holders.get(tpl.name)} />
-          ))}
-          {pendingShown.map((tpl) => (
-            <PendingCard key={tpl.name} tpl={tpl} holders={holders.get(tpl.name)} />
-          ))}
-          {shown.length + pendingShown.length === 0 && <div className="msg">{t.configs.list.empty[catalogue]}</div>}
-        </div>
-      )}
     </>
   );
 }
 
-function TemplateCard({
-  tpl,
-  holders,
+type Holders = { mine: HolderBot[]; showcase: HolderBot[] } | undefined;
+
+// The heights worth a grid line, as account multiples: a doubling, ten times,
+// a halving. Those that would crowd a neighbour in a given picture are dropped.
+const MARKS = [
+  { m: 1, label: "" },
+  { m: 2, label: "+100%" },
+  { m: 0.5, label: "−50%" },
+  { m: 5, label: "+400%" },
+  { m: 10, label: "+900%" },
+  { m: 50, label: "+4900%" },
+  { m: 0.8, label: "−20%" },
+  { m: 0.1, label: "−90%" },
+  { m: 1.5, label: "+50%" },
+];
+const MARK_GAP = 34;
+
+// The catalogue as columns standing in the water: a template's gain above the
+// surface and its worst drawdown below, both as multiples of the account on
+// one ruler. A wiped-out template has no gain to show, only the drop.
+function Reef({
+  templates,
+  selected,
+  onPick,
+  filters,
 }: {
-  tpl: TemplateSummary;
-  holders: { mine: HolderBot[]; showcase: HolderBot[] } | undefined;
+  templates: TemplateSummary[];
+  selected: string | null;
+  onPick: (name: string) => void;
+  filters: ReactNode;
 }) {
+  const t = useT();
+  const { lang } = useLang();
+  const narrow = useNarrow();
+  const replay = useReplay(templates.length ? templates.map((tpl) => tpl.name).join(" ") : "");
+  const cols = templates.map((tpl) => {
+    const wiped = wipedOut(tpl.metrics);
+    const gain = tpl.metrics.gain;
+    const drawdown = tpl.metrics.drawdown_worst;
+    return {
+      tpl,
+      wiped,
+      up: wiped || gain == null ? 0 : depth(gain),
+      down: wiped ? depth(0) : drawdown == null ? 0 : depth(1 - drawdown),
+      gain: wiped ? t.configs.wipedOut : fmtGain(gain, 0),
+      drawdown: drawdown == null ? "" : `−${fmtMetric("drawdown_worst", drawdown)}`,
+      title: templateTitle(tpl, lang),
+    };
+  });
+  const [room, clear] = useRoom(narrow ? 330 : 250);
+  const top = clear + 30; // the tallest column's figure stands above it
+  const height = top + (narrow ? 410 : 500);
+  const values = rangeOf(
+    cols.flatMap((c) => [c.up, c.down]),
+    0.4,
+  );
+  const y = yOf(values, top, height - 160);
+  const best = cols.filter((c) => !c.wiped).sort((a, b) => b.up - a.up)[0];
+  const ticks: Tick[] = [];
+  for (const { m, label } of MARKS) {
+    const v = Math.log2(m);
+    const at = y(v);
+    if (v < values.lo || v > values.hi || ticks.some((k) => Math.abs(k.y - at) < MARK_GAP)) continue;
+    ticks.push({ y: at, label: narrow ? "" : m === 1 ? t.common.sea.surface : label, zero: m === 1 });
+  }
+  const from = templates.map((tpl) => tpl.start).sort()[0];
+  const to = templates.map((tpl) => tpl.end).sort().at(-1);
+  const most = Math.max(...cols.map((c) => c.up), 1);
+
+  return (
+    <Sea
+      height={height}
+      zero={y(0)}
+      ticks={ticks}
+      over={
+        <div className="over" ref={room}>
+          <div className="lead wide">
+            <h1>{best ? t.configs.list.best(best.title, best.gain) : t.configs.list.title}</h1>
+            <div className="sub">
+              {from && to ? t.configs.list.howToRead(from.slice(0, 7), to.slice(0, 7)) : t.configs.list.noMatch}
+            </div>
+          </div>
+          {filters}
+        </div>
+      }
+    >
+      <div className="reef">
+        <div className="cols" style={{ minWidth: cols.length * (narrow ? 88 : 96) }}>
+          {cols.map((c) => {
+            const on = c.tpl.name === selected;
+            const crown = y(Math.max(c.up, 0) * replay.f);
+            const foot = y(Math.min(c.down, c.up) * replay.f);
+            return (
+              <button
+                key={c.tpl.name}
+                type="button"
+                className={`col${c.wiped ? " wiped" : ""}`}
+                aria-pressed={on}
+                aria-label={`${c.title}: ${t.configs.metric.gain} ${c.gain}, ${t.configs.list.maxDd} ${c.drawdown}`}
+                onClick={() => onPick(c.tpl.name)}
+              >
+                <span className="rise" style={{ top: crown, height: y(0) - crown }} />
+                <span className="sink" style={{ top: y(0), height: foot - y(0) }} />
+                <span
+                  className="gain"
+                  style={{ bottom: height - crown + 6, fontSize: (narrow ? 16 : 19) + (6 * Math.max(c.up, 0)) / most }}
+                >
+                  {c.gain}
+                </span>
+                <span className="dd" style={{ top: foot + 4 }}>
+                  {c.drawdown}
+                </span>
+                <span className="label">
+                  {c.title.split(" · ").map((part) => (
+                    <span key={part}>{part}</span>
+                  ))}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </Sea>
+  );
+}
+
+// The picked column in words: what the template does, its figures, what it
+// traded, and who holds it. The description is the template's own file's,
+// which the index leaves out.
+function Selected({ tpl, holders, actions }: { tpl: TemplateSummary; holders: Holders; actions: ReactNode }) {
+  const t = useT();
+  const { lang } = useLang();
+  const full = useLoad(() => staticData.template(tpl.name), `template:${tpl.name}`);
+  const wiped = wipedOut(tpl.metrics);
+  const to = `/configs/${encodeURIComponent(tpl.name)}`;
+  const held = tpl.metrics.position_held_hours_mean;
+  return (
+    <section className="picked">
+      <div className="facts-row">
+        <div>
+          <h2 className="lg">
+            <Link to={to}>{templateTitle(tpl, lang)}</Link>
+          </h2>
+          <div className="chips">
+            <EngineBadge engine={tpl.engine} />
+            <Badge>{exchangeLabel(tpl.exchange)}</Badge>
+            <TemplateTags tpl={tpl} />
+            {wiped && <Badge>{t.configs.liquidatedBadge}</Badge>}
+          </div>
+        </div>
+        <div className="btn-row">
+          <Link to={to} className="btn">
+            {t.configs.list.open}
+          </Link>
+          {actions}
+        </div>
+      </div>
+      <Facts
+        items={[
+          { k: t.configs.metric.gain, v: wiped ? t.configs.wipedOut : fmtGain(tpl.metrics.gain, 0) },
+          {
+            k: t.configs.list.maxDd,
+            v: fmtMetric("drawdown_worst", tpl.metrics.drawdown_worst),
+            note: tpl.capital_drawdown && t.configs.list.worstDd(fmtMetric("drawdown_worst", tpl.capital_drawdown.worst)),
+          },
+          { k: t.configs.metric.sharpe_ratio, v: fmtMetric("sharpe_ratio", tpl.metrics.sharpe_ratio) },
+          { k: t.configs.detail.minCapital, v: fmtCap(tpl.starting_balance ?? 0) },
+          { k: t.configs.metric.position_held_hours_mean, v: held == null ? "—" : held.toFixed(1) },
+        ]}
+      />
+      {full.data?.description && <div className="desc clamp">{full.data.description}</div>}
+      <div className="kv">
+        <div className="k">{tpl.traded?.length ? t.configs.profile.traded : t.configs.detail.coins}</div>
+        <Chips items={tpl.traded?.length ? tradedLabels(tpl.traded) : tpl.coins} max={12} />
+        {holders && holders.mine.length > 0 && (
+          <>
+            <div className="k">{t.configs.list.myBots}</div>
+            <HolderBots bots={holders.mine} />
+          </>
+        )}
+        {holders && holders.showcase.length > 0 && (
+          <>
+            <div className="k">{t.configs.list.showcaseBots}</div>
+            <HolderBots bots={holders.showcase} />
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Held({ holders }: { holders: Holders }) {
+  const all = [...(holders?.mine ?? []), ...(holders?.showcase ?? [])];
+  return all.length > 0 ? <HolderBots bots={all} /> : null;
+}
+
+function TemplateRow({ tpl, holders }: { tpl: TemplateSummary; holders: Holders }) {
   const t = useT();
   const { lang } = useLang();
   const gain = tpl.metrics.gain;
@@ -336,51 +577,30 @@ function TemplateCard({
   // the window; its gain is the balance before the wipe, not a result.
   const wiped = wipedOut(tpl.metrics);
   return (
-    <div className="tcard">
-      <div className="head">
-        <div className="name">
-          <Link to={`/configs/${encodeURIComponent(tpl.name)}`}>{templateTitle(tpl, lang)}</Link>
+    <div className="tr">
+      <div>
+        <Link className="cover" to={`/configs/${encodeURIComponent(tpl.name)}`}>
+          {templateTitle(tpl, lang)}
+        </Link>
+        <div className="hint">
+          {[
+            engineLine(tpl.engine),
+            exchangeLabel(tpl.exchange),
+            tpl.positions && t.configs.positions[tpl.positions],
+            wiped && t.configs.liquidatedBadge,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </div>
-        {wiped && <Badge>{t.configs.liquidatedBadge}</Badge>}
-        <EngineBadge engine={tpl.engine} />
-        <TemplateTags tpl={tpl} />
       </div>
-      <div className="mid">
-        <div className="stats">
-          <div>
-            <div className="k">{t.configs.metric.gain}</div>
-            <div className="v" style={{ color: !wiped && gain != null && gain >= 1 ? "var(--pnl)" : "var(--pnl-neg)" }}>
-              {wiped ? t.configs.wipedOut : fmtGain(gain, 0)}
-            </div>
-          </div>
-          <div>
-            <div className="k">{t.configs.list.maxDd}</div>
-            <div className="v">{fmtMetric("drawdown_worst", tpl.metrics.drawdown_worst)}</div>
-            {tpl.capital_drawdown && (
-              <div className="hint">
-                {t.configs.list.worstDd(fmtMetric("drawdown_worst", tpl.capital_drawdown.worst))}
-              </div>
-            )}
-          </div>
-          <div>
-            <div className="k">{t.configs.metric.sharpe_ratio}</div>
-            <div className="v">{fmtMetric("sharpe_ratio", tpl.metrics.sharpe_ratio)}</div>
-          </div>
-        </div>
-        <TemplateSpark name={tpl.name} up={gain == null || gain >= 1} />
+      <div className={`fig${wiped || (gain ?? 1) < 1 ? " down" : ""}`}>
+        {wiped ? t.configs.wipedOut : fmtGain(gain, 0)}
       </div>
-      {/* What it traded when the backtest says so, else the basket it may trade. */}
-      {/* A card summarises: the +N stands for coins the template's page lists
-          in full, where the capital profile shows every one uncapped. */}
-      <Chips items={tpl.traded?.length ? tradedLabels(tpl.traded) : tpl.coins} max={5} tight />
-      {holders && holders.mine.length > 0 && <HolderBots bots={holders.mine} label={t.configs.list.myBots} />}
-      {holders && holders.showcase.length > 0 && (
-        <HolderBots bots={holders.showcase} label={t.configs.list.showcaseBots} />
-      )}
-      <div className="hint">
-        <span className="mono">{tpl.name}</span>
-        <br />
-        {t.configs.list.backtestRange(tpl.start.slice(0, 7), tpl.end.slice(0, 7), tpl.exchange)}
+      <div className="dd">{fmtMetric("drawdown_worst", tpl.metrics.drawdown_worst)}</div>
+      <div className="hide-sm">{fmtMetric("sharpe_ratio", tpl.metrics.sharpe_ratio)}</div>
+      <div className="hide-sm">{fmtCap(tpl.starting_balance ?? 0)}</div>
+      <div className="held">
+        <Held holders={holders} />
       </div>
     </div>
   );
@@ -393,42 +613,26 @@ function EngineBadge({ engine }: { engine: string | null | undefined }) {
 
 // A published template the snapshot holds no backtest of: what the overlay or
 // the API says of it, and where it is held, without a number.
-function PendingCard({
-  tpl,
-  holders,
-}: {
-  tpl: OverlayTemplate;
-  holders: { mine: HolderBot[]; showcase: HolderBot[] } | undefined;
-}) {
+function PendingRow({ tpl, holders }: { tpl: OverlayTemplate; holders: Holders }) {
   const t = useT();
   const { lang } = useLang();
   return (
-    <div className="tcard">
-      <div className="head">
-        <div className="name">
-          <Link to={`/configs/${encodeURIComponent(tpl.name)}`}>{templateTitle(tpl, lang)}</Link>
-        </div>
-        <EngineBadge engine={tpl.engine} />
-        <Badge>{t.configs.noBacktestBadge}</Badge>
+    <div className="tr">
+      <div>
+        <Link className="cover" to={`/configs/${encodeURIComponent(tpl.name)}`}>
+          {templateTitle(tpl, lang)}
+        </Link>
+        <div className="hint">{[engineLine(tpl.engine), exchangeLabel(tpl.exchange)].filter(Boolean).join(" · ")}</div>
       </div>
-      <div className="hint">{t.configs.noBacktestNote}</div>
-      {holders && holders.mine.length > 0 && <HolderBots bots={holders.mine} label={t.configs.list.myBots} />}
-      {holders && holders.showcase.length > 0 && (
-        <HolderBots bots={holders.showcase} label={t.configs.list.showcaseBots} />
-      )}
-      <div className="hint">
-        <span className="mono">{tpl.name}</span>
-        <br />
-        {exchangeLabel(tpl.exchange)}
+      <div className="fig none" title={t.configs.noBacktestNote}>
+        {t.configs.noBacktestBadge}
+      </div>
+      <div className="dd" />
+      <div className="hide-sm" />
+      <div className="hide-sm" />
+      <div className="held">
+        <Held holders={holders} />
       </div>
     </div>
   );
-}
-
-// The card's sparkline comes from the template's own file, fetched lazily per
-// card so the index stays small.
-function TemplateSpark({ name, up }: { name: string; up: boolean }) {
-  const { data } = useLoad(() => staticData.template(name), `template:${name}`);
-  if (!data) return <div style={{ width: 100, height: 30 }} />;
-  return <Sparkline pts={data.points.map((p) => ({ ts: p.ts, v: p.equity }))} up={up} w={100} h={30} />;
 }

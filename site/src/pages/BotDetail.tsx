@@ -1,39 +1,42 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotDetail as Detail, TemplateListing } from "../api/types";
-import { staticData } from "../data/static";
-import { ChartCaption, RangeSelector, ReturnChart, useRangeLabel } from "../chart/ReturnChart";
+import { ChartCaption, ConfigStrip, CurveSea, periodUnder, useRangeLabel } from "../chart/ReturnSea";
 import {
   type BotReturnSeries,
   type ChartWindow,
   DEFAULT_RANGE,
   RANGES,
-  fmtSignedPct,
   fmtMoney,
   selectWindow,
 } from "../chart/returnCurve";
+import { useScrub } from "../chart/useReplay";
+import { monthlyReturns, signed } from "../chart/water";
 import { Play, Restart, Stop, Trash } from "../components/icons";
+import { BackLink, Facts } from "../components/Sea";
 import {
   AccountBadge,
   Badge,
   Chips,
-  Crumbs,
   ErrorBanner,
   Loading,
   Modal,
-  PhasePill,
   Pill,
-  Tile,
+  Status,
+  Toast,
   engineLabel,
   relativeTime,
   templateTitle,
 } from "../components/ui";
+import { exchangeLabel } from "../data/exchange";
 import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
-import { loadReturns } from "./returnsApi";
-import { PaperFillsCard } from "./PaperFills";
+import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
+import { PaperFillsCard } from "./PaperFills";
+import { loadReturns } from "./returnsApi";
+import { statusOf } from "../data/status";
 
 const POLL_MS = 15_000;
 
@@ -50,6 +53,7 @@ export function BotDetail() {
   const [range, setRange] = useState(DEFAULT_RANGE);
   const [dialog, setDialog] = useState<Dialog>(null);
   const action = useAction();
+  const scrub = useScrub();
   const { lang } = useLang();
   const t = useT();
   const rangeLabel = useRangeLabel();
@@ -62,6 +66,7 @@ export function BotDetail() {
   useEffect(() => {
     if (!id) return;
     let alive = true;
+    setSeries(undefined);
     loadReturns(id)
       .catch(() => null)
       .then((s) => alive && setSeries(s));
@@ -81,9 +86,13 @@ export function BotDetail() {
   );
 
   const d = bot.data;
-  const win: ChartWindow | null = series ? selectWindow(series, range) : null;
+  const win = useMemo<ChartWindow | null>(() => (series ? selectWindow(series, range) : null), [series, range]);
   const ok = win?.kind === "ok" ? win : null;
-  const rangeK = ok ? rangeLabel(ok.stats.label) : RANGES[range]!.k;
+  const label = rangeLabel(ok ? ok.stats.label : { kind: "range", k: RANGES[range]!.k });
+  const status = d ? statusOf(d) : null;
+  const config = d?.config;
+  const configPage = catalog.data?.some((tpl) => tpl.name === config?.template_name);
+  const configTitle = config ? templateTitle({ ...config, name: config.template_name }, lang) : null;
 
   const start = () =>
     action.run(async () => {
@@ -99,277 +108,285 @@ export function BotDetail() {
 
   return (
     <>
-      <Crumbs items={[{ to: "/bots", label: t.common.nav.bots }, { label: d?.name ?? id }]} />
-      <ErrorBanner error={bot.error} onRetry={bot.reload} />
-      <ErrorBanner
-        error={action.error}
-        onRetry={isRetryConflict(action.error) ? bot.reload : undefined}
-        onDismiss={action.clear}
-      />
-      {notice && (
-        <div className="banner info" style={{ marginBottom: 14 }}>
-          <div className="body">{notice}</div>
-          <button type="button" className="btn ghost act" style={{ height: 30 }} onClick={() => setNotice(null)}>
-            {t.common.dismiss}
-          </button>
-        </div>
-      )}
-      {!d && bot.loading && <Loading what={t.bots.detail.loadingWhat} />}
       {d && (
-        <>
-          <div className="page-head top">
-            <div>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <h1 className="lg">{d.name}</h1>
-                <PhasePill phase={d.phase} enabled={d.enabled} />
-                <Badge>{d.exchange.toUpperCase()}</Badge>
-                <AccountBadge paper={d.paper} />
-              </div>
-              <div className="sub" style={{ marginTop: 4 }}>
-                {t.bots.detail.desiredRuntime(
-                  <b style={{ color: "var(--text)", fontWeight: 550 }}>
-                    {d.enabled ? t.bots.enabled : t.bots.disabled}
-                  </b>,
-                  <b style={{ color: "var(--text)", fontWeight: 550 }}>{runtimeLabel(d.runtime, d.config?.engine)}</b>,
-                )}
-                {d.observed_at
-                  ? ` · ${t.bots.detail.taskObserved(relativeTime(d.observed_at, lang))}`
-                  : ` · ${t.bots.detail.noTaskObserved}`}
-              </div>
-              {d.image && (
-                <div className="sub mono" style={{ marginTop: 2, fontSize: 12.5 }}>
-                  {t.bots.detail.imageLine(d.image.image, shortDigest(d.image.digest), d.image.task_definition)}
-                </div>
-              )}
+        <CurveSea
+          win={win}
+          loading={series === undefined}
+          paper={d.paper}
+          running={d.phase === "running"}
+          alarm={status === "alarm"}
+          range={range}
+          onRange={setRange}
+          scrub={scrub}
+          message={
+            <>
+              {t.bots.detail.noReturnData}
+              <div className="hint">{t.bots.detail.noReturnDataHint}</div>
+            </>
+          }
+          title={
+            <div className="title">
+              <BackLink to="/bots" label={t.common.backToBots} />
+              <h1>{d.name}</h1>
+              <AccountBadge paper={d.paper} />
+              <Status status={status!} />
             </div>
-            <div className="btn-row">
-              <button type="button" className="btn" onClick={() => setDialog("stop")} disabled={action.busy}>
-                <Stop />
-                {t.bots.detail.stopBot}
-              </button>
-              <button type="button" className="btn" onClick={() => setDialog("restart")} disabled={action.busy}>
-                <Restart />
-                {t.bots.detail.restartBot}
-              </button>
-              <button type="button" className="btn primary" onClick={() => void start()} disabled={action.busy}>
-                <Play />
-                {t.bots.detail.runBot}
-              </button>
-            </div>
-          </div>
-
-          <div className="tiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))" }}>
-            <Tile
-              k={t.bots.detail.returnTile(rangeK)}
-              v={ok ? fmtSignedPct(ok.stats.ret) : "—"}
-              tone={ok ? (ok.stats.ret >= 0 ? "up" : "down") : undefined}
-            />
-            <Tile
-              k={t.bots.detail.netPnlTile(rangeK)}
-              v={ok ? fmtMoney(ok.stats.pnl, ok.quote) : "—"}
-              tone={ok?.stats.pnl != null ? (ok.stats.pnl >= 0 ? "up" : "down") : undefined}
-            />
-            <Tile
-              k={t.bots.detail.maxDrawdownTile(rangeK)}
-              v={ok ? `−${Math.abs(ok.stats.maxDrawdown).toFixed(1)}%` : "—"}
-            />
-            <Tile k={t.bots.detail.leverage} v={d.config?.leverage != null ? `${d.config.leverage}x` : "—"} />
-            <Tile k={t.bots.detail.configSwitches} v={series?.config_switches?.length ?? "—"} />
-          </div>
-
-          <div className="card tight" style={{ marginBottom: 18 }}>
-            <div className="card-title chart">
-              <div>{t.bots.detail.cumulativeReturn}</div>
-              <RangeSelector value={range} onChange={setRange} />
-            </div>
-            {series === undefined && <Loading what={t.bots.detail.loadingChart} />}
-            {series === null && (
-              <div className="msg">
-                {t.bots.detail.noReturnData}
-                <br />
-                <span className="hint">{t.bots.detail.noReturnDataHint}</span>
+          }
+        />
+      )}
+      <div className="wrap">
+        <ErrorBanner error={bot.error} onRetry={bot.reload} />
+        <ErrorBanner
+          error={action.error}
+          onRetry={isRetryConflict(action.error) ? bot.reload : undefined}
+          onDismiss={action.clear}
+        />
+        {notice && <Toast text={notice} onClose={() => setNotice(null)} />}
+        {!d && bot.loading && <Loading what={t.bots.detail.loadingWhat} />}
+        {d && (
+          <>
+            {status === "alarm" && (
+              <div className="alarmbar" role="status">
+                <span>{t.bots.detail.alarm}</span>
+                <button type="button" className="btn" onClick={() => void start()} disabled={action.busy}>
+                  <Play />
+                  {t.bots.detail.runBot}
+                </button>
               </div>
             )}
-            {win && <ReturnChart window={win} />}
-            <div className="legend">
-              <span>
-                <i className="swatch" style={{ background: "var(--pnl)" }} /> {t.bots.detail.cumulativeReturn}
-              </span>
-            </div>
-            <div className="hint" style={{ marginTop: 4 }}>
-              {t.bots.detail.switchDot}
-              {ok?.caption && (
-                <>
-                  {" "}
-                  <ChartCaption caption={ok.caption} />
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="two-col">
-            <div className="card">
-              <div className="card-title">{t.bots.detail.configuration}</div>
-              {d.config ? (
-                <div className="kv">
-                  <div className="k">{t.bots.detail.template}</div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                    {/* A template the catalogue holds no backtest of has no page to open. */}
-                    {catalog.data?.some((tpl) => tpl.name === d.config?.template_name) ? (
-                      <Link
-                        className="ellipsis"
-                        title={d.config.template_name}
-                        to={`/configs/${encodeURIComponent(d.config.template_name)}`}
-                      >
-                        {templateTitle({ ...d.config, name: d.config.template_name }, lang)}
-                      </Link>
-                    ) : (
-                      <span className="ellipsis" title={d.config.template_name}>
-                        {templateTitle({ ...d.config, name: d.config.template_name }, lang)}
-                      </span>
-                    )}
-                    {d.config.template_version && <Badge>{engineLabel(d.config.template_version)}</Badge>}
-                  </div>
-                  <div className="k">{t.bots.detail.tunedOn}</div>
-                  <div>{d.config.tuned_on ? t.bots.detail.tunedOnValue(d.config.tuned_on) : "—"}</div>
-                  <div className="k">{t.bots.detail.strategy}</div>
-                  <div>
-                    {d.config.strategies.length
-                      ? d.config.strategies
-                          .map((s) => t.bots.detail.strategyEntry(s.name, sideLabel(s.side)))
-                          .join(", ")
-                      : "—"}
-                  </div>
-                  <div className="k">{t.bots.detail.sides}</div>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <Pill tone={d.config.sides.long ? "ok" : undefined}>
-                      {t.bots.detail.sidePillLong(d.config.sides.long)}
-                    </Pill>
-                    <Pill tone={d.config.sides.short ? "ok" : undefined}>
-                      {t.bots.detail.sidePillShort(d.config.sides.short)}
-                    </Pill>
-                  </div>
-                  <div className="k">{t.bots.detail.riskLevel}</div>
-                  <div className="tnum">
-                    {d.config.risk ? t.bots.detail.riskValue(d.config.risk.long, d.config.risk.short) : "—"}
-                  </div>
-                  <div className="k">{t.bots.detail.coins}</div>
-                  <div>
-                    {d.config.coins ? (
-                      <Chips items={Array.from(new Set([...d.config.coins.long, ...d.config.coins.short]))} />
-                    ) : (
-                      "—"
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="muted" style={{ fontSize: 14 }}>
-                  {t.bots.detail.noConfig}
-                </div>
-              )}
-              <div className="btn-row" style={{ marginTop: 16 }}>
-                <button type="button" className="btn" onClick={() => setDialog("template")}>
-                  {t.bots.detail.changeConfig}
+            <div className="facts-row">
+              <Facts
+                items={[
+                  { k: t.bots.detail.netPnlTile(label), v: ok ? fmtMoney(ok.stats.pnl, ok.quote) : "—" },
+                  {
+                    k: t.bots.detail.maxDrawdownTile(label),
+                    v: ok ? signed(ok.stats.maxDrawdown) : "—",
+                  },
+                  { k: t.bots.detail.leverage, v: config?.leverage != null ? `${config.leverage}x` : "—" },
+                  { k: t.bots.detail.configSwitches, v: series?.config_switches?.length ?? "—" },
+                ]}
+              />
+              <div className="btn-row">
+                <button type="button" className="btn danger" onClick={() => setDialog("stop")} disabled={action.busy}>
+                  <Stop />
+                  {t.bots.detail.stopBot}
                 </button>
-                <button type="button" className="btn" onClick={() => setDialog("sides")} disabled={!d.config}>
-                  {t.bots.detail.sides}
+                <button type="button" className="btn" onClick={() => setDialog("restart")} disabled={action.busy}>
+                  <Restart />
+                  {t.bots.detail.restartBot}
                 </button>
-                {!isPbtbEngine(d.config?.engine) && (
-                  <button type="button" className="btn" onClick={() => setDialog("runtime")}>
-                    {t.bots.detail.runtime}
+                {status !== "alarm" && (
+                  <button type="button" className="btn primary" onClick={() => void start()} disabled={action.busy}>
+                    <Play />
+                    {t.bots.detail.runBot}
                   </button>
                 )}
               </div>
-              <div className="hint" style={{ marginTop: 10 }}>
-                {t.bots.detail.configHint}
-              </div>
             </div>
-            <div className="stack">
-              <div className="card">
-                <div className="card-title sm">{t.bots.detail.balance}</div>
-                <div className="tnum" style={{ fontSize: 20, fontWeight: 640, color: "var(--muted)" }}>
-                  —
-                </div>
-                <div className="hint" style={{ marginTop: 4 }}>
-                  {t.bots.detail.balanceHint}
-                </div>
-              </div>
-              <div className="card">
-                <div className="card-title sm">{t.bots.detail.dangerZone}</div>
-                <div className="btn-col">
-                  <button type="button" className="btn danger" onClick={() => setDialog("delete")}>
-                    <Trash />
-                    {t.bots.detail.deleteBot}
+
+            {ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />}
+
+            <div className="two-col">
+              <section>
+                <h2>{t.bots.detail.configuration}</h2>
+                {config ? (
+                  <>
+                    <div className="cfg-name" title={config.template_name}>
+                      {/* A template the catalogue holds no backtest of has no page to open. */}
+                      {configPage ? (
+                        <Link to={`/configs/${encodeURIComponent(config.template_name)}`}>{configTitle}</Link>
+                      ) : (
+                        configTitle
+                      )}
+                      {config.template_version && <Badge>{engineLabel(config.template_version)}</Badge>}
+                    </div>
+                    <div className="btn-row" style={{ margin: "14px 0 18px" }}>
+                      <Pill tone={config.sides.long ? "ok" : undefined}>
+                        {t.bots.detail.sidePillLong(config.sides.long)}
+                      </Pill>
+                      <Pill tone={config.sides.short ? "ok" : undefined}>
+                        {t.bots.detail.sidePillShort(config.sides.short)}
+                      </Pill>
+                    </div>
+                    <div className="kv">
+                      <div className="k">{t.bots.detail.coins}</div>
+                      <div>
+                        {config.coins ? (
+                          <Chips items={Array.from(new Set([...config.coins.long, ...config.coins.short]))} />
+                        ) : (
+                          "—"
+                        )}
+                      </div>
+                      <div className="k">{t.bots.detail.riskLevel}</div>
+                      <div>{config.risk ? t.bots.detail.riskValue(config.risk.long, config.risk.short) : "—"}</div>
+                      <div className="k">{t.bots.detail.strategy}</div>
+                      <div>
+                        {config.strategies.length
+                          ? config.strategies
+                              .map((s) => t.bots.detail.strategyEntry(s.name, sideLabel(s.side)))
+                              .join(", ")
+                          : "—"}
+                      </div>
+                      <div className="k">{t.bots.detail.tunedOn}</div>
+                      <div>{config.tuned_on ? t.bots.detail.tunedOnValue(config.tuned_on) : "—"}</div>
+                    </div>
+                  </>
+                ) : (
+                  <p className="lede">{t.bots.detail.noConfig}</p>
+                )}
+                <div className="btn-row" style={{ marginTop: 20 }}>
+                  <button type="button" className="btn" onClick={() => setDialog("template")}>
+                    {t.bots.detail.changeConfig}
                   </button>
+                  <button type="button" className="btn" onClick={() => setDialog("sides")} disabled={!config}>
+                    {t.bots.detail.sides}
+                  </button>
+                  {!isPbtbEngine(config?.engine) && (
+                    <button type="button" className="btn" onClick={() => setDialog("runtime")}>
+                      {t.bots.detail.runtime}
+                    </button>
+                  )}
                 </div>
                 <div className="hint" style={{ marginTop: 10 }}>
-                  {t.bots.detail.deleteHint}
+                  {t.bots.detail.configHint}
                 </div>
-              </div>
+              </section>
+              {series && <Months series={series} />}
             </div>
-          </div>
 
-          {d.paper && <PaperFillsCard botId={id} />}
+            {d.paper && <PaperFillsCard botId={id} />}
 
-          {dialog === "stop" && (
-            <Modal title={t.bots.stopModal.title} onClose={close}>
-              <div style={{ fontSize: 14 }}>{t.bots.stopModal.body}</div>
-              <div className="actions">
-                <button type="button" className="btn ghost" onClick={close}>
-                  {t.common.cancel}
-                </button>
-                <button
-                  type="button"
-                  className="btn danger solid"
-                  disabled={action.busy}
-                  onClick={() =>
-                    void action.run(async () => {
-                      const r = await api.stopBot(id);
-                      done(
-                        r.status === "stopped"
-                          ? t.bots.stopModal.stopped
-                          : r.status === "not_running"
-                            ? t.bots.stopModal.notRunning
-                            : t.bots.stopModal.alreadyStopping,
-                      );
-                    })
-                  }
-                >
-                  {t.bots.detail.stopBot}
-                </button>
+            <section className="foot">
+              <div className="hint">
+                {[
+                  exchangeLabel(d.exchange),
+                  t.bots.detail.engineLine(runtimeLabel(d.runtime, config?.engine)),
+                  d.observed_at
+                    ? t.bots.detail.taskObserved(relativeTime(d.observed_at, lang))
+                    : t.bots.detail.noTaskObserved,
+                ].join(" · ")}
+                {d.image && (
+                  <div className="mono">
+                    {t.bots.detail.imageLine(d.image.image, shortDigest(d.image.digest), d.image.task_definition)}
+                  </div>
+                )}
+                {ok?.caption && (
+                  <div>
+                    <ChartCaption caption={ok.caption} />
+                  </div>
+                )}
               </div>
-            </Modal>
-          )}
-          {dialog === "restart" && (
-            <Modal title={t.bots.restartModal.title} onClose={close}>
-              <div style={{ fontSize: 14 }}>{t.bots.restartModal.body}</div>
-              <div className="actions">
-                <button type="button" className="btn ghost" onClick={close}>
-                  {t.common.cancel}
+              <div className="drop">
+                <button type="button" className="btn danger" onClick={() => setDialog("delete")}>
+                  <Trash />
+                  {t.bots.detail.deleteBot}
                 </button>
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={action.busy}
-                  onClick={() =>
-                    void action.run(async () => {
-                      const r = await api.restartBot(id);
-                      done(r.status === "restarting" ? t.bots.restartModal.restarting : t.bots.restartModal.started);
-                    })
-                  }
-                >
-                  {t.bots.detail.restartBot}
-                </button>
+                <div className="hint">{t.bots.detail.deleteHint}</div>
               </div>
-            </Modal>
-          )}
-          {dialog === "delete" && <DeleteDialog bot={d} onClose={close} onDeleted={() => navigate("/bots")} />}
-          {dialog === "template" && <TemplateDialog bot={d} onClose={close} onDone={done} />}
-          {dialog === "sides" && <SidesDialog bot={d} onClose={close} onDone={done} />}
-          {dialog === "runtime" && <RuntimeDialog bot={d} onClose={close} onDone={done} />}
-        </>
-      )}
+            </section>
+
+            {dialog === "stop" && (
+              <Modal title={t.bots.stopModal.title} onClose={close}>
+                <div style={{ fontSize: 14 }}>{t.bots.stopModal.body}</div>
+                <div className="actions">
+                  <button type="button" className="btn ghost" onClick={close}>
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn danger solid"
+                    disabled={action.busy}
+                    onClick={() =>
+                      void action.run(async () => {
+                        const r = await api.stopBot(id);
+                        done(
+                          r.status === "stopped"
+                            ? t.bots.stopModal.stopped
+                            : r.status === "not_running"
+                              ? t.bots.stopModal.notRunning
+                              : t.bots.stopModal.alreadyStopping,
+                        );
+                      })
+                    }
+                  >
+                    {t.bots.detail.stopBot}
+                  </button>
+                </div>
+              </Modal>
+            )}
+            {dialog === "restart" && (
+              <Modal title={t.bots.restartModal.title} onClose={close}>
+                <div style={{ fontSize: 14 }}>{t.bots.restartModal.body}</div>
+                <div className="actions">
+                  <button type="button" className="btn ghost" onClick={close}>
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={action.busy}
+                    onClick={() =>
+                      void action.run(async () => {
+                        const r = await api.restartBot(id);
+                        done(r.status === "restarting" ? t.bots.restartModal.restarting : t.bots.restartModal.started);
+                      })
+                    }
+                  >
+                    {t.bots.detail.restartBot}
+                  </button>
+                </div>
+              </Modal>
+            )}
+            {dialog === "delete" && <DeleteDialog bot={d} onClose={close} onDeleted={() => navigate("/bots")} />}
+            {dialog === "template" && <TemplateDialog bot={d} onClose={close} onDone={done} />}
+            {dialog === "sides" && <SidesDialog bot={d} onClose={close} onDone={done} />}
+            {dialog === "runtime" && <RuntimeDialog bot={d} onClose={close} onDone={done} />}
+          </>
+        )}
+      </div>
     </>
+  );
+}
+
+const MONTHS = 6;
+
+// The last months as bars from a middle line: gains to the right, losses to
+// the left, all on one scale.
+function Months({ series }: { series: BotReturnSeries }) {
+  const t = useT();
+  const { lang } = useLang();
+  const months = useMemo(() => monthlyReturns(series, MONTHS).reverse(), [series]);
+  const name = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en-US", {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  const most = Math.max(1, ...months.map((m) => Math.abs(m.ret)));
+  if (months.length === 0) return null;
+  return (
+    <section>
+      <h2>{t.bots.detail.monthly}</h2>
+      <div className="months">
+        {months.map((m) => {
+          const half = (Math.abs(m.ret) / most) * 50;
+          return (
+            <div key={`${m.year}-${m.month}`}>
+              <span>{name.format(Date.UTC(m.year, m.month, 1))}</span>
+              <div className="bar" aria-hidden="true">
+                <i
+                  className={m.ret < 0 ? "down" : undefined}
+                  style={{ width: `${half}%`, left: m.ret < 0 ? `${50 - half}%` : "50%" }}
+                />
+              </div>
+              <b className={m.ret < 0 ? "down" : undefined}>{signed(m.ret)}</b>
+            </div>
+          );
+        })}
+      </div>
+      <div className="hint" style={{ marginTop: 10 }}>
+        {t.bots.detail.monthlyNote}
+      </div>
+    </section>
   );
 }
 

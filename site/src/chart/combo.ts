@@ -40,9 +40,9 @@ export const MIN_SPAN_DAYS = 2;
 const DEAD_EPS = 1e-9;
 
 // The colours the listed bots take, in list order (newest run first).
-// Kept apart from the backtest's accent blue and the balance's grey, and
-// legible on both themes.
-export const RUN_COLORS = ["#d97706", "#16a34a", "#db2777", "#7c3aed", "#0891b2"];
+// Kept apart from the backtest's own line; each theme sets its steps in
+// styles.css.
+export const RUN_COLORS = ["var(--run-1)", "var(--run-2)", "var(--run-3)", "var(--run-4)", "var(--run-5)"];
 
 // The earliest and latest point across the series; null when nothing has two
 // points.

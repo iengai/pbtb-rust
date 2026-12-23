@@ -1,8 +1,6 @@
 import { bots as en } from "../en/bots";
 
 export const bots: typeof en = {
-  enabled: "已启用",
-  disabled: "已禁用",
   long: "多",
   short: "空",
   continueLabel: "继续",
@@ -12,40 +10,53 @@ export const bots: typeof en = {
   // --- Bots：列表页 ---
   list: {
     title: "机器人",
-    summary: (total, running, starting) =>
-      `${total} 个机器人 · ${running} 个运行中` +
-      (starting ? ` · ${starting} 个启动中` : "") +
-      " · 时间加权收益率，已归一化",
+    sick: (name, ret, down) => (ret ? `${name} 停了，${down ? "沉在" : "停在"} ${ret}` : `${name} 停了`),
+    leading: (name, ret) => `${name} 领先，${ret}`,
+    summary: (running, total) => `${total} 个里有 ${running} 个在跑`,
+    best: (name, ret) => `${name} 最高，${ret}`,
+    legend: "实心是实盘，空心是虚拟盘。",
+    goTo: (name) => `去看 ${name}`,
+    start: "启动",
+    kindLabel: "筛选",
+    kinds: { all: "全部", live: "实盘", paper: "虚拟盘" },
+    chart: (range) => `${range}收益率`,
+    groups: {
+      live: { title: "实盘", note: "用的是真钱" },
+      paper: { title: "虚拟盘", note: "模拟成交，不动真钱" },
+    },
     loadingWhat: "机器人列表",
     addBot: "添加机器人",
     th: {
       bot: "机器人",
       trend: "走势",
       ret: "收益率",
-      actual: "实际",
-      desired: "期望",
+      status: "状态",
       config: "配置",
       runtime: "引擎",
     },
     empty: "还没有机器人，添加一个即可开始。",
     note:
-      "“期望”是你设定的状态，“实际”是 ECS 最近上报的任务状态。" +
-      "已启用但已停止的机器人，在内存不足退出或重启后会自行回来；其他情况请点启动。",
+      "“停了，本该在跑”是你让它跑、但任务已经停下的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
+      "收益率按时间加权，已剔除出入金。",
+  },
+
+  status: {
+    running: "运行中",
+    starting: "启动中",
+    stopping: "停止中",
+    alarm: "停了，本该在跑",
+    off: "已停用",
+    unknown: "还没看到任务",
   },
 
   // --- BotDetail：头部、图表、配置与危险操作 ---
   detail: {
     loadingWhat: "机器人",
-    loadingChart: "图表",
     startRequested: "已请求启动，任务稍后会上报为运行中。",
     alreadyRunning: "机器人已在运行中。",
     alreadyStarting: "机器人正在启动中。",
-    desiredRuntime: (enabled, runtime) => (
-      <>
-        期望：{enabled}
-        {" · "}引擎：{runtime}
-      </>
-    ),
+    engineLine: (runtime) => `引擎：${runtime}`,
+    alarm: "这个机器人本该在跑，但它的任务停了。",
     taskObserved: (when) => `上次观测到任务：${when}`,
     noTaskObserved: "尚未观测到任务",
     imageLine: (image: string, digest: string | null, td: string) =>
@@ -53,15 +64,14 @@ export const bots: typeof en = {
     stopBot: "停止机器人",
     restartBot: "重启",
     runBot: "启动机器人",
-    returnTile: (window) => `收益率 · ${window}`,
-    maxDrawdownTile: (window) => `最大回撤 · ${window}`,
-    netPnlTile: (window) => `净利 · ${window}`,
+    maxDrawdownTile: (window) => `${window}最大回撤`,
+    netPnlTile: (window) => `${window}净利`,
     leverage: "杠杆",
     configSwitches: "切换配置次数",
-    cumulativeReturn: "累计收益率",
+    monthly: "按月收益",
+    monthlyNote: "每个月相对上月最后一天。",
     noReturnData: "该机器人还没有收益数据。",
     noReturnDataHint: "机器人开始交易后，每日采集任务会发布收益序列。",
-    switchDot: "橙色圆点表示切换配置。曲线后的色带是该配置的生效期间：悬停高亮，点击名称打开配置页。",
     configuration: "配置",
     template: "模板",
     tunedOn: "回测于",
@@ -78,9 +88,6 @@ export const bots: typeof en = {
     changeConfig: "更换配置",
     runtime: "执行程序",
     configHint: "改动会在机器人下次启动或重启时生效。正在运行的任务仍使用启动时的配置。",
-    balance: "余额",
-    balanceHint: "余额查询尚未提供。",
-    dangerZone: "危险操作",
     deleteBot: "删除机器人和 API Key",
     deleteHint: "删除时需要输入机器人 ID，这会移除已存储的 API Key 和配置，但不会改动交易所账户。",
   },
@@ -112,16 +119,16 @@ export const bots: typeof en = {
   // --- BotDetail：停止确认 ---
   stopModal: {
     title: "停止这个机器人？",
-    body: "任务会停止，机器人被标记为已禁用，不再自动重启。已有持仓按原样留在交易所。",
+    body: "任务会停止，机器人被标记为已停用，不再自动重启。已有持仓按原样留在交易所。",
     stopped: "已请求停止。",
-    notRunning: "机器人当时未在运行，现已标记为已禁用。",
+    notRunning: "机器人当时未在运行，现已标记为已停用。",
     alreadyStopping: "机器人正在停止中。",
   },
 
   // --- BotDetail：重启确认 ---
   restartModal: {
     title: "重启这个机器人？",
-    body: "任务会停止并用当前配置重新启动，机器人保持已启用。已有持仓按原样留在交易所。",
+    body: "任务会停止并用当前配置重新启动，机器人仍会自动保持运行。已有持仓按原样留在交易所。",
     restarting: "已请求重启。任务先停止，随后会依次上报为启动中、运行中。",
     started: "机器人当时未在运行，现已开始启动。",
   },

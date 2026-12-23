@@ -1,100 +1,277 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
-import { ChartCaption, RangeSelector, ReturnChart, useRangeLabel } from "../chart/ReturnChart";
-import { DEFAULT_RANGE, fmtMoney, fmtPct, selectWindow } from "../chart/returnCurve";
-import { ErrorBanner, Loading } from "../components/ui";
+import {
+  ChartCaption,
+  ConfigStrip,
+  CurvePaths,
+  periodUnder,
+  useDay,
+  useEmptyText,
+  useRangeLabel,
+} from "../chart/ReturnSea";
+import { type ChartWindow, DEFAULT_RANGE, fmtMoney, selectWindow } from "../chart/returnCurve";
+import { useReplay, useScrub } from "../chart/useReplay";
+import { useRoom, useWidth } from "../chart/useWidth";
+import {
+  VIEW_W,
+  dailyOf,
+  daysBetween,
+  niceTicks,
+  rangeOf,
+  signed,
+  spanOf,
+  xOf,
+  yOf,
+} from "../chart/water";
+import { Facts, RangeSeg, Reader, ReplayButton, Sea, Seg } from "../components/Sea";
+import { AccountBadge, ErrorBanner, Loading } from "../components/ui";
 import { useT } from "../i18n/locale";
 import { loadReturns } from "./returnsApi";
 
-// The return-curve page: a selector over the signed-in account's own bots. The
-// series carries a return index and the realized PnL in the exchange's
-// settlement coin, never a balance, and it is the owner's alone; the API reads
-// it under their tenant.
+type Drawable = Extract<ChartWindow, { kind: "ok" }>;
+
+// The returns page: one of the signed-in account's own bots at a time, day by
+// day. The series carries a return index and the realized PnL in the
+// exchange's settlement coin, never a balance, and it is the owner's alone;
+// the API reads it under their tenant.
 export function Returns() {
   const t = useT();
   const rangeLabel = useRangeLabel();
+  const emptyText = useEmptyText();
+  const day = useDay();
   const bots = useLoad(() => api.listBots(), "bots");
   const [chosen, setChosen] = useState<string | null>(null);
   const [range, setRange] = useState(DEFAULT_RANGE);
-  const id = chosen ?? bots.data?.bots[0]?.bot_id ?? "";
+  const scrub = useScrub();
+  const [measure, width, narrow] = useWidth();
+  const [room, top] = useRoom(narrow ? 330 : 250);
+  const list = bots.data?.bots ?? [];
+  const bot = list.find((b) => b.bot_id === chosen) ?? list[0];
+  const id = bot?.bot_id ?? "";
   const series = useLoad(() => (id ? loadReturns(id) : Promise.resolve(null)), `returns:${id}`);
-  const win = series.data ? selectWindow(series.data, range) : null;
+  // While another bot's series loads, the hook still holds the one before it.
+  const data = series.loading ? null : series.data;
+  const win = useMemo(() => (data ? selectWindow(data, range) : null), [data, range]);
   const ok = win?.kind === "ok" ? win : null;
+  const days = useMemo(() => (ok ? dailyOf(ok.view) : null), [ok]);
+  const replay = useReplay(ok ? `${id}:${ok.view[0]!.ts}:${ok.view.length}` : "");
+
+  if (!bot) {
+    return (
+      <div className="wrap">
+        <ErrorBanner error={bots.error} onRetry={bots.reload} />
+        {bots.loading && !bots.data && <Loading what={t.returns.loadingBots} />}
+        {bots.data && (
+          <div className="blank">
+            <h1>{t.returns.title}</h1>
+            <p>{t.returns.noBots}</p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const title = (
+    <div className="title">
+      <h1>{bot.name}</h1>
+      <AccountBadge paper={bot.paper} />
+    </div>
+  );
+  const controls = (
+    <div className="controls">
+      {list.length > 1 && (
+        <Seg
+          label={t.returns.botLabel}
+          options={list.map((b) => ({ v: b.bot_id, label: b.name }))}
+          value={id}
+          onChange={setChosen}
+        />
+      )}
+      <RangeSeg value={range} onChange={setRange} />
+      {ok && <ReplayButton replay={replay} days={daysBetween(ok.view[0]!.ts, ok.view.at(-1)!.ts)} />}
+    </div>
+  );
+
+  if (!ok || !days) {
+    const [text, hint] = win?.kind === "empty" ? emptyText(win) : [t.returns.noData, null];
+    return (
+      <>
+        <Sea
+          height={top + 160}
+          zero={top + 40}
+          over={
+            <div className="over" ref={room}>
+              <div className="lead">
+                {title}
+                <div className="still">
+                  {series.loading ? t.common.loading : text}
+                  {!series.loading && hint && <div className="hint">{hint}</div>}
+                </div>
+              </div>
+              {controls}
+            </div>
+          }
+        />
+        <div className="wrap">
+          <ErrorBanner error={series.error} onRetry={series.reload} />
+        </div>
+      </>
+    );
+  }
+
+  const { bars, money } = days;
+  const fmt = (v: number) => (money ? fmtMoney(v, ok.quote) : signed(v));
+  const height = top + (narrow ? 290 : 400);
+  const values = rangeOf(
+    bars.map((b) => b.v),
+    money ? 0.01 : 0.1,
+  );
+  const y = yOf(values, top, height - 58);
+  const n = bars.length;
+  const stroke = Math.max(1, Math.min(18, (width / n) * 0.62));
+  // Round caps reach half a stroke past each end, so a stick starts that far
+  // from the surface and stops that far short of its value.
+  const cap = stroke / 2;
+  const sticks = (up: boolean) =>
+    bars
+      .map((b, i) => {
+        const grown = Math.max(0, Math.min(1, replay.f * n - i));
+        if (!grown || b.v === 0 || b.v > 0 !== up) return "";
+        const x = (((i + 0.5) / n) * VIEW_W).toFixed(2);
+        const end = y(b.v * grown);
+        const from = y(0) + (up ? -cap : cap);
+        const to = up ? Math.min(from - 0.1, end + cap) : Math.max(from + 0.1, end - cap);
+        return `M${x} ${from.toFixed(1)}V${to.toFixed(1)}`;
+      })
+      .join("");
+  const at = replay.f === 1 && scrub.at != null ? Math.min(n - 1, Math.floor(scrub.at * n)) : null;
+  const seen = bars.slice(0, Math.max(1, Math.round(replay.f * n)));
+  const total = money
+    ? seen.reduce((sum, b) => sum + b.v, 0)
+    : (ok.view[seen.length]?.return_pct ?? ok.stats.ret);
+  const shown = at == null ? total : bars[at]!.v;
+  const label = rangeLabel(ok.stats.label);
+  const best = bars.reduce((m, b) => (b.v > m.v ? b : m));
+  const worst = bars.reduce((m, b) => (b.v < m.v ? b : m));
+  const [figure, unit] = money ? splitUnit(fmt(shown)) : [fmt(shown), null];
 
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>{t.returns.title}</h1>
-          <div className="sub">{t.returns.lead}</div>
+      <Sea
+        height={height}
+        zero={y(0)}
+        ticks={niceTicks(values).map((v) => ({
+          y: y(v),
+          zero: v === 0,
+          label: narrow ? "" : v === 0 ? t.common.sea.surfaceZero : `${v > 0 ? "+" : "−"}${Math.abs(v)}${money ? "" : "%"}`,
+        }))}
+        over={
+          <div className="over" ref={room}>
+            <div className="lead">
+              {title}
+              <div className={`big money${shown < 0 ? " down" : ""}`}>
+                {figure}
+                {unit && <small>{unit}</small>}
+              </div>
+              <div className="under">
+                {at == null
+                  ? money
+                    ? t.returns.windowPnl(label)
+                    : t.returns.windowReturn(label)
+                  : money
+                    ? t.returns.dayPnl(day(bars[at]!.ts))
+                    : t.returns.dayReturn(day(bars[at]!.ts))}
+              </div>
+            </div>
+            {controls}
+          </div>
+        }
+      >
+        <div className="plot" ref={measure}>
+          <svg
+            viewBox={`0 0 ${VIEW_W} ${height}`}
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={`${bot.name}: ${label} ${money ? fmt(ok.stats.pnl ?? 0) : ""} ${signed(ok.stats.ret)}`}
+          >
+            <path className="stick" d={sticks(true)} strokeWidth={stroke} />
+            <path className="stick down" d={sticks(false)} strokeWidth={stroke} />
+          </svg>
+          {at != null && <div className="cursor" style={{ left: `${((at + 0.5) / n) * 100}%`, top }} />}
+          <Reader scrub={scrub} />
+          <span className="from">{day(bars[0]!.ts)}</span>
+          <span className="to">{day(bars[n - 1]!.ts)}</span>
+        </div>
+      </Sea>
+      <div className="wrap">
+        <ErrorBanner error={series.error} onRetry={series.reload} />
+        <Facts
+          items={[
+            { k: t.returns.tile.return(label), v: signed(ok.stats.ret) },
+            { k: t.returns.tile.peak, v: signed(ok.stats.peak) },
+            { k: t.returns.tile.bestDay, v: fmt(best.v), note: day(best.ts) },
+            { k: t.returns.tile.worstDay, v: fmt(worst.v), note: day(worst.ts) },
+            ...(ok.stats.totalPnl != null
+              ? [{ k: t.returns.tile.totalPnl, v: fmtMoney(ok.stats.totalPnl, ok.quote) }]
+              : []),
+          ]}
+        />
+        <section>
+          <h2>{t.returns.cumulative}</h2>
+          <Cumulative win={ok} paper={bot.paper} at={scrub.at} />
+        </section>
+        <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />
+        <div className="note">
+          {t.returns.lead}
+          {ok.caption && (
+            <>
+              <br />
+              <ChartCaption caption={ok.caption} />
+            </>
+          )}
         </div>
       </div>
-      <ErrorBanner error={bots.error} onRetry={bots.reload} />
-      {bots.loading && !bots.data && <Loading what={t.returns.loadingBots} />}
-      {bots.data && bots.data.bots.length === 0 && <div className="msg">{t.returns.noBots}</div>}
-      {bots.data && bots.data.bots.length > 0 && (
-        <>
-          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", margin: "0 0 16px" }}>
-            <label htmlFor="bot" className="sub">
-              {t.returns.botLabel}
-            </label>
-            <select id="bot" className="select" style={{ width: "auto", minWidth: 200 }} value={id} onChange={(e) => setChosen(e.target.value)}>
-              {bots.data.bots.map((b) => (
-                <option key={b.bot_id} value={b.bot_id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-            <div style={{ marginLeft: "auto" }}>
-              <RangeSelector value={range} onChange={setRange} />
-            </div>
-          </div>
-          {ok && (
-            <div className="tiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
-              <div className="tile">
-                <div className="k">{t.returns.tile.return(rangeLabel(ok.stats.label))}</div>
-                <div className="v">{fmtPct(ok.stats.ret)}</div>
-              </div>
-              <div className="tile">
-                <div className="k">{t.returns.tile.peak}</div>
-                <div className="v">{fmtPct(ok.stats.peak)}</div>
-              </div>
-              <div className="tile">
-                <div className="k">{t.returns.tile.days}</div>
-                <div className="v">{ok.stats.days}</div>
-              </div>
-              <div className="tile">
-                <div className="k">{t.returns.tile.pnl(rangeLabel(ok.stats.label))}</div>
-                <div className="v">{fmtMoney(ok.stats.pnl, ok.quote)}</div>
-              </div>
-              <div className="tile">
-                <div className="k">{t.returns.tile.totalPnl}</div>
-                <div className="v">{fmtMoney(ok.stats.totalPnl, ok.quote)}</div>
-              </div>
-            </div>
-          )}
-          <div className="card tight">
-            <ErrorBanner error={series.error} onRetry={series.reload} />
-            {series.loading && !series.data && <Loading what={t.returns.loadingCurve} />}
-            {series.data === null && !series.loading && <div className="msg">{t.returns.noData}</div>}
-            {win && <ReturnChart window={win} />}
-            <div className="legend">
-              <span>
-                <i className="swatch" style={{ background: "var(--pnl)" }} /> {t.returns.legend.cumulative}
-              </span>
-              <span>
-                <i className="swatch dot" /> {t.returns.legend.configSwitch}
-              </span>
-            </div>
-          </div>
-          {ok?.caption && (
-            <div className="note" style={{ fontSize: 12 }}>
-              <ChartCaption caption={ok.caption} />
-            </div>
-          )}
-        </>
-      )}
     </>
+  );
+}
+
+// `+16.20 USDT` as its figure and its coin, which is set smaller.
+function splitUnit(text: string): [string, string | null] {
+  const cut = text.lastIndexOf(" ");
+  return cut < 0 ? [text, null] : [text.slice(0, cut), text.slice(cut + 1)];
+}
+
+const HEIGHT = 240;
+
+/** The window's cumulative return under the daily sticks, read by the same pointer. */
+function Cumulative({ win, paper, at }: { win: Drawable; paper: boolean; at: number | null }) {
+  const t = useT();
+  const pts = win.view.map((p) => ({ ts: p.ts, v: p.return_pct }));
+  const span = spanOf([pts])!;
+  const x = xOf(span);
+  const y = yOf(
+    rangeOf(
+      pts.map((p) => p.v),
+      0.5,
+    ),
+    30,
+    HEIGHT - 30,
+  );
+  return (
+    <div className="cumulative" style={{ height: HEIGHT }}>
+      <svg
+        viewBox={`0 0 ${VIEW_W} ${HEIGHT}`}
+        preserveAspectRatio="none"
+        role="img"
+        aria-label={`${t.returns.cumulative}: ${signed(win.stats.ret)}`}
+      >
+        <path className="base" d={`M0 ${y(0).toFixed(1)}H${VIEW_W}`} />
+        <CurvePaths pts={pts} x={x} y={y} paper={paper} pools />
+      </svg>
+      {at != null && <div className="cursor" style={{ left: `${at * 100}%`, top: 0, bottom: 0 }} />}
+      <span style={{ top: 0 }}>{t.returns.highest(signed(win.stats.peak))}</span>
+      <span style={{ bottom: 0 }}>{t.returns.lowest(signed(Math.min(...pts.map((p) => p.v))))}</span>
+    </div>
   );
 }

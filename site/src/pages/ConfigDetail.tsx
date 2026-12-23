@@ -1,30 +1,33 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
-import { useAction, useLoad } from "../api/hooks";
+import { useLoad } from "../api/hooks";
 import { useAuth } from "../auth/AuthProvider";
 import {
   Badge,
   Chips,
-  Crumbs,
   ErrorBanner,
   Loading,
-  Modal,
   TemplateTags,
+  Toast,
   engineLabel,
   templateTitle,
 } from "../components/ui";
 import { fmtCap } from "../chart/showcase";
+import { useNarrow } from "../chart/useWidth";
+import { BackLink, Facts, Sea } from "../components/Sea";
 import { exchangeLabel } from "../data/exchange";
 import { type OverlayTemplate, engineLine, isRetired, staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { ConfigChart } from "./ConfigChart";
+import { ApplyDialog, AudienceDialog } from "./TemplateDialogs";
 import { fmtGain, fmtMetric, metricRows, tierOf, tradedLabels, wipedOut } from "./metrics";
 
 export function ConfigDetail() {
   const { name = "" } = useParams();
   const t = useT();
   const { lang } = useLang();
+  const narrow = useNarrow();
   const { session } = useAuth();
   const navigate = useNavigate();
   const { data, error, loading, reload } = useLoad(() => staticData.template(name), `template:${name}`);
@@ -79,124 +82,102 @@ export function ConfigDetail() {
   // One row is the template's own run again; the table is worth showing from two.
   const hasProfile = (data?.capital_profile?.rows.length ?? 0) > 1;
 
+  const shown = data ?? stub;
+
+  const title = (badges: ReactNode) => (
+    <div className="title">
+      <BackLink to="/configs" label={t.configs.detail.back} />
+      <h1>{templateTitle(shown ?? { name }, lang)}</h1>
+      {badges}
+      {retired && <Badge>{t.configs.retiredBadge}</Badge>}
+    </div>
+  );
+  const actions = (
+    <div className="btn-row">
+      {/* Only a template the API lists can be switched: an archived one is in no catalogue. */}
+      {operator && liveAudience && (
+        <button type="button" className="btn" onClick={() => setSwitching(true)}>
+          {retired ? t.configs.audience.publish : t.configs.audience.retire}
+        </button>
+      )}
+      {canApply && (
+        <button type="button" className="btn primary" onClick={() => (session ? setApplying(true) : navigate("/"))}>
+          {t.configs.detail.applyCta}
+        </button>
+      )}
+    </div>
+  );
+  const messages = (
+    <>
+      <ErrorBanner error={error} onRetry={reload} />
+      {notice && <Toast text={notice} onClose={() => setNotice(null)} />}
+    </>
+  );
+
   return (
     <>
-      <Crumbs
-        items={[
-          { to: "/configs", label: t.common.nav.configs },
-          {
-            label: data || stub ? templateTitle(data ?? stub!, lang) : <span className="mono">{name}</span>,
-          },
-        ]}
-      />
-      <ErrorBanner error={error} onRetry={reload} />
-      {notice && (
-        <div className="banner info" style={{ marginBottom: 14 }}>
-          <div className="body">{notice}</div>
-          <button type="button" className="btn ghost act" style={{ height: 30 }} onClick={() => setNotice(null)}>
-            {t.common.dismiss}
-          </button>
-        </div>
-      )}
-      {loading && !data && <Loading what={t.configs.detail.template} />}
       {data && (
-        <>
-          <div className="page-head top">
-            <div style={{ minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <h1>{templateTitle(data, lang)}</h1>
-                <TemplateTags tpl={data} />
-                {retired && <Badge>{t.configs.retiredBadge}</Badge>}
-                {sides.map((s) => (
-                  <Badge key={s}>{s}</Badge>
-                ))}
-                {wipedOut(data.metrics) && <Badge>{t.configs.liquidatedBadge}</Badge>}
-              </div>
-              <div className="sub" style={{ marginTop: 4 }}>
-                <span className="mono">{data.name}</span> ·{" "}
-                {t.configs.detail.lead(data.exchange, data.start, data.end, data.coins.length)}
-                {wipedOut(data.metrics) && ` · ${t.configs.detail.liquidatedNote}`}
-                {retired && ` · ${t.configs.detail.retiredNote}`}
-              </div>
-            </div>
-            <div className="btn-row">
-              {/* Only a template the API lists can be switched: an archived one is in no catalogue. */}
-              {operator && liveAudience && (
-                <button type="button" className="btn" onClick={() => setSwitching(true)}>
-                  {retired ? t.configs.audience.publish : t.configs.audience.retire}
-                </button>
-              )}
-              {canApply && (
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => (session ? setApplying(true) : navigate("/"))}
-                >
-                  {t.configs.detail.applyCta}
-                </button>
-              )}
-            </div>
+        <ConfigChart
+          key={data.name}
+          template={data}
+          title={title(
+            <>
+              <TemplateTags tpl={data} />
+              {wipedOut(data.metrics) && <Badge>{t.configs.liquidatedBadge}</Badge>}
+            </>,
+          )}
+        >
+          {messages}
+          <div className="facts-row">
+            <Facts
+              items={[
+                {
+                  k: t.configs.list.maxDd,
+                  v: fmtMetric("drawdown_worst", data.metrics.drawdown_worst),
+                  note:
+                    data.capital_drawdown &&
+                    t.configs.list.worstDd(fmtMetric("drawdown_worst", data.capital_drawdown.worst)),
+                },
+                { k: t.configs.metric.sharpe_ratio, v: fmtMetric("sharpe_ratio", data.metrics.sharpe_ratio) },
+                { k: t.configs.detail.minCapital, v: fmtCap(data.starting_balance ?? 0) },
+                {
+                  k: t.configs.metric.position_held_hours_mean,
+                  v: fmtMetric("position_held_hours_mean", data.metrics.position_held_hours_mean),
+                },
+              ]}
+            />
+            {actions}
           </div>
-
-          <ConfigChart key={data.name} template={data} />
-          {data.candle_minutes != null && data.candle_minutes > 1 && (
-            <div className="hint" style={{ marginTop: 6 }}>
-              {t.configs.detail.candleNote(data.candle_minutes / 60)}
-              {data.exchange === "hyperliquid" && ` ${t.configs.detail.copyNote}`}
-            </div>
-          )}
-          {data.copied_from && data.profile && data.metrics.drawdown_worst != null && (
-            <div className="hint" style={{ marginTop: 4 }}>
-              {t.configs.detail.tierNote(
-                t.configs.tiers[data.profile] ?? data.profile,
-                data.copied_from,
-                t.configs.tiers[tierOf(data.metrics.drawdown_worst)] ?? tierOf(data.metrics.drawdown_worst),
-              )}
-            </div>
-          )}
-          {data.reference && data.reference.rows.length > 0 && (
-            <div className="card" style={{ marginTop: 16 }}>
-              <div className="card-title" style={{ marginBottom: 4 }}>
-                {t.configs.reference.title}
+          <div className="hint">
+            <span className="mono">{data.name}</span> ·{" "}
+            {t.configs.detail.lead(exchangeLabel(data.exchange), data.start, data.end, data.coins.length)}
+            {wipedOut(data.metrics) && ` · ${t.configs.detail.liquidatedNote}`}
+            {retired && ` · ${t.configs.detail.retiredNote}`}
+            {data.candle_minutes != null && data.candle_minutes > 1 && (
+              <div>
+                {t.configs.detail.candleNote(data.candle_minutes / 60)}
+                {data.exchange === "hyperliquid" && ` ${t.configs.detail.copyNote}`}
               </div>
-              <div className="hint" style={{ marginBottom: 10 }}>
-                {t.configs.reference.hint}
+            )}
+            {data.copied_from && data.profile && data.metrics.drawdown_worst != null && (
+              <div>
+                {t.configs.detail.tierNote(
+                  t.configs.tiers[data.profile] ?? data.profile,
+                  data.copied_from,
+                  t.configs.tiers[tierOf(data.metrics.drawdown_worst)] ?? tierOf(data.metrics.drawdown_worst),
+                )}
               </div>
-              <div className="table reference">
-                <div className="th">
-                  <span>{t.configs.reference.run}</span>
-                  <span>{t.configs.metric.gain}</span>
-                  <span>{t.configs.list.maxDd}</span>
-                </div>
-                {[
-                  {
-                    exchange: data.exchange,
-                    candle_minutes: data.candle_minutes ?? 1,
-                    gain: data.metrics.gain ?? null,
-                    drawdown_worst: data.metrics.drawdown_worst ?? null,
-                    own: true,
-                  },
-                  ...data.reference.rows.map((row) => ({ ...row, own: false })),
-                ].map((row) => (
-                  <div key={`${row.exchange}-${row.candle_minutes}`} className="tr">
-                    <span>{t.configs.reference.label(row.exchange, row.candle_minutes, row.own)}</span>
-                    <span className="tnum">{fmtGain(row.gain ?? undefined, 1)}</span>
-                    <span className="tnum">{fmtMetric("drawdown_worst", row.drawdown_worst ?? undefined)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
+            )}
+          </div>
           <div className="two-col">
             <div className="stack">
-              <div className="card">
-                <div className="card-title sm">{t.configs.detail.aboutTitle}</div>
+              <section>
+                <h2>{t.configs.detail.aboutTitle}</h2>
                 <div className="desc">{data.description || t.configs.detail.noDescription}</div>
-              </div>
-              <div className="card">
-                <div className="card-title">{t.configs.detail.setupTitle}</div>
-                <div className="kv wide">
+              </section>
+              <section>
+                <h2>{t.configs.detail.setupTitle}</h2>
+                <div className="kv">
                   <div className="k">{t.configs.detail.sides}</div>
                   <div>{sides.join(", ") || "—"}</div>
                   <div className="k">{t.configs.detail.coins}</div>
@@ -223,248 +204,136 @@ export function ConfigDetail() {
                     </div>
                   </div>
                 </div>
-              </div>
+              </section>
             </div>
-            <div className="card">
-              <div className="card-title" style={{ marginBottom: 4 }}>
-                {t.configs.detail.metricsTitle}
-              </div>
-              <div className="hint" style={{ marginBottom: 8 }}>
-                {t.configs.detail.metricsHint}
-              </div>
+            <section>
+              <h2>{t.configs.detail.metricsTitle}</h2>
               {metricRows(data.metrics).map((r) => (
                 <div key={r.key} className="metric-row">
                   <span className="muted">{metricLabels[r.key] ?? r.key}</span>
-                  <span className="tnum" style={{ fontWeight: 550 }}>
-                    {r.value}
-                  </span>
+                  <span>{r.value}</span>
                 </div>
               ))}
-            </div>
+              <div className="hint" style={{ marginTop: 8 }}>
+                {t.configs.detail.metricsHint}
+              </div>
+            </section>
           </div>
-          {hasProfile && data.capital_profile && (
-            <div className="card" style={{ marginTop: 16 }}>
-              <div className="card-title" style={{ marginBottom: 4 }}>
-                {t.configs.profile.title}
-              </div>
-              <div className="hint" style={{ marginBottom: 10 }}>
-                {t.configs.profile.hint}
-              </div>
-              <div className="table profile">
+          {data.reference && data.reference.rows.length > 0 && (
+            <section>
+              <h2>{t.configs.reference.title}</h2>
+              <p className="lede">{t.configs.reference.hint}</p>
+              <div className="rows reference">
                 <div className="th">
-                  <span>{t.configs.profile.balance}</span>
-                  <span>{t.configs.metric.gain}</span>
-                  <span>{t.configs.list.maxDd}</span>
-                  <span>{t.configs.profile.traded}</span>
+                  <div>{t.configs.reference.run}</div>
+                  <div>{t.configs.metric.gain}</div>
+                  <div>{t.configs.list.maxDd}</div>
+                </div>
+                {[
+                  {
+                    exchange: data.exchange,
+                    candle_minutes: data.candle_minutes ?? 1,
+                    gain: data.metrics.gain ?? null,
+                    drawdown_worst: data.metrics.drawdown_worst ?? null,
+                    own: true,
+                  },
+                  ...data.reference.rows.map((row) => ({ ...row, own: false })),
+                ].map((row) => (
+                  <div key={`${row.exchange}-${row.candle_minutes}`} className="tr">
+                    <div>{t.configs.reference.label(row.exchange, row.candle_minutes, row.own)}</div>
+                    <div>{fmtGain(row.gain ?? undefined, 1)}</div>
+                    <div className="dd">{fmtMetric("drawdown_worst", row.drawdown_worst ?? undefined)}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+          {hasProfile && data.capital_profile && (
+            <section>
+              <h2>{t.configs.profile.title}</h2>
+              <p className="lede">{t.configs.profile.hint}</p>
+              <div className="rows profile">
+                <div className="th">
+                  <div>{t.configs.profile.balance}</div>
+                  <div>{t.configs.metric.gain}</div>
+                  <div>{t.configs.list.maxDd}</div>
+                  <div>{t.configs.profile.traded}</div>
                 </div>
                 {data.capital_profile.rows.map((row) => (
                   <div key={row.balance} className="tr">
-                    <span className="tnum">{fmtCap(row.balance)}</span>
-                    <span className="tnum">{fmtGain(row.gain ?? undefined, 0)}</span>
-                    <span className="tnum">{fmtMetric("drawdown_worst", row.drawdown_worst ?? undefined)}</span>
+                    <div>{fmtCap(row.balance)}</div>
+                    <div className="fig">{fmtGain(row.gain ?? undefined, 0)}</div>
+                    <div className="dd">{fmtMetric("drawdown_worst", row.drawdown_worst ?? undefined)}</div>
                     {/* No cap: the column is what the table is for, and a
                         coin behind a +N is one the reader cannot check. */}
                     <Chips items={tradedLabels(row.coins)} tight />
                   </div>
                 ))}
               </div>
-            </div>
+            </section>
           )}
-          {applying && (
-            <ApplyDialog
-              template={data}
-              onClose={() => setApplying(false)}
-              onDone={(msg) => {
-                setApplying(false);
-                setNotice(msg);
-              }}
-            />
-          )}
-          {switching && (
-            <AudienceDialog
-              template={data}
-              retire={!retired}
-              onClose={() => setSwitching(false)}
-              onDone={(msg) => {
-                setSwitching(false);
-                setNotice(msg);
-                live.reload();
-              }}
-            />
-          )}
-        </>
+        </ConfigChart>
       )}
       {stub && (
         <>
-          <div className="page-head top">
-            <div style={{ minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <h1>{templateTitle(stub, lang)}</h1>
-                {engineLine(stub.engine) && <Badge>{engineLine(stub.engine)}</Badge>}
-                <Badge>{t.configs.noBacktestBadge}</Badge>
-                {retired && <Badge>{t.configs.retiredBadge}</Badge>}
+          <Sea
+            height={narrow ? 340 : 360}
+            zero={narrow ? 250 : 250}
+            over={
+              <div className="over">
+                <div className="lead">
+                  {title(
+                    <>
+                      {engineLine(stub.engine) && <Badge>{engineLine(stub.engine)}</Badge>}
+                      <Badge>{t.configs.noBacktestBadge}</Badge>
+                    </>,
+                  )}
+                  <div className="still">{t.configs.noBacktestNote}</div>
+                </div>
               </div>
-              <div className="sub" style={{ marginTop: 4 }}>
+            }
+          />
+          <div className="wrap">
+            {messages}
+            <div className="facts-row">
+              <div className="hint">
                 <span className="mono">{stub.name}</span> · {exchangeLabel(stub.exchange)}
                 {retired && ` · ${t.configs.detail.retiredNote}`}
               </div>
-            </div>
-            <div className="btn-row">
-              {operator && liveAudience && (
-                <button type="button" className="btn" onClick={() => setSwitching(true)}>
-                  {retired ? t.configs.audience.publish : t.configs.audience.retire}
-                </button>
-              )}
-              {canApply && (
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => (session ? setApplying(true) : navigate("/"))}
-                >
-                  {t.configs.detail.applyCta}
-                </button>
-              )}
+              {actions}
             </div>
           </div>
-          <div className="msg">{t.configs.noBacktestNote}</div>
-          {applying && (
-            <ApplyDialog
-              template={stub}
-              onClose={() => setApplying(false)}
-              onDone={(msg) => {
-                setApplying(false);
-                setNotice(msg);
-              }}
-            />
-          )}
-          {switching && (
-            <AudienceDialog
-              template={stub}
-              retire={!retired}
-              onClose={() => setSwitching(false)}
-              onDone={(msg) => {
-                setSwitching(false);
-                setNotice(msg);
-                live.reload();
-              }}
-            />
-          )}
         </>
       )}
-      {!loading && !error && !data && !stub && settled && <div className="msg">{t.common.notFound}</div>}
-    </>
-  );
-}
-
-// What the dialogs need of a template: its id and its titles.
-type TemplateRef = { name: string; title?: string | null; title_zh?: string | null };
-
-function AudienceDialog({
-  template,
-  retire,
-  onClose,
-  onDone,
-}: {
-  template: TemplateRef;
-  retire: boolean;
-  onClose: () => void;
-  onDone: (msg: string) => void;
-}) {
-  const t = useT();
-  const { lang } = useLang();
-  const action = useAction();
-  const title = templateTitle(template, lang);
-  const kind = retire ? "retire" : "publish";
-  return (
-    <Modal title={t.configs.audience.title[kind](title)} onClose={onClose}>
-      <div className="banner">
-        <div className="body">
-          {t.configs.audience.body[kind]} {t.configs.audience.publicNote}
-        </div>
-      </div>
-      <ErrorBanner error={action.error} onDismiss={action.clear} />
-      <div className="actions">
-        <button type="button" className="btn ghost" onClick={onClose}>
-          {t.common.cancel}
-        </button>
-        <button
-          type="button"
-          className={`btn primary${retire ? " danger solid" : ""}`}
-          disabled={action.busy}
-          onClick={() =>
-            void action.run(async () => {
-              await api.setTemplateAudience(template.name, retire ? "operator" : "everyone");
-              onDone(t.configs.audience.done[kind](title));
-            })
-          }
-        >
-          {t.configs.audience[kind]}
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-function ApplyDialog({
-  template,
-  onClose,
-  onDone,
-}: {
-  template: TemplateRef;
-  onClose: () => void;
-  onDone: (msg: string) => void;
-}) {
-  const t = useT();
-  const { lang } = useLang();
-  const bots = useLoad(() => api.listBots(), "bots");
-  const [botId, setBotId] = useState("");
-  const [confirm, setConfirm] = useState(false);
-  const action = useAction();
-  const chosen = bots.data?.bots.find((b) => b.bot_id === botId);
-  return (
-    <Modal title={t.configs.apply.title(templateTitle(template, lang))} onClose={onClose}>
-      <ErrorBanner error={bots.error} onRetry={bots.reload} />
-      <div className="field">
-        <label>{t.configs.apply.botLabel}</label>
-        <select className="select" value={botId} onChange={(e) => setBotId(e.target.value)} disabled={!bots.data}>
-          <option value="">{bots.data ? t.configs.apply.chooseBot : t.common.loading}</option>
-          {bots.data?.bots.map((b) => (
-            <option key={b.bot_id} value={b.bot_id}>
-              {b.name} · {b.exchange}
-            </option>
-          ))}
-        </select>
-      </div>
-      {chosen && (
-        <div className="banner">
-          <div className="body">{t.configs.apply.warning(chosen.name)}</div>
+      {!shown && (
+        <div className="wrap">
+          {messages}
+          {loading && <Loading what={t.configs.detail.template} />}
+          {!loading && !error && settled && <div className="msg">{t.common.notFound}</div>}
         </div>
       )}
-      <ErrorBanner error={action.error} onDismiss={action.clear} />
-      <div className="actions">
-        <button type="button" className="btn ghost" onClick={onClose}>
-          {t.common.cancel}
-        </button>
-        {!confirm ? (
-          <button type="button" className="btn primary" disabled={!chosen} onClick={() => setConfirm(true)}>
-            {t.configs.apply.proceed}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn primary"
-            disabled={action.busy}
-            onClick={() =>
-              void action.run(async () => {
-                await api.applyTemplate(botId, template.name);
-                onDone(t.configs.apply.done(templateTitle(template, lang), chosen?.name ?? ""));
-              })
-            }
-          >
-            {t.configs.apply.applyTo(chosen?.name ?? "")}
-          </button>
-        )}
-      </div>
-    </Modal>
+      {applying && shown && (
+        <ApplyDialog
+          template={shown}
+          onClose={() => setApplying(false)}
+          onDone={(msg) => {
+            setApplying(false);
+            setNotice(msg);
+          }}
+        />
+      )}
+      {switching && shown && (
+        <AudienceDialog
+          template={shown}
+          retire={!retired}
+          onClose={() => setSwitching(false)}
+          onDone={(msg) => {
+            setSwitching(false);
+            setNotice(msg);
+            live.reload();
+          }}
+        />
+      )}
+    </>
   );
 }

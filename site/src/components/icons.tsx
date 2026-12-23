@@ -1,4 +1,4 @@
-// Inline SVG icons, the set the mockups use. Stroke icons inherit `currentColor`.
+// Inline SVG icons. Stroke icons inherit `currentColor`.
 
 type P = { size?: number };
 
@@ -14,16 +14,6 @@ const stroke = (size: number) => ({
   "aria-hidden": true,
 });
 
-export const Chevron = ({ size = 18 }: P) => (
-  <svg {...stroke(size)}>
-    <path d="M7 5l5 5-5 5" />
-  </svg>
-);
-export const Plus = ({ size = 16 }: P) => (
-  <svg {...stroke(size)}>
-    <path d="M10 4v12M4 10h12" />
-  </svg>
-);
 export const Play = ({ size = 16 }: P) => (
   <svg {...stroke(size)}>
     <path d="M6 4l10 6-10 6z" />
@@ -44,20 +34,17 @@ export const Trash = ({ size = 16 }: P) => (
     <path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10" />
   </svg>
 );
-export const Link = ({ size = 16 }: P) => (
-  <svg {...stroke(size)}>
-    <path d="M8.5 11.5l3-3M7 14l-1.5 1.5a2.8 2.8 0 01-4-4L4 10M13 6l1.5-1.5a2.8 2.8 0 014 4L17 10" />
-  </svg>
-);
-export const Key = ({ size = 16 }: P) => (
-  <svg {...stroke(size)}>
-    <circle cx="7.5" cy="12.5" r="3.5" />
-    <path d="M10.5 10L17 3.5M14 6l2 2" />
-  </svg>
-);
 export const Alert = ({ size = 16 }: P) => (
   <svg {...stroke(size)}>
     <path d="M10 3l8 14H2z M10 8v4M10 14.5v.5" />
+  </svg>
+);
+/** The mark: a curve rising out of the water. */
+export const Logo = ({ size = 28 }: P) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true">
+    <circle cx="14" cy="14" r="14" fill="var(--logo-sky)" />
+    <path d="M0 14h28a14 14 0 0 1-28 0z" fill="var(--logo-sea)" />
+    <path d="M3 18c5 0 6-9 11-9s5 5 11 1" fill="none" stroke="var(--logo-line)" strokeWidth="2.4" />
   </svg>
 );
 export const Google = ({ size = 18 }: P) => (

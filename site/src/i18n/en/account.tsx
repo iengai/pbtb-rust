@@ -1,19 +1,24 @@
 // The account page: the fixed Google sign-in, the Telegram account bound to
 // it, the level, the egress address to whitelist, and the current session.
 export const account = {
-  title: "Account",
   loading: "account",
+  // The headline: what the Telegram binding lets the account do.
+  linked: "Google signs you in, Telegram drives",
+  linkedLead: "Both ends are linked: your bots answer on this site and in the chat.",
+  unlinked: "Telegram is not bound yet",
+  unlinkedLead: "Your bots answer on this site only.",
   signIn: {
+    role: "Your identity",
     title: "Sign-in",
     lead: "The Google account this account was created with. It is the account's identity and cannot be changed or unlinked.",
-    via: "Google via WorkOS",
   },
   telegram: {
     title: "Telegram",
     lead: "The Telegram account that may drive your bots from the bot chat. One per account; unbind to bind another.",
-    bound: "Telegram user id · bound",
+    off: "Not bound",
+    waiting: "Waiting for you",
     unbind: "Unbind",
-    none: "No Telegram account is bound.",
+    none: "Bind an account to start, stop and check your bots from the bot chat.",
     bind: "Bind a Telegram account",
     ticketLead: (minutes: number) =>
       `Open the link below from the Telegram account you want to bind. It works once and expires in ${minutes} minutes.`,
@@ -28,9 +33,13 @@ export const account = {
     level: "Level",
     vip: (level: number) => `VIP ${level}`,
     bots: "Bots",
+    count: (n: number) => `${n} ${n === 1 ? "bot" : "bots"}`,
   },
   egress: {
-    title: "Exchange egress address",
+    title: "Exchange IP whitelist",
+    copy: "Copy",
+    copied: "IP copied.",
+    copyFailed: "Could not copy here; select the address instead.",
     unpublished: "Not published",
     hint: "Whitelist this IP on every Bybit API key you add. Hyperliquid keys have no IP whitelist.",
     askOperator:
@@ -38,7 +47,8 @@ export const account = {
   },
   session: {
     title: "Session",
-    scopes: (scopes: string) => `Scopes: ${scopes} · renewed in the background until you sign out`,
+    lead: "Renewed in the background until you sign out.",
+    scopes: (scopes: string) => `Scopes: ${scopes}`,
     noScopes: "none",
     signOut: "Sign out",
   },
