@@ -210,6 +210,8 @@ h2 a { color: inherit; }
 .mark { position: absolute; bottom: 38px; border-left: 1px dashed var(--muted); }
 .mark span { position: absolute; left: 8px; bottom: 4px; font-size: 13px; color: var(--sea-text); white-space: nowrap; }
 .mark.late span { left: auto; right: 8px; }
+/* One line above a config switch's words, which may stand right beside it. */
+.mark.begins span { bottom: 24px; }
 .from, .to { position: absolute; bottom: 12px; font-size: 13px; color: var(--muted); pointer-events: none; }
 .from { left: 0; }
 .to { right: 0; }

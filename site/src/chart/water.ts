@@ -3,7 +3,7 @@
 // components/Sea.tsx and the pages. X runs from 0 to 1000 (`VIEW_W`) whatever
 // the drawn width, because the pictures stretch sideways; y is in CSS pixels.
 
-import type { BotReturnSeries, Period, ViewPoint } from "./returnCurve";
+import type { BotReturnSeries, ChartWindow, Period, ViewPoint } from "./returnCurve";
 
 const DAY = 86400;
 export const VIEW_W = 1000;
@@ -190,6 +190,15 @@ export function periodAt(periods: Period[], ts: number): number {
     if (ts >= periods[i]!.start && ts <= periods[i]!.end) return i;
   }
   return -1;
+}
+
+/** The config the pointer's reading falls on, or the current one. */
+export function periodUnder(win: Extract<ChartWindow, { kind: "ok" }>, at: number | null): number {
+  if (at == null) return win.periods.length - 1;
+  const { from, to } = win.axis;
+  const ts = from + at * (to - from);
+  // In the empty stretch the picture reads its first point, and so does this.
+  return periodAt(win.periods, Math.min(win.view.at(-1)!.ts, Math.max(win.view[0]!.ts, ts)));
 }
 
 /** Whole days between two times. */

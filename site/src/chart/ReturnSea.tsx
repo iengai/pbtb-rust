@@ -23,7 +23,6 @@ import {
   at,
   daysBetween,
   niceTicks,
-  periodAt,
   pool,
   rangeOf,
   signed,
@@ -319,8 +318,7 @@ export function CurveSea({
           .filter((s) => s.ts > first && s.ts <= ts)
           .map((s) => (
             <div key={s.ts} className={`mark${x(s.ts) > VIEW_W * 0.9 ? " late" : ""}`} style={{ left: `${x(s.ts) / 10}%`, top: y(at(pts, s.ts) ?? 0) }}>
-              {/* Near the right edge the words turn left, into those of the start mark. */}
-              {!narrow && !(ok.since != null && x(s.ts) > VIEW_W * 0.9) && <span>{t.returns.legend.configSwitch}</span>}
+              {!narrow && <span>{t.returns.legend.configSwitch}</span>}
             </div>
           ))}
         {cursor && <div className="cursor" style={{ left: `${x(ts) / 10}%`, top }} />}
@@ -362,11 +360,4 @@ export function Begins({
       <span>{refunded ? t.returns.range.refundedOn(day(since)) : t.returns.range.dataFrom(day(since))}</span>
     </div>
   );
-}
-
-/** The config the pointer's reading falls on, or the current one. */
-export function periodUnder(win: Extract<ChartWindow, { kind: "ok" }>, at: number | null): number {
-  if (at == null) return win.periods.length - 1;
-  const { from, to } = win.axis;
-  return periodAt(win.periods, from + at * (to - from));
 }

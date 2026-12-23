@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useLoad } from "../api/hooks";
-import { ChartCaption, ConfigStrip, CurveSea, periodUnder, useRangeLabel } from "../chart/ReturnSea";
+import { ChartCaption, ConfigStrip, CurveSea, useRangeLabel } from "../chart/ReturnSea";
 import { DEFAULT_RANGE, fmtDate, selectWindow } from "../chart/returnCurve";
 import { asSeries } from "../chart/showcase";
 import { useScrub } from "../chart/useReplay";
-import { signed } from "../chart/water";
+import { periodUnder, signed } from "../chart/water";
 import { BackLink, Facts } from "../components/Sea";
 import { Badge, ErrorBanner, Loading } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";

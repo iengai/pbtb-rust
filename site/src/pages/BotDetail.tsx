@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotDetail as Detail, TemplateListing } from "../api/types";
-import { ChartCaption, ConfigStrip, CurveSea, periodUnder, useRangeLabel } from "../chart/ReturnSea";
+import { ChartCaption, ConfigStrip, CurveSea, useRangeLabel } from "../chart/ReturnSea";
 import {
   type BotReturnSeries,
   type ChartWindow,
@@ -13,7 +13,7 @@ import {
   selectWindow,
 } from "../chart/returnCurve";
 import { useScrub } from "../chart/useReplay";
-import { monthlyReturns, signed } from "../chart/water";
+import { monthlyReturns, periodUnder, signed } from "../chart/water";
 import { Play, Restart, Stop, Trash } from "../components/icons";
 import { BackLink, Facts } from "../components/Sea";
 import {
