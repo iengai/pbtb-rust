@@ -1,5 +1,7 @@
 // Inline SVG icons. Stroke icons inherit `currentColor`.
 
+import type { Status } from "../data/status";
+
 type P = { size?: number };
 
 const stroke = (size: number) => ({
@@ -53,5 +55,19 @@ export const Google = ({ size = 18 }: P) => (
     <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 009 18z" />
     <path fill="#FBBC05" d="M3.97 10.72A5.4 5.4 0 013.68 9c0-.6.1-1.18.29-1.72V4.95H.96A9 9 0 000 9c0 1.45.35 2.83.96 4.05l3.01-2.33z" />
     <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.46.9 11.43 0 9 0A9 9 0 00.96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z" />
+  </svg>
+);
+
+// A bot's state as a sign that reads without its colour: each state has its own shape.
+export const StatusSign = ({ status, size = 26 }: P & { status: Status }) => (
+  <svg className={`sign ${status}`} width={size} height={size} viewBox="0 0 26 26" fill="none" aria-hidden>
+    {status === "running" && <circle className="halo" cx="13" cy="13" r="10" />}
+    <circle className="disc" cx="13" cy="13" r="10" />
+    {(status === "running" || status === "leaving") && <path className="glyph" d="M10.6 8.8v8.4l6.8-4.2z" />}
+    {status === "leaving" && <rect className="flag" x="16.5" y="16.5" width="8" height="8" rx="2" />}
+    {(status === "starting" || status === "stopping") && <path className="turn" d="M13 3a10 10 0 0 1 10 10" />}
+    {status === "alarm" && <path className="bang" d="M13 7.6v6.4M13 17.9v.2" />}
+    {status === "off" && <rect className="glyph" x="9.5" y="9.5" width="7" height="7" rx="1.2" />}
+    {status === "unknown" && <circle className="glyph" cx="13" cy="13" r="1.8" />}
   </svg>
 );

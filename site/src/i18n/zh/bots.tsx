@@ -17,6 +17,8 @@ export const bots: typeof en = {
     legend: "实心是实盘，空心是虚拟盘。",
     goTo: (name) => `去看 ${name}`,
     start: "启动",
+    showOff: (n) => `已停用 ${n} 个，展开看看`,
+    hideOff: "收起已停用的",
     kindLabel: "筛选",
     kinds: { all: "全部", live: "实盘", paper: "虚拟盘" },
     chart: (range) => `${range}收益率`,
@@ -36,7 +38,7 @@ export const bots: typeof en = {
     },
     empty: "还没有机器人，添加一个即可开始。",
     note:
-      "“停了，本该在跑”是你让它跑、但任务已经停下的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
+      "“意外停了”是你让它跑、但任务已经停下的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
       "收益率按时间加权，已剔除出入金。",
   },
 
@@ -44,8 +46,8 @@ export const bots: typeof en = {
     running: "运行中",
     starting: "启动中",
     stopping: "停止中",
-    alarm: "停了，本该在跑",
-    leaving: "在跑，但已停用",
+    alarm: "意外停了",
+    leaving: "在跑，不会自动重启",
     off: "已停用",
     unknown: "还没看到任务",
   },

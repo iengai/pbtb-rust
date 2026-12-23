@@ -26,6 +26,7 @@ import {
 } from "../chart/water";
 import { Facts, RangeSeg, Reader, ReplayButton, Sea, Seg } from "../components/Sea";
 import { AccountBadge, ErrorBanner, Loading } from "../components/ui";
+import { byStatus } from "../data/status";
 import { useT } from "../i18n/locale";
 import { loadReturns } from "./returnsApi";
 
@@ -46,7 +47,7 @@ export function Returns() {
   const scrub = useScrub();
   const [measure, width, narrow] = useWidth();
   const [room, top] = useRoom(narrow ? 330 : 250);
-  const list = bots.data?.bots ?? [];
+  const list = byStatus(bots.data?.bots ?? []);
   const bot = list.find((b) => b.bot_id === chosen) ?? list[0];
   const id = bot?.bot_id ?? "";
   const series = useLoad(() => (id ? loadReturns(id) : Promise.resolve(null)), `returns:${id}`);

@@ -13,3 +13,18 @@ export function statusOf(bot: { enabled: boolean; phase: Phase | null }): Status
   if (bot.phase) return bot.phase;
   return bot.enabled ? "unknown" : "off";
 }
+
+const RANK: Record<Status, number> = {
+  running: 0,
+  leaving: 0,
+  starting: 0,
+  stopping: 0,
+  alarm: 1,
+  unknown: 1,
+  off: 2,
+};
+
+/** Working bots first, then those that should be working, then the ones switched off; each in the order given. */
+export function byStatus<B extends { enabled: boolean; phase: Phase | null }>(bots: B[]): B[] {
+  return [...bots].sort((a, b) => RANK[statusOf(a)] - RANK[statusOf(b)]);
+}
