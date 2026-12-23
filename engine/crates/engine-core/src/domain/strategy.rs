@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::features::IndicatorSpec;
-use crate::domain::market::{DAY_MS, HOUR_MS, Ms, Side};
+use crate::domain::market::{DAY_MS, HOUR_MS, MINUTE_MS, Ms, Side};
 
 /// The config schema version this build reads.
 pub const CONFIG_VERSION: u32 = 1;
@@ -30,6 +30,18 @@ pub struct StrategyConfig {
     /// Per-symbol values that replace the strategy-wide ones.
     #[serde(default)]
     pub symbols: BTreeMap<String, SymbolOverride>,
+    /// The bars whose closes the moving averages of `entry.band` and
+    /// `exit.timed` read. Needs `entry.every_minute`.
+    #[serde(default)]
+    pub intraday: Option<Intraday>,
+}
+
+/// Bars built from 1m candles, aligned to the UTC day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Intraday {
+    /// Bar length; a divisor of 1440.
+    pub bar_minutes: u32,
 }
 
 /// Values one symbol uses instead of the strategy-wide ones.
@@ -38,8 +50,37 @@ pub struct StrategyConfig {
 pub struct SymbolOverride {
     /// Replaces the `distance` of every ladder leg.
     pub leg_distance: Option<f64>,
+    /// Replaces the distance of each add in order; the last one repeats.
+    /// Wins over `leg_distance`. Not with a `first_fill` leg, whose grid
+    /// multiplies one distance.
+    pub leg_distances: Option<Vec<f64>>,
     pub take_profit: Option<f64>,
     pub entry_pullback: Option<f64>,
+    pub entry_band: Option<MaLevel>,
+    /// Replaces the whole `exit.timed` list.
+    pub timed_exits: Option<Vec<TimedExit>>,
+}
+
+/// A price level at a fraction from the simple moving average of the last
+/// `length` completed `intraday` closes. It moves only when a bar completes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaLevel {
+    pub length: usize,
+    /// Fraction from the average, positive in the position's favour: a long
+    /// entry band 2% under the average is -0.02, a long exit 0.1% over it
+    /// 0.001; for a short the same signs mirror.
+    pub offset: f64,
+}
+
+impl MaLevel {
+    pub fn price(&self, side: Side, average: f64) -> f64 {
+        side.favourable(average, self.offset)
+    }
+
+    fn is_valid(&self) -> bool {
+        self.length > 0 && self.offset.is_finite() && self.offset.abs() < 1.0
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -106,6 +147,16 @@ pub struct EntrySpec {
     /// minute its take-profit fills. Requires `universe.include`.
     #[serde(default)]
     pub every_minute: bool,
+    /// A flat symbol opens where price reaches this level, as a limit order
+    /// resting there would fill: at the level as maker, or at the market as
+    /// taker when the level moves past the price. Needs `every_minute`.
+    #[serde(default)]
+    pub band: Option<MaLevel>,
+    /// New positions open only at UTC minutes divisible by this. A divisor
+    /// of 60; needs `every_minute`. Not with `band` or a pullback, which
+    /// open wherever inside a minute price reaches them.
+    #[serde(default)]
+    pub cadence_minutes: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -296,6 +347,44 @@ pub struct ExitSpec {
     pub stop_loss: Option<f64>,
     /// Market close after this many hours in the position.
     pub max_hold_hours: Option<f64>,
+    /// Closing limits that take over from `take_profit` as the position ages
+    /// or grows: of the entries that apply, the one with the largest
+    /// `after_minutes` is in force (the later in the list on a tie). While
+    /// none applies, `take_profit` is.
+    pub timed: Vec<TimedExit>,
+    /// Ages are read at UTC minutes divisible by this (a divisor of 1440),
+    /// so an exit takes over at the first such mark at or past its age; an
+    /// age of zero applies from the fill. 1 when absent.
+    pub timed_step_minutes: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimedExit {
+    /// Applies from this many minutes after the last opening or add fill.
+    #[serde(default)]
+    pub after_minutes: f64,
+    /// Applies to positions of at least this many fills (default 1).
+    #[serde(default = "one")]
+    pub min_legs: u32,
+    /// Applies to positions of at most this many fills.
+    #[serde(default)]
+    pub max_legs: Option<u32>,
+    pub target: ExitTarget,
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExitTarget {
+    /// Favourable move from the average price.
+    TakeProfit(f64),
+    /// A moving-average level, whatever the position's profit there. While
+    /// the average has no value, no closing limit rests.
+    Ma(MaLevel),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -371,6 +460,13 @@ impl StrategyConfig {
         if uses_pullback && !self.entry.every_minute {
             return err("entry pullback needs entry.every_minute".into());
         }
+        self.validate_intraday()?;
+        let mut legs = self.ladder.legs.iter().chain(&self.ladder.repeat);
+        if legs.any(|l| l.from == LegAnchor::FirstFill)
+            && self.symbols.values().any(|o| o.leg_distances.is_some())
+        {
+            return err("leg_distances cannot be combined with a first_fill leg".into());
+        }
         if let Some(inc) = &self.universe.include
             && let Some(s) = self.symbols.keys().find(|s| !inc.contains(s))
         {
@@ -379,7 +475,12 @@ impl StrategyConfig {
         let positive = |f: Option<f64>| f.is_none_or(|f| f.is_finite() && f > 0.0);
         if !positive(self.entry.pullback)
             || !self.symbols.values().all(|o| {
-                positive(o.leg_distance) && positive(o.take_profit) && positive(o.entry_pullback)
+                positive(o.leg_distance)
+                    && positive(o.take_profit)
+                    && positive(o.entry_pullback)
+                    && o.leg_distances
+                        .as_ref()
+                        .is_none_or(|d| !d.is_empty() && d.iter().all(|&d| positive(Some(d))))
             })
         {
             return err("pullback, leg_distance and take_profit must be > 0".into());
@@ -481,6 +582,131 @@ impl StrategyConfig {
         Ok(())
     }
 
+    /// Whether `symbol`'s entries are tied to the minute they are decided at,
+    /// so that only a decision at a minute's own close may open it.
+    pub fn enters_by_the_minute(&self, symbol: &str) -> bool {
+        self.entry.cadence_minutes.is_some() || self.entry_band(symbol).is_some()
+    }
+
+    fn validate_intraday(&self) -> Result<(), ConfigError> {
+        let err = |m: &str| Err(ConfigError(m.into()));
+        let divides =
+            |n: Option<u32>, whole: u32| n.is_none_or(|n| n > 0 && whole.is_multiple_of(n));
+        if !divides(self.intraday.map(|i| i.bar_minutes), 1440)
+            || !divides(self.exit.timed_step_minutes, 1440)
+        {
+            return err("intraday.bar_minutes and exit.timed_step_minutes must divide 1440");
+        }
+        let e = &self.entry;
+        if !divides(e.cadence_minutes, 60) {
+            return err("entry.cadence_minutes must divide 60");
+        }
+        let bands: Vec<&MaLevel> = e
+            .band
+            .iter()
+            .chain(self.symbols.values().filter_map(|o| o.entry_band.as_ref()))
+            .collect();
+        let timed: Vec<&TimedExit> = self
+            .exit
+            .timed
+            .iter()
+            .chain(
+                self.symbols
+                    .values()
+                    .flat_map(|o| o.timed_exits.iter().flatten()),
+            )
+            .collect();
+        let pullback =
+            e.pullback.is_some() || self.symbols.values().any(|o| o.entry_pullback.is_some());
+        if !bands.is_empty() && pullback {
+            return err("an entry band and an entry pullback cannot be combined");
+        }
+        if e.cadence_minutes.is_some() && (!bands.is_empty() || pullback) {
+            return err("entry.cadence_minutes cannot be combined with a band or a pullback");
+        }
+        if timed.iter().any(|t| {
+            !(t.after_minutes.is_finite() && t.after_minutes >= 0.0)
+                || matches!(t.target, ExitTarget::TakeProfit(f) if !(f.is_finite() && f > 0.0))
+        }) {
+            return err("timed exits need after_minutes >= 0 and take_profit > 0");
+        }
+        let levels = || {
+            bands
+                .iter()
+                .copied()
+                .chain(timed.iter().filter_map(|t| match &t.target {
+                    ExitTarget::Ma(m) => Some(m),
+                    ExitTarget::TakeProfit(_) => None,
+                }))
+        };
+        if !levels().all(MaLevel::is_valid) {
+            return err("a moving-average level needs length > 0 and an offset within -1..1");
+        }
+        if levels().next().is_some() && self.intraday.is_none() {
+            return err("a moving-average level needs intraday.bar_minutes");
+        }
+        let per_minute = !bands.is_empty()
+            || !timed.is_empty()
+            || self.intraday.is_some()
+            || e.cadence_minutes.is_some();
+        if per_minute && !e.every_minute {
+            return err("intraday, bands, cadence and timed exits need entry.every_minute");
+        }
+        Ok(())
+    }
+
+    /// Bar length and how many completed bars the moving averages of this
+    /// strategy need; `None` when it uses none.
+    pub fn intraday_history(&self) -> Option<(Ms, usize)> {
+        let width = i64::from(self.intraday?.bar_minutes) * MINUTE_MS;
+        let bands = self
+            .entry
+            .band
+            .iter()
+            .chain(self.symbols.values().filter_map(|o| o.entry_band.as_ref()))
+            .map(|b| b.length);
+        let exits = self
+            .exit
+            .timed
+            .iter()
+            .chain(
+                self.symbols
+                    .values()
+                    .flat_map(|o| o.timed_exits.iter().flatten()),
+            )
+            .filter_map(|t| match t.target {
+                ExitTarget::Ma(m) => Some(m.length),
+                ExitTarget::TakeProfit(_) => None,
+            });
+        Some((width, bands.chain(exits).max()?))
+    }
+
+    pub fn entry_band(&self, symbol: &str) -> Option<&MaLevel> {
+        self.symbols
+            .get(symbol)
+            .and_then(|o| o.entry_band.as_ref())
+            .or(self.entry.band.as_ref())
+    }
+
+    pub fn timed_exits(&self, symbol: &str) -> &[TimedExit] {
+        self.symbols
+            .get(symbol)
+            .and_then(|o| o.timed_exits.as_deref())
+            .unwrap_or(&self.exit.timed)
+    }
+
+    /// Whether the resting orders of `symbol`, held, can change at `now`
+    /// without a fill, so an executor must replace them there.
+    pub fn exits_move_at(&self, symbol: &str, now: Ms) -> bool {
+        !self.timed_exits(symbol).is_empty()
+            && [
+                self.exit.timed_step_minutes.unwrap_or(1),
+                self.intraday.map_or(1440, |i| i.bar_minutes),
+            ]
+            .iter()
+            .any(|&m| now.rem_euclid(i64::from(m) * MINUTE_MS) == 0)
+    }
+
     /// The only symbols this strategy can read or trade, when it names them
     /// all: `universe.include` plus symbol-gate references. `None` when it
     /// ranks or gates on the whole market (no include list, or a breadth gate).
@@ -521,11 +747,13 @@ impl StrategyConfig {
             .or(self.entry.pullback)
     }
 
-    /// `leg`'s distance for `symbol`.
-    pub fn leg_distance(&self, symbol: &str, leg: &Leg) -> f64 {
-        self.symbols
-            .get(symbol)
-            .and_then(|o| o.leg_distance)
+    /// The distance for `symbol` of its `n`-th add (0 = the first), whose
+    /// spec is `leg`.
+    pub fn leg_distance(&self, symbol: &str, n: usize, leg: &Leg) -> f64 {
+        let own = self.symbols.get(symbol);
+        own.and_then(|o| o.leg_distances.as_ref())
+            .and_then(|d| d.get(n).or(d.last()).copied())
+            .or(own.and_then(|o| o.leg_distance))
             .unwrap_or(leg.distance)
     }
 

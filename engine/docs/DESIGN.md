@@ -38,11 +38,36 @@ where held symbols take their exits and, with `entry.every_minute`, the
 when the minute crosses the pullback level from the range's extreme, at that
 level, like a trailing entry resting on the exchange (`pullback_trigger`); a
 minute that set the extreme itself or opened past the level opens only at its
-close, if the close is past the level. For each held position it either forces an exit (max
+close, if the close is past the level.
+
+Rules on `intraday.bar_minutes` bars read simple moving averages of completed
+closes, which `Account.closes` keeps from the 1m candles
+already walked; an average with a bar missing has no value, and paper loads
+the missing bars before it matches. They need `entry.every_minute`:
+
+- `entry.band`: a flat symbol opens where the minute reaches a level at a
+  fraction from an average, as a limit resting there would: maker at the
+  level, or at the market when the candle opened past it. The level in force
+  during a minute reads the bars completed when the minute opened. A
+  position closed inside the minute reopens only by its close. When more
+  symbols reach their band than there are slots, the score ranks them.
+- `entry.cadence_minutes`: positions open only at minutes divisible by it.
+- `exit.timed`: the closing limit by the age since the last opening or add
+  fill and by the number of fills: another take-profit, or an average's
+  level. Ages are read at multiples of `exit.timed_step_minutes`, and the
+  resting orders of the symbol are replaced there and at each intraday bar.
+- `symbols.<SYM>.leg_distances`: one distance per add, not on a `first_fill`
+  grid.
+
+Paper's hourly step may run minutes after its hour, so symbols with a band or
+a cadence open only in the minute step.
+
+For each held position it either forces an exit (max
 hold, per-symbol loss cap, trailing retrace) or emits the resting take-profit,
 stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
 of cross-sectional percentiles of the score features, takes the top N, keeps
-those passing every entry condition, and opens them by market order within the
+those passing every entry condition, and opens them (by market order, or at the
+band level already reached) within the
 position, daily and exposure limits. `Plan.resting` is the full desired set of
 working orders.
 
@@ -117,7 +142,7 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 
 ## Known limits
 
-- A pullback entry priced inside the minute is stamped at the minute's
+- A pullback or band entry priced inside the minute is stamped at the minute's
   close, its gates are those at the close, and its take-profit and adds
   match from the next minute, so a move later in that minute is not seen.
 - A 1m candle that reaches both an add and a take-profit fills the add and
@@ -128,7 +153,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 - Without `--minutes`, resting orders match on 1h bars: a ladder leg
   reached after a fill in the same bar waits for the next hour. With it,
   held symbols match on 1m candles, forced exits and risk checks run at
-  every 1m close, and resting orders are replaced after a fill; entries
+  every 1m close, and resting orders are replaced after a fill and where a
+  timed exit may move; entries
   stay hourly unless `entry.every_minute`. A result counts only
   when its `missing_minutes` is 0.
 - A replay fill inside a minute lands after that minute's candle, which

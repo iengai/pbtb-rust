@@ -68,7 +68,8 @@ decision), then the check.
   An indicator's bar alignment is part of its `bar_hours` meaning.
 - **Docs follow timing.** A change to when backtest or paper decides,
   enters or matches, or to how orders are sized, updates `docs/DESIGN.md`
-  (Decision step, Known limits) in the same PR.
+  (Decision step, Known limits) in the same PR: every sentence there, and
+  in the docs of `Plan` and the brokers, that states the old rule.
 - **Generic risk caps** (stop, exposure, per-symbol loss) are config items
   with their own on/off, never hard-coded per strategy.
 

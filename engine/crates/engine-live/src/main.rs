@@ -355,6 +355,14 @@ async fn main() {
         // them. After downtime this catches up on the old resting set.
         let to = ((now_ms() - SETTLE_MS).div_euclid(MINUTE_MS) * MINUTE_MS).min(hour);
         if to > matched_to {
+            if let Some((from, symbols)) = trader.missing_closes(&state, matched_to) {
+                tracing::info!(symbols = symbols.len(), "loading intraday closes");
+                // Without them bands and moving-average exits stay idle; the
+                // next pass asks again.
+                if let Some(bars) = minute_window(&market, symbols, from, matched_to, true).await {
+                    trader.fill_closes(&mut state, matched_to, &bars);
+                }
+            }
             match minute_window(
                 &market,
                 trader.watched(&state),

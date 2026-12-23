@@ -182,6 +182,7 @@ mod tests {
             first_fill_price: avg,
             first_fill_qty: qty,
             opened_ms: 0,
+            last_fill_ms: 0,
             best_price: avg,
         }
     }

@@ -3,7 +3,7 @@
 //! The backtester, paper trading and the live reconciler all apply fills
 //! through `Account::apply_fill`, so positions evolve the same way everywhere.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,10 @@ pub struct Position {
     #[serde(default)]
     pub first_fill_qty: f64,
     pub opened_ms: Ms,
+    /// Time of the last opening or add fill; 0 in state saved before it was
+    /// recorded.
+    #[serde(default)]
+    pub last_fill_ms: Ms,
     /// Most favourable price seen since the last opening or add fill; drives
     /// trailing exits.
     pub best_price: f64,
@@ -65,6 +69,10 @@ pub struct Account {
     /// any close). Drives pullback entries.
     #[serde(default)]
     pub flat_range: BTreeMap<String, (f64, f64)>,
+    /// Per symbol, the closes of completed intraday bars as `(end, close)`,
+    /// oldest first. Drives moving-average levels.
+    #[serde(default)]
+    pub closes: BTreeMap<String, VecDeque<(Ms, f64)>>,
 }
 
 /// One executed quantity at one price, for `Account::apply_fill`.
@@ -135,6 +143,37 @@ impl Account {
         r.1 = r.1.min(low);
     }
 
+    /// Records the close of the intraday bar of `width` that ends with the 1m
+    /// candle ending at `end`, keeping `keep` closes; any other candle, and
+    /// one not newer than the last recorded, changes nothing.
+    pub fn observe_close(&mut self, symbol: &str, end: Ms, close: f64, width: Ms, keep: usize) {
+        if end.rem_euclid(width) != 0 {
+            return;
+        }
+        let c = self.closes.entry(symbol.to_string()).or_default();
+        if c.back().is_some_and(|&(t, _)| end <= t) {
+            return;
+        }
+        c.push_back((end, close));
+        while c.len() > keep {
+            c.pop_front();
+        }
+    }
+
+    /// Mean of the last `length` closes of `width` bars completed by `at`;
+    /// `None` when one of them is missing.
+    pub fn average_close(&self, symbol: &str, at: Ms, width: Ms, length: usize) -> Option<f64> {
+        let last = at.div_euclid(width) * width;
+        let first = last - width * (length as Ms - 1);
+        let (n, sum) = self
+            .closes
+            .get(symbol)?
+            .iter()
+            .filter(|(t, _)| (first..=last).contains(t))
+            .fold((0usize, 0.0), |(n, sum), (_, c)| (n + 1, sum + c));
+        (n == length && n > 0).then(|| sum / n as f64)
+    }
+
     /// Applies a fill. A fill on the side that opens `side` opens or adds; one
     /// on the other side reduces, and a reduce larger than the position closes
     /// it without reversing.
@@ -162,6 +201,7 @@ impl Account {
                     p.legs += 1;
                     p.last_fill_price = price;
                     p.last_fill_qty = qty;
+                    p.last_fill_ms = ts;
                     // The trailing run is measured from the new average, so
                     // the best price restarts at the add.
                     p.best_price = price;
@@ -179,6 +219,7 @@ impl Account {
                             first_fill_price: price,
                             first_fill_qty: qty,
                             opened_ms: ts,
+                            last_fill_ms: ts,
                             best_price: price,
                         },
                     );
