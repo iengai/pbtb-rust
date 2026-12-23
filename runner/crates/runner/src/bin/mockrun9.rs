@@ -380,7 +380,7 @@ async fn main() -> Result<()> {
                     .execute(&plan, now)
                     .await
                     .map_err(|e| anyhow!("executor: {e}"))?;
-                runner.record_sent_creates(report.creates_sent);
+                runner.record_wave(&cycle, &report);
                 if let Some(release) = pb_runner::v9::live::release_after_execute(
                     &plan,
                     &report,
@@ -389,9 +389,11 @@ async fn main() -> Result<()> {
                     for o in &release.cancels {
                         rs_writes.push(format!("cancel {}", o.id.as_deref().unwrap_or("?")));
                     }
-                    exec.execute(&release, now)
+                    let report = exec
+                        .execute(&release, now)
                         .await
                         .map_err(|e| anyhow!("executor: {e}"))?;
+                    runner.record_wave(&cycle, &report);
                 }
                 for c in requested_creates(cycle_calls) {
                     py_writes.push(format!("create {c:?}"));

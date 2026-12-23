@@ -3,6 +3,7 @@
 
 pub mod bot_params;
 pub mod emas;
+pub mod entry_confirm;
 pub mod hsl;
 pub mod live;
 pub mod ohlcv_retry;

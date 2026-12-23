@@ -10,8 +10,9 @@
 //! closed pnl since the fill-history start (`fill_history_start`), the EMA
 //! cache, the symbols the process has tracked, the hysteresis balance, the
 //! trailing bundles and anchors, the entry-cooldown position-delta guard,
-//! the realized-loss memory origin, the coin HSL replays and the shared
-//! OHLCV rate-limit backoff.
+//! the realized-loss memory origin, the coin HSL replays, the acknowledged
+//! entries being followed (`entry_confirm`) and the shared OHLCV rate-limit
+//! backoff.
 //!
 //! Known differences from passivbot v9.0.0, each a degraded path the
 //! runner does not take:
@@ -47,6 +48,7 @@
 
 use super::bot_params::{ConfigV9, PSIDES};
 use super::emas::Candle;
+use super::entry_confirm::EntryConfirmations;
 use super::hsl::{self, CaptureInput, HslState, LedgerFill, Quote, Wave};
 use super::ohlcv_retry;
 use super::realized::{self, FactSide, RealizedFill, RealizedMemory};
@@ -193,6 +195,7 @@ pub struct LiveRunner9 {
     /// Per-symbol start of the 1h window (`pin_h1_start`).
     h1_start: BTreeMap<String, u64>,
     churn: ChurnGate,
+    entry_confirmations: EntryConfirmations,
     market_filter: MarketFilter,
     snapshots: SnapshotProvider,
     /// Monotonic seconds for the churn gate.
@@ -271,6 +274,7 @@ impl LiveRunner9 {
             ohlcv_gate: ohlcv_retry::Gate::default(),
             h1_start: BTreeMap::new(),
             churn,
+            entry_confirmations: EntryConfirmations::default(),
             market_filter,
             snapshots: SnapshotProvider::new(),
             mono: Arc::new(move || start.elapsed().as_secs_f64()),
@@ -770,6 +774,8 @@ impl LiveRunner9 {
             .await
             .context("fetch_open_orders")?;
         self.refresh_fills(now).await.context("refresh_fills")?;
+        self.entry_confirmations
+            .observe(&open_orders, &self.fills, &positions, account_ms);
         let raw = balance.total_usdt;
         if !raw.is_finite() {
             bail!("exchange balance is not finite");
@@ -1358,6 +1364,8 @@ impl LiveRunner9 {
             &params,
             &cycle.close_unavailable,
         );
+        // Held here, a missing entry's side takes no create slot.
+        self.entry_confirmations.defer(&mut plan, hedge_mode);
         let uncovered = uncovered_closes(&plan.creates, &open, &cycle.positions, hedge_mode);
         let is_uncovered = |o: &OrderRec| uncovered.iter().any(|u| same_order(u, o));
         let protective = protective_targets(&plan, &cycle.hsl_panic);
@@ -1394,6 +1402,13 @@ impl LiveRunner9 {
             one_write(&mut plan);
         }
         Ok(plan)
+    }
+
+    /// Records what the executor sent for `cycle`'s plan.
+    pub fn record_wave(&mut self, cycle: &Cycle, report: &WaveReport) {
+        self.record_sent_creates(report.creates_sent);
+        self.entry_confirmations
+            .record(report, &self.fills, &cycle.positions);
     }
 
     /// Records `n` creates the connector sent as churn attempts
