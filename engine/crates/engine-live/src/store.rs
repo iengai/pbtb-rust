@@ -69,7 +69,8 @@ impl PaperState {
 
 /// What a live bot must remember between tasks. The exchange holds the money
 /// and the orders; this holds what it does not say: which leg the ladder is
-/// on, when the position opened, its best price.
+/// on, when the position opened, its best price
+/// and close.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
     pub starting_balance: f64,

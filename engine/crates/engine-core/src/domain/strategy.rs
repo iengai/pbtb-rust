@@ -32,8 +32,9 @@ pub struct StrategyConfig {
     /// Per-symbol values that replace the strategy-wide ones.
     #[serde(default)]
     pub symbols: BTreeMap<String, SymbolOverride>,
-    /// The bars read by the moving averages of `entry.band` and `exit.timed`,
-    /// the signals of `entry` and `exit`, and `entry.sell_off_pause`. Needs
+    /// The bars read by the moving averages of `entry.band` and
+    /// `exit.timed`, the signals of `entry` and `exit`,
+    /// `exit.trailing.recent_high` and `entry.sell_off_pause`. Needs
     /// `entry.every_minute`.
     #[serde(default)]
     pub intraday: Option<Intraday>,
@@ -401,6 +402,7 @@ pub struct ExitSpec {
     pub take_profit: Option<f64>,
     /// Market close once price has moved `threshold` in favour of the average
     /// and then retraced `retracement` from the best price since.
+    /// `Trailing` has the options that narrow when it fires.
     pub trailing: Option<Trailing>,
     /// Stop-market close at this adverse move from the average price.
     pub stop_loss: Option<f64>,
