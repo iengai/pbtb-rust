@@ -58,11 +58,12 @@ the missing bars before it matches. They need `entry.every_minute`:
   resting orders of the symbol are replaced there and at each intraday bar.
 - `symbols.<SYM>.leg_distances`: one distance per add, not on a `first_fill`
   grid.
-- `symbols.<SYM>.initial`: the first fill's size for that symbol, in the
-  same form as `ladder.initial`; the adds scale from it.
 
 Paper's hourly step may run minutes after its hour, so in paper and backtest
 alike symbols with a band or a cadence open only in the minute step.
+
+`symbols.<SYM>.initial` replaces `ladder.initial` for that symbol, in the
+same form; its adds scale from that first fill.
 
 For each held position it either forces an exit (max
 hold, per-symbol loss cap, trailing retrace) or emits the resting take-profit,
