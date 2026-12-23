@@ -71,6 +71,10 @@ loads the missing bars before it matches. They need `entry.every_minute`:
 
 `exit.trailing` is checked at every 1m close, or with `step_minutes` and
 `offset_minutes` only at those minutes, and closes at `min_profit` or better.
+`threshold_on_close` reads the threshold on the best 1m close since the last
+opening or add fill, not on the best price, and `recent_high` lets the exit
+close only while one of the last intraday bars since that fill reached a given
+run above the average (`Trailing` in `domain/strategy.rs`).
 
 Paper's hourly step may run minutes after its hour, so in paper and backtest
 alike symbols with a band, a cadence or entry signals open only in the minute

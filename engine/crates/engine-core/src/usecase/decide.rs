@@ -260,12 +260,23 @@ fn forced_exit(
         return Some(Reason::RiskClose);
     }
     if let Some(t) = &cfg.exit.trailing {
-        let run = pos.side.sign() * (pos.best_price / pos.avg_price - 1.0);
+        let run = if !t.threshold_on_close {
+            profit(pos, pos.best_price)
+        } else if pos.best_close > 0.0 {
+            profit(pos, pos.best_close)
+        } else {
+            0.0
+        };
         let pullback = -pos.side.sign() * (price / pos.best_price - 1.0);
         if t.due(now)
             && run >= t.threshold
             && pullback >= t.retracement
             && t.min_profit.is_none_or(|p| profit(pos, price) >= p)
+            && t.recent_high.is_none_or(|r| {
+                bar_width(cfg)
+                    .and_then(|w| acct.highest_high_since(symbol, now, w, r.bars, pos.last_fill_ms))
+                    .is_some_and(|h| profit(pos, h) >= r.min)
+            })
         {
             return Some(Reason::TrailingExit);
         }
@@ -1661,10 +1672,98 @@ mod tests {
             "S0",
             &x(Side::Long, OrderSide::Buy, 1.0, 100.0, 0.0, MINUTE_MS),
         );
-        acct.positions.get_mut("S0").unwrap().observe(103.0, 100.0);
+        acct.positions
+            .get_mut("S0")
+            .unwrap()
+            .observe(103.0, 100.0, 102.0);
         let at = |m: Ms, price: f64| market_at(&c, &acct, HOUR_MS + m * MINUTE_MS, price).len();
         assert_eq!([at(16, 101.0), at(17, 101.0), at(18, 101.0)], [0, 1, 0]);
         assert_eq!(at(17, 100.4), 0);
+    }
+
+    #[test]
+    fn a_trailing_exit_can_need_a_run_in_closes_and_a_recent_high() {
+        let cfg = |on_close: bool, recent: serde_json::Value| {
+            signal_cfg(&|v| {
+                v["exit"]["trailing"] = serde_json::json!({
+                    "threshold": 0.02, "retracement": 0.01,
+                    "threshold_on_close": on_close, "recent_high": recent
+                });
+            })
+        };
+        let none = serde_json::Value::Null;
+        // Bars after an entry at 100, as (high, close); the last close is
+        // the price the exit is decided at.
+        let exits = |c: &StrategyConfig, bars: &[(f64, f64)]| {
+            let h = c.intraday_history().unwrap();
+            let mut acct = Account::new(1000.0);
+            // Before the entry: a high the position never saw.
+            for i in -30..=0 {
+                acct.observe_bar("S0", HOUR_MS + i * MINUTE_MS, 200.0, 100.0, &h);
+            }
+            let fill = x(Side::Long, OrderSide::Buy, 1.0, 100.0, 0.0, HOUR_MS);
+            acct.apply_fill("S0", &fill);
+            let mut end = HOUR_MS;
+            for &(high, close) in bars {
+                end += MINUTE_MS;
+                let p = acct.positions.get_mut("S0").unwrap();
+                p.observe(high, close, close);
+                acct.observe_bar("S0", end, high, close, &h);
+            }
+            !market_at(c, &acct, end, bars.last().unwrap().1).is_empty()
+        };
+
+        let on_high = cfg(false, none.clone()).unwrap();
+        let on_close = cfg(true, none).unwrap();
+        let wick = [(103.0, 101.0), (101.0, 101.0)];
+        assert!(exits(&on_high, &wick));
+        assert!(!exits(&on_close, &wick), "no close reached the threshold");
+        let closed = [(103.0, 102.5), (102.0, 101.0)];
+        assert!(exits(&on_close, &closed));
+
+        let recent =
+            |bars: usize, min: f64| cfg(false, serde_json::json!({"bars": bars, "min": min}));
+        let c = recent(3, 0.015).unwrap();
+        let quiet = (101.0, 101.0);
+        assert!(exits(&c, &[(103.0, 101.0), quiet, quiet]));
+        assert!(
+            !exits(&c, &[(103.0, 101.0), quiet, quiet, quiet]),
+            "the high is too old"
+        );
+        assert!(
+            !exits(&recent(3, 0.04).unwrap(), &wick),
+            "only highs since the fill count"
+        );
+
+        assert!(recent(0, 0.01).is_err());
+        assert!(recent(3, 0.0).is_err());
+        let without_bars = signal_cfg(&|v| {
+            v["exit"]["trailing"] = serde_json::json!({
+                "threshold": 0.02, "retracement": 0.01, "recent_high": {"bars": 3, "min": 0.01}
+            });
+            v["entry"]["signals"] = serde_json::json!([]);
+            v["intraday"] = serde_json::Value::Null;
+        });
+        assert!(without_bars.is_err());
+    }
+
+    #[test]
+    fn the_best_close_restarts_at_an_add_and_loads_from_older_state() {
+        let mut acct = Account::new(1000.0);
+        let buy = |price: f64, ts: Ms| x(Side::Long, OrderSide::Buy, 1.0, price, 0.0, ts);
+        acct.apply_fill("S0", &buy(100.0, 0));
+        let p = acct.positions.get_mut("S0").unwrap();
+        p.observe(103.0, 99.0, 102.0);
+        p.observe(102.0, 99.0, 101.0);
+        assert_eq!(p.best_close, 102.0);
+        let mut old = serde_json::to_value(&*p).unwrap();
+        old.as_object_mut().unwrap().remove("best_close");
+        let mut old: crate::domain::account::Position = serde_json::from_value(old).unwrap();
+        assert_eq!(old.best_close, 0.0);
+        old.observe(101.0, 100.0, 100.5);
+        assert_eq!(old.best_close, 100.5);
+        acct.apply_fill("S0", &buy(98.0, 1));
+        assert_eq!(acct.positions["S0"].best_close, 0.0);
     }
 
     #[test]

@@ -554,7 +554,7 @@ impl PaperTrader {
                 // Matched, then observed, then priced: the backtest's order.
                 if settled {
                     if let Some(p) = state.account.positions.get_mut(symbol) {
-                        p.observe(bar.high, bar.low);
+                        p.observe(bar.high, bar.low, bar.close);
                     } else if !checked.contains(symbol) {
                         state.account.observe_flat(symbol, bar.high, bar.low);
                     }

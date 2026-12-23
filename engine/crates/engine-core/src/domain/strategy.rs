@@ -470,10 +470,30 @@ pub struct Trailing {
     /// Below `step_minutes`.
     #[serde(default)]
     pub offset_minutes: u32,
+    /// `threshold` is read on the best 1m close since the last opening or
+    /// add fill instead of on the best price; `retracement` still counts
+    /// from the best price.
+    #[serde(default)]
+    pub threshold_on_close: bool,
+    /// Closes only shortly after a run: a high at least this far above the
+    /// average among the last bars.
+    #[serde(default)]
+    pub recent_high: Option<RecentHigh>,
     /// Closes only while price is at least this fraction in favour of the
     /// average, however far the best price ran.
     #[serde(default)]
     pub min_profit: Option<f64>,
+}
+
+/// A high of at least `min` (a fraction) above the average among the last
+/// `bars` completed `intraday` bars, counting only bars that end after the
+/// position's last opening or add fill. Long strategies only: no lows are
+/// kept.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecentHigh {
+    pub bars: usize,
+    pub min: f64,
 }
 
 impl Trailing {
@@ -787,9 +807,11 @@ impl StrategyConfig {
         if !self.all_signals().all(BarCondition::is_valid) {
             return err("a bar signal needs a positive length (z_score: 2) and min <= max");
         }
-        let uses_bars = self.all_signals().next().is_some() || e.sell_off_pause.is_some();
+        let uses_bars = self.all_signals().next().is_some()
+            || e.sell_off_pause.is_some()
+            || self.recent_high().is_some();
         if uses_bars && self.intraday.is_none() {
-            return err("bar signals and sell_off_pause need intraday.bar_minutes");
+            return err("bar signals, sell_off_pause and recent_high need intraday.bar_minutes");
         }
         let entry_signals = !e.signals.is_empty()
             || self
@@ -823,11 +845,20 @@ impl StrategyConfig {
                 "exit.trailing needs a step dividing 1440, an offset below it, a finite min_profit",
             );
         }
+        if let Some(r) = self.recent_high()
+            && (self.side != Side::Long || r.bars == 0 || !(r.min.is_finite() && r.min > 0.0))
+        {
+            return err("exit.trailing.recent_high needs side long, bars > 0 and min > 0");
+        }
         Ok(())
     }
 
-    /// The completed intraday bars this strategy's moving averages, signals
-    /// and sell-off pause need; `None` when it uses none.
+    fn recent_high(&self) -> Option<RecentHigh> {
+        self.exit.trailing.as_ref()?.recent_high
+    }
+
+    /// The completed intraday bars this strategy's moving averages, signals,
+    /// trailing exit and sell-off pause need; `None` when it uses none.
     pub fn intraday_history(&self) -> Option<IntradayHistory> {
         let width = i64::from(self.intraday?.bar_minutes) * MINUTE_MS;
         let bands = self
@@ -855,11 +886,16 @@ impl StrategyConfig {
             .chain(exits)
             .chain(pause)
             .chain(signals().map(|s| s.closes()))
+            .chain(self.recent_high().map(|_| 1))
             .max()?;
         Some(IntradayHistory {
             width,
             closes,
-            highs: signals().map(|s| s.highs()).max().unwrap_or(0),
+            highs: signals()
+                .map(|s| s.highs())
+                .chain(self.recent_high().map(|r| r.bars))
+                .max()
+                .unwrap_or(0),
         })
     }
 
