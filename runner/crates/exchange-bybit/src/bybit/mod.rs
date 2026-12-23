@@ -56,9 +56,8 @@ const ALREADY_GONE_PATTERNS: &[&str] = &[
 const AUTH_CODES: &[&str] = &[
     "10003", "10004", "10005", "10007", "10008", "10009", "10010", "33004",
 ];
-/// Refusals waited out and retried. 10016 is Bybit's "server error", not one of
-/// its rate limits: it interrupts long runs of kline pages, and the same page
-/// is served a few seconds later.
+/// Refusals reported as `RateLimited`; the caller decides the wait. 10016 is
+/// Bybit's "server error", not one of its rate limits.
 const RATE_LIMIT_CODES: &[&str] = &["10006", "10016", "10018"];
 
 pub const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -191,7 +190,7 @@ fn classify(code: &str, msg: &str) -> ExchangeError {
         tracing::warn!(
             code,
             msg,
-            "[bybit] request refused, waiting as for a rate limit"
+            "[bybit] request refused, classified as a rate limit"
         );
         return ExchangeError::RateLimited {
             retry_after_ms: 1000,
