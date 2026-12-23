@@ -24,6 +24,7 @@ pub enum Reason {
     Add,
     TakeProfit,
     TrailingExit,
+    SignalExit,
     StopLoss,
     TimeExit,
     RiskClose,

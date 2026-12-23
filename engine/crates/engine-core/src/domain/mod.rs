@@ -11,4 +11,5 @@ pub mod account;
 pub mod features;
 pub mod market;
 pub mod order;
+pub mod signals;
 pub mod strategy;

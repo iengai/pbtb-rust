@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-23 -- signals on intraday bars
+
+**Changed.** Workspace 0.2.6, new optional strategy fields (none changes an existing config): `entry.signals` and per symbol `entry_signals`, `entry.min_gap_minutes`, `entry.sell_off_pause`, `exit.signal`, a minute step, offset and minimum profit on `exit.trailing`, the ladder anchor `first_fill_absolute`, and an empty `score.terms`, which ranks by the order of `universe.include` (`docs/DESIGN.md`, Decision step). `Account.last_opened_ms` is new in the saved account and defaults to 0; `Account.highs` is rebuilt, not saved. Paper now runs the close decisions of the minutes between an hour and its late plan, which it dropped before: a rule tied to one minute was lost there every hour. Why: three copied Bybit leaders (Father Investcoin, Eco lifestyle, Iron Edge) open on 1m or 5m indicators. Their fitted values stay in the bots' runtime configs.
+
+**Verified.** Unit tests per rule. Backtests on Bybit 1m candles against the leaders' own fills, F1 for entry / add / exit within 10 minutes and 0.5%, last 40% of their history: Father .99/.98/.93; Iron Edge .74/.58/.57; Eco, whose symbol order changed five times, .82/.78/.78 over 12-03..12-15 with that period's order.
+
+**Next.** Build the engine image, start a paper bot for each, compare with the leaders' new fills about 12-30.
+
 ## 2026-12-23 -- per-symbol first order
 
 **Changed.** Workspace 0.2.5, optional `symbols.<SYM>.initial` (same form as `ladder.initial`, validated > 0); no existing config changes. Why: Top_Trading sizes each coin's first order differently (about 0.31% / 0.74% / 0.62% of equity on DOGE / HYPE / ONDO), and toptrading-paper must run his own ratios.

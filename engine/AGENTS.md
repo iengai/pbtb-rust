@@ -70,7 +70,8 @@ decision), then the check.
 - **Docs follow timing.** A change to when backtest or paper decides,
   enters or matches, or to how orders are sized, updates `docs/DESIGN.md`
   (Decision step, Known limits) in the same PR: every sentence there, and
-  in the docs of `Plan` and the brokers, that states the old rule.
+  in the docs of `Plan` and the brokers, that states the old rule or lists
+  the exit and entry reasons.
 - **Generic risk caps** (stop, exposure, per-symbol loss) are config items
   with their own on/off, never hard-coded per strategy.
 

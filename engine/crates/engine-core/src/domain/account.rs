@@ -70,9 +70,41 @@ pub struct Account {
     #[serde(default)]
     pub flat_range: BTreeMap<String, (f64, f64)>,
     /// Per symbol, the closes of completed intraday bars as `(end, close)`,
-    /// oldest first. Drives moving-average levels.
+    /// oldest first. Drives moving-average levels and bar signals.
     #[serde(default)]
     pub closes: BTreeMap<String, VecDeque<(Ms, f64)>>,
+    /// Per symbol, the highs of intraday bars as `(end, high)`, oldest first;
+    /// the newest may still be forming. Not saved: it can span hundreds of
+    /// bars, and a restarted run rebuilds it from 1m candles.
+    #[serde(skip)]
+    pub highs: BTreeMap<String, VecDeque<(Ms, f64)>>,
+    /// When the newest position was opened, on any symbol; 0 before the
+    /// first and in state saved before it was recorded.
+    #[serde(default)]
+    pub last_opened_ms: Ms,
+}
+
+/// The completed intraday bars a strategy reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntradayHistory {
+    /// Bar length.
+    pub width: Ms,
+    /// Closes per symbol.
+    pub closes: usize,
+    /// Highs per symbol.
+    pub highs: usize,
+}
+
+impl IntradayHistory {
+    /// Closes to keep: the level in force during a minute reads the bar before.
+    pub fn kept_closes(&self) -> usize {
+        self.closes + 1
+    }
+
+    /// Bars whose 1m candles rebuild everything kept.
+    pub fn bars(&self) -> usize {
+        self.kept_closes().max(self.highs)
+    }
 }
 
 /// One executed quantity at one price, for `Account::apply_fill`.
@@ -143,6 +175,59 @@ impl Account {
         r.1 = r.1.min(low);
     }
 
+    /// Records the 1m candle ending at `end` into the intraday bars that
+    /// `history` asks for.
+    pub fn observe_bar(
+        &mut self,
+        symbol: &str,
+        end: Ms,
+        high: f64,
+        close: f64,
+        history: &IntradayHistory,
+    ) {
+        if history.highs > 0 {
+            // The bar this minute belongs to ends at the next multiple.
+            let bar_end = -(-end).div_euclid(history.width) * history.width;
+            let h = self.highs.entry(symbol.to_string()).or_default();
+            match h.back_mut() {
+                Some((t, _)) if *t > bar_end => {}
+                Some((t, max)) if *t == bar_end => *max = max.max(high),
+                _ => h.push_back((bar_end, high)),
+            }
+            // One more than read, for the bar still forming.
+            while h.len() > history.highs + 1 {
+                h.pop_front();
+            }
+        }
+        self.observe_close(symbol, end, close, history.width, history.kept_closes());
+    }
+
+    /// Forgets `symbol`'s intraday bars.
+    pub fn forget_bars(&mut self, symbol: &str) {
+        self.closes.remove(symbol);
+        self.highs.remove(symbol);
+    }
+
+    /// Whether every bar of `history` completed by `at` is recorded.
+    pub fn has_history(&self, symbol: &str, at: Ms, history: &IntradayHistory) -> bool {
+        let IntradayHistory { width, highs, .. } = *history;
+        self.last_closes(symbol, at, width, history.kept_closes())
+            .is_some()
+            && (highs == 0 || self.highest_high(symbol, at, width, highs).is_some())
+    }
+
+    /// The last `n` closes of `width` bars completed by `at`, oldest first;
+    /// `None` when one of them is missing.
+    pub fn last_closes(&self, symbol: &str, at: Ms, width: Ms, n: usize) -> Option<Vec<f64>> {
+        Some(last_bars(self.closes.get(symbol)?, at, width, n)?.collect())
+    }
+
+    /// The highest high of the last `n` bars of `width` completed by `at`;
+    /// `None` when one of them is missing.
+    pub fn highest_high(&self, symbol: &str, at: Ms, width: Ms, n: usize) -> Option<f64> {
+        last_bars(self.highs.get(symbol)?, at, width, n)?.reduce(f64::max)
+    }
+
     /// Records the close of the intraday bar of `width` that ends with the 1m
     /// candle ending at `end`, keeping `keep` closes; any other candle, and
     /// one not newer than the last recorded, changes nothing.
@@ -163,15 +248,8 @@ impl Account {
     /// Mean of the last `length` closes of `width` bars completed by `at`;
     /// `None` when one of them is missing.
     pub fn average_close(&self, symbol: &str, at: Ms, width: Ms, length: usize) -> Option<f64> {
-        let last = at.div_euclid(width) * width;
-        let first = last - width * (length as Ms - 1);
-        let (n, sum) = self
-            .closes
-            .get(symbol)?
-            .iter()
-            .filter(|(t, _)| (first..=last).contains(t))
-            .fold((0usize, 0.0), |(n, sum), (_, c)| (n + 1, sum + c));
-        (n == length && n > 0).then(|| sum / n as f64)
+        let sum: f64 = last_bars(self.closes.get(symbol)?, at, width, length)?.sum();
+        Some(sum / length as f64)
     }
 
     /// Applies a fill. A fill on the side that opens `side` opens or adds; one
@@ -224,6 +302,7 @@ impl Account {
                         },
                     );
                     self.flat_range.remove(symbol);
+                    self.last_opened_ms = ts;
                     *self
                         .opened_per_day
                         .entry(ts.div_euclid(crate::domain::market::DAY_MS))
@@ -250,6 +329,21 @@ impl Account {
         }
         effect
     }
+}
+
+/// The values of the last `n` `width` bars completed by `at` in `bars`, whose
+/// ends are rising multiples of `width`; `None` when one of them is missing.
+fn last_bars(
+    bars: &VecDeque<(Ms, f64)>,
+    at: Ms,
+    width: Ms,
+    n: usize,
+) -> Option<impl Iterator<Item = f64>> {
+    let last = at.div_euclid(width) * width;
+    let end = bars.partition_point(|&(t, _)| t <= last);
+    let start = end.checked_sub(n).filter(|_| n > 0)?;
+    let complete = bars[end - 1].0 == last && bars[start].0 == last - width * (n as Ms - 1);
+    complete.then(|| bars.range(start..end).map(|&(_, v)| v))
 }
 
 /// Whether reducing a position of `held` by `qty` closes it: a reduce within

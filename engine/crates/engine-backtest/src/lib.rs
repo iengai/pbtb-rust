@@ -793,10 +793,9 @@ impl Sim<'_> {
                         self.acct.observe_flat(&w.symbol, m.high, m.low);
                     }
                     prices.insert(w.symbol.clone(), m.close);
-                    if let Some((width, keep)) = history {
-                        // The level in force during a minute reads the bar before.
+                    if let Some(h) = &history {
                         self.acct
-                            .observe_close(&w.symbol, close_ts, m.close, width, keep + 1);
+                            .observe_bar(&w.symbol, close_ts, m.high, m.close, h);
                     }
                     if self.acct.positions.contains_key(&w.symbol)
                         && self.cfg.exits_move_at(&w.symbol, close_ts)

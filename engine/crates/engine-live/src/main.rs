@@ -357,8 +357,9 @@ async fn main() {
         if to > matched_to {
             if let Some((from, symbols)) = trader.missing_closes(&state, matched_to) {
                 tracing::info!(symbols = symbols.len(), "loading intraday closes");
-                // Without them bands and moving-average exits stay idle; the
-                // next pass asks again.
+                // Without them the rules that read intraday bars have no
+                // value and a sell-off pause holds entries back; the next pass
+                // asks again.
                 if let Some(bars) = minute_window(&market, symbols, from, matched_to, true).await {
                     trader.fill_closes(&mut state, matched_to, &bars);
                 }
@@ -397,14 +398,11 @@ async fn main() {
             pay_funding(&market, &trader, &mut state, hour).await;
             // A plan made after its hour (a start or restart mid-hour, a held
             // window) rests from the next whole minute: the bars before it
-            // were never in front of its orders.
+            // were never in front of its orders, and only their own minute
+            // decisions run.
             let now = now_ms();
             let placed = (now.div_euclid(MINUTE_MS) + 1) * MINUTE_MS;
             let fills = trader.on_hour(&mut state, hour, &tickers, placed, now);
-            if placed > matched_to + MINUTE_MS {
-                matched_to = placed;
-                state.matched_through_ms = placed - MINUTE_MS;
-            }
             record(store, &fills).await;
             save(store, &state).await;
             let equity = state.account.equity(|s| trader.prices.get(s).copied());
