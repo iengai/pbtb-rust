@@ -251,6 +251,19 @@ pub trait ExchangeClient: Send + Sync {
         since_ms: Option<u64>,
         limit: usize,
     ) -> Result<Vec<Candle>, ExchangeError>;
+    /// One page of [`Self::fetch_ohlcv`], for a long walk that keeps the
+    /// pages it has when a later one fails. A client without single pages
+    /// may return several.
+    async fn fetch_ohlcv_page(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        since_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        self.fetch_ohlcv(symbol, timeframe, Some(since_ms), limit)
+            .await
+    }
     /// Fills between `start_ms` and `end_ms` (inclusive), ascending by time,
     /// deduplicated by execution id. With `start_ms` the whole range is
     /// walked (Bybit returns at most 7 days per request; Python

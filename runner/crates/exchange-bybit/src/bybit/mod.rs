@@ -168,6 +168,15 @@ fn query_string(params: &[(&str, String)]) -> String {
         .join("&")
 }
 
+/// Bybit serves at most 1000 candles a page; 0 asks for a full one.
+fn kline_limit(limit: usize) -> usize {
+    if limit == 0 {
+        1000
+    } else {
+        limit.min(1000)
+    }
+}
+
 /// Classify a non-zero `retCode` the way passivbot/ccxt consumers branch on it.
 ///
 /// Bybit's signature error (10004) quotes the signed string, API key
@@ -270,6 +279,32 @@ impl BybitClient {
         parse::exchange_id(symbol).ok_or_else(|| {
             ExchangeError::NotSupported(format!("symbol {symbol} is not a USDT linear perpetual"))
         })
+    }
+
+    /// One `/v5/market/kline` page, from `since_ms` rounded down to the
+    /// bucket, or the newest candles without it.
+    async fn kline_page(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        since_ms: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        let (interval, period_ms) = match timeframe {
+            "1m" => ("1", 60_000u64),
+            "1h" => ("60", 3_600_000u64),
+            other => return Err(ExchangeError::NotSupported(format!("timeframe {other}"))),
+        };
+        let mut params = vec![
+            ("category", "linear".to_string()),
+            ("symbol", self.id_of(symbol)?),
+            ("interval", interval.to_string()),
+            ("limit", kline_limit(limit).to_string()),
+        ];
+        if let Some(since) = since_ms {
+            params.push(("start", (since / period_ms * period_ms).to_string()));
+        }
+        parse::parse_klines(&self.public_get("/v5/market/kline", &params).await?)
     }
 
     /// Unwrap the v5 envelope `{retCode, retMsg, result}`.
@@ -701,36 +736,16 @@ impl ExchangeClient for BybitClient {
         since_ms: Option<u64>,
         limit: usize,
     ) -> Result<Vec<Candle>, ExchangeError> {
-        let id = self.id_of(symbol)?;
-        let (interval, period_ms) = match timeframe {
-            "1m" => ("1", 60_000u64),
-            "1h" => ("60", 3_600_000u64),
-            other => return Err(ExchangeError::NotSupported(format!("timeframe {other}"))),
-        };
-        let limit = if limit == 0 { 1000 } else { limit.min(1000) };
-        let base = |start: Option<u64>| {
-            let mut p = vec![
-                ("category", "linear".to_string()),
-                ("symbol", id.clone()),
-                ("interval", interval.to_string()),
-                ("limit", limit.to_string()),
-            ];
-            if let Some(s) = start {
-                p.push(("start", s.to_string()));
-            }
-            p
-        };
         let Some(since) = since_ms else {
-            let result = self.public_get("/v5/market/kline", &base(None)).await?;
-            return parse::parse_klines(&result);
+            return self.kline_page(symbol, timeframe, None, limit).await;
         };
-        let mut since = since / period_ms * period_ms;
+        let limit = kline_limit(limit);
+        let mut since = since;
         let mut all: std::collections::BTreeMap<u64, Candle> = std::collections::BTreeMap::new();
         for _ in 0..5 {
-            let result = self
-                .public_get("/v5/market/kline", &base(Some(since)))
+            let page = self
+                .kline_page(symbol, timeframe, Some(since), limit)
                 .await?;
-            let page = parse::parse_klines(&result)?;
             if page.is_empty() {
                 break;
             }
@@ -744,6 +759,17 @@ impl ExchangeClient for BybitClient {
             since = all.keys().next_back().copied().unwrap_or(since);
         }
         Ok(all.into_values().collect())
+    }
+
+    async fn fetch_ohlcv_page(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        since_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<Candle>, ExchangeError> {
+        self.kline_page(symbol, timeframe, Some(since_ms), limit)
+            .await
     }
 
     /// `exchanges/bybit.py::fetch_fills` (279-308): without `start_time` a
