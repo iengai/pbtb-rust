@@ -425,7 +425,7 @@ pub struct Plan {
     /// Limit creates dropped by the market-distance filter (SPEC 2.10).
     pub skipped_market_distance: usize,
     /// Every order the plan wanted but did not submit, paired with the rule
-    /// that held it: `barrier`, `recent`, `churn`, `create_capacity`,
+    /// that held it: `barrier`, `recent`, `margin`, `churn`, `create_capacity`,
     /// `cancel_capacity`. The counters above say how many; this says which,
     /// which is the difference between a log that reports a disagreement and
     /// one that can be acted on -- a dry run cannot advance its own state, so
@@ -438,11 +438,48 @@ pub struct Plan {
     pub postponed_cancels: Vec<OrderRec>,
 }
 
-/// A create acknowledged less than 15 s ago (SPEC 2.8).
+/// How long a sent create holds back an equal one (SPEC 2.8).
+pub const RECENT_GUARD_MS: u64 = 15_000;
+/// How long an insufficient-margin rejection holds back every entry of its
+/// symbol and position side.
+pub const MARGIN_RETRY_MS: u64 = 60_000;
+
+/// A create sent recently, and what it holds back.
 #[derive(Debug, Clone)]
 pub struct RecentExecution {
     pub order: OrderRec,
     pub timestamp_ms: u64,
+    /// The exchange rejected this entry for insufficient margin.
+    pub margin_rejected: bool,
+}
+
+impl RecentExecution {
+    /// Still holding something back at `now_ms`.
+    pub fn is_live(&self, now_ms: u64) -> bool {
+        let guard = if self.margin_rejected {
+            MARGIN_RETRY_MS
+        } else {
+            RECENT_GUARD_MS
+        };
+        now_ms.saturating_sub(self.timestamp_ms) < guard
+    }
+
+    /// Why a planned create `o` waits behind this one, if it does. A margin
+    /// rejection holds entries at any price and size, never closes.
+    fn holds(&self, o: &OrderRec, now_ms: u64) -> Option<&'static str> {
+        let r = &self.order;
+        if !self.is_live(now_ms) || r.symbol != o.symbol || r.pside != o.pside {
+            return None;
+        }
+        if self.margin_rejected {
+            return (!o.reduce_only).then_some("margin");
+        }
+        (r.side == o.side
+            && r.reduce_only == o.reduce_only
+            && (r.qty - o.qty).abs() <= o.qty * 0.01
+            && (r.price - o.price).abs() <= o.price * 0.002)
+            .then_some("recent")
+    }
 }
 
 fn tolerance_match(prev: &OrderRec, cur: &OrderRec, tol: f64) -> Option<f64> {
@@ -666,24 +703,17 @@ pub fn reconcile_with(
         // 2.7 cancel-first barrier.
         cancel_first_barrier(&mut plan, params.hedge_mode);
     }
-    let mut to_create = std::mem::take(&mut plan.creates);
-    // 2.8 recent-execution guard (15 s; qty 1 %, price 0.2 %).
-    let (kept, held): (Vec<OrderRec>, Vec<OrderRec>) = to_create.into_iter().partition(|o| {
-        !recent.iter().any(|r| {
-            now_ms.saturating_sub(r.timestamp_ms) < 15_000
-                && r.order.symbol == o.symbol
-                && r.order.side == o.side
-                && r.order.pside == o.pside
-                && r.order.reduce_only == o.reduce_only
-                && (r.order.qty - o.qty).abs() <= o.qty * 0.01
-                && (r.order.price - o.price).abs() <= o.price * 0.002
-        })
-    });
-    plan.deferred_recent += held.len();
-    plan.deferred_orders
-        .extend(held.into_iter().map(|o| (o, "recent")));
-    to_create = kept;
-    plan.creates = to_create;
+    // 2.8 recent-execution guard (15 s; qty 1 %, price 0.2 %) and the
+    // insufficient-margin backoff, both ahead of the create capacity.
+    for o in std::mem::take(&mut plan.creates) {
+        match recent.iter().find_map(|r| r.holds(&o, now_ms)) {
+            Some(why) => {
+                plan.deferred_recent += 1;
+                plan.deferred_orders.push((o, why));
+            }
+            None => plan.creates.push(o),
+        }
+    }
     plan
 }
 
@@ -1241,6 +1271,62 @@ mod tests {
             &params(),
         );
         assert!(plan.cancels.is_empty() && plan.creates.is_empty());
+    }
+
+    /// A margin rejection holds every entry of its symbol and side for a
+    /// minute, whatever the price and size, and frees the create capacity
+    /// for the others; closes, the other side and other symbols go on.
+    #[test]
+    fn margin_rejection_holds_only_its_side_entries() {
+        let entry = |symbol: &str, pside, qty, price| {
+            let (side, t) = match pside {
+                PositionSide::Long => (Side::Buy, "entry_grid_normal_long"),
+                PositionSide::Short => (Side::Sell, "entry_grid_normal_short"),
+            };
+            rec(symbol, side, pside, qty, price, t, None)
+        };
+        let rejected = RecentExecution {
+            order: entry("A", PositionSide::Long, 1.0, 0.99),
+            timestamp_ms: 1_000,
+            margin_rejected: true,
+        };
+        let close = rec(
+            "A",
+            Side::Sell,
+            PositionSide::Long,
+            1.0,
+            1.01,
+            "close_grid_long",
+            None,
+        );
+        let ideal = [
+            entry("A", PositionSide::Long, 2.0, 0.95),
+            entry("A", PositionSide::Short, 1.0, 1.05),
+            entry("B", PositionSide::Long, 1.0, 0.9),
+            close,
+        ];
+        let at = |now| {
+            reconcile(
+                &ideal,
+                &[],
+                &|_, _| PbMode::Normal,
+                &|_| 1.0,
+                std::slice::from_ref(&rejected),
+                now,
+                &params(),
+            )
+        };
+        let plan = at(60_999);
+        assert_eq!(plan.creates.len(), 3);
+        assert_eq!(plan.deferred_orders.len(), 1);
+        let (held, why) = &plan.deferred_orders[0];
+        assert_eq!(
+            (held.symbol.as_str(), held.pside),
+            ("A", PositionSide::Long)
+        );
+        assert!(!held.reduce_only);
+        assert_eq!(*why, "margin");
+        assert_eq!(at(61_000).creates.len(), 4);
     }
 
     #[test]

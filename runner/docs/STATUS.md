@@ -2,6 +2,21 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-23 -- insufficient-margin entries no longer restart the bot
+
+**Changed.** `110007` on an entry holds that symbol and side's entries for
+60 s and leaves the error budget alone, on both lines (D48).
+
+**Verified.** Unit tests (twenty rejections without a budget charge; a close
+or another code still charged; the hold's scope and length). No live
+rejection has been observed with it.
+
+**Why.** Found comparing passivbot master with v9.0.0: #2520 fixes there
+what stopped the abot runner in November.
+
+**Next.** v900 rebuild and paper restart; the line-8 image needs the owner's
+approval. Then the missing-acknowledged-entry hold (passivbot #2521).
+
 ## 2026-12-22 -- line-9 HSL owners rebuilt after six hours
 
 **Changed.** `hsl::RECYCLE_AFTER_MS` one day -> six hours (D47).
