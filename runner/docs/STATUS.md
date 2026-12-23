@@ -2,6 +2,19 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-23 -- line 9's HSL replay keeps a tenth of the memory
+
+**Changed.** Line 9 is pinned at `5091ff6` (D51): compact price and tape
+storage inside the HSL replay, outputs unchanged.
+
+**Verified.** Engine tests and output hashes against `066966f` over random
+runs, on x86_64. No bot has run it yet, and the recorded HSL runs
+(`pb-hslcheck9`, `fakev9/hsl3`) have not been replayed on it.
+
+**Next.** Those two replays, v900 rebuild and paper restart. Over two
+six-hour rebuilds compare `mem_mb`, cycle time and plans with the old image,
+then size the memory limit from the peak.
+
 ## 2026-12-23 -- log why Bybit refused a request
 
 **Changed.** A refusal classified as a rate limit logs `retCode` and
