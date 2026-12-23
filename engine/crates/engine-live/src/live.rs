@@ -436,6 +436,12 @@ impl LiveTrader {
                 (Some(r), Some(p)) => {
                     p.qty = r.size;
                     p.avg_price = r.entry_price;
+                    // An add restarts the trailing run, explained or not.
+                    if gap > 0.0 {
+                        p.best_price = r.entry_price;
+                        p.best_close = 0.0;
+                        p.last_fill_ms = as_of.max(p.last_fill_ms);
+                    }
                 }
                 (Some(r), None) => {
                     account.positions.insert(
