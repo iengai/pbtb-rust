@@ -349,7 +349,7 @@ pub fn run_with(
             })
             .map(|(s, &px)| (s.clone(), px))
             .collect();
-        let plan = decide(
+        let mut plan = decide(
             cfg,
             &DecisionInput {
                 now: t,
@@ -359,6 +359,9 @@ pub fn run_with(
                 account: &sim.acct,
             },
         );
+        // As in paper, only the minute step opens these.
+        plan.market
+            .retain(|o| o.reduce_only || !cfg.enters_by_the_minute(&o.symbol));
         let open_of = |s: &str| bar_at(s).map(|b| b.open).or_else(|| prices.get(s).copied());
         let has_bar = |s: &str| bar_at(s).is_some();
         sim.execute_market(&plan, t, &open_of, &has_bar);

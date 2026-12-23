@@ -48,6 +48,7 @@ decision), then the check.
 
 - **One decision path.** Backtest, paper and live call `decide()` and
   `Account::apply_fill`; never copy or fork that logic in a caller.
+  A filter on which step may enter applies to backtest and paper alike.
 - **One matching model.** How resting orders fill against a candle (adverse
   path first, a gapped limit fills at its price, an order already past
   the placement price fills at the placement price as taker, no
