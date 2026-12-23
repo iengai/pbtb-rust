@@ -3,12 +3,12 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
 import { useAuth } from "../auth/AuthProvider";
-import { CurvePaths, useEmptyText, useRangeLabel } from "../chart/ReturnSea";
+import { CurvePaths, useEmptyText, useRangeLabel, useSpanText } from "../chart/ReturnSea";
 import { type ChartWindow, DEFAULT_RANGE, RANGES, fmtDate, selectWindow } from "../chart/returnCurve";
 import { asSeries } from "../chart/showcase";
 import { useReplay } from "../chart/useReplay";
 import { useNarrow } from "../chart/useWidth";
-import { type Pt, type Span, VIEW_W, at, rangeOf, signed, spanOf, until, xOf } from "../chart/water";
+import { type Pt, VIEW_W, at, rangeOf, signed, until, xOf } from "../chart/water";
 import { Buoy, RangeSeg, ReplayButton, Sea } from "../components/Sea";
 import { ErrorBanner, Loading } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";
@@ -122,6 +122,7 @@ function Strip({ entry, perPct, f, first }: { entry: Entry; perPct: number; f: n
   const narrow = useNarrow();
   const emptyText = useEmptyText();
   const rangeLabel = useRangeLabel();
+  const spanText = useSpanText();
   const { bot, win } = entry;
   const to = `/p/bots/${encodeURIComponent(bot.id)}`;
   const ok = win?.kind === "ok" ? win : null;
@@ -160,9 +161,8 @@ function Strip({ entry, perPct, f, first }: { entry: Entry; perPct: number; f: n
   const bottom = narrow || !sunk ? EDGE : Math.max(EDGE, WORDS + 30 + lo * perPct);
   const y = (v: number) => top + (hi - v) * perPct;
   const height = Math.round(top + (hi - lo) * perPct + bottom);
-  const span: Span = spanOf([pts])!;
-  const x = xOf(span);
-  const ts = span.from + f * (span.to - span.from);
+  const x = xOf(ok.axis);
+  const ts = pts[0]!.ts + f * (pts[pts.length - 1]!.ts - pts[0]!.ts);
   const now = at(pts, ts) ?? ok.stats.ret;
 
   return (
@@ -182,7 +182,7 @@ function Strip({ entry, perPct, f, first }: { entry: Entry; perPct: number; f: n
         signed(now),
         now < 0,
         narrow ? 20 : sunk ? y(0) + 24 : y(0) - WORDS + 8,
-        `${rangeLabel(ok.stats.label)} · ${t.showcase.peakAndDrop(signed(ok.stats.peak), signed(ok.stats.maxDrawdown))}`,
+        `${spanText(ok)} · ${t.showcase.peakAndDrop(signed(ok.stats.peak), signed(ok.stats.maxDrawdown))}`,
       )}
     </Sea>
   );

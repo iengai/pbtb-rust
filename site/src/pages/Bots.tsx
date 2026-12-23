@@ -3,11 +3,11 @@ import { Link } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotSummary } from "../api/types";
-import { CurvePaths, useDay, useRangeLabel, useTicks } from "../chart/ReturnSea";
+import { Begins, CurvePaths, useDay, useRangeLabel, useTicks } from "../chart/ReturnSea";
 import { type BotReturnSeries, DEFAULT_RANGE, RANGES, selectWindow } from "../chart/returnCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
 import { useNarrow, useRoom } from "../chart/useWidth";
-import { type Pt, VIEW_W, at, rangeOf, signed, spanOf, spread, until, xOf, yOf } from "../chart/water";
+import { type Pt, type Span, VIEW_W, at, rangeOf, signed, spanOf, spread, until, xOf, yOf } from "../chart/water";
 import { Bead, Buoy, RangeSeg, Reader, ReplayButton, Sea, Seg, Trace } from "../components/Sea";
 import { ErrorBanner, Loading, Status, templateTitle } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";
@@ -74,8 +74,8 @@ export function Bots() {
   const { lang } = useLang();
   const { data, error, loading, reload } = useLoad(() => api.listBots(), "bots", POLL_MS);
   const bots = useMemo(() => (data ? byStatus(data.bots) : undefined), [data]);
-  const series = useSeries(bots);
-  const configs = useConfigs(bots);
+  const series = useSeries(data?.bots);
+  const configs = useConfigs(data?.bots);
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
   const [range, setRange] = useState(DEFAULT_RANGE);
   const [kind, setKind] = useState<Kind>("all");
@@ -83,19 +83,23 @@ export function Bots() {
   const [unfolded, setUnfolded] = useState<{ live?: boolean; paper?: boolean }>({});
   const action = useAction();
 
-  const curves = useMemo(() => {
+  const { curves, axis } = useMemo(() => {
     const out: Record<string, Pt[]> = {};
+    // One window for all, ending at the newest point of any: a bot that stopped
+    // long ago would otherwise bring its own old window into the shared picture
+    // and squeeze every other curve to one side.
+    const to = Math.max(...Object.values(series ?? {}).flatMap((s) => (s?.points ?? []).map((p) => p.ts)));
     for (const [id, s] of Object.entries(series ?? {})) {
-      const win = s && selectWindow(s, range);
+      const win = s && selectWindow(s, range, to);
       if (win?.kind === "ok") out[id] = win.view.map((p) => ({ ts: p.ts, v: p.return_pct }));
     }
-    return out;
+    return { curves: out, axis: { from: to - (RANGES[range]!.days ?? 0) * 86400, to } };
   }, [series, range]);
   const shown = (bots ?? []).filter((b) => kind === "all" || (kind === "paper") === b.paper);
   // Switched-off bots are folded away, out of the list and the sea, until asked
-  // for. An account with nothing else has nothing to fold them behind.
+  // for. A selection with nothing else has nothing to fold them behind.
   const isOff = (b: BotSummary) => statusOf(b) === "off";
-  const allOff = bots?.every(isOff) ?? false;
+  const allOff = shown.every(isOff);
   const inView = (b: BotSummary) => !isOff(b) || allOff || unfolded[b.paper ? "paper" : "live"] === true;
   const both = bots?.some((b) => b.paper) && bots.some((b) => !b.paper);
 
@@ -117,10 +121,11 @@ export function Bots() {
         <Fleet
           bots={shown.filter(inView)}
           all={bots}
-          contenders={allOff ? bots : bots.filter((b) => !isOff(b))}
+          contenders={bots.every(isOff) ? bots : bots.filter((b) => !isOff(b))}
           curves={curves}
+          axis={axis}
           ready={series != null}
-          hot={hot}
+          hot={shown.some((b) => b.bot_id === hot && inView(b)) ? hot : null}
           onHot={setHot}
           range={range}
           onRange={setRange}
@@ -150,6 +155,7 @@ export function Bots() {
             const rows = shown.filter((b) => b.paper === (g === "paper"));
             if (rows.length === 0) return null;
             const off = allOff ? 0 : rows.filter(isOff).length;
+            const open = rows.filter(inView);
             const first = i === 0 || !shown.some((b) => !b.paper);
             return (
               <section key={g}>
@@ -165,15 +171,17 @@ export function Bots() {
                   )}
                 </div>
                 <div className="rows bots">
-                  <div className="th">
-                    <div>{t.bots.list.th.bot}</div>
-                    <div>{t.bots.list.th.ret}</div>
-                    <div>{t.bots.list.th.trend}</div>
-                    <div>{t.bots.list.th.status}</div>
-                    <div>{t.bots.list.th.config}</div>
-                    <div>{t.bots.list.th.runtime}</div>
-                  </div>
-                  {rows.filter(inView).map((b) => {
+                  {open.length > 0 && (
+                    <div className="th">
+                      <div>{t.bots.list.th.bot}</div>
+                      <div>{t.bots.list.th.ret}</div>
+                      <div>{t.bots.list.th.trend}</div>
+                      <div>{t.bots.list.th.status}</div>
+                      <div>{t.bots.list.th.config}</div>
+                      <div>{t.bots.list.th.runtime}</div>
+                    </div>
+                  )}
+                  {open.map((b) => {
                     const pts = curves[b.bot_id];
                     const ret = pts ? pts[pts.length - 1]!.v : null;
                     const status = statusOf(b);
@@ -194,7 +202,7 @@ export function Bots() {
                           </div>
                         </div>
                         <div className={`fig${ret == null ? " none" : ret < 0 ? " down" : ""}`}>{signed(ret)}</div>
-                        <div className="hide-sm">{pts ? <Trace pts={pts} paper={b.paper} /> : <span className="muted">—</span>}</div>
+                        <div className="hide-sm">{pts ? <Trace pts={pts} span={axis} paper={b.paper} /> : <span className="muted">—</span>}</div>
                         <div className="state">
                           <Status status={status} />
                           {status === "alarm" && (
@@ -238,13 +246,14 @@ export function Bots() {
   );
 }
 
-// Every bot's curve in one sea, each ending in its bead and named beside it in
+// The curves of the bots in view in one sea, each ending in its bead and named beside it in
 // a size that grows with how far it stands from the surface.
 function Fleet({
   bots,
   all,
   contenders,
   curves,
+  axis,
   ready,
   hot,
   onHot,
@@ -258,6 +267,8 @@ function Fleet({
   /** The bots the headline may name as leading. */
   contenders: BotSummary[];
   curves: Record<string, Pt[]>;
+  /** The time every curve is drawn over: the whole range asked for. */
+  axis: Span;
   ready: boolean;
   hot: string | null;
   onHot: (id: string | null) => void;
@@ -276,7 +287,8 @@ function Fleet({
   const [room, top] = useRoom(narrow ? 330 : 230);
 
   const drawn = bots.flatMap((b) => (curves[b.bot_id] ? [{ b, pts: curves[b.bot_id]! }] : []));
-  const span = spanOf(drawn.map((d) => d.pts));
+  const covered = spanOf(drawn.map((d) => d.pts));
+  const span = covered && axis;
   const replay = useReplay(ready && span ? `${range}:${kind}:${span.from}:${span.to}` : "");
 
   const last = (b: BotSummary) => curves[b.bot_id]?.at(-1)?.v ?? null;
@@ -339,7 +351,10 @@ function Fleet({
   const y = yOf(values, top, height - 66);
   const x = xOf(span);
   const reading = replay.f === 1 ? scrub.at : null;
-  const ts = span.from + (reading ?? replay.f) * (span.to - span.from);
+  const ts =
+    reading != null
+      ? span.from + reading * (span.to - span.from)
+      : covered.from + replay.f * (span.to - covered.from);
   const cursor = reading != null || replay.playing;
   // A bot that started later than the window did, or stopped being collected
   // before its end, is read at the end nearest to the cursor.
@@ -392,6 +407,7 @@ function Fleet({
             delay={i * 0.9}
           />
         ))}
+        <Begins since={covered.from - span.from > 1.5 * 86400 ? covered.from : null} x={x} top={y(0)} />
         <Reader scrub={scrub} />
         <span className="from">{day(span.from)}</span>
         <span className={`to${cursor ? " live" : ""}`}>{day(ts)}</span>

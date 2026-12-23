@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { type Pt, VIEW_W, pool, rangeOf, spanOf, trail, xOf, yOf } from "../chart/water";
+import { type Pt, type Span, VIEW_W, pool, rangeOf, trail, xOf, yOf } from "../chart/water";
 import type { Replay, Scrub } from "../chart/useReplay";
 import { RANGES } from "../chart/returnCurve";
 import { useT } from "../i18n/locale";
@@ -218,10 +218,9 @@ export function BackLink({ to, label }: { to: string; label: string }) {
   );
 }
 
-// A row's trend: the curve over its own surface, stretched to the row's width.
-export function Trace({ pts, paper }: { pts: Pt[]; paper?: boolean }) {
-  const span = spanOf([pts]);
-  if (!span) return <span className="muted">—</span>;
+// A row's trend: the curve over its own surface, `span` stretched to the row's width.
+export function Trace({ pts, span, paper }: { pts: Pt[]; span: Span; paper?: boolean }) {
+  if (pts.length < 2) return <span className="muted">—</span>;
   const x = xOf(span);
   const y = yOf(
     rangeOf(

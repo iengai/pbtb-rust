@@ -18,6 +18,8 @@ export const returns = {
   // The window a curve covers, named for what it measures.
   range: {
     sinceRefunding: "since re-funding",
+    refundedOn: (day: string) => `re-funded ${day}`,
+    dataFrom: (day: string) => `data from ${day}`,
     total: "Total",
   },
   // Under the big figure: the whole window, or the day the pointer reads.
