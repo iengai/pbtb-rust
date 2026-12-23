@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Sea, Seg } from "../components/Sea";
 import { useLang, useT } from "../i18n/locale";
 import {
   type ComboSeries,
@@ -17,11 +18,13 @@ import {
 } from "./combo";
 import { type Frame, type Margins, frameOf } from "./frame";
 import { fmtDate, fmtSignedPct, placeTip } from "./returnCurve";
-import { useWidth } from "./useWidth";
+import { useRoom, useWidth } from "./useWidth";
+import { signed } from "./water";
 
 // The chart and the brush share the horizontal margins so a date sits at the
-// same x in both.
-const M: Margins = { l: 56, r: 12, t: 14, b: 30 };
+// same x in both. The chart's top margin is the headline's room.
+const SIDES = { l: 60, r: 12 };
+const BRUSH: Margins = { ...SIDES, t: 0, b: 0 };
 const BH = 56; // the brush strip's height
 // Within this many pixels of a handle a press takes the handle; a fingertip
 // is far less precise than a mouse pointer.
@@ -41,8 +44,8 @@ function path(view: Curve["view"], x: (t: number) => number, y: (v: number) => n
   return view.map((p, i) => `${i ? "L" : "M"}${x(p.ts).toFixed(1)} ${y(p.pct).toFixed(1)}`).join(" ");
 }
 
-// The preset buttons, the axis scale toggle and the dates of the period in
-// force; no preset is lit while the brush holds a span of its own.
+// The preset buttons and the axis scale toggle; no preset is lit while the
+// brush holds a span of its own.
 export function PresetBar({
   domain,
   span,
@@ -59,54 +62,50 @@ export function PresetBar({
   const t = useT();
   const on = presetOf(domain, span);
   return (
-    <div className="presets">
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <div className="ranges" role="tablist">
-          {PRESETS.map((p, i) => (
-            <button
-              key={p.k}
-              type="button"
-              role="tab"
-              aria-selected={i === on}
-              className={`range${i === on ? " on" : ""}`}
-              onClick={() => onSpan(presetSpan(domain, p.days))}
-            >
-              {p.k}
-            </button>
-          ))}
-        </div>
-        <div className="ranges" role="tablist">
-          {(["log", "linear"] as const).map((s) => (
-            <button
-              key={s}
-              type="button"
-              role="tab"
-              aria-selected={scale === s}
-              className={`range${scale === s ? " on" : ""}`}
-              onClick={() => onScale(s)}
-            >
-              {t.configs.chart.scale[s]}
-            </button>
-          ))}
-        </div>
-      </div>
-      <span className="span">
-        {fmtDate(span.from)} → {fmtDate(span.to)}
-      </span>
+    <div className="controls">
+      <Seg
+        label={t.common.sea.period}
+        options={PRESETS.map((p, i) => ({ v: i, label: p.days == null ? t.configs.chart.whole : p.k }))}
+        value={on}
+        onChange={(i) => onSpan(presetSpan(domain, PRESETS[i]!.days))}
+      />
+      <Seg
+        label={t.configs.chart.scaleLabel}
+        options={(["log", "linear"] as const).map((s) => ({ v: s, label: t.configs.chart.scale[s] }))}
+        value={scale}
+        onChange={onScale}
+      />
     </div>
   );
 }
 
 // The series over the chosen span, each re-based there and drawn on the
-// chosen scale, with a hover that names every curve present on the pointed
-// day. A touch reads the same way: a tap or a sideways drag moves the cursor,
+// chosen scale in one sea under the page's headline, with a hover that names
+// every curve present on the pointed day. The headline's figure is the first
+// series', at the period's end or on the pointed day. A touch reads the same way: a tap or a sideways drag moves the cursor,
 // and the reading stays after the finger lifts until a press elsewhere.
-export function ComboChart({ series, span, scale }: { series: ComboSeries[]; span: Span; scale: Scale }) {
+export function ComboChart({
+  series,
+  span,
+  scale,
+  title,
+  figure,
+  controls,
+}: {
+  series: ComboSeries[];
+  span: Span;
+  scale: Scale;
+  title: ReactNode;
+  /** Shown instead of the first series' value: a wiped-out backtest has no result to headline. */
+  figure?: string;
+  controls: ReactNode;
+}) {
   const t = useT();
   const { lang } = useLang();
   const [measure, width, narrow] = useWidth();
-  const f = frameOf(width, M, narrow);
-  const { W, H, PW, PH } = f;
+  const [room, top] = useRoom(narrow ? 330 : 270);
+  const f = frameOf(width, { ...SIDES, t: top, b: 30 }, top + (narrow ? 350 : 430));
+  const { W, H, M, PW, PH } = f;
   const svgRef = useRef<SVGSVGElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<{ ts: number; cx: number; cy: number; touch: boolean } | null>(null);
@@ -147,7 +146,25 @@ export function ComboChart({ series, span, scale }: { series: ComboSeries[]; spa
     if (hover && tipRef.current) placeTip(tipRef.current, hover.cx, hover.cy, hover.touch);
   });
 
-  if (curves.length === 0) return <div className="msg">{t.configs.chart.notEnough}</div>;
+  if (curves.length === 0) {
+    return (
+      <Sea
+        height={top + 160}
+        zero={top + 40}
+        over={
+          <div className="over" ref={room}>
+            <div className="lead">
+              {title}
+              <div className="still">{t.configs.chart.notEnough}</div>
+            </div>
+            {controls}
+          </div>
+        }
+      />
+    );
+  }
+  const lead = curves[0]!;
+  const now = (hover && valueAt(lead.view, hover.ts)) ?? lead.view[lead.view.length - 1]!.pct;
 
   const cols = Array.from({ length: f.cols + 1 }, (_, i) => span.from + ((span.to - span.from) * i) / f.cols);
   const rows = hover
@@ -170,26 +187,40 @@ export function ComboChart({ series, span, scale }: { series: ComboSeries[]; spa
   };
 
   return (
-    <>
-      <div className="chart" ref={measure}>
+    <Sea
+      height={H}
+      zero={y(0)}
+      over={
+        <div className="over" ref={room}>
+          <div className="lead">
+            {title}
+            <div className={`big${figure || now < 0 ? " down" : ""}`}>{figure ?? signed(now)}</div>
+            <div className="under">
+              {t.configs.chart.over(fmtDate(span.from), fmtDate(hover ? hover.ts : span.to))}
+            </div>
+          </div>
+          {controls}
+        </div>
+      }
+    >
+      <div className="chart combo" ref={measure}>
         <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t.configs.chart.aria}>
           {axis.ticks.map((v) => (
             <g key={v}>
-              <line x1={M.l} y1={y(v)} x2={W - M.r} y2={y(v)} stroke="var(--grid)" />
-              <text x={M.l - 8} y={y(v)} textAnchor="end" dominantBaseline="middle" fill="var(--muted)" fontSize={11}>
+              <line x1={M.l} y1={y(v)} x2={W - M.r} y2={y(v)} stroke="var(--tick)" />
+              <text x={M.l - 8} y={y(v)} textAnchor="end" dominantBaseline="middle" fill="var(--sea-text)" fontSize={13}>
                 {fmtTick(v)}
               </text>
             </g>
           ))}
-          <line x1={M.l} y1={y(0)} x2={W - M.r} y2={y(0)} stroke="var(--muted)" strokeWidth={1} opacity={0.5} />
           {cols.map((c, i) => (
             <text
               key={c}
               x={x(c)}
               y={H - 8}
               textAnchor={i === 0 ? "start" : i === f.cols ? "end" : "middle"}
-              fill="var(--muted)"
-              fontSize={11}
+              fill="var(--sea-text)"
+              fontSize={13}
             >
               {tick(c)}
             </text>
@@ -200,14 +231,14 @@ export function ComboChart({ series, span, scale }: { series: ComboSeries[]; spa
               d={path(view, x, y)}
               fill="none"
               stroke={s.color}
-              strokeWidth={s.dashed ? 1.5 : 2}
+              strokeWidth={s.dashed ? 1.5 : 2.5}
               strokeDasharray={s.dashed ? "5 4" : undefined}
               strokeLinejoin="round"
             />
           ))}
           {hover && (
             <>
-              <line x1={x(hover.ts)} y1={M.t} x2={x(hover.ts)} y2={M.t + PH} stroke="var(--accent)" strokeWidth={1} />
+              <line x1={x(hover.ts)} y1={M.t} x2={x(hover.ts)} y2={M.t + PH} stroke="var(--curve)" strokeWidth={1} />
               {rows.map(({ c, v }) => (
                 <circle key={c.series.id} cx={x(hover.ts)} cy={y(v)} r={3.5} fill={c.series.color} />
               ))}
@@ -241,7 +272,7 @@ export function ComboChart({ series, span, scale }: { series: ComboSeries[]; spa
           </>
         )}
       </div>
-    </>
+    </Sea>
   );
 }
 
@@ -264,8 +295,9 @@ export function Brush({
   onSpan: (s: Span) => void;
 }) {
   const t = useT();
-  const [measure, width, narrow] = useWidth();
-  const f = frameOf(width, M, narrow);
+  const [measure, width] = useWidth();
+  const f = frameOf(width, BRUSH, BH);
+  const { M } = f;
   const drag = useRef<Drag | null>(null);
   const x = xOf(f, domain);
   const toTs = tOf(f, domain);
@@ -327,8 +359,8 @@ export function Brush({
       onPointerUp={up}
       onPointerCancel={up}
     >
-      <rect x={M.l} y={0} width={f.PW} height={BH} fill="var(--panel)" />
-      {line && <path d={line} fill="none" stroke="var(--balance)" strokeWidth={1.5} />}
+      <rect x={M.l} y={0} width={f.PW} height={BH} rx={10} fill="var(--raise)" />
+      {line && <path d={line} fill="none" stroke="var(--muted)" strokeWidth={1.5} />}
       <rect className="window" x={x0} y={0} width={Math.max(0, x1 - x0)} height={BH} />
       <rect className="outline" x={x0} y={0.5} width={Math.max(0, x1 - x0)} height={BH - 1} />
       <rect className="handle" x={x0 - 3} y={BH / 2 - 10} width={6} height={20} rx={2} />

@@ -1,7 +1,8 @@
 import { useLoad } from "../api/hooks";
 import { api } from "../api/client";
 import type { PaperFill } from "../api/types";
-import { AccountBadge, ErrorBanner, Loading, Tile } from "../components/ui";
+import { AccountBadge, ErrorBanner, Loading } from "../components/ui";
+import { Facts } from "../components/Sea";
 import { useLang, useT } from "../i18n/locale";
 import { paperFillsCsv } from "./paperFillsCsv";
 
@@ -35,10 +36,10 @@ export function PaperFillsCard({ botId }: { botId: string }) {
     new Date(ms).toLocaleString(lang === "zh" ? "zh-CN" : undefined, { hour12: false });
 
   return (
-    <div className="card tight" style={{ marginTop: 18 }}>
-      <div className="card-title chart">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {p.title}
+    <section>
+      <div className="sec-head">
+        <div>
+          <h2>{p.title}</h2>
           <AccountBadge paper />
         </div>
         <button
@@ -57,20 +58,18 @@ export function PaperFillsCard({ botId }: { botId: string }) {
       {!d && fills.loading && <Loading what={p.loading} />}
       {d && (
         <>
-          <div className="tiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))" }}>
-            <Tile k={p.trades} v={d.total} />
-            <Tile k={p.fees} v={fmtUsd(d.fees)} />
-            <Tile
-              k={p.realizedPnl}
-              v={d.realized_pnl == null ? "—" : fmtUsd(d.realized_pnl)}
-              tone={d.realized_pnl == null ? undefined : d.realized_pnl >= 0 ? "up" : "down"}
-            />
-          </div>
+          <Facts
+            items={[
+              { k: p.trades, v: d.total },
+              { k: p.fees, v: fmtUsd(d.fees) },
+              { k: p.realizedPnl, v: d.realized_pnl == null ? "—" : fmtUsd(d.realized_pnl) },
+            ]}
+          />
           {d.fills.length === 0 ? (
             <div className="msg">{p.none}</div>
           ) : (
             <>
-              <div className="table paper-fills">
+              <div className="rows paper-fills" style={{ marginTop: 20 }}>
                 <div className="th">
                   <div>{p.time}</div>
                   <div>{p.coin}</div>
@@ -95,7 +94,7 @@ export function PaperFillsCard({ botId }: { botId: string }) {
                     <div
                       className="num tnum"
                       style={{
-                        color: f.pnl ? (f.pnl > 0 ? "var(--pnl)" : "var(--pnl-neg)") : undefined,
+                        color: f.pnl ? (f.pnl > 0 ? "var(--up)" : "var(--down)") : undefined,
                       }}
                     >
                       {f.pnl == null ? "—" : f.pnl === 0 ? "0" : fmtUsd(f.pnl)}
@@ -114,6 +113,6 @@ export function PaperFillsCard({ botId }: { botId: string }) {
           )}
         </>
       )}
-    </div>
+    </section>
   );
 }

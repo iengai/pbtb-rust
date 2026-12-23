@@ -13,7 +13,6 @@ import { Login } from "./pages/Login";
 import { Returns } from "./pages/Returns";
 import { Showcase } from "./pages/Showcase";
 import { ShowcaseBot } from "./pages/ShowcaseBot";
-import { ShowcaseManage } from "./pages/ShowcaseManage";
 import { Signup } from "./pages/Signup";
 
 function RequireAuth() {
@@ -29,7 +28,7 @@ function NotFound() {
   const t = useT();
   const { session } = useAuth();
   return (
-    <div className="msg">
+    <div className="wrap msg">
       {t.common.notFound}{" "}
       {session ? <Link to="/bots">{t.common.backToBots}</Link> : <Link to="/p">{t.common.backToShowcase}</Link>}
     </div>
@@ -55,7 +54,7 @@ export function App() {
           <Route path="/bots/new" element={<AddBot />} />
           <Route path="/bots/:id" element={<BotDetail />} />
           <Route path="/account" element={<Account />} />
-          <Route path="/p/manage" element={<ShowcaseManage />} />
+          <Route path="/p/manage" element={<Showcase manage />} />
         </Route>
         <Route path="*" element={<NotFound />} />
       </Route>

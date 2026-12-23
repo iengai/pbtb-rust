@@ -15,7 +15,7 @@ export const configs = {
   noBacktestNote:
     "Published, but no backtest of it is on this site yet. Its numbers appear once the backtest pipeline has run it.",
   // How many coins a template holds at once, as a class: the list's first split
-  // and the first tag on a card.
+  // and the first tag beside its title.
   positions: { single: "Single position", multi: "Multi position" },
   // The strategy's order logic, keyed by `pbtb.style`. One family,
   // martingale-style averaging: `grid` is passivbot v7's trailing grid, which v8
@@ -28,8 +28,17 @@ export const configs = {
 
   list: {
     title: "Configs",
-    lead: (shown: number, total: number, exchanges: string) =>
-      `${shown} of ${total} strategy templates shown · backtested on ${exchanges || "exchange"} data`,
+    lead: (shown: number, total: number) =>
+      shown === total ? `${total} templates` : `${shown} of ${total} templates`,
+    best: (template: string, gain: string) => `${template} rose highest, ${gain}`,
+    howToRead: (from: string, to: string) =>
+      `Up is the gain, down is the worst drawdown, on one ruler: doubling the account rises as far as halving it sinks. Backtests from ${from} to ${to}, not live results.`,
+    noMatch: "No template matches these filters.",
+    all: { published: "All templates", retired: "Retired templates" },
+    open: "Full backtest",
+    usedBy: "Held by",
+    catalogue: "Catalogue",
+    exchange: "Exchange",
     // The operator's two catalogues; everyone else sees the published one alone.
     tabs: { published: "Published", retired: "Retired" },
     allPositions: "All",
@@ -38,18 +47,20 @@ export const configs = {
     templates: "templates",
     empty: { published: "No templates published yet.", retired: "No retired templates." },
     maxDd: "Max DD",
-    // Under a card's drawdown: the worst the same parameters drew down at any balance of the capital profile.
+    // Under a template's drawdown: the worst the same parameters drew down at any balance of the capital profile.
     worstDd: (dd: string) => `worst by capital ${dd}`,
     sortBy: "Sort",
-    sorts: { capital: "Min capital", gain: "Gain", drawdown: "Max DD", sharpe: "Sharpe" },
+    sorts: { capital: "By min capital", gain: "By gain", drawdown: "By drawdown", sharpe: "By Sharpe" },
+    direction: { desc: "High to low; press to reverse", asc: "Low to high; press to reverse" },
     // The bots that hold the template now: the account's own, and the showcase's.
     myBots: "My bots",
     showcaseBots: "Showcase",
-    backtestRange: (start: string, end: string, exchange: string) => `Backtest ${start} → ${end} · ${exchange}`,
   },
 
   detail: {
     template: "template",
+    templateCol: "Template",
+    back: "Back to the configs",
     lead: (exchange: string, start: string, end: string, coins: number) =>
       `Backtested on ${exchange} data · ${start} → ${end} · ${coins} coin${coins === 1 ? "" : "s"}`,
     // A backtest stepped by a candle wider than a minute: Hyperliquid's, which serves no
@@ -116,12 +127,14 @@ export const configs = {
       } candles${own ? " (this page)" : ""}`,
   },
 
-  // The chart card: the backtest and the live runs on one chart.
+  // The chart: the backtest and the live runs on one chart.
   chart: {
-    title: "Backtest and live runs",
     aria: "backtest and live returns",
     brushAria: "period",
     hint: "Every curve starts at 0% at its first point inside the period. Pick a preset, or drag on the strip under the chart for any span. The log axis spaces equal multiples equally.",
+    whole: "All",
+    over: (from: string, to: string) => `Backtest equity, ${from} → ${to}`,
+    scaleLabel: "Scale",
     scale: { log: "Log", linear: "Linear" },
     backtest: "Backtest equity",
     balance: "Backtest balance",

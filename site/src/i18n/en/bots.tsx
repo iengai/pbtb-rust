@@ -4,8 +4,6 @@ import type { ReactNode } from "react";
 // three-step add flow. Bot names, ids, template names, coin symbols, exchange
 // ids and runtime labels are data, not copy, so they are not in here.
 export const bots = {
-  enabled: "Enabled",
-  disabled: "Disabled",
   long: "Long",
   short: "Short",
   continueLabel: "Continue",
@@ -15,40 +13,58 @@ export const bots = {
   // --- Bots: the listing ---
   list: {
     title: "Bots",
-    summary: (total: number, running: number, starting: number) =>
-      `${total} bot${total === 1 ? "" : "s"} · ${running} running` +
-      (starting ? ` · ${starting} starting` : "") +
-      " · time-weighted return, normalized",
+    // The headline: a bot that stopped while it should be running, else the
+    // best performer. `ret` arrives signed.
+    sick: (name: string, ret: string | null, down: boolean) =>
+      ret ? `${name} has stopped, ${down ? "sunk at" : "resting at"} ${ret}` : `${name} has stopped`,
+    leading: (name: string, ret: string) => `${name} leads at ${ret}`,
+    summary: (running: number, total: number) => `${running} of ${total} running`,
+    best: (name: string, ret: string) => `${name} is highest at ${ret}`,
+    legend: "Solid is live, hollow is paper.",
+    goTo: (name: string) => `See ${name}`,
+    start: "Start",
+    kindLabel: "Filter",
+    kinds: { all: "All", live: "Live", paper: "Paper" },
+    chart: (range: string) => `Returns, ${range}`,
+    groups: {
+      live: { title: "Live", note: "Real money" },
+      paper: { title: "Paper", note: "Simulated fills, no money moves" },
+    },
     loadingWhat: "bots",
     addBot: "Add bot",
     th: {
       bot: "Bot",
       trend: "Trend",
       ret: "Return",
-      actual: "Actual",
-      desired: "Desired",
+      status: "Status",
       config: "Config",
       runtime: "Engine",
     },
     empty: "No bots yet. Add one to get started.",
     note:
-      "Desired is what you asked for. Actual is the task ECS last reported. A bot that is Enabled but " +
-      "Stopped comes back by itself after an out-of-memory stop or a Restart; after anything else, Run it.",
+      "“Stopped, should be running” is a bot you asked to run whose task is not. It comes back by itself after an " +
+      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits taken out.",
+  },
+
+  // A bot's state in one phrase: what was asked for and what the task last
+  // reported, together.
+  status: {
+    running: "Running",
+    starting: "Starting",
+    stopping: "Stopping",
+    alarm: "Stopped, should be running",
+    off: "Off",
+    unknown: "No task seen yet",
   },
 
   // --- BotDetail: header, chart, configuration and danger zone ---
   detail: {
     loadingWhat: "bot",
-    loadingChart: "chart",
     startRequested: "Start requested. The task will report Running shortly.",
     alreadyRunning: "The bot is already running.",
     alreadyStarting: "The bot is already starting.",
-    desiredRuntime: (enabled: ReactNode, runtime: ReactNode) => (
-      <>
-        Desired {enabled}
-        {" · "}Engine {runtime}
-      </>
-    ),
+    engineLine: (runtime: string) => `Engine ${runtime}`,
+    alarm: "This bot should be running, but its task has stopped.",
     taskObserved: (when: string) => `Task observed ${when}`,
     noTaskObserved: "No task observed yet",
     imageLine: (image: string, digest: string | null, td: string) =>
@@ -56,16 +72,14 @@ export const bots = {
     stopBot: "Stop bot",
     restartBot: "Restart",
     runBot: "Run bot",
-    returnTile: (window: string) => `Return · ${window}`,
-    maxDrawdownTile: (window: string) => `Max drawdown · ${window}`,
-    netPnlTile: (window: string) => `Net PnL · ${window}`,
+    maxDrawdownTile: (window: string) => `Max drawdown, ${window}`,
+    netPnlTile: (window: string) => `Net PnL, ${window}`,
     leverage: "Leverage",
     configSwitches: "Config switches",
-    cumulativeReturn: "Cumulative return",
+    monthly: "By month",
+    monthlyNote: "Each month against the close before it.",
     noReturnData: "No return data for this bot yet.",
     noReturnDataHint: "The daily collector publishes a series once the bot has traded.",
-    switchDot:
-      "Orange dot: config switch. The band behind the curve is that config's active period; hover to highlight it, click its name to open the config.",
     configuration: "Configuration",
     template: "Template",
     tunedOn: "Backtested on",
@@ -83,9 +97,6 @@ export const bots = {
     runtime: "Runtime",
     configHint:
       "Changes apply on the bot's next start or Restart. The running task keeps the config it started with.",
-    balance: "Balance",
-    balanceHint: "Balance lookup is not available yet.",
-    dangerZone: "Danger zone",
     deleteBot: "Delete bot and API key",
     deleteHint:
       "Deleting asks you to type the bot id. It removes the stored API key and config; it does not touch " +
@@ -120,10 +131,10 @@ export const bots = {
   stopModal: {
     title: "Stop this bot?",
     body:
-      "The task stops and the bot is marked Disabled, so it is not restarted automatically. Open positions " +
+      "The task stops and the bot is marked Off, so it is not restarted automatically. Open positions " +
       "stay on the exchange as they are.",
     stopped: "Stop requested.",
-    notRunning: "The bot was not running; it is now Disabled.",
+    notRunning: "The bot was not running; it is now Off.",
     alreadyStopping: "The bot is already stopping.",
   },
 
@@ -131,7 +142,7 @@ export const bots = {
   restartModal: {
     title: "Restart this bot?",
     body:
-      "The task stops and comes back with the current config; the bot stays Enabled. Open positions stay " +
+      "The task stops and comes back with the current config; the bot is still meant to run. Open positions stay " +
       "on the exchange as they are.",
     restarting: "Restart requested. The task stops, then reports Starting and Running.",
     started: "The bot was not running; it is starting now.",

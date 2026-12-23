@@ -126,6 +126,37 @@ let bots: BotDetail[] = [
     restarts: 9,
     config: null,
   },
+  {
+    // Enabled with no task: the state the console raises an alarm for.
+    bot_id: "b-drifter",
+    name: "Drifter",
+    exchange: "bybit",
+    enabled: true,
+    runtime: "rs",
+    paper: false,
+    phase: "stopped",
+    created_at: now() - 86400 * 90,
+    updated_at: now() - 86400 * 20,
+    task_id: null,
+    observed_at: now() - 3600 * 2,
+    restarts: 2,
+    config: config("tpl-3x8we339", "8.1.0", ["XRP"]),
+  },
+  {
+    bot_id: "b-papertwo",
+    name: "PaperTwo",
+    exchange: "bybit",
+    enabled: true,
+    runtime: "rs",
+    paper: true,
+    phase: "running",
+    created_at: now() - 86400 * 60,
+    updated_at: now() - 86400 * 6,
+    task_id: "arn:task/ghi",
+    observed_at: now() - 3600,
+    restarts: 0,
+    config: config("tpl-3en2ktxp", "8.1.0", ["SOL", "XRP"]),
+  },
 ];
 
 const me: Me = {

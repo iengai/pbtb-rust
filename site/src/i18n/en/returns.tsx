@@ -7,29 +7,34 @@ export const returns = {
   noData: "No return data for this bot yet — the daily collector publishes a series once it has traded.",
   botLabel: "Bot",
   loadingBots: "bots",
-  loadingCurve: "return curve",
   tile: {
-    return: (range: string) => `${range} return`,
+    return: (range: string) => `Return, ${range}`,
     peak: "Peak",
     days: "Days",
-    pnl: (range: string) => `${range} net PnL`,
+    bestDay: "Best day",
+    worstDay: "Worst day",
     totalPnl: "Net PnL, all time",
   },
   // The window a curve covers, named for what it measures.
   range: {
-    sinceRefunding: "Since re-funding",
+    sinceRefunding: "since re-funding",
     total: "Total",
   },
+  // Under the big figure: the whole window, or the day the pointer reads.
+  windowPnl: (range: string) => `Net PnL, ${range}`,
+  dayPnl: (day: string) => `${day}, net PnL of the day`,
+  windowReturn: (range: string) => `Return, ${range}`,
+  dayReturn: (day: string) => `${day}, return of the day`,
+  cumulative: "Cumulative return",
+  highest: (ret: string) => `Highest ${ret}`,
+  lowest: (ret: string) => `Lowest ${ret}`,
   legend: {
-    cumulative: "Cumulative return",
     configSwitch: "Config switch",
+    periods: "The strip shows which config ran when.",
   },
   chart: {
     aria: "return curve",
-    returnRow: "Return",
     pnlRow: "Day's net PnL",
-    configRow: "Config",
-    switchTitle: (template: string, date: string) => `→ ${template} · ${date}`,
     periodTitle: (template: string, from: string, to: string) => `${template} · ${from} → ${to}`,
     axisDate: (month: string, day: number) => `${month} ${day}`,
     caption: (c: { exchange: string; days: number; resetAt: string | null; updatedAt: string }) =>

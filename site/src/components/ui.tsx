@@ -2,26 +2,23 @@ import { type ReactNode, useEffect } from "react";
 import { Link as RouterLink } from "react-router-dom";
 import { ApiError, AuthRefused, errorText } from "../api/client";
 import type { Phase } from "../api/types";
-import { sparklinePoints } from "../chart/returnCurve";
 import { type Lang, useT } from "../i18n/locale";
 import type { Messages } from "../i18n/messages";
-import { Alert, Chevron } from "./icons";
+import type { Status as BotStatus } from "../data/status";
+import { Alert } from "./icons";
 
-export function PhasePill({ phase, enabled }: { phase: Phase | null; enabled?: boolean }) {
+const STATUS_TONE: Record<BotStatus, string> = {
+  running: "ok",
+  starting: "warn",
+  stopping: "warn",
+  alarm: "bad",
+  off: "",
+  unknown: "",
+};
+
+export function Status({ status }: { status: BotStatus }) {
   const t = useT();
-  const tone =
-    phase === "running" ? "ok" : phase === "starting" || phase === "stopping" ? "warn" : "bad";
-  const label = phase
-    ? t.common.phase[phase]
-    : enabled
-      ? t.common.phase.unknown
-      : t.common.phase.stopped;
-  return (
-    <span className={`pill ${phase ? tone : "bad"}`}>
-      <i />
-      {label}
-    </span>
-  );
+  return <span className={`status ${STATUS_TONE[status]}`}>{t.bots.status[status]}</span>;
 }
 
 export function Pill({ tone, children }: { tone?: "ok" | "warn" | "bad"; children: ReactNode }) {
@@ -43,19 +40,18 @@ export function AccountBadge({ paper }: { paper: boolean }) {
   return <span className={paper ? "badge" : "badge live"}>{paper ? t.bots.paperBadge : t.bots.liveBadge}</span>;
 }
 
-// A bot holding a template, as a card names it: the account's own with its
+// A bot holding a template, as the catalogue names it: the account's own with its
 // phase as the dot and its page behind it, a showcase bot with its public page.
 export type HolderBot = { key: string; name: string; to: string; phase?: Phase | null; mine: boolean };
 
-// The phase pill's tones: running, in transition, anything else at rest.
+// Running, in transition, anything else at rest.
 function holderTone(phase: Phase | null | undefined): "ok" | "warn" | "off" {
   return phase === "running" ? "ok" : phase === "starting" || phase === "stopping" ? "warn" : "off";
 }
 
-export function HolderBots({ bots, label }: { bots: HolderBot[]; label: string }) {
+export function HolderBots({ bots }: { bots: HolderBot[] }) {
   return (
     <div className="holders">
-      <span className="holders-label">{label}</span>
       {bots.map((b) => (
         <RouterLink key={b.key} to={b.to} className={`holder${b.mine ? " mine" : ""}`}>
           <i className={b.mine ? holderTone(b.phase) : "pub"} />
@@ -76,57 +72,6 @@ export function Chips({ items, max, tight }: { items: string[]; max?: number; ti
       ))}
       {rest > 0 && <Badge>+{rest}</Badge>}
     </div>
-  );
-}
-
-export function Crumbs({ items }: { items: { to?: string; label: ReactNode }[] }) {
-  return (
-    <div className="crumbs">
-      {items.map((it, i) => (
-        <span key={i} style={{ display: "contents" }}>
-          {i > 0 && <Chevron size={14} />}
-          {it.to ? <RouterLink to={it.to}>{it.label}</RouterLink> : <span>{it.label}</span>}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-export function Tile({ k, v, tone }: { k: string; v: ReactNode; tone?: "up" | "down" }) {
-  const color = tone === "up" ? "var(--pnl)" : tone === "down" ? "var(--pnl-neg)" : undefined;
-  return (
-    <div className="tile">
-      <div className="k">{k}</div>
-      <div className="v" style={{ color }}>
-        {v}
-      </div>
-    </div>
-  );
-}
-
-export function Sparkline({
-  pts,
-  up,
-  w = 88,
-  h = 26,
-}: {
-  pts: { ts: number; v: number }[];
-  up: boolean;
-  w?: number;
-  h?: number;
-}) {
-  const points = sparklinePoints(pts, w, h);
-  if (!points) return <span className="muted">—</span>;
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} style={{ display: "block" }} aria-hidden="true">
-      <polyline
-        points={points}
-        fill="none"
-        stroke={up ? "var(--pnl)" : "var(--pnl-neg)"}
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-    </svg>
   );
 }
 
@@ -169,12 +114,12 @@ export function ErrorBanner({
       </div>
       <div className="body">{errorMessage(error, t)}</div>
       {retryable && onRetry && (
-        <button type="button" className="btn act" onClick={onRetry} style={{ height: 30 }}>
+        <button type="button" className="btn act" onClick={onRetry}>
           {t.common.retry}
         </button>
       )}
       {!retryable && onDismiss && (
-        <button type="button" className="btn ghost act" onClick={onDismiss} style={{ height: 30 }}>
+        <button type="button" className="btn ghost act" onClick={onDismiss}>
           {t.common.dismiss}
         </button>
       )}
@@ -187,6 +132,19 @@ export function Notice({ icon, children, tone }: { icon?: ReactNode; children: R
     <div className={`banner${tone ? ` ${tone}` : ""}`}>
       {icon && <div className="ico">{icon}</div>}
       <div className="body">{children}</div>
+    </div>
+  );
+}
+
+/** What an action did, until the reader closes it. */
+export function Toast({ text, onClose }: { text: string; onClose: () => void }) {
+  const t = useT();
+  return (
+    <div className="toast" role="status">
+      <span>{text}</span>
+      <button type="button" onClick={onClose}>
+        {t.common.dismiss}
+      </button>
     </div>
   );
 }

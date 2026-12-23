@@ -3,8 +3,9 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, AuthRefused } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
 import { completeLogin } from "../auth/oauth";
+import { AuthScene } from "../components/AuthScene";
 import { Notice } from "../components/ui";
-import { LangSwitch, useT } from "../i18n/locale";
+import { useT } from "../i18n/locale";
 
 // The OAuth redirect target: trades the code for a token, then asks the API
 // who the token is before showing anything — a verified token with no account
@@ -37,28 +38,13 @@ export function Callback() {
     })();
   }, [search, adopt, refuse, navigate]);
 
+  if (!error) return <AuthScene brand title={t.auth.completing} />;
   return (
-    <div className="login-wrap">
-      <div className="login">
-        <div className="brand">
-          <div className="logo" />
-          <div className="name">PBTB Console</div>
-          <LangSwitch />
-        </div>
-        {error ? (
-          <>
-            <Notice>
-              <div style={{ fontWeight: 600 }}>{t.auth.callbackFailed}</div>
-              <div style={{ marginTop: 4 }}>{error}</div>
-            </Notice>
-            <Link to="/" className="btn">
-              {t.auth.backToSignIn}
-            </Link>
-          </>
-        ) : (
-          <div className="muted">{t.auth.completing}</div>
-        )}
-      </div>
-    </div>
+    <AuthScene brand title={t.auth.callbackFailed}>
+      <Notice>{error}</Notice>
+      <Link to="/" className="btn lg primary">
+        {t.auth.backToSignIn}
+      </Link>
+    </AuthScene>
   );
 }

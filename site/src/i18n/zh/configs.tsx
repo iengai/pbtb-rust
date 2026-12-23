@@ -12,8 +12,16 @@ export const configs: typeof en = {
 
   list: {
     title: "配置",
-    lead: (shown, total, exchanges) =>
-      `共 ${total} 个策略模板，显示 ${shown} 个 · 基于 ${exchanges || "交易所"} 数据回测`,
+    lead: (shown, total) => (shown === total ? `共 ${total} 个` : `共 ${total} 个，符合筛选 ${shown} 个`),
+    best: (template, gain) => `${template} 涨得最高，${gain}`,
+    howToRead: (from, to) =>
+      `往上是收益，往下是最大回撤，两边同一把尺：翻一倍升多高，亏一半就沉多深。${from} 到 ${to} 的回测，不是实盘。`,
+    noMatch: "没有符合筛选的模板。",
+    all: { published: "全部模板", retired: "已退役的模板" },
+    open: "看完整回测",
+    usedBy: "在用的机器人",
+    catalogue: "目录",
+    exchange: "交易所",
     tabs: { published: "已发布", retired: "已退役" },
     allPositions: "全部",
     allExchanges: "全部交易所",
@@ -23,14 +31,16 @@ export const configs: typeof en = {
     maxDd: "最大回撤",
     worstDd: (dd) => `各本金最差 ${dd}`,
     sortBy: "排序",
-    sorts: { capital: "最低资金", gain: "收益", drawdown: "最大回撤", sharpe: "夏普" },
+    sorts: { capital: "按最低资金", gain: "按收益", drawdown: "按回撤", sharpe: "按夏普" },
+    direction: { desc: "从高到低，点一下反过来", asc: "从低到高，点一下反过来" },
     myBots: "我的机器人",
     showcaseBots: "公开展示",
-    backtestRange: (start, end, exchange) => `回测 ${start} → ${end} · ${exchange}`,
   },
 
   detail: {
     template: "模板",
+    templateCol: "模板",
+    back: "返回配置",
     lead: (exchange, start, end, coins) => `基于 ${exchange} 数据回测 · ${start} → ${end} · ${coins} 个币种`,
     candleNote: (hours) => `按 ${hours} 小时K线回测：该交易所不提供更早的 1 分钟历史。按 ${hours} 小时模拟出的回撤比 1 分钟的偏高。`,
     copyNote: "描述里附有同参数在 Bybit 上多年的 1 分钟回测。",
@@ -86,10 +96,12 @@ export const configs: typeof en = {
   },
 
   chart: {
-    title: "回测与实盘",
     aria: "回测与实盘收益曲线",
     brushAria: "期间",
     hint: "每条曲线都从所选期间内自己的第一个点起算 0%。点选预设期间，或在图下方的缩略条上拖动选取任意区间。对数轴上相同的倍数间距相同。",
+    whole: "全部",
+    over: (from, to) => `回测权益，${from} → ${to}`,
+    scaleLabel: "坐标",
     scale: { log: "对数", linear: "线性" },
     backtest: "回测权益",
     balance: "回测余额",

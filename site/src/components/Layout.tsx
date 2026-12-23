@@ -1,6 +1,7 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { LangSwitch, useT } from "../i18n/locale";
+import { Logo } from "./icons";
 
 // The header every page shares. Signed out it offers only what needs no
 // account (the catalogue, the showcase, the sign-in) and its brand link lands
@@ -13,9 +14,9 @@ export function Layout() {
   return (
     <>
       <header className="nav">
-        <NavLink to={session ? "/bots" : "/p"} className="nav-brand">
-          <div className="logo" />
-          <div className="name">PBTB Console</div>
+        <NavLink to={session ? "/bots" : "/p"} className="nav-brand" aria-label="PBTB Console">
+          <Logo />
+          <span>PBTB</span>
         </NavLink>
         <nav className="nav-links">
           {session && (
@@ -42,7 +43,6 @@ export function Layout() {
         </nav>
         <div className="nav-user">
           <LangSwitch />
-          <div className="avatar" />
           {who ? (
             <span className="who ellipsis" title={who}>
               {who}
@@ -52,7 +52,7 @@ export function Layout() {
           )}
         </div>
       </header>
-      <main className="page">
+      <main>
         <Outlet />
       </main>
     </>

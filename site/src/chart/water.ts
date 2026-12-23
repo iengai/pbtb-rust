@@ -1,0 +1,212 @@
+// The geometry behind the water pictures: 0% is the surface, a gain stands
+// above it and a loss sinks below. Pure and language-free; the drawing lives in
+// components/Sea.tsx and the pages. X runs from 0 to 1000 (`VIEW_W`) whatever
+// the drawn width, because the pictures stretch sideways; y is in CSS pixels.
+
+import type { BotReturnSeries, Period, ViewPoint } from "./returnCurve";
+
+const DAY = 86400;
+export const VIEW_W = 1000;
+
+export type Pt = { ts: number; v: number };
+
+/** A gain or a loss as the pages headline it: signed, with one decimal below a hundred. */
+export function signed(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  const digits = Math.abs(v) >= 100 ? 0 : 1;
+  const text = Math.abs(v).toFixed(digits);
+  // A value that rounds to nothing has no sign to show.
+  if (Number(text) === 0) return `${text}%`;
+  return `${v > 0 ? "+" : "−"}${text}%`;
+}
+
+export type Range = { lo: number; hi: number };
+
+/** The values' range, always holding 0 and at least `min` on either side of it. */
+export function rangeOf(values: number[], min: number): Range {
+  let lo = -min,
+    hi = min;
+  for (const v of values) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return { lo, hi };
+}
+
+/** Maps a value to its height in a picture whose highest value sits at `top` and lowest at `bottom`. */
+export function yOf({ lo, hi }: Range, top: number, bottom: number): (v: number) => number {
+  return (v) => top + ((hi - v) / (hi - lo)) * (bottom - top);
+}
+
+/** Round grid values inside a range, about five of them, 0 among them. */
+export function niceTicks({ lo, hi }: Range): number[] {
+  const rough = (hi - lo) / 5;
+  const mag = 10 ** Math.floor(Math.log10(rough));
+  const step = ([1, 2, 5, 10].find((k) => k * mag >= rough) ?? 10) * mag;
+  const out: number[] = [];
+  for (let i = Math.ceil(lo / step); i * step <= hi; i++) out.push(i === 0 ? 0 : Number((i * step).toPrecision(12)));
+  return out;
+}
+
+/** The value at a time, interpolated between points; null outside the curve. */
+export function at(pts: Pt[], ts: number): number | null {
+  const n = pts.length;
+  if (n === 0 || ts < pts[0]!.ts || ts > pts[n - 1]!.ts) return null;
+  // Binary search for the first point at or after `ts`.
+  let a = 0,
+    b = n - 1;
+  while (a < b) {
+    const m = (a + b) >> 1;
+    if (pts[m]!.ts < ts) a = m + 1;
+    else b = m;
+  }
+  const q = pts[a]!;
+  if (a === 0 || q.ts === ts) return q.v;
+  const p = pts[a - 1]!;
+  return p.v + ((ts - p.ts) / (q.ts - p.ts)) * (q.v - p.v);
+}
+
+/** The curve up to a time, ending exactly there. */
+export function until(pts: Pt[], ts: number): Pt[] {
+  const out = pts.filter((p) => p.ts <= ts);
+  const last = out[out.length - 1];
+  if (!last || last.ts === ts) return out;
+  const v = at(pts, ts);
+  if (v != null) out.push({ ts, v });
+  return out;
+}
+
+export type Span = { from: number; to: number };
+
+/** The time covered by every curve together; null when none has two points. */
+export function spanOf(curves: Pt[][]): Span | null {
+  let from = Infinity,
+    to = -Infinity;
+  for (const c of curves) {
+    if (c.length < 2) continue;
+    from = Math.min(from, c[0]!.ts);
+    to = Math.max(to, c[c.length - 1]!.ts);
+  }
+  return from < to ? { from, to } : null;
+}
+
+export const xOf =
+  ({ from, to }: Span) =>
+  (ts: number): number =>
+    ((ts - from) / (to - from)) * VIEW_W;
+
+/** The curve as an SVG path. */
+export function trail(pts: Pt[], x: (ts: number) => number, y: (v: number) => number): string {
+  return pts.map((p, i) => `${i ? "L" : "M"}${x(p.ts).toFixed(1)} ${y(p.v).toFixed(1)}`).join("");
+}
+
+// The curve with a point added wherever it crosses the surface, so the area
+// above and the area below meet exactly on it.
+function crossed(pts: Pt[]): Pt[] {
+  const out: Pt[] = [];
+  pts.forEach((p, i) => {
+    const prev = pts[i - 1];
+    if (prev && prev.v * p.v < 0) {
+      out.push({ ts: prev.ts + (prev.v / (prev.v - p.v)) * (p.ts - prev.ts), v: 0 });
+    }
+    out.push(p);
+  });
+  return out;
+}
+
+/** The area between the curve and the surface, on one side of it. */
+export function pool(pts: Pt[], x: (ts: number) => number, y: (v: number) => number, side: "up" | "down"): string {
+  if (pts.length < 2) return "";
+  const cut = side === "up" ? (v: number) => Math.max(v, 0) : (v: number) => Math.min(v, 0);
+  const zero = y(0).toFixed(1);
+  const first = x(pts[0]!.ts).toFixed(1);
+  const last = x(pts[pts.length - 1]!.ts).toFixed(1);
+  const edge = trail(
+    crossed(pts).map((p) => ({ ts: p.ts, v: cut(p.v) })),
+    x,
+    y,
+  );
+  return `M${first} ${zero}${edge.replace("M", "L")}L${last} ${zero}Z`;
+}
+
+export type Label = { y: number; h: number };
+
+/** Labels wanted at `y` (their middle), each `h` tall, moved apart so none overlap and all stay above
+ *  `bottom`. Returns the middles, in the order given. */
+export function spread(labels: Label[], bottom: number): number[] {
+  const order = labels.map((l, i) => ({ ...l, i })).sort((a, b) => a.y - b.y);
+  order.forEach((l, k) => {
+    const prev = order[k - 1];
+    if (prev) l.y = Math.max(l.y, prev.y + (prev.h + l.h) / 2);
+  });
+  let limit = bottom;
+  for (let k = order.length - 1; k >= 0; k--) {
+    const l = order[k]!;
+    l.y = Math.min(l.y, limit - l.h / 2);
+    limit = l.y - l.h / 2;
+  }
+  const out: number[] = [];
+  for (const l of order) out[l.i] = l.y;
+  return out;
+}
+
+export type Month = { year: number; month: number; ret: number };
+
+/** The return of each calendar month (UTC), oldest first, at most `count` of them. A month's base is
+ *  the last close before it, or its own first point when the series or a re-funded account starts
+ *  inside it: nothing is measured across a re-funding, which replaced the capital. */
+export function monthlyReturns(series: BotReturnSeries, count: number): Month[] {
+  const points = (series.points ?? []).slice().sort((a, b) => a.ts - b.ts);
+  const resets = series.capital_resets ?? [];
+  const months: (Month & { base: number })[] = [];
+  points.forEach((p, i) => {
+    const d = new Date(p.ts * 1000);
+    const year = d.getUTCFullYear(),
+      month = d.getUTCMonth();
+    const prev = points[i - 1];
+    const refunded = prev != null && resets.some((r) => r > prev.ts && r <= p.ts);
+    let cur = months[months.length - 1];
+    if (!cur || cur.year !== year || cur.month !== month) {
+      cur = { year, month, ret: 0, base: prev && !refunded ? prev.index : p.index };
+      months.push(cur);
+    } else if (refunded) {
+      cur.base = p.index;
+    }
+    cur.ret = cur.base > 0 ? (p.index / cur.base - 1) * 100 : 0;
+  });
+  return months.slice(-count).map(({ year, month, ret }) => ({ year, month, ret }));
+}
+
+/** How far an account's multiple stands from the surface: a doubling rises exactly as far as a halving
+ *  sinks, so a backtest's gain and its drawdown share one ruler. `floor` is the least multiple drawn:
+ *  a wiped account rests there. */
+export function depth(multiple: number, floor = 0.02): number {
+  return Math.log2(Math.max(multiple, floor));
+}
+
+/** The config that was active at a time; at a switch the later one. */
+export function periodAt(periods: Period[], ts: number): number {
+  for (let i = periods.length - 1; i >= 0; i--) {
+    if (ts >= periods[i]!.start && ts <= periods[i]!.end) return i;
+  }
+  return -1;
+}
+
+/** Whole days between two times. */
+export const daysBetween = (from: number, to: number): number => Math.round((to - from) / DAY);
+
+/** What each day after a window's first point brought: its realized PnL when every day has one,
+ *  else its return in percent. */
+export function dailyOf(view: ViewPoint[]): { bars: Pt[]; money: boolean } {
+  const days = view.slice(1);
+  if (days.every((p) => p.realized_usdt != null)) {
+    return { bars: days.map((p) => ({ ts: p.ts, v: p.realized_usdt! })), money: true };
+  }
+  return {
+    bars: days.map((p, i) => {
+      const before = 1 + view[i]!.return_pct / 100;
+      return { ts: p.ts, v: before > 0 ? ((1 + p.return_pct / 100) / before - 1) * 100 : 0 };
+    }),
+    money: false,
+  };
+}

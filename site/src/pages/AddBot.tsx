@@ -2,8 +2,9 @@ import { type FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { useAction } from "../api/hooks";
-import { Key } from "../components/icons";
-import { Crumbs, ErrorBanner } from "../components/ui";
+import { useNarrow } from "../chart/useWidth";
+import { BackLink, Chain, Sea } from "../components/Sea";
+import { ErrorBanner } from "../components/ui";
 import { EXCHANGES, type ExchangeId, exchangeLabel } from "../data/exchange";
 import { useT } from "../i18n/locale";
 
@@ -14,6 +15,7 @@ import { useT } from "../i18n/locale";
 export function AddBot() {
   const t = useT();
   const navigate = useNavigate();
+  const narrow = useNarrow();
   const [step, setStep] = useState(0);
   const [name, setName] = useState("");
   const [exchange, setExchange] = useState<ExchangeId>("bybit");
@@ -58,26 +60,36 @@ export function AddBot() {
   const canContinue =
     step === 0 ? name.trim().length > 0 : step === 1 ? apiKey.trim().length > 0 : secret.trim().length > 0;
 
+  const height = narrow ? 330 : 380;
+  const zero = narrow ? 200 : 240;
+
   return (
     <>
-      <Crumbs items={[{ to: "/bots", label: t.common.nav.bots }, { label: t.bots.add.title }]} />
-      <div style={{ maxWidth: 560 }}>
-        <h1 style={{ marginBottom: 4 }}>{t.bots.add.title}</h1>
-        <div className="sub" style={{ fontSize: 13.5, marginBottom: 22 }}>
-          {t.bots.add.lead}
-        </div>
-        <div className="stepper">
-          {steps.map((s, i) => (
-            <span key={s} style={{ display: "contents" }}>
-              {i > 0 && <div className="line" />}
-              <div className="step">
-                <div className={`n${i < step ? " done" : i === step ? " now" : ""}`}>{i + 1}</div>
-                <span className={`t${i <= step ? " on" : ""}`}>{s}</span>
+      <Sea
+        height={height}
+        zero={zero}
+        over={
+          <div className="over">
+            <div className="lead wide">
+              <div className="title">
+                <BackLink to="/bots" label={t.common.backToBots} />
+                <h1>{t.bots.add.title}</h1>
               </div>
-            </span>
-          ))}
-        </div>
-        <form className="card" style={{ padding: 20 }} onSubmit={onSubmit}>
+              <div className="sub">{t.bots.add.lead}</div>
+            </div>
+          </div>
+        }
+      >
+        {/* The steps as beads: those reached are solid, those ahead hollow. */}
+        <Chain
+          height={height}
+          zero={zero}
+          rise={narrow ? 36 : 56}
+          links={steps.map((s, i) => ({ name: s, size: i === step ? 44 : 28, solid: i <= step, now: i === step }))}
+        />
+      </Sea>
+      <div className="wrap">
+        <form className="sheet" onSubmit={onSubmit}>
           <div className="form">
             <div className="field">
               <label htmlFor="bot-name">{t.bots.add.nameLabel}</label>
@@ -94,7 +106,7 @@ export function AddBot() {
                   autoComplete="off"
                 />
               ) : (
-                <div className="input ro" style={{ display: "flex", alignItems: "center", color: "var(--text)" }}>
+                <div className="input ro">
                   {name}
                 </div>
               )}
@@ -119,12 +131,12 @@ export function AddBot() {
                   ))}
                 </select>
               ) : (
-                <div className="input ro" style={{ display: "flex", alignItems: "center", color: "var(--text)" }}>
+                <div className="input ro">
                   {exchangeLabel(exchange)}
                 </div>
               )}
               {step === 0 && (
-                <div className="hint" style={{ marginTop: 6 }}>
+                <div className="hint">
                   {t.bots.add.exchangeHint}
                 </div>
               )}
@@ -144,11 +156,11 @@ export function AddBot() {
                     spellCheck={false}
                   />
                 ) : (
-                  <div className="input ro mono" style={{ display: "flex", alignItems: "center" }}>
+                  <div className="input ro mono">
                     {apiKey.slice(0, 4)}…{apiKey.slice(-4)}
                   </div>
                 )}
-                <div className="hint" style={{ marginTop: 6 }}>
+                <div className="hint">
                   {creds.keyHint(
                     egress ? <span className="mono">{egress}</span> : t.bots.add.egressFallback,
                   )}
@@ -168,7 +180,7 @@ export function AddBot() {
                   autoFocus
                   autoComplete="off"
                 />
-                <div className="hint" style={{ marginTop: 6 }}>
+                <div className="hint">
                   {creds.secretHint}
                 </div>
               </div>
@@ -193,18 +205,13 @@ export function AddBot() {
               )}
             </div>
           </div>
-        </form>
-        {conflict && (
-          <div className="banner" style={{ marginTop: 16 }}>
-            <div className="ico">
-              <Key />
+          {conflict && (
+            <div className="banner">
+              <div className="body">{t.bots.add.conflict(conflict)}</div>
             </div>
-            <div className="body">{t.bots.add.conflict(conflict)}</div>
-          </div>
-        )}
-        <div style={{ marginTop: 16 }}>
+          )}
           <ErrorBanner error={action.error} onDismiss={action.clear} />
-        </div>
+        </form>
       </div>
     </>
   );

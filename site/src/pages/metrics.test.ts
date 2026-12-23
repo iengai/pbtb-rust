@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { metricRows, sortTemplates, tierOf, tradedLabels } from "./metrics";
 
-// The committed backtests are the input the card is built from, so every one is
+// The committed backtests are the input the pages are built from, so every one is
 // checked: no row may render a raw float or a raw JSON literal.
 const dir = fileURLToPath(new URL("../../templates", import.meta.url));
 const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
