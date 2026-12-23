@@ -437,7 +437,8 @@ State: `bot.recent_order_executions`, `bot.recent_order_cancellations`
   (`pb.py:545`) against recent executions. In `execute_order_plan`
   (`exe.py:775-800`) a create matching a create sent < 15 s ago is deferred
   (`[order] recent execution found; delaying ...`). Deferred creates consume
-  no churn allowance (`test_...:314`).
+  no churn allowance (`test_...:314`). The runner also holds entries here
+  after an insufficient-margin rejection (D48).
 - `order_was_recently_cancelled(order, 15_000)` (`rec.py:163`, exact match)
   and `order_matches_bot_cancellation(order, 180_000)` (`rec.py:181`) are
   **not** consulted when planning cancels; they are used by the open-orders

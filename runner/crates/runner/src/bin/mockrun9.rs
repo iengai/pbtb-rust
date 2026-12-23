@@ -430,9 +430,10 @@ async fn main() -> Result<()> {
                 recent.push(RecentExecution {
                     order: o.clone(),
                     timestamp_ms: now,
+                    margin_rejected: false,
                 });
             }
-            recent.retain(|r| now.saturating_sub(r.timestamp_ms) < 15_000);
+            recent.retain(|r| r.is_live(now));
             let (created, _) = replay_requests(&mock, cycle_calls).await?;
             runner.record_sent_creates(created);
         }

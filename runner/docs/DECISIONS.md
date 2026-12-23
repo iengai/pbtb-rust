@@ -1905,3 +1905,17 @@ fill-confirmation state D32 lists is still not ported.
   above half its threshold, panicking, halted or in cooldown) still keeps
   every observation until it does; an OOM stop (exit 137) is relaunched.
 
+## D48 (2026-12-23) An entry rejected for margin backs off its side, not the bot
+
+- Bybit `110007` (available balance not enough) on an entry holds every
+  entry of that symbol and position side for 60 s and is not charged to the
+  error budget. Closes, the other side and other symbols go on, and the held
+  entry takes no create slot. The same code on a close is still charged.
+- passivbot did the same after v9.0.0 (#2520). Until then ten rejections in
+  an hour restarted the bot and the daily restart cap ended the process with
+  exit 30, which nothing relaunches: the abot runner stopped that way on
+  2026-11-08 and its position was liquidated unmanaged on 11-14.
+- It lives in the shared executor and reconciler, so line 8 has it too,
+  although passivbot v8 does not.
+- The hold is per process: a restart forgets it, and the first rejection
+  after it starts a new one.

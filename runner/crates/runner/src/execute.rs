@@ -11,13 +11,19 @@
 //! 15 s recent-execution guard.
 
 use crate::exchange_config::ExchangeConfigurator;
-use crate::reconcile::{OrderRec, Plan, RecentExecution};
+use crate::reconcile::{OrderRec, Plan, RecentExecution, MARGIN_RETRY_MS};
 use anyhow::Result;
 use pb_exchange_bybit::{ExchangeClient, ExchangeError, NewOrder, OrderType};
 use std::collections::HashSet;
 use std::sync::Arc;
 
 pub const ERROR_BUDGET_PER_HOUR: usize = 10;
+/// Bybit's "available balance not enough for new order". On an entry it is
+/// definitive and says nothing about the bot's health, so it backs off that
+/// symbol and side (`reconcile::MARGIN_RETRY_MS`) instead of charging the
+/// error budget, whose restarts would end in exit 30 with the position
+/// unmanaged (passivbot #2520, after v9.0.0).
+const INSUFFICIENT_MARGIN: &str = "110007";
 
 #[derive(Debug, Default, Clone)]
 pub struct WaveReport {
@@ -80,10 +86,9 @@ impl Executor {
         &mut self.exchange_config
     }
 
-    /// Creates acknowledged in the last 15 s (SPEC 2.8).
+    /// Sent creates that still hold others back (SPEC 2.8).
     pub fn recent_executions(&mut self, now_ms: u64) -> &[RecentExecution] {
-        self.recent
-            .retain(|r| now_ms.saturating_sub(r.timestamp_ms) < 15_000);
+        self.recent.retain(|r| r.is_live(now_ms));
         &self.recent
     }
 
@@ -270,6 +275,7 @@ impl Executor {
                     self.recent.push(RecentExecution {
                         order: (*o).clone(),
                         timestamp_ms: now_ms,
+                        margin_rejected: false,
                     });
                 }
                 self.note_error(now_ms)?;
@@ -284,10 +290,13 @@ impl Executor {
                             self.recent.push(RecentExecution {
                                 order: done,
                                 timestamp_ms: now_ms,
+                                margin_rejected: false,
                             });
                         }
                         Err(e) => {
-                            failed = true;
+                            let margin_rejected =
+                                !o.reduce_only && e.code() == Some(INSUFFICIENT_MARGIN);
+                            failed |= !margin_rejected;
                             report.failures += 1;
                             report.write_failures.push((o.symbol.clone(), e.clone()));
                             // Python remembers every failed create as
@@ -299,8 +308,13 @@ impl Executor {
                             self.recent.push(RecentExecution {
                                 order: (*o).clone(),
                                 timestamp_ms: now_ms,
+                                margin_rejected,
                             });
-                            tracing::warn!(symbol = %o.symbol, error = %e, "[order] create not acknowledged");
+                            if margin_rejected {
+                                tracing::warn!(symbol = %o.symbol, pside = ?o.pside, error = %e, retry_s = MARGIN_RETRY_MS / 1000, "[order] entry rejected for insufficient margin; holding entries on this side");
+                            } else {
+                                tracing::warn!(symbol = %o.symbol, error = %e, "[order] create not acknowledged");
+                            }
                         }
                     }
                 }
@@ -329,6 +343,8 @@ mod tests {
         fail: Mutex<HashSet<String>>,
         created: Mutex<Vec<NewOrder>>,
         short_cancel_response: Mutex<bool>,
+        /// Return code every create is rejected with.
+        reject: Mutex<Option<String>>,
     }
 
     #[async_trait]
@@ -374,6 +390,17 @@ mod tests {
         }
         async fn create_orders(&self, orders: &[NewOrder]) -> Vec<OrderResult<OpenOrder>> {
             self.created.lock().unwrap().extend(orders.iter().cloned());
+            if let Some(code) = self.reject.lock().unwrap().clone() {
+                return orders
+                    .iter()
+                    .map(|_| {
+                        Err(ExchangeError::Rejected {
+                            code: code.clone(),
+                            msg: "rejected".into(),
+                        })
+                    })
+                    .collect();
+            }
             orders
                 .iter()
                 .enumerate()
@@ -537,6 +564,40 @@ mod tests {
         assert!(!created[0].post_only);
         assert_eq!(created[1].order_type, OrderType::Limit);
         assert!(created[1].post_only);
+    }
+
+    /// An entry rejected for margin leaves the error budget alone, however
+    /// often it recurs; the same code on a close, or another code on an
+    /// entry, is charged.
+    #[test]
+    fn only_entry_margin_rejections_skip_the_error_budget() {
+        let fake = Arc::new(Fake::default());
+        *fake.reject.lock().unwrap() = Some("110007".into());
+        let mut ex = executor(&fake);
+        let entry = Plan {
+            creates: vec![rec("A", "entry_grid_normal_long", None, true)],
+            ..Default::default()
+        };
+        for i in 0..20 {
+            let r = rt(ex.execute(&entry, i * 60_000)).unwrap();
+            assert_eq!((r.creates_ok, r.failures), (0, 1));
+            assert_eq!(r.write_failures.len(), 1);
+        }
+        assert_eq!(ex.error_count(), 0);
+        let now = 19 * 60_000;
+        assert!(ex.recent_executions(now + 59_999)[0].margin_rejected);
+        assert!(ex.recent_executions(now + 60_000).is_empty());
+
+        let close = Plan {
+            creates: vec![rec("A", "close_grid_long", None, true)],
+            ..Default::default()
+        };
+        rt(ex.execute(&close, now)).unwrap();
+        assert_eq!(ex.error_count(), 1);
+        *fake.reject.lock().unwrap() = Some("10001".into());
+        rt(ex.execute(&entry, now)).unwrap();
+        assert_eq!(ex.error_count(), 2);
+        assert!(ex.recent_executions(now).iter().all(|r| !r.margin_rejected));
     }
 
     #[test]
