@@ -436,6 +436,51 @@ async fn a_restart_refuses_a_config_that_does_not_trade_what_is_held() {
 }
 
 #[tokio::test]
+async fn an_exit_due_in_a_minute_already_decided_leaves_the_orders() {
+    let fake = exchange();
+    let exit = json!({"exit": {
+        "take_profit": 0.5,
+        "trailing": {"threshold": 0.01, "retracement": 0.005}
+    }});
+    let mut t = holding(&fake, exit).await;
+    minute(&mut t, T0 + 2 * MINUTE_MS, 102.0, 2_000).await;
+    log(&fake);
+    // As after a restart: an older price, no new minute.
+    t.prices.insert(SYM.into(), 101.0);
+    pass(&mut t, T0 + 2 * MINUTE_MS + 5_000).await;
+    assert!(log(&fake).is_empty());
+}
+
+#[tokio::test]
+async fn an_exit_waits_for_its_own_symbol_only() {
+    let fake = exchange();
+    let exit = json!({"exit": {
+        "take_profit": 0.5,
+        "trailing": {"threshold": 0.01, "retracement": 0.005}
+    }});
+    let mut t = holding(&fake, exit).await;
+    minute(&mut t, T0 + 2 * MINUTE_MS, 102.0, 2_000).await;
+    log(&fake);
+    let bar = Candle {
+        ts: T0 + 2 * MINUTE_MS,
+        open: 101.0,
+        high: 101.0,
+        low: 101.0,
+        close: 101.0,
+        turnover: 1.0,
+    };
+    let to = T0 + 3 * MINUTE_MS;
+    t.observe(&BTreeMap::from([(SYM.to_string(), vec![bar])]), to);
+    t.sync(to + 2_000).await.unwrap();
+    t.unsettled.insert(SYM.into());
+    t.act(to + 2_000).await.unwrap();
+    assert!(log(&fake).is_empty(), "its own symbol is unsettled");
+    t.unsettled = BTreeSet::from(["BUSDT".to_string()]);
+    t.act(to + 5_000).await.unwrap();
+    assert_eq!(log(&fake).last().unwrap(), "t 0.1 @ 0");
+}
+
+#[tokio::test]
 async fn a_held_symbol_without_a_price_keeps_its_orders() {
     let fake = exchange();
     let t = holding(&fake, json!({})).await;

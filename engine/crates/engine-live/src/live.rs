@@ -495,23 +495,30 @@ impl LiveTrader {
 
     /// Decides on the minutes observed and brings the exchange's orders in
     /// line with the last [`Self::sync`], on settled symbols. The newest
-    /// minute is decided once every symbol is settled: its forced exits and,
-    /// while it is fresh, its entries. Returns whether a market order was
-    /// sent.
+    /// minute is decided once: a forced exit when its symbol is settled, the
+    /// entries when every symbol is and the minute is still fresh. Returns
+    /// whether a market order was sent.
     pub async fn act(&mut self, now: Ms) -> Result<bool, ExchangeError> {
         let at = self.state.observed_to_ms;
         let plan = self.plan(at);
         let mut entries = Vec::new();
-        if at > self.state.decided_to_ms && self.settled() {
-            self.state.decided_to_ms = at;
-            let fresh = now - at <= ENTRY_FRESH_MS;
-            for o in plan.market {
-                if o.reduce_only {
-                    self.exits.insert(o.symbol, (o.reason, now));
-                } else if fresh && self.may_open(&o, at) {
-                    entries.push(o);
+        // Forced exits due but not decided: what rests on them stays.
+        let mut due = BTreeSet::new();
+        let undecided = at > self.state.decided_to_ms;
+        let settled = self.settled();
+        for o in plan.market {
+            if o.reduce_only {
+                if undecided && !self.unsettled.contains(&o.symbol) {
+                    self.exits.entry(o.symbol).or_insert((o.reason, now));
+                } else {
+                    due.insert(o.symbol);
                 }
+            } else if undecided && settled && now - at <= ENTRY_FRESH_MS && self.may_open(&o, at) {
+                entries.push(o);
             }
+        }
+        if settled {
+            self.state.decided_to_ms = at.max(self.state.decided_to_ms);
         }
         let positions = &self.state.account.positions;
         self.exits
@@ -525,7 +532,8 @@ impl LiveTrader {
             .filter(|o| o.reduce_only || !self.state.no_adds.contains(&o.symbol))
             .filter_map(|o| self.new_order(o))
             .collect();
-        let (stale, missing) = self.difference(desired);
+        due.retain(|s| !self.exits.contains_key(s));
+        let (stale, missing) = self.difference(desired, &due);
         let mut moved = BTreeSet::new();
         for (order, ack) in stale.iter().zip(self.exchange.cancel_orders(&stale).await) {
             match ack {
@@ -666,7 +674,12 @@ impl LiveTrader {
 
     /// The engine's open orders no longer wanted, as `(id, symbol)`, and the
     /// wanted ones not open. Orders placed by hand are left alone.
-    fn difference(&self, desired: Vec<ex::NewOrder>) -> (Vec<(String, String)>, Vec<ex::NewOrder>) {
+    /// Nothing of a symbol in `due` changes.
+    fn difference(
+        &self,
+        desired: Vec<ex::NewOrder>,
+        due: &BTreeSet<String>,
+    ) -> (Vec<(String, String)>, Vec<ex::NewOrder>) {
         let mut missing = desired;
         let mut stale = Vec::new();
         missing.retain(|d| {
@@ -677,7 +690,7 @@ impl LiveTrader {
             let held = self.state.account.positions.contains_key(symbol);
             // Without a price nothing is decided for a held symbol.
             let undecided = held && !self.prices.contains_key(symbol);
-            if undecided || self.unsettled.contains(symbol) {
+            if undecided || due.contains(symbol) || self.unsettled.contains(symbol) {
                 continue;
             }
             for o in self.open_orders.iter().filter(|o| o.symbol == spec.symbol) {
