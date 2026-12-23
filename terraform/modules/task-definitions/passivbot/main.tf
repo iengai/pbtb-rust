@@ -17,8 +17,10 @@ resource "aws_ecs_task_definition" "main" {
   family                   = "${var.project}-${var.env}-passivbot${var.family_suffix}"
   network_mode             = "bridge"
   requires_compatibilities = ["EC2"]
-  # On EC2 the task-level cpu is a hard cap (CFS quota), not only a reservation.
-  cpu = var.cpu
+  # On EC2 the task-level cpu is a hard cap (CFS quota), not only a reservation,
+  # and ECS takes no less than 128 there. A smaller value is set on the container
+  # alone: reserved for placement, a weight under contention, uncapped otherwise.
+  cpu = var.cpu < 128 ? null : var.cpu
   # Task-level hard limit, set per engine line. The v7 line's 400 MB came from an
   # observed peak (incl. startup) of ~357 MB on the heaviest bot (dual-sided
   # DollarDigger): ~12% headroom while keeping placement dense (~9 tasks/host on the

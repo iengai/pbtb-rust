@@ -126,7 +126,9 @@ passivbot_engines = {
   # symbols) runs at 10 MB cgroup / 21.6 MiB peak RSS (heartbeat `mem_mb`,
   # 2026-12-16), so 48 keeps 2x over the peak. A whole-market strategy (all
   # ~846 perps warmed up) needs about 128 and does not fit this line.
-  "pbtb1" = { image_tag = "pbtb1", memory = 48, family_suffix = "-pbtb1", image_repo = "pb_runner" }
+  # cpu 32: it wakes once a minute, and at the default 128 the host runs out of
+  # CPU to reserve with ~750 MiB of memory still free.
+  "pbtb1" = { image_tag = "pbtb1", memory = 48, cpu = 32, family_suffix = "-pbtb1", image_repo = "pb_runner" }
 }
 
 # pb-runner shadow runs (P5.2): dry-run tasks watching a live bot's account,

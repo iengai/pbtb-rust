@@ -107,7 +107,7 @@ variable "extra_environment" {
 }
 
 variable "cpu" {
-  description = "Task-level CPU units for this engine line (1024 = one vCPU). On EC2 it is a hard cap, so a line whose process is CPU-bound at startup needs more than the default."
+  description = "CPU units for this engine line (1024 = one vCPU). From 128 up it is a hard cap on EC2, so a line whose process is CPU-bound at startup needs more than the default; below 128 it is only reserved."
   type        = number
   default     = 128
 }
