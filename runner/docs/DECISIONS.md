@@ -1959,3 +1959,28 @@ fill-confirmation state D32 lists is still not ported.
   at most 200 pages of 1000. Amends D21 items 3 and 4.
 - Line 9 drops an interrupted backfill whole and starts over next cycle, so
   it leaves no gap (`v9/live.rs` `backfill_m1`).
+
+## D51 (2026-12-23) Line 9 pinned at `5091ff6`: compact HSL replay storage
+
+- With seven symbols on a 90-day window (907k minutes) the engine's replay
+  owners held 65 MB: ~30 MB of prices in a `BTreeMap` per pair, ~35 MB of
+  committed tape steps. The runner's own closes (D41) are 14 MB.
+- `5091ff6`, one commit on `066966f`, stores prices as runs of consecutive
+  minutes and keeps the committed tape as its length and SHA-256: each call
+  derives the whole tape again and only compares it with the committed
+  prefix. The owners hold 7 MB.
+- It changes storage, not strategy logic, with every output bit-identical.
+  AGENTS.md allows only build plumbing in the engine, so this commit is an
+  exception the owner has to approve; the rule itself stands. The recorded
+  fixtures keep `066966f` as their source.
+- Two differences the runner does not reach: a committed step whose zero
+  changes sign makes the replay rebuild where `==` appended, and
+  `committed_events` (diagnostics) restarts at 1 when an unavailable replay
+  passes a 180-day checkpoint.
+- Evidence, x86_64: 486 engine tests; random multi-cycle runs (fills, panic,
+  halt, backfilled gaps, revised and unusable closes, invalid inputs,
+  checkpoint compaction) give the same output hashes on both commits. In one
+  six-cycle run of the runner's capture and evaluation, the process holds
+  165 -> 54 MB after an evaluation and peaks (VmHWM) at 165 -> 79 MB; CPU is
+  about the same. Not measured on ARM or on a bot; the 384 MiB limit stays
+  until the paper bots have shown their peak.
