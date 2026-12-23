@@ -1919,8 +1919,9 @@ fill-confirmation state D32 lists is still not ported.
   although passivbot v8 does not.
 - Amends D19 item 3 and D34: a write batch whose only failures are
   entry `110007` does not feed `Executor::note_error`.
-- From the same comparison (passivbot #2469): on line 9 a churn-evidenced
-  close of a position with no resting close is admitted when no market
-  distance is known, instead of waiting for a price.
+- From the same comparison (passivbot #2469, amends D33): line 9's churn
+  admission no longer needs a market distance for an uncovered close. It is
+  a parity rule only: the pre-create filter runs first and drops every
+  create of a cycle that lacks a valid quote, that close included.
 - The hold is per process: a restart forgets it, and the first rejection
   after it starts a new one.
