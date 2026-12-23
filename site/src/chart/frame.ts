@@ -8,10 +8,11 @@ export type Frame = { W: number; H: number; M: Margins; PW: number; PH: number; 
 export const DEFAULT_WIDTH = 900;
 const MIN_WIDTH = 280;
 
-// The stylesheet's phone breakpoint. A picture's height follows it rather than
-// the measured width: the viewport's width is the same with or without a
+// The stylesheet's phone breakpoint. A picture's own height follows it rather
+// than the measured width: the viewport's width is the same with or without a
 // scrollbar, so a taller picture cannot bring in a scrollbar that narrows it
-// back into the shorter height.
+// back into the shorter height. The room its headline needs is added on top
+// (`useRoom`).
 export const NARROW_QUERY = "(max-width: 760px)";
 
 // A narrow chart has fewer date ticks, so the labels do not run into each other.

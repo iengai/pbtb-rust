@@ -146,6 +146,10 @@ export function Returns() {
       })
       .join("");
   const at = replay.f === 1 && scrub.at != null ? Math.min(n - 1, Math.floor(scrub.at * n)) : null;
+  // The day read, as the share of the window at which the curve below reaches
+  // it: a stick stands in the middle of its slot, the curve's point does not.
+  const from = ok.view[0]!.ts;
+  const read = at == null ? null : (bars[at]!.ts - from) / (ok.view.at(-1)!.ts - from);
   const seen = bars.slice(0, Math.max(1, Math.round(replay.f * n)));
   const total = money
     ? seen.reduce((sum, b) => sum + b.v, 0)
@@ -219,9 +223,9 @@ export function Returns() {
         />
         <section>
           <h2>{t.returns.cumulative}</h2>
-          <Cumulative win={ok} paper={bot.paper} at={scrub.at} />
+          <Cumulative win={ok} paper={bot.paper} at={read} />
         </section>
-        <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />
+        <ConfigStrip periods={ok.periods} on={periodUnder(ok, read)} />
         <div className="note">
           {t.returns.lead}
           {ok.caption && (

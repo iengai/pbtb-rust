@@ -163,8 +163,11 @@ export function ComboChart({
       />
     );
   }
-  const lead = curves[0]!;
-  const now = (hover && valueAt(lead.view, hover.ts)) ?? lead.view[lead.view.length - 1]!.pct;
+  // The headline speaks for the first series alone: where the period or the
+  // pointer lies past its end there is no figure, though a live run goes on.
+  const lead = curves.find((c) => c.series.id === series[0]?.id);
+  const end = lead?.view.at(-1);
+  const now = lead && hover ? valueAt(lead.view, hover.ts) : (end?.pct ?? null);
 
   const cols = Array.from({ length: f.cols + 1 }, (_, i) => span.from + ((span.to - span.from) * i) / f.cols);
   const rows = hover
@@ -194,9 +197,9 @@ export function ComboChart({
         <div className="over" ref={room}>
           <div className="lead">
             {title}
-            <div className={`big${figure || now < 0 ? " down" : ""}`}>{figure ?? signed(now)}</div>
+            <div className={`big${figure || (now ?? 0) < 0 ? " down" : ""}`}>{figure ?? signed(now)}</div>
             <div className="under">
-              {t.configs.chart.over(fmtDate(span.from), fmtDate(hover ? hover.ts : span.to))}
+              {t.configs.chart.over(fmtDate(span.from), fmtDate(hover?.ts ?? end?.ts ?? span.to))}
             </div>
           </div>
           {controls}

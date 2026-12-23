@@ -499,13 +499,10 @@ function Reef({
   );
 }
 
-// The picked column in words: what the template does, its figures, what it
-// traded, and who holds it. The description is the template's own file's,
-// which the index leaves out.
+// The picked column in words: its figures, what it traded, and who holds it.
 function Selected({ tpl, holders, actions }: { tpl: TemplateSummary; holders: Holders; actions: ReactNode }) {
   const t = useT();
   const { lang } = useLang();
-  const full = useLoad(() => staticData.template(tpl.name), `template:${tpl.name}`);
   const wiped = wipedOut(tpl.metrics);
   const to = `/configs/${encodeURIComponent(tpl.name)}`;
   const held = tpl.metrics.position_held_hours_mean;
@@ -543,7 +540,6 @@ function Selected({ tpl, holders, actions }: { tpl: TemplateSummary; holders: Ho
           { k: t.configs.metric.position_held_hours_mean, v: held == null ? "—" : held.toFixed(1) },
         ]}
       />
-      {full.data?.description && <div className="desc clamp">{full.data.description}</div>}
       <div className="kv">
         <div className="k">{tpl.traded?.length ? t.configs.profile.traded : t.configs.detail.coins}</div>
         <Chips items={tpl.traded?.length ? tradedLabels(tpl.traded) : tpl.coins} max={12} />

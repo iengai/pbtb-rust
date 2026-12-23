@@ -53,6 +53,7 @@ export const bots = {
     starting: "Starting",
     stopping: "Stopping",
     alarm: "Stopped, should be running",
+    leaving: "Running, but set to off",
     off: "Off",
     unknown: "No task seen yet",
   },

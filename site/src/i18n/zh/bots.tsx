@@ -45,6 +45,7 @@ export const bots: typeof en = {
     starting: "启动中",
     stopping: "停止中",
     alarm: "停了，本该在跑",
+    leaving: "在跑，但已停用",
     off: "已停用",
     unknown: "还没看到任务",
   },

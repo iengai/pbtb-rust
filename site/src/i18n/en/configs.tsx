@@ -15,7 +15,7 @@ export const configs = {
   noBacktestNote:
     "Published, but no backtest of it is on this site yet. Its numbers appear once the backtest pipeline has run it.",
   // How many coins a template holds at once, as a class: the list's first split
-  // and the first tag beside its title.
+  // and a tag beside its title.
   positions: { single: "Single position", multi: "Multi position" },
   // The strategy's order logic, keyed by `pbtb.style`. One family,
   // martingale-style averaging: `grid` is passivbot v7's trailing grid, which v8

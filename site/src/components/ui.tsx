@@ -12,6 +12,7 @@ const STATUS_TONE: Record<BotStatus, string> = {
   starting: "warn",
   stopping: "warn",
   alarm: "bad",
+  leaving: "warn",
   off: "",
   unknown: "",
 };
@@ -44,7 +45,6 @@ export function AccountBadge({ paper }: { paper: boolean }) {
 // phase as the dot and its page behind it, a showcase bot with its public page.
 export type HolderBot = { key: string; name: string; to: string; phase?: Phase | null; mine: boolean };
 
-// Running, in transition, anything else at rest.
 function holderTone(phase: Phase | null | undefined): "ok" | "warn" | "off" {
   return phase === "running" ? "ok" : phase === "starting" || phase === "stopping" ? "warn" : "off";
 }
