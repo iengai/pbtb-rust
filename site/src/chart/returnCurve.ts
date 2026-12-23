@@ -101,6 +101,10 @@ export type ChartWindow =
       switches: SwitchMarker[];
       periods: Period[];
       reset: number | null;
+      /** The time the picture spans: the whole preset, also where the bot has no data. */
+      axis: { from: number; to: number };
+      /** When the data begins, if that is well inside the axis; the stretch before it is empty. */
+      since: number | null;
       stats: WindowStats;
       caption: WindowCaption | null;
       // The coin the money figures are in.
@@ -125,8 +129,10 @@ export function maxDrawdownOf(view: ViewPoint[]): number {
 
 // The selected look-back window of a series, re-based to its first point (0%
 // at the window start), so every preset reads as "return over this period" —
-// the way a stock chart shows 1M / 3M / 1Y.
-export function selectWindow(s: BotReturnSeries, rangeI: number): ChartWindow {
+// the way a stock chart shows 1M / 3M / 1Y. The window ends at the series' last
+// point, or at `end` for curves drawn against one another, where a series with
+// fewer than two points inside the window has nothing to show.
+export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): ChartWindow {
   const all = (s.points || []).slice().sort((a, b) => a.ts - b.ts);
 
   if (all.length < 2) {
@@ -136,10 +142,12 @@ export function selectWindow(s: BotReturnSeries, rangeI: number): ChartWindow {
   const range = RANGES[rangeI] ?? RANGES[DEFAULT_RANGE]!;
   const lastPoint = all[all.length - 1]!;
   const lastTs = lastPoint.ts;
+  const endTs = end ?? lastTs;
   let win = all;
   if (range.days != null) {
-    const cutoff = lastTs - range.days * 86400;
+    const cutoff = endTs - range.days * 86400;
     win = all.filter((p) => p.ts >= cutoff);
+    if (win.length < 2 && end != null) return { kind: "empty", reason: "noData" };
     if (win.length < 2) win = all.slice(-2); // window shorter than history: show what we have
   }
 
@@ -197,6 +205,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number): ChartWindow {
     : null;
 
   const first = view[0]!.ts;
+  const axis = { from: range.days == null ? first : Math.min(first, endTs - range.days * 86400), to: endTs };
   const sorted = (s.config_switches || []).slice().sort((a, b) => a.ts - b.ts);
   const switches = sorted.filter((c) => c.ts >= first && c.ts <= last.ts);
 
@@ -222,6 +231,9 @@ export function selectWindow(s: BotReturnSeries, rangeI: number): ChartWindow {
     switches,
     periods,
     reset: reset ?? null,
+    axis,
+    // Daily points do not fall on the window's edge: a day and a half is no gap.
+    since: first - axis.from > 1.5 * 86400 ? first : null,
     stats: { label, ret: last.return_pct, peak, maxDrawdown, days: view.length, pnl, totalPnl },
     caption,
     quote: quoteOf(s.exchange),

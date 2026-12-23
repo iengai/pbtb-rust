@@ -27,7 +27,6 @@ import {
   pool,
   rangeOf,
   signed,
-  spanOf,
   trail,
   until,
   xOf,
@@ -57,6 +56,19 @@ export function useDay(): (sec: number) => string {
       return t.returns.chart.axisDate(month.format(d), d.getUTCDate());
     };
   }, [lang, t]);
+}
+
+/** What a drawn window covers, and since when it has data if not from its start. */
+export function useSpanText(): (win: Extract<ChartWindow, { kind: "ok" }>) => string {
+  const t = useT();
+  const day = useDay();
+  const rangeLabel = useRangeLabel();
+  return (win) => {
+    const { label } = win.stats;
+    const name = rangeLabel(label);
+    if (win.since == null) return name;
+    return `${name} · ${label.kind === "sinceRefunding" ? day(win.since) : t.returns.range.dataFrom(day(win.since))}`;
+  };
 }
 
 /** The surface and the round values around it, as the sea draws them. */
@@ -216,10 +228,11 @@ export function CurveSea({
   const ticksOf = useTicks();
   const emptyText = useEmptyText();
   const rangeLabel = useRangeLabel();
+  const spanText = useSpanText();
   const narrow = useNarrow();
   const ok = win?.kind === "ok" ? win : null;
   const pts = useMemo<Pt[]>(() => ok?.view.map((p) => ({ ts: p.ts, v: p.return_pct })) ?? [], [ok]);
-  const span = spanOf([pts]);
+  const span = ok?.axis;
   const replay: Replay = useReplay(span ? `${span.from}:${span.to}` : "");
   const [room, top] = useRoom(narrow ? 260 : 250);
   const height = top + (narrow ? 310 : 410);
@@ -267,7 +280,9 @@ export function CurveSea({
         return Math.abs(p.ts - want) < Math.abs(best.ts - want) ? p : best;
       })
     : null;
-  const ts = near ? near.ts : span.from + replay.f * (span.to - span.from);
+  // The picture runs in from the first point: before it there is nothing to draw.
+  const first = pts[0]!.ts;
+  const ts = near ? near.ts : first + replay.f * (pts[pts.length - 1]!.ts - first);
   const now = near ? near.v : (at(pts, ts) ?? pts[pts.length - 1]!.v);
   const drawn = near ? pts : until(pts, ts);
   const money = near ? ok.view.find((p) => p.ts === near.ts)?.realized_usdt : null;
@@ -288,7 +303,7 @@ export function CurveSea({
                 ? [day(near.ts), money != null ? `${t.returns.chart.pnlRow} ${fmtMoney(money, ok.quote)}` : null]
                     .filter(Boolean)
                     .join(" · ")
-                : rangeLabel(ok.stats.label)}
+                : spanText(ok)}
             </div>
           </div>
           {controls}
@@ -299,11 +314,13 @@ export function CurveSea({
         <svg viewBox={`0 0 ${VIEW_W} ${height}`} preserveAspectRatio="none" role="img" aria-label={`${t.returns.chart.aria}: ${rangeLabel(ok.stats.label)} ${signed(ok.stats.ret)}`}>
           <CurvePaths pts={drawn} x={x} y={y} paper={paper} pools />
         </svg>
+        <Begins since={ok.since} refunded={ok.reset != null} x={x} top={y(0)} />
         {ok.switches
-          .filter((s) => s.ts > span.from && s.ts <= ts)
+          .filter((s) => s.ts > first && s.ts <= ts)
           .map((s) => (
             <div key={s.ts} className={`mark${x(s.ts) > VIEW_W * 0.9 ? " late" : ""}`} style={{ left: `${x(s.ts) / 10}%`, top: y(at(pts, s.ts) ?? 0) }}>
-              {!narrow && <span>{t.returns.legend.configSwitch}</span>}
+              {/* Near the right edge the words turn left, into those of the start mark. */}
+              {!narrow && !(ok.since != null && x(s.ts) > VIEW_W * 0.9) && <span>{t.returns.legend.configSwitch}</span>}
             </div>
           ))}
         {cursor && <div className="cursor" style={{ left: `${x(ts) / 10}%`, top }} />}
@@ -324,10 +341,32 @@ export function CurveSea({
   );
 }
 
+/** Marks where the data begins, when the stretch before it is empty. */
+export function Begins({
+  since,
+  refunded,
+  x,
+  top,
+}: {
+  since: number | null;
+  /** The data before it belongs to an earlier stake, which the window leaves out. */
+  refunded?: boolean;
+  x: (ts: number) => number;
+  top: number;
+}) {
+  const t = useT();
+  const day = useDay();
+  if (since == null) return null;
+  return (
+    <div className={`mark begins${x(since) > VIEW_W * 0.3 ? " late" : ""}`} style={{ left: `${x(since) / 10}%`, top }}>
+      <span>{refunded ? t.returns.range.refundedOn(day(since)) : t.returns.range.dataFrom(day(since))}</span>
+    </div>
+  );
+}
+
 /** The config the pointer's reading falls on, or the current one. */
 export function periodUnder(win: Extract<ChartWindow, { kind: "ok" }>, at: number | null): number {
   if (at == null) return win.periods.length - 1;
-  const from = win.view[0]!.ts,
-    to = win.view[win.view.length - 1]!.ts;
+  const { from, to } = win.axis;
   return periodAt(win.periods, from + at * (to - from));
 }

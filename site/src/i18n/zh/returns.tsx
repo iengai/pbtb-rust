@@ -17,6 +17,8 @@ export const returns: typeof en = {
   },
   range: {
     sinceRefunding: "自重新注资起",
+    refundedOn: (day) => `${day} 重新注资`,
+    dataFrom: (day) => `${day} 起才有数据`,
     total: "全部",
   },
   windowPnl: (range) => `${range}净利`,

@@ -9,6 +9,7 @@ import {
   useDay,
   useEmptyText,
   useRangeLabel,
+  Begins,
 } from "../chart/ReturnSea";
 import { type ChartWindow, DEFAULT_RANGE, fmtMoney, selectWindow } from "../chart/returnCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
@@ -20,7 +21,6 @@ import {
   niceTicks,
   rangeOf,
   signed,
-  spanOf,
   xOf,
   yOf,
 } from "../chart/water";
@@ -56,7 +56,7 @@ export function Returns() {
   const win = useMemo(() => (data ? selectWindow(data, range) : null), [data, range]);
   const ok = win?.kind === "ok" ? win : null;
   const days = useMemo(() => (ok ? dailyOf(ok.view) : null), [ok]);
-  const replay = useReplay(ok ? `${id}:${ok.view[0]!.ts}:${ok.view.length}` : "");
+  const replay = useReplay(ok ? `${id}:${ok.axis.from}:${ok.view.length}` : "");
 
   if (!bot) {
     return (
@@ -129,7 +129,9 @@ export function Returns() {
     money ? 0.01 : 0.1,
   );
   const y = yOf(values, top, height - 58);
-  const n = bars.length;
+  // One slot for every day of the window, so a day without data stays empty.
+  const n = Math.max(1, daysBetween(ok.axis.from, ok.axis.to));
+  const slots = bars.map((b) => Math.max(0, n - 1 - daysBetween(b.ts, ok.axis.to)));
   const stroke = Math.max(1, Math.min(18, (width / n) * 0.62));
   // Round caps reach half a stroke past each end, so a stick starts that far
   // from the surface and stops that far short of its value.
@@ -137,21 +139,25 @@ export function Returns() {
   const sticks = (up: boolean) =>
     bars
       .map((b, i) => {
-        const grown = Math.max(0, Math.min(1, replay.f * n - i));
+        const grown = Math.max(0, Math.min(1, replay.f * bars.length - i));
         if (!grown || b.v === 0 || b.v > 0 !== up) return "";
-        const x = (((i + 0.5) / n) * VIEW_W).toFixed(2);
+        const x = (((slots[i]! + 0.5) / n) * VIEW_W).toFixed(2);
         const end = y(b.v * grown);
         const from = y(0) + (up ? -cap : cap);
         const to = up ? Math.min(from - 0.1, end + cap) : Math.max(from + 0.1, end - cap);
         return `M${x} ${from.toFixed(1)}V${to.toFixed(1)}`;
       })
       .join("");
-  const at = replay.f === 1 && scrub.at != null ? Math.min(n - 1, Math.floor(scrub.at * n)) : null;
+  const want = scrub.at == null ? 0 : Math.floor(scrub.at * n);
+  const at =
+    replay.f === 1 && scrub.at != null
+      ? slots.reduce((best, s, i) => (Math.abs(s - want) < Math.abs(slots[best]! - want) ? i : best), 0)
+      : null;
   // The day read, as the share of the window at which the curve below reaches
   // it: a stick stands in the middle of its slot, the curve's point does not.
-  const from = ok.view[0]!.ts;
-  const read = at == null ? null : (bars[at]!.ts - from) / (ok.view.at(-1)!.ts - from);
-  const seen = bars.slice(0, Math.max(1, Math.round(replay.f * n)));
+  const { from, to } = ok.axis;
+  const read = at == null ? null : (bars[at]!.ts - from) / (to - from);
+  const seen = bars.slice(0, Math.max(1, Math.round(replay.f * bars.length)));
   const total = money
     ? seen.reduce((sum, b) => sum + b.v, 0)
     : (ok.view[seen.length]?.return_pct ?? ok.stats.ret);
@@ -203,10 +209,11 @@ export function Returns() {
             <path className="stick" d={sticks(true)} strokeWidth={stroke} />
             <path className="stick down" d={sticks(false)} strokeWidth={stroke} />
           </svg>
-          {at != null && <div className="cursor" style={{ left: `${((at + 0.5) / n) * 100}%`, top }} />}
+          {at != null && <div className="cursor" style={{ left: `${((slots[at]! + 0.5) / n) * 100}%`, top }} />}
+          <Begins since={ok.since} refunded={ok.reset != null} x={xOf(ok.axis)} top={y(0)} />
           <Reader scrub={scrub} />
-          <span className="from">{day(bars[0]!.ts)}</span>
-          <span className="to">{day(bars[n - 1]!.ts)}</span>
+          <span className="from">{day(from)}</span>
+          <span className="to">{day(to)}</span>
         </div>
       </Sea>
       <div className="wrap">
@@ -253,8 +260,7 @@ const HEIGHT = 240;
 function Cumulative({ win, paper, at }: { win: Drawable; paper: boolean; at: number | null }) {
   const t = useT();
   const pts = win.view.map((p) => ({ ts: p.ts, v: p.return_pct }));
-  const span = spanOf([pts])!;
-  const x = xOf(span);
+  const x = xOf(win.axis);
   const y = yOf(
     rangeOf(
       pts.map((p) => p.v),

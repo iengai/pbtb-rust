@@ -58,7 +58,8 @@ export const Google = ({ size = 18 }: P) => (
   </svg>
 );
 
-// A bot's state as a sign that reads without its colour: each state has its own shape.
+// A bot's state as a sign told apart by shape as well as colour. Starting and
+// stopping share the spinner; the words beside it tell them apart.
 export const StatusSign = ({ status, size = 26 }: P & { status: Status }) => (
   <svg className={`sign ${status}`} width={size} height={size} viewBox="0 0 26 26" fill="none" aria-hidden>
     {status === "running" && <circle className="halo" cx="13" cy="13" r="10" />}
