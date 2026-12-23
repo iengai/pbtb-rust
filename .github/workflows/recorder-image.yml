@@ -139,6 +139,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: engine
+          build-contexts: |
+            runner=runner
           file: engine/crates/engine-recorder/Dockerfile
           platforms: linux/arm64
           build-args: |

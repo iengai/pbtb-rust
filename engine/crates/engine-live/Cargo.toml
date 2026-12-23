@@ -3,7 +3,7 @@ name = "engine-live"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Paper trading runner for the pbtb engine: Bybit public market data, simulated fills, state in S3. The pbtb1 engine line's container."
+description = "Paper and live runner for the pbtb engine on Bybit, state in S3. The pbtb1 engine line's container."
 
 [[bin]]
 name = "pbtb-engine"
@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 engine-core = { path = "../engine-core" }
+pb-exchange-bybit = { path = "../../../runner/crates/exchange-bybit" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

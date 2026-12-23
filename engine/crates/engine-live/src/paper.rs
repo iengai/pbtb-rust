@@ -18,6 +18,7 @@ use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger};
 use engine_core::usecase::matching::{Liquidity, match_bar};
 
 use crate::envelope::PaperParams;
+use crate::intraday;
 use crate::store::PaperState;
 
 /// A [`Broker`] over the paper account. Market orders fill at the price the
@@ -229,14 +230,7 @@ impl PaperTrader {
     /// the start of the 1m bars that [`Self::fill_closes`] needs for them:
     /// after a start, or minutes that were never matched.
     pub fn missing_closes(&self, state: &PaperState, at: Ms) -> Option<(Ms, BTreeSet<String>)> {
-        let history = self.cfg.intraday_history()?;
-        let missing: BTreeSet<String> = self
-            .watched(state)
-            .into_iter()
-            .filter(|s| !state.account.has_history(s, at, &history))
-            .collect();
-        let from = (at.div_euclid(history.width) - history.bars() as Ms) * history.width;
-        (!missing.is_empty()).then_some((from, missing))
+        intraday::missing(&self.cfg, &state.account, self.watched(state), at)
     }
 
     /// Rebuilds the intraday bars of each symbol from its 1m bars up to
@@ -248,17 +242,7 @@ impl PaperTrader {
         at: Ms,
         bars: &BTreeMap<String, Vec<Candle>>,
     ) {
-        let Some(history) = self.cfg.intraday_history() else {
-            return;
-        };
-        for (symbol, bars) in bars {
-            state.account.forget_bars(symbol);
-            for b in bars {
-                state
-                    .account
-                    .observe_bar(symbol, b.ts + MINUTE_MS, b.high, b.close, &history);
-            }
-        }
+        intraday::rebuild(&self.cfg, &mut state.account, bars);
         let held: BTreeSet<String> = bars
             .keys()
             .filter(|s| state.account.positions.contains_key(*s))
@@ -623,7 +607,7 @@ impl PaperTrader {
 
 /// Whether what `symbol` holds, or its last exit when flat, dates from before
 /// the minute opening at `minute`.
-fn settled_by(account: &Account, symbol: &str, minute: Ms) -> bool {
+pub(crate) fn settled_by(account: &Account, symbol: &str, minute: Ms) -> bool {
     match account.positions.get(symbol) {
         Some(p) => p.opened_ms.max(p.last_fill_ms) <= minute,
         None => account

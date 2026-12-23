@@ -169,7 +169,12 @@ fn query_string(params: &[(&str, String)]) -> String {
 }
 
 /// Classify a non-zero `retCode` the way passivbot/ccxt consumers branch on it.
+///
+/// Bybit's signature error (10004) quotes the signed string, API key
+/// included, after `origin_string`: that part never reaches an error, which
+/// every caller may log.
 fn classify(code: &str, msg: &str) -> ExchangeError {
+    let msg = msg.split("origin_string").next().unwrap_or_default();
     if RATE_LIMIT_CODES.contains(&code) {
         return ExchangeError::RateLimited {
             retry_after_ms: 1000,
@@ -946,6 +951,15 @@ impl ExchangeClient for BybitClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_never_quotes_the_signed_string() {
+        for code in ["10004", "110001"] {
+            let e = classify(code, "error sign! origin_string[1700000000000MYKEY5000a=b]");
+            assert!(!e.to_string().contains("MYKEY"), "{e}");
+            assert!(e.to_string().contains("error sign!"), "{e}");
+        }
+    }
 
     #[test]
     fn envelope_ok_and_errors() {

@@ -5,12 +5,15 @@
 //! config is `s3://$BUCKET/$USER_ID/$BOT_ID/$BOT_ID.json` and its keys
 //! `.../api-keys.json`. Exit codes: 10 env incomplete, 20 / 21 config / keys
 //! download failed, 22 an empty file, 23 a config this build cannot run,
-//! 24 a real exchange key (this build trades paper accounts only), 30 the
-//! paper account is wiped out. The platform relaunches none of these exits,
-//! so each leaves the bot stopped.
+//! 24 a real exchange key under a config without `live.real_money`, 25 the
+//! exchange refuses the key, 26 a live bot cannot start (its strategy or its
+//! account), 30 the account is wiped out. The platform relaunches none of
+//! these exits, so each leaves the bot stopped.
 //!
 //! Without the three variables it runs locally:
 //! `pbtb-engine <config.json> <api-keys.json>`, keeping nothing.
+
+mod live_loop;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -31,6 +34,8 @@ const EXIT_KEYS_DOWNLOAD_FAILED: i32 = 21;
 const EXIT_EMPTY_FILE: i32 = 22;
 const EXIT_BAD_CONFIG: i32 = 23;
 const EXIT_LIVE_KEY: i32 = 24;
+const EXIT_KEY_REFUSED: i32 = 25;
+const EXIT_CANNOT_START: i32 = 26;
 const EXIT_WIPED_OUT: i32 = 30;
 
 /// Concurrent public requests: well under Bybit's per-IP limit, which the
@@ -150,19 +155,36 @@ fn scoped(trader: &PaperTrader, state: &PaperState, list: Vec<Instrument>) -> Ve
         .collect()
 }
 
+/// Who the 1h bars go to.
+trait HourSink {
+    fn symbols(&self) -> Vec<String>;
+    /// Open time of the last 1h bar fed.
+    fn last_bar(&self, symbol: &str) -> Option<Ms>;
+    fn feed(&mut self, symbol: &str, bar: &Candle);
+}
+
+impl HourSink for PaperTrader {
+    fn symbols(&self) -> Vec<String> {
+        let list = self.instruments().iter();
+        list.map(|i| i.symbol.clone()).collect()
+    }
+    fn last_bar(&self, symbol: &str) -> Option<Ms> {
+        self.last_bar.get(symbol).copied()
+    }
+    fn feed(&mut self, symbol: &str, bar: &Candle) {
+        self.on_hour_bar(symbol, bar);
+    }
+}
+
 /// Fetches `[from, to)` 1h bars of every instrument and feeds them in time
 /// order per symbol. Symbols whose fetch fails are skipped this hour and
 /// caught up the next.
-async fn feed_hours(market: &BybitPublic, trader: &mut PaperTrader, from: Ms, to: Ms) {
-    let symbols: Vec<String> = trader
-        .instruments()
-        .iter()
-        .map(|i| i.symbol.clone())
-        .collect();
+async fn feed_hours(market: &BybitPublic, trader: &mut impl HourSink, from: Ms, to: Ms) {
+    let symbols = trader.symbols();
     let since: BTreeMap<String, Ms> = symbols
         .iter()
         .map(|s| {
-            let next = trader.last_bar.get(s).map_or(from, |&ts| ts + HOUR_MS);
+            let next = trader.last_bar(s).map_or(from, |ts| ts + HOUR_MS);
             (s.clone(), next.max(from))
         })
         .collect();
@@ -178,7 +200,7 @@ async fn feed_hours(market: &BybitPublic, trader: &mut PaperTrader, from: Ms, to
     let mut failed = 0usize;
     while let Some((s, bars)) = fetches.next().await {
         match bars {
-            Ok(bars) => bars.iter().for_each(|b| trader.on_hour_bar(&s, b)),
+            Ok(bars) => bars.iter().for_each(|b| trader.feed(&s, b)),
             Err(e) => {
                 failed += 1;
                 tracing::warn!(symbol = %s, "1h bars: {e}");
@@ -192,7 +214,7 @@ async fn feed_hours(market: &BybitPublic, trader: &mut PaperTrader, from: Ms, to
 
 /// One fill per line, the backtest report's `Fill` shape, on stdout and in
 /// the day's object in the store.
-async fn record(store: &dyn ObjectStore, fills: &[Fill]) {
+async fn record(store: &dyn ObjectStore, log: &str, fills: &[Fill]) {
     for f in fills {
         tracing::info!(fill = %serde_json::to_string(f).unwrap_or_default(), "[fill]");
     }
@@ -201,7 +223,7 @@ async fn record(store: &dyn ObjectStore, fills: &[Fill]) {
         by_day.entry(store::utc_day(f.ts)).or_default().push(f);
     }
     for (day, day_fills) in by_day {
-        let name = store::fills_object(&day);
+        let name = store::fills_object(log, &day);
         let mut text = match store.get(&name).await {
             Ok(t) => t.unwrap_or_default(),
             Err(e) => {
@@ -294,10 +316,13 @@ async fn main() {
     let cfg = envelope::parse_config(&inputs.config).unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
     let balance = match envelope::parse_mode(&inputs.keys, &cfg.user) {
         Ok(Mode::Paper { balance }) => balance,
-        Ok(Mode::Live) => fail(
-            EXIT_LIVE_KEY,
-            "a real exchange key: this build trades paper accounts only (API key `paper`)",
-        ),
+        Ok(Mode::Live { key, secret }) => match cfg.real_money {
+            Some(terms) => live_loop::run(cfg, terms, key, secret, inputs.store).await,
+            None => fail(
+                EXIT_LIVE_KEY,
+                "a real exchange key, but the config has no live.real_money",
+            ),
+        },
         Err(e) => fail(EXIT_KEYS_DOWNLOAD_FAILED, e),
     };
     let store = inputs.store.as_ref();
@@ -377,7 +402,7 @@ async fn main() {
                     let fills = trader.on_minute_bars(&mut state, &bars);
                     matched_to = to;
                     state.matched_through_ms = to - MINUTE_MS;
-                    record(store, &fills).await;
+                    record(store, store::FILLS_LOG, &fills).await;
                     save(store, &state).await;
                 }
                 None => tracing::warn!(from = matched_to, to, "1m window incomplete; retrying"),
@@ -403,7 +428,7 @@ async fn main() {
             let now = now_ms();
             let placed = (now.div_euclid(MINUTE_MS) + 1) * MINUTE_MS;
             let fills = trader.on_hour(&mut state, hour, &tickers, placed, now);
-            record(store, &fills).await;
+            record(store, store::FILLS_LOG, &fills).await;
             save(store, &state).await;
             let equity = state.account.equity(|s| trader.prices.get(s).copied());
             let (rss_mib, peak_rss_mib) = memory::resident_mib().unzip();
