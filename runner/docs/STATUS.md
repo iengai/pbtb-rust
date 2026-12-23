@@ -5,7 +5,8 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 ## 2026-12-23 -- insufficient-margin entries no longer restart the bot
 
 **Changed.** `110007` on an entry holds that symbol and side's entries for
-60 s and leaves the error budget alone, on both lines (D48).
+60 s and leaves the error budget alone, on both lines (D48). On line 9 the
+churn gate no longer holds an uncovered close for lack of a market price.
 
 **Verified.** Unit tests (twenty rejections without a budget charge; a close
 or another code still charged; the hold's scope and length). No live

@@ -551,7 +551,8 @@ impl ChurnGate {
     }
 
     /// [`Self::admit`] where `uncovered_close` exempts a create from an
-    /// exhausted allowance (passivbot v9 `uncovered_close_exempt`).
+    /// exhausted allowance and from needing a market price (passivbot v9
+    /// `uncovered_close_exempt`; the price part is #2469, after v9.0.0).
     pub fn admit_with(
         &mut self,
         creates: Vec<OrderRec>,
@@ -575,6 +576,7 @@ impl ChurnGate {
                 let dist = market_dist(&o);
                 match dist {
                     Some(d) if d.is_finite() => d <= self.params.market_dist_pct,
+                    _ if uncovered_close(&o) => true,
                     _ => {
                         deferred.push(o);
                         continue;
@@ -1012,5 +1014,8 @@ mod tests {
         assert_eq!((kept.len(), deferred.len()), (0, 1));
         let (kept, deferred) = g.admit(vec![create(99.9, true)], &|_| Some(f64::NAN), 1.0);
         assert_eq!((kept.len(), deferred.len()), (0, 1));
+        // A position without a resting close gets it even with no price.
+        let (kept, deferred) = g.admit_with(vec![create(99.9, true)], &|_| None, &|_| true, 1.0);
+        assert_eq!((kept.len(), deferred.len()), (1, 0));
     }
 }
