@@ -2,6 +2,18 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-23 -- log why Bybit refused a request
+
+**Changed.** A refusal retried as a rate limit logs `retCode` and `retMsg`.
+Behaviour is the same.
+
+**Why.** The refusals that cut the backfills of D50 were `10016` (23 of 24
+lines, the other `10006`), which Bybit documents as "server error". Lines
+without a code cannot tell the two apart: in the seven days before, line 8
+logged 2767 of them, 95 % at minutes :00-:02, and line 9 logged 1054.
+
+**Next.** Read the codes at the top of the hour once both lines run this.
+
 ## 2026-12-23 -- line 8's trailing backfill resumes after a rate limit
 
 **Changed.** `ensure_trailing_candles` fills the first gap after the anchor
