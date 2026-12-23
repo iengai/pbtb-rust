@@ -2,14 +2,13 @@ import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
 import {
+  Begins,
   ChartCaption,
   ConfigStrip,
   CurvePaths,
-  periodUnder,
   useDay,
   useEmptyText,
   useRangeLabel,
-  Begins,
 } from "../chart/ReturnSea";
 import { type ChartWindow, DEFAULT_RANGE, fmtMoney, selectWindow } from "../chart/returnCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
@@ -19,6 +18,7 @@ import {
   dailyOf,
   daysBetween,
   niceTicks,
+  periodUnder,
   rangeOf,
   signed,
   xOf,

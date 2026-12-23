@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { selectWindow } from "./returnCurve";
 import {
   VIEW_W,
   at,
@@ -7,6 +8,7 @@ import {
   monthlyReturns,
   niceTicks,
   periodAt,
+  periodUnder,
   pool,
   rangeOf,
   signed,
@@ -155,5 +157,18 @@ describe("dailyOf", () => {
     const { bars, money } = dailyOf([point(0, 0), point(1, 10, 5), point(2, 21), point(3, -100), point(4, -100)]);
     expect(money).toBe(false);
     expect(bars.map((b) => Math.round(b.v))).toEqual([10, 10, -100, 0]);
+  });
+});
+
+describe("periodUnder", () => {
+  it("reads the first config left of where the data begins", () => {
+    const points = Array.from({ length: 8 }, (_, i) => ({ ts: (93 + i) * DAY, index: 1 }));
+    const switches = [
+      { ts: 92 * DAY, template_name: "a" },
+      { ts: 97 * DAY, template_name: "b" },
+    ];
+    const win = selectWindow({ points, config_switches: switches }, 1);
+    if (win.kind !== "ok") throw new Error(win.kind);
+    expect([periodUnder(win, 0.1), periodUnder(win, 1), periodUnder(win, null)]).toEqual([0, 1, 1]);
   });
 });
