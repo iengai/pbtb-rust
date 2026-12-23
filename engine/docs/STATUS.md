@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-23 -- per-symbol first order
+
+**Changed.** Workspace 0.2.5, optional `symbols.<SYM>.initial` (same form as `ladder.initial`, validated > 0); no existing config changes. Why: Top_Trading sizes each coin's first order differently (about 0.31% / 0.74% / 0.62% of equity on DOGE / HYPE / ONDO), and toptrading-paper must run his own ratios.
+
+**Verified.** Unit test: an overridden symbol enters at its own size, the other at the strategy-wide one.
+
+**Next.** Rebuild the engine image; reset toptrading-paper to his ratios (values in its runtime config).
+
 ## 2026-12-23 -- moving-average bands, timed exits, entry cadence
 
 **Changed.** Workspace 0.2.4, new optional strategy fields (none changes an existing config): `intraday.bar_minutes`, `entry.band`, `entry.cadence_minutes`, `exit.timed` with `exit.timed_step_minutes`, and per symbol `leg_distances`, `entry_band`, `timed_exits` (`docs/DESIGN.md`, Decision step). `Position.last_fill_ms` and `Account.closes` are new in the saved account and default when absent. Why: two copied Bybit leaders need them. Ever-Gain rests entries at a fraction under a 15m average, takes a smaller profit as the position ages and finally closes at another 15m average; Husky-Hamsters reopens at 5-minute marks. Their fitted values stay in the bots' runtime configs.

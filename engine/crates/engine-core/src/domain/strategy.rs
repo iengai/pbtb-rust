@@ -48,6 +48,8 @@ pub struct Intraday {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SymbolOverride {
+    /// Replaces `ladder.initial`, the size of the first fill.
+    pub initial: Option<Sizing>,
     /// Replaces the `distance` of every ladder leg.
     pub leg_distance: Option<f64>,
     /// Replaces the distance of each add in order; the last one repeats.
@@ -313,6 +315,21 @@ pub enum Sizing {
     Quote(f64),
 }
 
+impl Sizing {
+    /// The first fill's notional at `equity`.
+    pub fn notional(&self, equity: f64) -> f64 {
+        match *self {
+            Sizing::EquityFraction(f) => equity * f,
+            Sizing::Quote(q) => q,
+        }
+    }
+
+    fn is_positive(&self) -> bool {
+        let (Sizing::EquityFraction(v) | Sizing::Quote(v)) = *self;
+        v.is_finite() && v > 0.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Leg {
@@ -549,11 +566,13 @@ impl StrategyConfig {
         {
             return err("ladder.max_add_distance must be > 0".into());
         }
-        match self.ladder.initial {
-            Sizing::EquityFraction(f) | Sizing::Quote(f) if !(f.is_finite() && f > 0.0) => {
-                return err("ladder.initial must be > 0".into());
+        if !self.ladder.initial.is_positive() {
+            return err("ladder.initial must be > 0".into());
+        }
+        for (sym, o) in &self.symbols {
+            if o.initial.as_ref().is_some_and(|s| !s.is_positive()) {
+                return err(format!("symbols.{sym}.initial must be > 0"));
             }
-            _ => {}
         }
         if self.ladder.max_legs == 0 {
             return err("ladder.max_legs must be >= 1".into());
@@ -738,6 +757,13 @@ impl StrategyConfig {
             .get(symbol)
             .and_then(|o| o.take_profit)
             .or(self.exit.take_profit)
+    }
+
+    pub fn initial(&self, symbol: &str) -> &Sizing {
+        self.symbols
+            .get(symbol)
+            .and_then(|o| o.initial.as_ref())
+            .unwrap_or(&self.ladder.initial)
     }
 
     pub fn entry_pullback(&self, symbol: &str) -> Option<f64> {

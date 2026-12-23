@@ -7,7 +7,7 @@ use crate::domain::features::FeatureStore;
 use crate::domain::market::{Candle, DAY_MS, HOUR_MS, Instrument, MINUTE_MS, Ms, Side};
 use crate::domain::order::{Order, OrderKind, Plan, Reason};
 use crate::domain::strategy::{
-    AddMode, ExitTarget, LegAnchor, MaLevel, MarketGate, Sizing, StrategyConfig, in_bounds,
+    AddMode, ExitTarget, LegAnchor, MaLevel, MarketGate, StrategyConfig, in_bounds,
 };
 
 pub struct DecisionInput<'a> {
@@ -408,10 +408,7 @@ fn plan_entries(
             Some(Some(level)) if cfg.side.sign() * (price - level) < 0.0 => OrderKind::Market,
             Some(_) => continue,
         };
-        let notional = match cfg.ladder.initial {
-            Sizing::EquityFraction(f) => equity * f,
-            Sizing::Quote(q) => q,
-        };
+        let notional = cfg.initial(symbol).notional(equity);
         let (min_qty, step) = lot(input, symbol);
         let mut qty = round_to_step(notional / price, step);
         if cfg.ladder.round_up_to_min_qty && qty < min_qty {
@@ -1161,6 +1158,31 @@ mod tests {
             kinds.contains(&(Reason::TakeProfit, OrderKind::Limit { price: 103.0 })),
             "{kinds:?}"
         );
+    }
+
+    #[test]
+    fn a_symbol_initial_replaces_the_strategy_first_order() {
+        let mut v = serde_json::to_value(grid_cfg()).unwrap();
+        v["symbols"]["S1"]["initial"] = serde_json::json!({ "quote": 3.0 });
+        v["entry"]["pullback"] = serde_json::Value::Null;
+        v["symbols"]["S1"]["entry_pullback"] = serde_json::Value::Null;
+        let c = StrategyConfig::from_json(&v.to_string()).unwrap();
+        let (mut inst, prices, store) = world(2, &c);
+        for i in &mut inst {
+            i.qty_step = 0.01;
+        }
+        let acct = Account::new(1000.0);
+        let plan = plan_for(&c, &inst, &prices, &store, &acct);
+        let qty = |s: &str| {
+            plan.market
+                .iter()
+                .find(|o| o.symbol == s && o.reason == Reason::Entry)
+                .map(|o| o.qty)
+                .unwrap()
+        };
+        let price = |s: &str| prices[s];
+        assert_eq!(qty("S0"), round_to_step(1.0 / price("S0"), 0.01));
+        assert_eq!(qty("S1"), round_to_step(3.0 / price("S1"), 0.01));
     }
 
     #[test]

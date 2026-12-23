@@ -62,6 +62,9 @@ the missing bars before it matches. They need `entry.every_minute`:
 Paper's hourly step may run minutes after its hour, so in paper and backtest
 alike symbols with a band or a cadence open only in the minute step.
 
+`symbols.<SYM>.initial` replaces `ladder.initial` for that symbol, in the
+same form; its adds scale from that first fill.
+
 For each held position it either forces an exit (max
 hold, per-symbol loss cap, trailing retrace) or emits the resting take-profit,
 stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
