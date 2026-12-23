@@ -4,8 +4,9 @@
 //!
 //! The exchange is the truth. Executions change the account through
 //! `Account::apply_fill`; the balance is read, never computed; a position
-//! that keeps differing from the exchange's is replaced by it. Nothing is
-//! ordered while the two disagree.
+//! that keeps differing from the exchange's is replaced by it. A symbol whose
+//! position differs, or whose order is gone without its execution, gets no
+//! orders; while any does, no entry is opened.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -33,7 +34,7 @@ const FILL_OVERLAP_MS: Ms = 600_000;
 /// A minute decided later than this after its close opens nothing: its price
 /// is gone.
 const ENTRY_FRESH_MS: Ms = 30_000;
-/// How long a refused opening order waits before it is tried again.
+/// How long a resting add the exchange refused waits before it is tried again.
 const REFUSED_HOLD_MS: Ms = 300_000;
 /// How long a forced exit is retried while the position is still there.
 const EXIT_RETRY_MS: Ms = 60_000;
@@ -276,8 +277,8 @@ impl LiveTrader {
     }
 
     /// Follows our orders: one that is no longer listed, was not cancelled
-    /// here and is not fully executed has an execution still to come. After
-    /// `ADOPT_AFTER_MS` the exchange must have cancelled it.
+    /// here and is not fully executed may have an execution still to come. After
+    /// `ADOPT_AFTER_MS` without one it is taken as cancelled by the exchange.
     fn track(&mut self, orders: &[ex::OpenOrder], now: Ms) {
         for o in orders.iter().filter(|o| ours(o)) {
             let executed = self.state.executed.get(&o.id).copied().unwrap_or(0.0);
@@ -424,7 +425,7 @@ impl LiveTrader {
                 "the position differs from the exchange's; taking the exchange's"
             );
             self.differs_since.remove(symbol);
-            // The exchange's own time of the size taken.
+            // Executions up to the exchange's time of this size are part of it.
             let as_of = real.and_then(|p| p.updated_ms).map_or(now, |t| t as Ms);
             self.state.adopted.insert(symbol.clone(), as_of);
             if gap > 0.0 {
@@ -509,7 +510,7 @@ impl LiveTrader {
         let at = self.state.observed_to_ms;
         let plan = self.plan(at);
         let mut entries = Vec::new();
-        // Forced exits due but not decided: what rests on them stays.
+        // Symbols with a forced exit due that is not being done: their orders stay.
         let mut due = BTreeSet::new();
         let undecided = at > self.state.decided_to_ms;
         let settled = self.settled();
@@ -616,9 +617,9 @@ impl LiveTrader {
                 Err(e @ ExchangeError::Auth(_)) => return Err(e),
                 Err(ref e @ ExchangeError::Rejected { ref code, .. }) => {
                     tracing::error!(symbol = %o.symbol, id = %o.client_id, qty = o.qty, price = o.price, "refused: {e}");
-                    // A take-profit is sent again at the next pass, a forced
-                    // exit for `EXIT_RETRY_MS`, an entry never. Codes 10xxx
-                    // are the request's trouble (time, server), not the order's.
+                    // Only an add refused for itself (codes 11xxx) is held
+                    // back. A take-profit is sent again at the next pass, a
+                    // forced exit while it is due, an entry never.
                     if !o.is_market() && !o.reduce_only && code.starts_with("11") {
                         self.refused.insert(key(o), now + REFUSED_HOLD_MS);
                     }

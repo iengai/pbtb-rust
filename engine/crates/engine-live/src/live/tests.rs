@@ -24,7 +24,7 @@ struct Book {
     refuse: Option<ExchangeError>,
     /// Fills `(id, qty, ts)` right after the open orders are read.
     after_orders: Option<(&'static str, f64, Ms)>,
-    /// Keeps new executions out of the list.
+    /// Lists no executions, as an exchange that is late with them.
     late: bool,
     next: u64,
 }

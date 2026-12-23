@@ -95,8 +95,8 @@ decision), then the check.
   session. `engine-live` trades a real Bybit account only when the bot has a
   real key and its config sets `live.real_money`; an agent never adds that
   field to a bot, or starts one that has it.
-- Exchange error text is redacted in the client, before it becomes an error:
-  callers log errors freely.
+- The Bybit client cuts the signed string an error quotes (API key included)
+  before it becomes an error; keep it there, since callers log errors.
 - Every S3 object an engine runtime writes gets its entry in pbtb-rust's
   `docs/data-model.md` in the same PR.
 

@@ -82,7 +82,7 @@ pub struct LiveState {
     /// Per held symbol, the orders that opened or added to it, oldest first:
     /// a leg each.
     pub opening_orders: BTreeMap<String, Vec<String>>,
-    /// Quantity executed so far of each order that is open or in
+    /// Quantity executed so far of each engine order still followed or in
     /// `opening_orders`.
     pub executed: BTreeMap<String, f64>,
     /// Held symbols whose ladder leg is unknown: they take no adds until they
