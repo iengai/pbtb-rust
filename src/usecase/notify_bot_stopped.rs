@@ -138,7 +138,7 @@ fn stopped_text(name: &str, stop: &StopInfo) -> String {
         stop.exit_code, stop.stop_code
     );
     if stop.hit_restart_limit() {
-        text.push_str("\nThe runner hit its daily restart limit (live.max_n_restarts_per_day), usually after repeated order errors such as insufficient funds.");
+        text.push_str("\nThe runner hit its daily restart limit (live.max_n_restarts_per_day), usually after repeated order or planning errors; check its logs.");
     }
     if let Some(reason) = stop.stopped_reason.as_deref().filter(|r| !r.is_empty()) {
         text.push_str(&format!("\nReason: {reason}"));

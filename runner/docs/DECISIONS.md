@@ -1917,5 +1917,7 @@ fill-confirmation state D32 lists is still not ported.
   2026-11-08 and its position was liquidated unmanaged on 11-14.
 - It lives in the shared executor and reconciler, so line 8 has it too,
   although passivbot v8 does not.
+- Amends D19 item 3 and D34: a write batch whose only failures are
+  entry `110007` does not feed `Executor::note_error`.
 - The hold is per process: a restart forgets it, and the first rejection
   after it starts a new one.

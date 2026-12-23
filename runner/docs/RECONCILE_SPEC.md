@@ -787,7 +787,8 @@ foreign passivbot orders detected on the account (`rec.py:784`).
   "not modified" tolerated. Hedge mode (`set_position_mode(True)`) is set
   at startup and re-asserted with the hourly market reload, always.
 - **Error budget and restart (3.5).** `Executor::note_error` is the single
-  `error_counts` list: one entry per failed write batch, one per failed
+  `error_counts` list: one entry per failed write batch (none when its
+  only failures are margin-rejected entries, D48), one per failed
   planning cycle (`_handle_execution_loop_failure`; rate limit -> 5 s
   back-off, otherwise 1 s), one per failed hourly market reload and one
   per cycle that had to drop a symbol with exposure (D19 item 2). At 10 per
@@ -870,7 +871,8 @@ bot given the same engine output and the same open-orders snapshot.
     the length-mismatch rule (drop the whole batch result).
 12. `recent_order_executions` guard (15 s, 1 %/0.2 % tolerances) on creates —
     cheap and prevents duplicate placement while `open_orders` lags.
-13. Error budget: 10 write failures per hour -> restart; `max_n_restarts_per_day`
+13. Error budget: 10 write failures per hour -> restart (margin-rejected
+    entries excepted, D48); `max_n_restarts_per_day`
     in the supervisor; fatal vs restartable distinction.
 14. Loop timing: `execution_delay_seconds` sleep, 30 s idle wait cut short
     by `execution_scheduled`.
