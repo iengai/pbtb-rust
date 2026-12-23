@@ -452,6 +452,7 @@ impl LiveTrader {
                             opened_ms: now,
                             last_fill_ms: now,
                             best_price: r.entry_price,
+                            best_close: 0.0,
                         },
                     );
                     account.last_opened_ms = now;
@@ -474,7 +475,7 @@ impl LiveTrader {
             for b in bars {
                 if settled_by(account, symbol, b.ts) {
                     match account.positions.get_mut(symbol) {
-                        Some(p) => p.observe(b.high, b.low),
+                        Some(p) => p.observe(b.high, b.low, b.close),
                         None => account.observe_flat(symbol, b.high, b.low),
                     }
                 }

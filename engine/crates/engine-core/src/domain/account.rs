@@ -35,6 +35,10 @@ pub struct Position {
     /// Most favourable price seen since the last opening or add fill; drives
     /// trailing exits.
     pub best_price: f64,
+    /// Most favourable 1m close seen since the last opening or add fill; 0
+    /// before the first and in state saved before it was recorded.
+    #[serde(default)]
+    pub best_close: f64,
 }
 
 impl Position {
@@ -46,11 +50,22 @@ impl Position {
         self.side.sign() * (price - self.avg_price) * self.qty
     }
 
-    /// Records the bar's range: the best price is the extreme in this side's favour.
-    pub fn observe(&mut self, high: f64, low: f64) {
-        self.best_price = match self.side {
-            Side::Long => self.best_price.max(high),
-            Side::Short => self.best_price.min(low),
+    /// Records a bar: the best price and the best close are the extremes in
+    /// this side's favour.
+    pub fn observe(&mut self, high: f64, low: f64, close: f64) {
+        let better = match self.side {
+            Side::Long => f64::max,
+            Side::Short => f64::min,
+        };
+        let extreme = match self.side {
+            Side::Long => high,
+            Side::Short => low,
+        };
+        self.best_price = better(self.best_price, extreme);
+        self.best_close = if self.best_close > 0.0 {
+            better(self.best_close, close)
+        } else {
+            close
         };
     }
 }
@@ -228,6 +243,24 @@ impl Account {
         last_bars(self.highs.get(symbol)?, at, width, n)?.reduce(f64::max)
     }
 
+    /// The highest high among the last `n` bars of `width` completed by `at`
+    /// that end after `since`; `None` when no such bar completed or one of
+    /// the `n` is missing.
+    pub fn highest_high_since(
+        &self,
+        symbol: &str,
+        at: Ms,
+        width: Ms,
+        n: usize,
+        since: Ms,
+    ) -> Option<f64> {
+        let last = at.div_euclid(width) * width;
+        // Bars ending at `last - i * width` for i below this end after it.
+        let after = usize::try_from((last - since + width - 1).div_euclid(width)).ok()?;
+        self.highest_high(symbol, at, width, n)?;
+        self.highest_high(symbol, at, width, n.min(after))
+    }
+
     /// Records the close of the intraday bar of `width` that ends with the 1m
     /// candle ending at `end`, keeping `keep` closes; any other candle, and
     /// one not newer than the last recorded, changes nothing.
@@ -271,6 +304,7 @@ impl Account {
             p.last_fill_price = mean(p.last_fill_qty, p.last_fill_price);
             p.last_fill_qty += x.qty;
             p.best_price = p.last_fill_price;
+            p.best_close = 0.0;
         }
         if p.legs == 1 {
             p.first_fill_price = p.last_fill_price;
@@ -315,6 +349,7 @@ impl Account {
                     // The trailing run is measured from the new average, so
                     // the best price restarts at the add.
                     p.best_price = price;
+                    p.best_close = 0.0;
                 }
                 None => {
                     self.positions.insert(
@@ -331,6 +366,7 @@ impl Account {
                             opened_ms: ts,
                             last_fill_ms: ts,
                             best_price: price,
+                            best_close: 0.0,
                         },
                     );
                     self.flat_range.remove(symbol);
@@ -478,7 +514,7 @@ pub(crate) mod tests {
             ts: 0,
         };
         a.apply_fill("A", &fill(100.0));
-        a.positions.get_mut("A").unwrap().observe(100.0, 90.0);
+        a.positions.get_mut("A").unwrap().observe(100.0, 90.0, 95.0);
         a.apply_fill("A", &fill(110.0));
         let p = &a.positions["A"];
         assert_eq!(p.best_price, 110.0);

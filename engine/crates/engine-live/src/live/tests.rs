@@ -504,6 +504,34 @@ async fn a_refused_exit_is_tried_in_every_minute_it_is_due() {
 }
 
 #[tokio::test]
+async fn an_exit_no_longer_due_is_given_up_after_a_minute() {
+    let fake = exchange();
+    let exit = json!({"intraday": {"bar_minutes": 1}, "exit": {
+        "take_profit": 0.5,
+        "trailing": {
+            "threshold": 0.01, "retracement": 0.005,
+            "threshold_on_close": true, "recent_high": {"bars": 2, "min": 0.015}
+        }
+    }});
+    let mut t = holding(&fake, exit).await;
+    minute(&mut t, T0 + 2 * MINUTE_MS, 102.0, 2_000).await;
+    log(&fake);
+    fake.book().refuse = Some(ExchangeError::Rejected {
+        code: "110007".into(),
+        msg: "ab not enough".into(),
+    });
+    let due = T0 + 3 * MINUTE_MS;
+    minute(&mut t, due, 101.0, 2_000).await;
+    assert_eq!(log(&fake).last().unwrap(), "t 0.1 @ 0");
+    pass(&mut t, due + 50_000).await;
+    assert_eq!(log(&fake).last().unwrap(), "t 0.1 @ 0");
+    // The high is older than two bars now.
+    minute(&mut t, due + MINUTE_MS, 101.0, 5_000).await;
+    let l = log(&fake);
+    assert!(l.iter().all(|x| !x.starts_with('t')), "{l:?}");
+}
+
+#[tokio::test]
 async fn a_held_symbol_without_a_price_keeps_its_orders() {
     let fake = exchange();
     let t = holding(&fake, json!({})).await;

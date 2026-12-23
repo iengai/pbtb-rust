@@ -184,6 +184,7 @@ mod tests {
             opened_ms: 0,
             last_fill_ms: 0,
             best_price: avg,
+            best_close: 0.0,
         }
     }
 

@@ -413,7 +413,7 @@ pub fn run_with(
                     // The minute walk already observed every minute after a
                     // fill; the whole bar would include earlier ones.
                     if !walked.contains(s) {
-                        pos.observe(b.high, b.low);
+                        pos.observe(b.high, b.low, b.close);
                     }
                     match pos.side {
                         Side::Long => b.low,
@@ -785,7 +785,7 @@ impl Sim<'_> {
                             filled.push(k);
                         }
                         if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {
-                            pos.observe(m.high, m.low);
+                            pos.observe(m.high, m.low, m.close);
                         }
                     } else {
                         // A position that closed in this minute starts its

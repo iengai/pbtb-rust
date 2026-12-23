@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-23 -- trailing exit on closes and a recent high
+
+**Changed.** Workspace 0.2.8, `exit.trailing.threshold_on_close` and `exit.trailing.recent_high` (`docs/DESIGN.md`, Decision step); no existing config changes. `Position.best_close` is new in the saved account and defaults to 0, so a position held across the update counts closes from then on. Why: Iron Edge closes at the market only on such a run; the rule without them closed 23 of 166 real cycles early.
+
+**Verified.** Unit tests per option, and a live test that the exit is given up a minute after it was last due. Backtest on Bybit 1m candles against Iron Edge's own fills, F1 for entry / add / exit within 10 minutes, last 40% of the history: .71/.52/.57, against .73/.54/.54 without the options.
+
+**Next.** Build the engine image, update ironedge-paper's config, compare with new fills about 12-30.
+
 ## 2026-12-23 -- real accounts
 
 **Changed.** Workspace 0.2.7. `engine-live` trades a real Bybit account (`docs/DESIGN.md`, Real accounts) through `runner/crates/exchange-bybit`, the client the rs bots trade with. Off unless the bot has a real key and the config sets `live.real_money`. `Account::extend_fill` counts the parts of one order as one leg. Both engine images now build with `runner/` as a second context. Why: the owner wants a small high-risk tier of copied strategies on real money, and all but one run on this engine.
