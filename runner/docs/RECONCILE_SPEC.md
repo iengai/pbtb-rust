@@ -585,7 +585,8 @@ capacity (`exe.py:958-975`). Ported 2026-09-08 as
 - **Interaction with 2.9**: churn admission reads
   `_churn_gate_market_distance` from this filter (the pre-create snapshot's
   `last`, which can differ from the planning ticker when a refetch
-  happened); an order without it is deferred `market_distance_unavailable`.
+  happened); an order without it is deferred `market_distance_unavailable`
+  (line 9 excepts an uncovered close, D48).
   The Rust `OrderRec.market_distance` carries it.
 - **Fake harness / plancheck**: the fake ticker is `bid = ask = last =
   step price` (`exchanges/fake.py:649`) and `utc_ms` is pinned to scenario
