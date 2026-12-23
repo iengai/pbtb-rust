@@ -1,7 +1,7 @@
 //! Where a bot keeps what must outlive its task: the account, a paper bot's
 //! resting orders and the fill log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -79,8 +79,15 @@ pub struct LiveState {
     pub fills_through_ms: Ms,
     /// Executions already applied, by id, with their times.
     pub seen_fills: BTreeMap<String, Ms>,
-    /// Per held symbol, the order that made the latest opening or add fill.
-    pub opening_order: BTreeMap<String, String>,
+    /// Per held symbol, the orders that opened or added to it, oldest first:
+    /// a leg each.
+    pub opening_orders: BTreeMap<String, Vec<String>>,
+    /// Quantity executed so far of each order that is open or in
+    /// `opening_orders`.
+    pub executed: BTreeMap<String, f64>,
+    /// Held symbols whose ladder leg is unknown: they take no adds until they
+    /// close.
+    pub no_adds: BTreeSet<String>,
     /// Per symbol, when its position was last taken over from the exchange:
     /// executions up to then are part of it.
     pub adopted: BTreeMap<String, Ms>,
@@ -98,7 +105,9 @@ impl LiveState {
             account: Account::new(balance),
             fills_through_ms: now,
             seen_fills: BTreeMap::new(),
-            opening_order: BTreeMap::new(),
+            opening_orders: BTreeMap::new(),
+            executed: BTreeMap::new(),
+            no_adds: BTreeSet::new(),
             adopted: BTreeMap::new(),
             observed_to_ms: 0,
             decided_to_ms: 0,

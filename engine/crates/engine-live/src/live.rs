@@ -24,15 +24,16 @@ use crate::intraday;
 use crate::paper::settled_by;
 use crate::store::LiveState;
 
-/// How long the account may differ from the exchange's positions before the
-/// exchange's are taken: executions are listed later than positions move.
+/// How long the account may differ from the exchange before the exchange is
+/// taken as it is: executions are listed later than positions and orders
+/// move.
 const ADOPT_AFTER_MS: Ms = 30_000;
 /// How far back each pass re-reads executions, for ones listed late.
 const FILL_OVERLAP_MS: Ms = 600_000;
 /// A minute decided later than this after its close opens nothing: its price
 /// is gone.
 const ENTRY_FRESH_MS: Ms = 30_000;
-/// How long a refused order waits before it is tried again.
+/// How long a refused opening order waits before it is tried again.
 const REFUSED_HOLD_MS: Ms = 300_000;
 /// How long a forced exit is retried while the position is still there.
 const EXIT_RETRY_MS: Ms = 60_000;
@@ -49,9 +50,9 @@ pub enum StartError {
     Refused(String),
 }
 
-/// Why this strategy cannot trade a real account, if it cannot: the
-/// mechanisms below fill inside a minute in the backtest and paper, and
-/// nothing here places them.
+/// Why this strategy cannot trade a real account, if it cannot: it must name
+/// its symbols, and stops, scan adds, entry bands and pullbacks, which the
+/// backtest and paper fill, are not placed here.
 pub fn unsupported(cfg: &StrategyConfig) -> Option<&'static str> {
     let include = cfg.universe.include.as_deref().unwrap_or_default();
     if include.is_empty() {
@@ -72,12 +73,12 @@ pub fn unsupported(cfg: &StrategyConfig) -> Option<&'static str> {
     None
 }
 
-/// What one pass over the exchange found.
-#[derive(Debug, Default)]
-pub struct Synced {
-    pub fills: Vec<Fill>,
-    /// Whether every position agrees with the exchange's.
-    pub agree: bool,
+/// An order of ours last known to be open.
+struct Working {
+    symbol: String,
+    qty: f64,
+    /// Since when it is neither listed nor fully executed.
+    lost_since: Option<Ms>,
 }
 
 /// Drives the strategy on a real account.
@@ -94,6 +95,11 @@ pub struct LiveTrader {
     /// By exchange symbol (`BTCUSDT`), the strategy's own symbols only.
     specs: BTreeMap<String, MarketSpec>,
     open_orders: Vec<ex::OpenOrder>,
+    /// By order id.
+    working: BTreeMap<String, Working>,
+    /// Symbols whose position or orders the exchange has yet to explain.
+    /// Nothing is ordered on them.
+    unsettled: BTreeSet<String>,
     /// Since when a symbol's position has differed from the exchange's.
     differs_since: BTreeMap<String, Ms>,
     /// Forced exits still to be done, with the time they were decided.
@@ -133,8 +139,32 @@ impl LiveTrader {
         let positions = exchange.fetch_positions().await?;
         let orders = exchange.fetch_open_orders().await?;
         let balance = exchange.fetch_balance().await?.total_usdt;
+        let other_side = |p: &&ex::Position| {
+            side_of(p.pside) != cfg.side && specs.values().any(|m| m.symbol == p.symbol)
+        };
+        if let Some(p) = positions.iter().find(other_side) {
+            return Err(StartError::Refused(format!(
+                "{} is held on the other side",
+                p.symbol
+            )));
+        }
         let state = match saved {
-            Some(s) => s,
+            Some(mut s) => {
+                let held = &s.account.positions;
+                let foreign = held
+                    .iter()
+                    .find(|(k, p)| !include.contains(k) || p.side != cfg.side);
+                if let Some((symbol, _)) = foreign {
+                    return Err(StartError::Refused(format!(
+                        "the bot holds {symbol}, which this config does not trade"
+                    )));
+                }
+                // Flat, the account may have been refilled or replaced.
+                if held.is_empty() && positions.is_empty() {
+                    s.starting_balance = balance;
+                }
+                s
+            }
             None if positions.is_empty() && orders.is_empty() => LiveState::new(balance, now),
             None => {
                 return Err(StartError::Refused(format!(
@@ -172,6 +202,8 @@ impl LiveTrader {
             instruments,
             specs,
             open_orders: Vec::new(),
+            working: BTreeMap::new(),
+            unsettled: BTreeSet::new(),
             differs_since: BTreeMap::new(),
             exits: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -201,16 +233,19 @@ impl LiveTrader {
             && self.state.account.balance < WIPED_OUT_SHARE * self.state.starting_balance
     }
 
-    /// Reads the exchange into the account: new executions, positions,
-    /// balance, open orders.
-    pub async fn sync(&mut self, now: Ms) -> Result<Synced, ExchangeError> {
+    /// Reads the exchange into the account and returns the new fills.
+    ///
+    /// The order of the reads matters. An order that fills after the open
+    /// orders are read is still listed, so it is not placed again; a fill
+    /// after the executions are read shows as a position that differs.
+    pub async fn sync(&mut self, now: Ms) -> Result<Vec<Fill>, ExchangeError> {
+        let orders = self.exchange.fetch_open_orders().await?;
         let from = (self.state.fills_through_ms - FILL_OVERLAP_MS).max(self.state.started_ms);
         let listed = self
             .exchange
             .fetch_fills(None, Some(from as u64), None)
             .await?;
         let positions = self.exchange.fetch_positions().await?;
-        let orders = self.exchange.fetch_open_orders().await?;
         let balance = self.exchange.fetch_balance().await?;
 
         let mut fills = Vec::new();
@@ -220,10 +255,60 @@ impl LiveTrader {
         self.state.fills_through_ms = now;
         let keep = from - FILL_OVERLAP_MS;
         self.state.seen_fills.retain(|_, ts| *ts >= keep);
-        let agree = self.compare(&positions, now);
+        self.unsettled.clear();
+        self.track(&orders, now);
+        self.compare(&positions, now);
         self.state.account.balance = balance.total_usdt;
         self.open_orders = orders;
-        Ok(Synced { fills, agree })
+        Ok(fills)
+    }
+
+    /// Whether every symbol agrees with the exchange.
+    pub fn settled(&self) -> bool {
+        self.unsettled.is_empty()
+    }
+
+    /// Follows our orders: one that is no longer listed, was not cancelled
+    /// here and is not fully executed has an execution still to come. After
+    /// `ADOPT_AFTER_MS` the exchange must have cancelled it.
+    fn track(&mut self, orders: &[ex::OpenOrder], now: Ms) {
+        for o in orders.iter().filter(|o| ours(o)) {
+            let executed = self.state.executed.get(&o.id).copied().unwrap_or(0.0);
+            let w = self.working.entry(o.id.clone()).or_insert(Working {
+                symbol: o.symbol.clone(),
+                qty: o.qty + executed,
+                lost_since: None,
+            });
+            w.lost_since = None;
+        }
+        let Self {
+            working,
+            specs,
+            state,
+            unsettled,
+            ..
+        } = self;
+        working.retain(|id, w| {
+            if orders.iter().any(|o| &o.id == id) {
+                return true;
+            }
+            let Some(spec) = specs.values().find(|m| m.symbol == w.symbol) else {
+                return false;
+            };
+            let executed = state.executed.get(id).copied().unwrap_or(0.0);
+            if executed > w.qty - spec.qty_step / 2.0 {
+                return false;
+            }
+            if now - *w.lost_since.get_or_insert(now) >= ADOPT_AFTER_MS {
+                tracing::warn!(symbol = %spec.id, order = %id, "an order is gone without an execution");
+                return false;
+            }
+            unsettled.insert(spec.id.clone());
+            true
+        });
+        state.executed.retain(|id, _| {
+            working.contains_key(id) || state.opening_orders.values().flatten().any(|o| o == id)
+        });
     }
 
     fn on_execution(&mut self, f: &ex::Fill) -> Option<Fill> {
@@ -232,6 +317,7 @@ impl LiveTrader {
             return None;
         }
         let spec = self.specs.values().find(|m| m.symbol == f.symbol)?;
+        *self.state.executed.entry(f.order_id.clone()).or_default() += f.qty;
         let symbol = spec.id.clone();
         if side_of(f.pside) != self.cfg.side {
             tracing::warn!(%symbol, "an execution on the other side; ignored");
@@ -268,18 +354,21 @@ impl LiveTrader {
             ts,
         };
         let account = &mut self.state.account;
-        let same_order = self.state.opening_order.get(&symbol) == Some(&f.order_id);
-        if opening && same_order {
-            account.extend_fill(&symbol, &x);
+        if opening {
+            let orders = self.state.opening_orders.entry(symbol.clone()).or_default();
+            if orders.contains(&f.order_id) {
+                let latest = orders.last() == Some(&f.order_id);
+                account.extend_fill(&symbol, &x, latest);
+            } else {
+                account.apply_fill(&symbol, &x);
+                orders.push(f.order_id.clone());
+            }
         } else {
             account.apply_fill(&symbol, &x);
-        }
-        if opening {
-            self.state
-                .opening_order
-                .insert(symbol.clone(), f.order_id.clone());
-        } else if !account.positions.contains_key(&symbol) {
-            self.state.opening_order.remove(&symbol);
+            if !account.positions.contains_key(&symbol) {
+                self.state.opening_orders.remove(&symbol);
+                self.state.no_adds.remove(&symbol);
+            }
         }
         let reason =
             f.client_id
@@ -305,8 +394,7 @@ impl LiveTrader {
     /// Compares every position with the exchange's and takes the exchange's
     /// where they have differed for `ADOPT_AFTER_MS`: a liquidation or an
     /// auto-deleveraging is not a trade execution.
-    fn compare(&mut self, positions: &[ex::Position], now: Ms) -> bool {
-        let mut agree = true;
+    fn compare(&mut self, positions: &[ex::Position], now: Ms) {
         for (symbol, spec) in &self.specs {
             let real = positions
                 .iter()
@@ -319,7 +407,7 @@ impl LiveTrader {
             }
             let since = *self.differs_since.entry(symbol.clone()).or_insert(now);
             if now - since < ADOPT_AFTER_MS {
-                agree = false;
+                self.unsettled.insert(symbol.clone());
                 continue;
             }
             tracing::error!(
@@ -329,7 +417,12 @@ impl LiveTrader {
                 "the position differs from the exchange's; taking the exchange's"
             );
             self.differs_since.remove(symbol);
-            self.state.adopted.insert(symbol.clone(), now);
+            // The exchange's own time of the size taken.
+            let as_of = real.and_then(|p| p.updated_ms).map_or(now, |t| t as Ms);
+            self.state.adopted.insert(symbol.clone(), as_of);
+            if gap > 0.0 {
+                self.state.no_adds.insert(symbol.clone());
+            }
             let account = &mut self.state.account;
             match (real, account.positions.get_mut(symbol)) {
                 (Some(r), Some(p)) => {
@@ -358,11 +451,11 @@ impl LiveTrader {
                 (None, _) => {
                     account.positions.remove(symbol);
                     account.last_exit_ms.insert(symbol.clone(), now);
-                    self.state.opening_order.remove(symbol);
+                    self.state.opening_orders.remove(symbol);
+                    self.state.no_adds.remove(symbol);
                 }
             }
         }
-        agree
     }
 
     /// Walks new 1m bars into the account: ranges, intraday bars, prices.
@@ -401,14 +494,15 @@ impl LiveTrader {
     }
 
     /// Decides on the minutes observed and brings the exchange's orders in
-    /// line. The newest minute is decided once: its forced exits and, while
-    /// it is fresh, its entries. Returns whether a market order was sent.
-    /// Call only after a [`Self::sync`] that agreed.
+    /// line with the last [`Self::sync`], on settled symbols. The newest
+    /// minute is decided once every symbol is settled: its forced exits and,
+    /// while it is fresh, its entries. Returns whether a market order was
+    /// sent.
     pub async fn act(&mut self, now: Ms) -> Result<bool, ExchangeError> {
         let at = self.state.observed_to_ms;
         let plan = self.plan(at);
         let mut entries = Vec::new();
-        if at > self.state.decided_to_ms {
+        if at > self.state.decided_to_ms && self.settled() {
             self.state.decided_to_ms = at;
             let fresh = now - at <= ENTRY_FRESH_MS;
             for o in plan.market {
@@ -428,13 +522,16 @@ impl LiveTrader {
             .resting
             .iter()
             .filter(|o| !self.exits.contains_key(&o.symbol))
+            .filter(|o| o.reduce_only || !self.state.no_adds.contains(&o.symbol))
             .filter_map(|o| self.new_order(o))
             .collect();
         let (stale, missing) = self.difference(desired);
         let mut moved = BTreeSet::new();
         for (order, ack) in stale.iter().zip(self.exchange.cancel_orders(&stale).await) {
             match ack {
-                Ok(a) if !a.already_gone => {}
+                Ok(a) if !a.already_gone => {
+                    self.working.remove(&order.0);
+                }
                 // It may have filled: the next pass knows.
                 Ok(_) => {
                     moved.insert(order.1.clone());
@@ -450,6 +547,7 @@ impl LiveTrader {
         let mut orders: Vec<ex::NewOrder> = self
             .exits
             .iter()
+            .filter(|(s, _)| !self.unsettled.contains(*s))
             .filter_map(|(s, (reason, _))| {
                 let p = self.state.account.positions.get(s)?;
                 Some(Order {
@@ -477,18 +575,28 @@ impl LiveTrader {
             .zip(self.exchange.create_orders(&orders).await)
         {
             match result {
-                Ok(_) => {
+                Ok(placed) => {
                     sent |= o.is_market();
+                    self.working.insert(
+                        placed.id,
+                        Working {
+                            symbol: o.symbol.clone(),
+                            qty: o.qty,
+                            lost_since: None,
+                        },
+                    );
                     tracing::info!(
                         symbol = %o.symbol, id = %o.client_id, side = ?o.side, qty = o.qty,
                         price = o.price, market = o.is_market(), "[order]"
                     );
                 }
                 Err(e @ ExchangeError::Auth(_)) => return Err(e),
-                Err(e @ ExchangeError::Rejected { .. }) => {
+                Err(ref e @ ExchangeError::Rejected { ref code, .. }) => {
                     tracing::error!(symbol = %o.symbol, id = %o.client_id, qty = o.qty, price = o.price, "refused: {e}");
-                    // A market order is decided anew each time instead.
-                    if !o.is_market() {
+                    // A take-profit is sent again at the next pass, a forced
+                    // exit for `EXIT_RETRY_MS`, an entry never. Codes 10xxx
+                    // are the request's trouble (time, server), not the order's.
+                    if !o.is_market() && !o.reduce_only && code.starts_with("11") {
                         self.refused.insert(key(o), now + REFUSED_HOLD_MS);
                     }
                 }
@@ -561,14 +669,19 @@ impl LiveTrader {
     fn difference(&self, desired: Vec<ex::NewOrder>) -> (Vec<(String, String)>, Vec<ex::NewOrder>) {
         let mut missing = desired;
         let mut stale = Vec::new();
+        missing.retain(|d| {
+            let unsettled = |s: &String| self.specs.get(s).is_some_and(|m| m.symbol == d.symbol);
+            !self.unsettled.iter().any(unsettled)
+        });
         for (symbol, spec) in &self.specs {
             let held = self.state.account.positions.contains_key(symbol);
+            // Without a price nothing is decided for a held symbol.
+            let undecided = held && !self.prices.contains_key(symbol);
+            if undecided || self.unsettled.contains(symbol) {
+                continue;
+            }
             for o in self.open_orders.iter().filter(|o| o.symbol == spec.symbol) {
-                if !o
-                    .client_id
-                    .as_deref()
-                    .is_some_and(|c| c.starts_with(ORDER_PREFIX))
-                {
+                if !ours(o) {
                     continue;
                 }
                 let same = missing.iter().position(|d| {
@@ -579,7 +692,13 @@ impl LiveTrader {
                         && (d.qty - o.qty).abs() < spec.qty_step / 2.0
                 });
                 // The rest of an add already counted as a leg.
-                let partly = held && self.state.opening_order.get(symbol) == Some(&o.id);
+                let partly = held
+                    && !self.exits.contains_key(symbol)
+                    && self
+                        .state
+                        .opening_orders
+                        .get(symbol)
+                        .is_some_and(|ids| ids.contains(&o.id));
                 match same {
                     Some(i) => {
                         missing.remove(i);
@@ -591,6 +710,12 @@ impl LiveTrader {
         }
         (stale, missing)
     }
+}
+
+/// Whether this engine placed `o`.
+fn ours(o: &ex::OpenOrder) -> bool {
+    let id = o.client_id.as_deref();
+    id.is_some_and(|c| c.starts_with(ORDER_PREFIX))
 }
 
 fn key(o: &ex::NewOrder) -> (String, String) {

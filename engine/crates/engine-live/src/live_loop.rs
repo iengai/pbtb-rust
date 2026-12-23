@@ -2,11 +2,12 @@
 //! minutes that closed, decide, place. Any failed step is left for the next
 //! pass, which starts from what the exchange says.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use engine_core::domain::market::{Candle, HOUR_MS, MINUTE_MS, Ms};
-use engine_live::bybit::{BASE_URL, BybitPublic};
+use engine_live::bybit::{BASE_URL, BybitPublic, Interval};
 use engine_live::envelope::{BotConfig, RealMoney};
 use engine_live::live::{LiveTrader, StartError};
 use engine_live::memory;
@@ -16,7 +17,7 @@ use pb_exchange_bybit::{ExchangeClient, ExchangeError};
 
 use crate::{
     EXIT_BAD_CONFIG, EXIT_CANNOT_START, EXIT_KEY_REFUSED, EXIT_WIPED_OUT, HourSink, fail,
-    feed_hours, minute_window, now_ms, record,
+    feed_hours, now_ms, record,
 };
 
 /// The pause between two passes: how long a filled add waits for its new
@@ -26,6 +27,8 @@ const PASS: Duration = Duration::from_secs(3);
 const AFTER_MARKET: Duration = Duration::from_millis(500);
 /// A minute is read this long after it closes, so the exchange has it.
 const SETTLE_MS: Ms = 2_000;
+/// The longest one symbol's candles may take.
+const READ_LIMIT: Duration = Duration::from_secs(5);
 /// The most history walked for a held position's best price after downtime.
 const CATCH_UP_MS: Ms = 48 * HOUR_MS;
 /// Refusals of the key in a row before giving up.
@@ -123,6 +126,9 @@ async fn start(
             format!("the saved live state is unreadable: {e}"),
         ),
     };
+    let holding = saved
+        .as_ref()
+        .is_some_and(|s| !s.account.positions.is_empty());
     let mut delay = Duration::from_secs(1);
     for attempt in 1.. {
         let started = LiveTrader::start(
@@ -136,12 +142,11 @@ async fn start(
         match started {
             Ok(t) => return t,
             Err(StartError::Exchange(ExchangeError::Auth(e))) => fail(EXIT_KEY_REFUSED, e),
-            Err(StartError::Exchange(
-                e @ (ExchangeError::Network(_) | ExchangeError::RateLimited { .. }),
-            )) if attempt < 8 => {
+            // Giving up would leave a held position to itself.
+            Err(StartError::Exchange(e)) if attempt < 8 || holding => {
                 tracing::warn!(attempt, "starting: {e}; retrying");
                 tokio::time::sleep(delay).await;
-                delay *= 2;
+                delay = (delay * 2).min(Duration::from_secs(60));
             }
             Err(e) => fail(EXIT_CANNOT_START, e),
         }
@@ -157,11 +162,11 @@ async fn pass(
     warmup: Ms,
     fed_to: &mut Ms,
 ) -> Result<Duration, ExchangeError> {
-    let synced = trader.sync(now_ms()).await?;
-    if !synced.fills.is_empty() {
+    let fills = trader.sync(now_ms()).await?;
+    if !fills.is_empty() {
         // The account first: a fill logged but not saved would be logged again.
         save(store, trader).await;
-        record(store, store::LIVE_FILLS_LOG, &synced.fills).await;
+        record(store, store::LIVE_FILLS_LOG, &fills).await;
     }
 
     let closed = (now_ms() - SETTLE_MS).div_euclid(MINUTE_MS) * MINUTE_MS;
@@ -175,29 +180,52 @@ async fn pass(
     let minute = closed > trader.state.observed_to_ms;
     if minute {
         let from = trader.state.observed_to_ms.max(closed - CATCH_UP_MS);
-        let Some(bars) = minute_window(market, trader.watched(), from, closed, false).await else {
-            tracing::warn!(from, closed, "1m window incomplete; retrying");
-            return Ok(PASS);
-        };
-        trader.observe(&bars, closed);
-        if let Some((from, symbols)) = trader.missing_closes()
-            && let Some(bars) = minute_window(market, symbols, from, closed, false).await
-        {
-            trader.fill_closes(&bars);
+        // Without the candles the orders still follow the fills.
+        if let Some(bars) = window(market, trader.watched(), from, closed).await {
+            trader.observe(&bars, closed);
+            if let Some((from, symbols)) = trader.missing_closes()
+                && let Some(bars) = window(market, symbols, from, closed).await
+            {
+                trader.fill_closes(&bars);
+            }
         }
     }
-    let mut pause = PASS;
-    if synced.agree {
-        if trader.act(now_ms()).await? {
-            pause = AFTER_MARKET;
-        }
-    } else {
-        tracing::info!("positions differ from the exchange's; waiting");
+    if !trader.settled() {
+        tracing::info!("the exchange has yet to explain a position or an order; waiting");
     }
+    let sent = trader.act(now_ms()).await?;
     if minute {
         save(store, trader).await;
     }
-    Ok(pause)
+    Ok(if sent { AFTER_MARKET } else { PASS })
+}
+
+/// The `[from, to)` 1m bars of `symbols`, or `None` if one cannot be read
+/// now. It does not retry: the next pass does, and orders must not wait.
+async fn window(
+    market: &BybitPublic,
+    symbols: BTreeSet<String>,
+    from: Ms,
+    to: Ms,
+) -> Option<BTreeMap<String, Vec<Candle>>> {
+    let mut out = BTreeMap::new();
+    for s in symbols {
+        let bars = tokio::time::timeout(READ_LIMIT, market.klines(&s, Interval::Minute, from, to));
+        match bars.await {
+            Ok(Ok(b)) => {
+                out.insert(s, b);
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(symbol = %s, "1m bars: {e}");
+                return None;
+            }
+            Err(_) => {
+                tracing::warn!(symbol = %s, "1m bars: too slow");
+                return None;
+            }
+        }
+    }
+    Some(out)
 }
 
 fn heartbeat(trader: &LiveTrader) {

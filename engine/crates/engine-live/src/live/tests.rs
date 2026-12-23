@@ -22,6 +22,10 @@ struct Book {
     /// Every create and cancel, in order.
     log: Vec<String>,
     refuse: Option<ExchangeError>,
+    /// Fills `(id, qty, ts)` right after the open orders are read.
+    after_orders: Option<(&'static str, f64, Ms)>,
+    /// Keeps new executions out of the list.
+    late: bool,
     next: u64,
 }
 
@@ -125,7 +129,12 @@ impl ExchangeClient for Fake {
         Ok(self.book().positions.clone())
     }
     async fn fetch_open_orders(&self) -> Result<Vec<ex::OpenOrder>, ExchangeError> {
-        Ok(self.book().orders.clone())
+        let orders = self.book().orders.clone();
+        let fill = self.book().after_orders.take();
+        if let Some((id, qty, ts)) = fill {
+            self.fill(id, qty, ts);
+        }
+        Ok(orders)
     }
     async fn fetch_tickers(&self) -> Result<Vec<ex::Ticker>, ExchangeError> {
         unimplemented!()
@@ -145,6 +154,9 @@ impl ExchangeClient for Fake {
         start_ms: Option<u64>,
         _: Option<u64>,
     ) -> Result<Vec<ex::Fill>, ExchangeError> {
+        if self.book().late {
+            return Ok(Vec::new());
+        }
         let from = start_ms.unwrap_or(0);
         let fills = self.book().fills.clone();
         Ok(fills
@@ -263,7 +275,7 @@ async fn trader(fake: &Arc<Fake>, extra: serde_json::Value) -> LiveTrader {
 
 /// The minute closing at `to` trades at `price`; then one pass `late` ms
 /// after it.
-async fn minute(t: &mut LiveTrader, to: Ms, price: f64, late: Ms) -> Synced {
+async fn minute(t: &mut LiveTrader, to: Ms, price: f64, late: Ms) -> Vec<Fill> {
     let bar = Candle {
         ts: to - MINUTE_MS,
         open: price,
@@ -276,12 +288,10 @@ async fn minute(t: &mut LiveTrader, to: Ms, price: f64, late: Ms) -> Synced {
     pass(t, to + late).await
 }
 
-async fn pass(t: &mut LiveTrader, now: Ms) -> Synced {
-    let synced = t.sync(now).await.unwrap();
-    if synced.agree {
-        t.act(now).await.unwrap();
-    }
-    synced
+async fn pass(t: &mut LiveTrader, now: Ms) -> Vec<Fill> {
+    let fills = t.sync(now).await.unwrap();
+    t.act(now).await.unwrap();
+    fills
 }
 
 fn log(fake: &Fake) -> Vec<String> {
@@ -310,7 +320,7 @@ async fn opens_ladders_and_takes_profit() {
     fake.book().orders[0].price = 100.0;
     fake.fill("pbtb1-e", 0.1, T0 + 2_100);
     let s = pass(&mut t, T0 + 2_500).await;
-    assert_eq!(s.fills[0].reason, Reason::Entry);
+    assert_eq!(s[0].reason, Reason::Entry);
     assert_eq!(log(&fake), ["p 0.1 @ 101", "a 0.2 @ 98", "a 0.4 @ 96"]);
     pass(&mut t, T0 + 5_500).await;
     assert!(log(&fake).is_empty(), "nothing to change");
@@ -326,7 +336,7 @@ async fn opens_ladders_and_takes_profit() {
     // The take-profit fills; the leftover add goes.
     fake.fill("pbtb1-p", 0.3, T0 + 9_000);
     let s = pass(&mut t, T0 + 11_500).await;
-    assert_eq!(s.fills[0].reason, Reason::TakeProfit);
+    assert_eq!(s[0].reason, Reason::TakeProfit);
     assert_eq!(log(&fake), ["cancel @ 96"]);
     assert!(t.state.account.positions.is_empty());
 }
@@ -346,6 +356,95 @@ async fn an_add_filled_in_parts_is_one_leg_and_keeps_its_rest() {
     let p = &t.state.account.positions[SYM];
     assert_eq!(p.legs, 2);
     assert!((p.qty - 0.3).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn an_add_that_fills_between_two_reads_is_not_placed_again() {
+    for part in [0.2, 0.05] {
+        let fake = exchange();
+        let mut t = holding(&fake, json!({})).await;
+        log(&fake);
+        fake.book().after_orders = Some(("pbtb1-a", part, T0 + 3_000));
+        pass(&mut t, T0 + 3_100).await;
+        pass(&mut t, T0 + 6_100).await;
+        let l = log(&fake);
+        assert!(!l.iter().any(|x| x.starts_with("a ")), "{l:?}");
+        assert_eq!(t.state.account.positions[SYM].legs, 2);
+    }
+}
+
+#[tokio::test]
+async fn an_order_that_vanished_waits_for_its_execution() {
+    let fake = exchange();
+    let mut t = holding(&fake, json!({})).await;
+    log(&fake);
+    fake.fill("pbtb1-a", 0.2, T0 + 3_000);
+    fake.book().late = true;
+    let filled = std::mem::replace(&mut fake.book().positions[0], position(0.1, 100.0));
+    pass(&mut t, T0 + 3_100).await;
+    assert!(!t.settled() && log(&fake).is_empty());
+    fake.book().positions[0] = filled;
+    fake.book().late = false;
+    pass(&mut t, T0 + 6_100).await;
+    assert!(t.settled());
+    assert_eq!(log(&fake).len(), 2, "the take-profit moves");
+}
+
+#[tokio::test]
+async fn parts_of_two_adds_in_any_order_are_two_legs() {
+    let fake = exchange();
+    let mut t = holding(&fake, json!({})).await;
+    fake.fill("pbtb1-a", 0.05, T0 + 3_000);
+    pass(&mut t, T0 + 3_100).await;
+    fake.fill("pbtb1-a", 0.15, T0 + 4_000);
+    fake.fill("pbtb1-a", 0.4, T0 + 4_000);
+    let n = fake.book().fills.len();
+    fake.book().fills.swap(n - 1, n - 2);
+    pass(&mut t, T0 + 6_000).await;
+    let p = &t.state.account.positions[SYM];
+    assert_eq!((p.legs, p.last_fill_qty), (3, 0.4));
+    assert!((p.qty - 0.7).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn a_position_that_grew_unexplained_takes_no_adds() {
+    let fake = exchange();
+    let mut t = holding(&fake, json!({})).await;
+    fake.fill("pbtb1-a", 0.2, T0 + 3_000);
+    fake.book().late = true;
+    pass(&mut t, T0 + 4_000).await;
+    log(&fake);
+    pass(&mut t, T0 + 4_000 + ADOPT_AFTER_MS).await;
+    let l = log(&fake);
+    assert!(l.iter().any(|x| x.starts_with("p 0.3")), "{l:?}");
+    assert!(!l.iter().any(|x| x.starts_with("a ")), "{l:?}");
+    fake.book().late = false;
+    let s = pass(&mut t, T0 + 7_000 + ADOPT_AFTER_MS).await;
+    assert!(s.is_empty());
+    assert!((t.state.account.positions[SYM].qty - 0.3).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn a_restart_refuses_a_config_that_does_not_trade_what_is_held() {
+    let fake = exchange();
+    let t = holding(&fake, json!({})).await;
+    let mut saved = t.state.clone();
+    let p = saved.account.positions.remove(SYM).unwrap();
+    saved.account.positions.insert("BUSDT".into(), p);
+    let r = LiveTrader::start(cfg(json!({})), fake.clone(), Some(saved), 10, T0).await;
+    assert!(matches!(r, Err(StartError::Refused(_))));
+}
+
+#[tokio::test]
+async fn a_held_symbol_without_a_price_keeps_its_orders() {
+    let fake = exchange();
+    let t = holding(&fake, json!({})).await;
+    let mut t = LiveTrader::start(cfg(json!({})), fake.clone(), Some(t.state), 10, T0)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    log(&fake);
+    pass(&mut t, T0 + 10_000).await;
+    assert!(log(&fake).is_empty());
 }
 
 #[tokio::test]
@@ -385,11 +484,14 @@ async fn a_refused_resting_order_waits() {
         code: "110007".into(),
         msg: "ab not enough".into(),
     });
+    // The vanished orders are given up first.
     pass(&mut t, T0 + 10_000).await;
+    let t1 = T0 + 10_000 + ADOPT_AFTER_MS;
+    pass(&mut t, t1).await;
     assert_eq!(log(&fake).len(), 3);
-    pass(&mut t, T0 + 13_000).await;
-    assert!(log(&fake).is_empty());
-    pass(&mut t, T0 + 10_000 + REFUSED_HOLD_MS).await;
+    pass(&mut t, t1 + 3_000).await;
+    assert_eq!(log(&fake), ["p 0.1 @ 101"], "a take-profit does not wait");
+    pass(&mut t, t1 + REFUSED_HOLD_MS).await;
     assert_eq!(log(&fake).len(), 3);
 }
 
@@ -408,9 +510,11 @@ async fn a_forced_exit_cancels_first_and_is_retried() {
     assert_eq!(l.len(), 4, "{l:?}");
     assert!(l[..3].iter().all(|x| x.starts_with("cancel")), "{l:?}");
     assert_eq!(l[3], "t 0.1 @ 0");
-    // Lost on the way: sent again while the position is still there.
+    // Cancelled by the exchange: sent again while the position is there.
     fake.book().orders.clear();
     pass(&mut t, T0 + 3 * MINUTE_MS + 5_000).await;
+    assert!(log(&fake).is_empty(), "it may still execute");
+    pass(&mut t, T0 + 3 * MINUTE_MS + 5_000 + ADOPT_AFTER_MS).await;
     assert_eq!(log(&fake), ["t 0.1 @ 0"]);
 }
 
@@ -422,9 +526,11 @@ async fn nothing_is_ordered_while_positions_differ_then_the_exchange_wins() {
     // Liquidated: the position is gone and no trade says so.
     fake.book().positions.clear();
     let now = T0 + 10_000;
-    assert!(!pass(&mut t, now).await.agree);
+    pass(&mut t, now).await;
+    assert!(!t.settled());
     assert!(log(&fake).is_empty());
-    assert!(pass(&mut t, now + ADOPT_AFTER_MS).await.agree);
+    pass(&mut t, now + ADOPT_AFTER_MS).await;
+    assert!(t.settled());
     assert!(t.state.account.positions.is_empty());
     assert_eq!(log(&fake).len(), 3, "its orders are cancelled");
 }
@@ -453,7 +559,7 @@ async fn an_adopted_position_does_not_count_its_late_fill_again() {
     fake.book().execute(&order, 0.1, 100.0, now);
     fake.book().positions[0].size = 0.1;
     let s = pass(&mut t, now + ADOPT_AFTER_MS + 3_000).await;
-    assert!(s.agree && s.fills.is_empty());
+    assert!(t.settled() && s.is_empty());
     assert_eq!(t.state.account.positions[SYM].qty, 0.1);
 }
 
@@ -484,7 +590,7 @@ async fn a_restart_resumes_the_ladder_and_repeats_no_fill() {
         .unwrap_or_else(|e| panic!("{e}"));
     log(&fake);
     let s = minute(&mut t, T0 + MINUTE_MS, 98.0, 2_000).await;
-    assert!(s.agree && s.fills.is_empty());
+    assert!(t.settled() && s.is_empty());
     assert_eq!(t.state.account.positions[SYM].legs, 2);
     assert!(log(&fake).is_empty());
 }

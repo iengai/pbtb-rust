@@ -252,11 +252,12 @@ impl Account {
         Some(sum / length as f64)
     }
 
-    /// Applies a further execution of the order whose earlier executions made
-    /// the position's latest opening or add fill: the exchange can fill one
-    /// order in parts, and the ladder counts orders, not parts. A closing
-    /// execution, or one on a flat symbol, is an ordinary fill.
-    pub fn extend_fill(&mut self, symbol: &str, x: &Execution) -> FillEffect {
+    /// Applies a further execution of an order that already opened or added
+    /// to the position: the exchange can fill one order in parts, and the
+    /// ladder counts orders, not parts. `latest` says whether that order made
+    /// the latest fill, which then grows by this part. A closing execution, or
+    /// one on a flat symbol, is an ordinary fill.
+    pub fn extend_fill(&mut self, symbol: &str, x: &Execution, latest: bool) -> FillEffect {
         let p = match self.positions.get_mut(symbol) {
             Some(p) if x.order_side == x.side.opening() => p,
             _ => return self.apply_fill(symbol, x),
@@ -264,10 +265,12 @@ impl Account {
         let mean = |held: f64, at: f64| (at * held + x.price * x.qty) / (held + x.qty);
         p.avg_price = mean(p.qty, p.avg_price);
         p.qty += x.qty;
-        p.last_fill_price = mean(p.last_fill_qty, p.last_fill_price);
-        p.last_fill_qty += x.qty;
         p.last_fill_ms = x.ts;
-        p.best_price = p.last_fill_price;
+        if latest {
+            p.last_fill_price = mean(p.last_fill_qty, p.last_fill_price);
+            p.last_fill_qty += x.qty;
+            p.best_price = p.last_fill_price;
+        }
         if p.legs == 1 {
             p.first_fill_price = p.last_fill_price;
             p.first_fill_qty = p.last_fill_qty;
@@ -434,18 +437,23 @@ pub(crate) mod tests {
         let mut a = Account::new(100.0);
         let buy = |qty, price, ts| x(Side::Long, OrderSide::Buy, qty, price, 0.1, ts);
         a.apply_fill("X", &buy(1.0, 10.0, 0));
-        a.extend_fill("X", &buy(3.0, 12.0, 1));
+        a.extend_fill("X", &buy(3.0, 12.0, 1), true);
         let p = &a.positions["X"];
         assert_eq!((p.legs, p.qty, p.first_fill_qty), (1, 4.0, 4.0));
         assert_eq!((p.avg_price, p.first_fill_price), (11.5, 11.5));
         a.apply_fill("X", &buy(1.0, 9.0, 2));
-        a.extend_fill("X", &buy(1.0, 8.0, 3));
+        a.extend_fill("X", &buy(1.0, 8.0, 3), true);
         let p = &a.positions["X"];
         assert_eq!((p.legs, p.qty, p.last_fill_qty), (2, 6.0, 2.0));
         assert_eq!((p.last_fill_price, p.first_fill_price), (8.5, 11.5));
         assert_eq!((p.last_fill_ms, p.opened_ms), (3, 0));
         assert_eq!(a.opened_per_day[&0], 1);
         assert!((a.balance - 99.6).abs() < 1e-12);
+        // The rest of an earlier order leaves the latest fill as it was.
+        a.extend_fill("X", &buy(2.0, 12.0, 4), false);
+        let p = &a.positions["X"];
+        assert_eq!((p.legs, p.qty), (2, 8.0));
+        assert_eq!((p.last_fill_qty, p.last_fill_price), (2.0, 8.5));
     }
 
     #[test]

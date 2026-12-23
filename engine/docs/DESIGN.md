@@ -143,13 +143,19 @@ side) is skipped and counted.
   Executions go through `Account::apply_fill`, parts of one order as one leg;
   the balance is the exchange's (equity less unrealised PnL), so funding and
   fees are in it.
-- While a position differs from the exchange's nothing is ordered; after
-  30 s the exchange's is taken (a liquidation is not a trade execution).
+- Open orders are read before executions, and those before positions, so a
+  fill between two reads shows as a difference, never as a missing order. A
+  symbol whose position differs, or whose order vanished without an
+  execution, gets no orders; after 30 s the exchange is taken as it is (a
+  liquidation is not a trade execution). A position that grew that way takes
+  no more adds until it closes: its ladder leg is unknown.
 - Each closed minute is decided once: forced exits (orders cancelled first,
   retried for a minute) and, within 30 s of the close, entries at the market.
-  Resting orders are compared every pass and only the difference is sent; a
-  refused one waits 5 minutes.
-- A new bot needs a flat account. What the exchange does not say (ladder leg,
+  Resting orders are compared every pass, with or without new candles, and
+  only the difference is sent; a refused add waits 5 minutes, a take-profit
+  is sent again at the next pass.
+- A new bot needs a flat account, and a held position must fit the config it
+  restarts with. What the exchange does not say (ladder leg,
   opening time, best price) is in `engine_live_state.json`.
 - Refused at start: `exit.stop_loss`, `ladder.add_mode: scan`, an entry band
   or pullback, a strategy that does not name its symbols.
