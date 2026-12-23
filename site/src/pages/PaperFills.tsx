@@ -64,7 +64,7 @@ function FillRow({ fill: f }: { fill: PaperFill }) {
       <div className="num cell" data-label={p.qty}>
         {fmtNum(f.qty)}
       </div>
-      <div className="num cell value" data-label={p.value}>
+      <div className="num value">
         {fmtUsd(f.price * f.qty)}
       </div>
       <div className="num cell" data-label={p.fee}>
