@@ -13,7 +13,8 @@ No UI kit and no chart library: the charts are dependency-free SVG in
 Every page opens with the same picture (`components/Sea.tsx`): 0% is the
 surface of the water, a gain stands above it and a loss sinks below. A bot's
 line or bead is solid when it trades real money, dashed or hollow when its
-fills are simulated; coral is a loss or an alarm. On the config page's chart
+fills are simulated; coral is a loss or an alarm. A paper bot's trade list alone takes an
+exchange's colours, green for a buy or a gain and red for a sell or a loss. On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
 setting, as tokens at the top of `src/styles.css`; motion stops under
 `prefers-reduced-motion`.
@@ -72,7 +73,7 @@ returning `ReactNode`, which is why catalog files are `.tsx`. Components read `t
 `useT()`.
 
 The pure modules — `chart/returnCurve.ts`, `chart/showcase.ts`, `chart/combo.ts`, `chart/water.ts`,
-`pages/metrics.ts` — stay language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
+`pages/metrics.ts`, `pages/fillKind.ts` — stay language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
 sentences, and the React side (`ReturnSea.tsx`, `ComboChart.tsx`, the pages) resolves it through
 `t`.
 
