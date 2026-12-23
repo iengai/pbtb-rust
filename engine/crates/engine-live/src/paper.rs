@@ -272,7 +272,12 @@ impl PaperTrader {
             .collect();
         if !held.is_empty() {
             let since = state.resting_since_ms;
-            let prices = self.prices.clone();
+            // After a restart the last known price is a 1h close; the bars
+            // end at `at`.
+            let mut prices = self.prices.clone();
+            for (s, b) in bars.iter().filter_map(|(s, b)| Some((s, b.last()?))) {
+                prices.insert(s.clone(), b.close);
+            }
             self.replan_symbols(state, at, &prices, &BTreeSet::new(), &held);
             state.resting_since_ms = since;
         }
@@ -1200,7 +1205,9 @@ mod tests {
         bars.get_mut("A")
             .unwrap()
             .extend(minutes(t, 15, 99.0, 99.0).remove("A").unwrap());
+        trader.prices.insert("A".into(), 105.0);
         trader.fill_closes(&mut state, at, &bars);
+        assert_eq!(state.placed_at["A"], 99.0);
         assert_eq!(state.account.closes, closes);
         assert_eq!(resting(&state), vec![OrderKind::Limit { price: 99.5 }]);
         let fills = trader.on_minute_bars(&mut state, &minutes(t + 15 * MINUTE_MS, 1, 100.0, 99.0));
