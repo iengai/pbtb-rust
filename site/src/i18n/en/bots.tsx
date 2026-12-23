@@ -23,6 +23,8 @@ export const bots = {
     legend: "Solid is live, hollow is paper.",
     goTo: (name: string) => `See ${name}`,
     start: "Start",
+    showOff: (n: number) => `Show ${n} switched off`,
+    hideOff: "Hide switched off",
     kindLabel: "Filter",
     kinds: { all: "All", live: "Live", paper: "Paper" },
     chart: (range: string) => `Returns, ${range}`,
@@ -42,7 +44,7 @@ export const bots = {
     },
     empty: "No bots yet. Add one to get started.",
     note:
-      "“Stopped, should be running” is a bot you asked to run whose task is not. It comes back by itself after an " +
+      "“Down, should be on” is a bot you asked to run whose task is not. It comes back by itself after an " +
       "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits taken out.",
   },
 
@@ -52,8 +54,8 @@ export const bots = {
     running: "Running",
     starting: "Starting",
     stopping: "Stopping",
-    alarm: "Stopped, should be running",
-    leaving: "Running, but set to off",
+    alarm: "Down, should be on",
+    leaving: "Running, won't restart",
     off: "Off",
     unknown: "No task seen yet",
   },

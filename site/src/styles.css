@@ -14,6 +14,7 @@
   --accent: #1f5f80;
   --accent-ink: #ffffff;
   --up: #1f5f80;
+  --on: #1b7f56;
   --down: #9f2b3e;
   --alarm: #b8475a;
   --alarm-ink: #ffffff;
@@ -68,6 +69,7 @@
     --accent: #a6cbe0;
     --accent-ink: #07131d;
     --up: #a6cbe0;
+    --on: #6fd6a5;
     --down: #f2a6b0;
     --alarm: #e98491;
     --alarm-ink: #250610;
@@ -363,6 +365,11 @@ h2 a { color: inherit; }
 }
 .rows.paper-fills .tr { min-height: 44px; }
 .rows .num { text-align: right; }
+.fold {
+  display: block; width: 100%; min-height: 48px; padding: 0; border: 0; border-top: 1px solid var(--line);
+  background: none; color: var(--muted); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+}
+.fold:hover { color: var(--text); }
 .rows .who { display: flex; align-items: center; gap: 14px; }
 .rows .who > div { min-width: 0; }
 /* The row opens through this link's stretched area; what else the row links to
@@ -384,10 +391,25 @@ h2 a { color: inherit; }
 .trace .line.down { stroke: var(--curve-down); }
 .base { stroke: var(--edge); stroke-width: 1; stroke-opacity: .6; }
 
-.status { white-space: nowrap; color: var(--muted); }
-.status.ok { color: var(--accent); }
+.status { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; color: var(--muted); }
+.status.ok { color: var(--on); font-weight: 500; }
 .status.warn { color: var(--warn); }
 .status.bad { color: var(--down); font-weight: 500; }
+.sign { flex: none; overflow: visible; }
+.sign .disc { stroke: var(--muted); stroke-width: 1.8; }
+.sign .glyph { fill: var(--muted); }
+.sign.running .disc, .sign.leaving .disc { fill: var(--on); stroke: none; }
+.sign.running .glyph, .sign.leaving .glyph { fill: var(--ground); }
+.sign.running .halo { stroke: var(--on); stroke-width: 1.5; transform-origin: 13px 13px; animation: halo 2.6s ease-out infinite; }
+.sign.leaving .flag { fill: var(--warn); stroke: var(--ground); stroke-width: 2; }
+.sign.starting .disc, .sign.stopping .disc { stroke: var(--line); stroke-width: 2.6; }
+.sign .turn { stroke: var(--warn); stroke-width: 2.6; stroke-linecap: round; transform-origin: 13px 13px; animation: turn 1.1s linear infinite; }
+.sign.alarm .disc { fill: var(--alarm); stroke: none; }
+.sign.alarm .bang { stroke: var(--alarm-ink); stroke-width: 2.6; stroke-linecap: round; }
+.sign.unknown .disc { stroke-dasharray: 3 3.3; }
+@keyframes halo { from { opacity: .7; transform: scale(1); } 70%, to { opacity: 0; transform: scale(1.55); } }
+@keyframes turn { to { transform: rotate(360deg); } }
+.rows .tr.resting > :not(.state, .who) { opacity: .65; }
 
 .cumulative { position: relative; }
 .cumulative svg { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -628,6 +650,6 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .nav-user .who { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .crest svg, .foam svg, .bob, .ring { animation: none; }
+  .crest svg, .foam svg, .bob, .ring, .sign * { animation: none; }
   .one, .switch::after { transition: none; }
 }

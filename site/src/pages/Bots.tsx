@@ -15,7 +15,7 @@ import { runtimeLabel } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { loadReturns } from "./returnsApi";
-import { statusOf } from "../data/status";
+import { byStatus, statusOf } from "../data/status";
 
 const POLL_MS = 15_000;
 
@@ -73,13 +73,14 @@ export function Bots() {
   const t = useT();
   const { lang } = useLang();
   const { data, error, loading, reload } = useLoad(() => api.listBots(), "bots", POLL_MS);
-  const bots = data?.bots;
+  const bots = useMemo(() => (data ? byStatus(data.bots) : undefined), [data]);
   const series = useSeries(bots);
   const configs = useConfigs(bots);
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
   const [range, setRange] = useState(DEFAULT_RANGE);
   const [kind, setKind] = useState<Kind>("all");
   const [hot, setHot] = useState<string | null>(null);
+  const [unfolded, setUnfolded] = useState<{ live?: boolean; paper?: boolean }>({});
   const action = useAction();
 
   const curves = useMemo(() => {
@@ -91,6 +92,11 @@ export function Bots() {
     return out;
   }, [series, range]);
   const shown = (bots ?? []).filter((b) => kind === "all" || (kind === "paper") === b.paper);
+  // Switched-off bots are folded away, out of the list and the sea, until asked
+  // for. An account with nothing else has nothing to fold them behind.
+  const isOff = (b: BotSummary) => statusOf(b) === "off";
+  const allOff = bots?.every(isOff) ?? false;
+  const inView = (b: BotSummary) => !isOff(b) || allOff || unfolded[b.paper ? "paper" : "live"] === true;
   const both = bots?.some((b) => b.paper) && bots.some((b) => !b.paper);
 
   const configName = (id: string) => {
@@ -109,8 +115,9 @@ export function Bots() {
     <>
       {bots && bots.length > 0 && (
         <Fleet
-          bots={shown}
+          bots={shown.filter(inView)}
           all={bots}
+          contenders={allOff ? bots : bots.filter((b) => !isOff(b))}
           curves={curves}
           ready={series != null}
           hot={hot}
@@ -142,6 +149,7 @@ export function Bots() {
           (["live", "paper"] as const).map((g, i) => {
             const rows = shown.filter((b) => b.paper === (g === "paper"));
             if (rows.length === 0) return null;
+            const off = allOff ? 0 : rows.filter(isOff).length;
             const first = i === 0 || !shown.some((b) => !b.paper);
             return (
               <section key={g}>
@@ -165,14 +173,14 @@ export function Bots() {
                     <div>{t.bots.list.th.config}</div>
                     <div>{t.bots.list.th.runtime}</div>
                   </div>
-                  {rows.map((b) => {
+                  {rows.filter(inView).map((b) => {
                     const pts = curves[b.bot_id];
                     const ret = pts ? pts[pts.length - 1]!.v : null;
                     const status = statusOf(b);
                     return (
                       <div
                         key={b.bot_id}
-                        className="tr"
+                        className={status === "off" ? "tr resting" : "tr"}
                         onMouseEnter={() => setHot(b.bot_id)}
                         onMouseLeave={() => setHot(null)}
                       >
@@ -211,6 +219,16 @@ export function Bots() {
                     );
                   })}
                 </div>
+                {off > 0 && (
+                  <button
+                    type="button"
+                    className="fold"
+                    aria-expanded={unfolded[g] === true}
+                    onClick={() => setUnfolded((u) => ({ ...u, [g]: !u[g] }))}
+                  >
+                    {unfolded[g] ? t.bots.list.hideOff : t.bots.list.showOff(off)}
+                  </button>
+                )}
               </section>
             );
           })}
@@ -225,6 +243,7 @@ export function Bots() {
 function Fleet({
   bots,
   all,
+  contenders,
   curves,
   ready,
   hot,
@@ -236,6 +255,8 @@ function Fleet({
 }: {
   bots: BotSummary[];
   all: BotSummary[];
+  /** The bots the headline may name as leading. */
+  contenders: BotSummary[];
   curves: Record<string, Pt[]>;
   ready: boolean;
   hot: string | null;
@@ -259,7 +280,7 @@ function Fleet({
   const replay = useReplay(ready && span ? `${range}:${kind}:${span.from}:${span.to}` : "");
 
   const last = (b: BotSummary) => curves[b.bot_id]?.at(-1)?.v ?? null;
-  const ranked = all.filter((b) => last(b) != null).sort((a, b) => last(b)! - last(a)!);
+  const ranked = contenders.filter((b) => last(b) != null).sort((a, b) => last(b)! - last(a)!);
   const best = ranked[0];
   const sick = all.find((b) => statusOf(b) === "alarm");
   const running = all.filter((b) => b.phase === "running").length;

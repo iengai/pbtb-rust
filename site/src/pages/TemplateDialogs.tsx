@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import { ErrorBanner, Modal, templateTitle } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";
+import { byStatus } from "../data/status";
 import { useLang, useT } from "../i18n/locale";
 
 // What the dialogs need of a template: its id and its titles.
@@ -77,7 +78,7 @@ export function ApplyDialog({
         <label>{t.configs.apply.botLabel}</label>
         <select className="select" value={botId} onChange={(e) => setBotId(e.target.value)} disabled={!bots.data}>
           <option value="">{bots.data ? t.configs.apply.chooseBot : t.common.loading}</option>
-          {bots.data?.bots.map((b) => (
+          {byStatus(bots.data?.bots ?? []).map((b) => (
             <option key={b.bot_id} value={b.bot_id}>
               {b.name} · {exchangeLabel(b.exchange)} · {b.paper ? t.bots.paperBadge : t.bots.liveBadge}
             </option>

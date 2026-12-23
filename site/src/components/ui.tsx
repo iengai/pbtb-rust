@@ -5,7 +5,7 @@ import type { Phase } from "../api/types";
 import { type Lang, useT } from "../i18n/locale";
 import type { Messages } from "../i18n/messages";
 import type { Status as BotStatus } from "../data/status";
-import { Alert } from "./icons";
+import { Alert, StatusSign } from "./icons";
 
 const STATUS_TONE: Record<BotStatus, string> = {
   running: "ok",
@@ -19,7 +19,12 @@ const STATUS_TONE: Record<BotStatus, string> = {
 
 export function Status({ status }: { status: BotStatus }) {
   const t = useT();
-  return <span className={`status ${STATUS_TONE[status]}`}>{t.bots.status[status]}</span>;
+  return (
+    <span className={`status ${STATUS_TONE[status]}`}>
+      <StatusSign status={status} />
+      {t.bots.status[status]}
+    </span>
+  );
 }
 
 export function Pill({ tone, children }: { tone?: "ok" | "warn" | "bad"; children: ReactNode }) {
