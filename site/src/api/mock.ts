@@ -314,22 +314,28 @@ export function installMock(): void {
     paperFills: (id: string) => {
       const b = find(id);
       if (!b.paper) return Promise.reject(new ApiError(409, { error: "not_paper" }, "not_paper"));
-      const coins = ["BTC", "ETH", "SOL", "XRP"];
+      const coins: [string, number][] = [["BTC", 87123.4], ["ETH", 2960.15], ["SOL", 124.38], ["1000PEPE", 0.0040213]];
+      const longCloses = ["close_grid_long", "close_trailing_long", "close_unstuck_long", "stop_loss"];
+      const shortCloses = ["take_profit", "close_panic_short", "time_exit"];
       const fills: PaperFill[] = Array.from({ length: 60 }, (_, i) => {
-        const coin = coins[i % coins.length]!;
+        const [coin, base] = coins[Math.floor(i / 3) % coins.length]!;
+        const long = Math.floor(i / 3) % 3 !== 2;
         const closing = i % 3 === 2;
-        const price = 100 + ((i * 37) % 50);
-        const qty = 0.5 + (i % 4) * 0.25;
+        const closes = long ? longCloses : shortCloses;
+        const reason = closing ? closes[Math.floor(i / 3) % closes.length]! : i % 3 === 0 ? "entry_initial_normal_" : "entry_grid_normal_";
+        const price = Number((base * (1 + ((i * 37) % 50) / 1000)).toPrecision(6));
+        const qty = Number(((60 + (i % 4) * 25) / base).toPrecision(3));
+        const loses = /unstuck|panic|stop_loss/.test(reason);
         return {
-          ts_ms: (now() - 86400 * 5 + i * 7200) * 1000,
+          ts_ms: (now() - 86400 * 5 + i * 7213) * 1000,
           symbol: `${coin}/USDT:USDT`,
-          side: closing ? "sell" : "buy",
-          position_side: "long",
+          side: closing === long ? "sell" : "buy",
+          position_side: long ? "long" : "short",
           qty,
           price,
           fee: price * qty * 0.0002,
-          pnl: closing ? ((i % 5) - 1) * 1.7 : 0,
-          reason: closing ? "close_grid_long" : i % 3 === 0 ? "entry_initial_normal_long" : "entry_grid_normal_long",
+          pnl: closing ? (loses ? -1.7 : 1.3) * (1 + (i % 5)) : 0,
+          reason: closing ? reason : reason + (long ? "long" : "short"),
           maker: true,
           source: "rs",
         };
