@@ -6,13 +6,15 @@ the REST surface in [`docs/web-api.md`](../docs/web-api.md), which is also where
 the per-bot return curves come from: each account sees its own.
 
 No UI kit and no chart library: the charts are dependency-free SVG in
-`src/chart/`. The one design asset beyond the code is the Hanken Grotesk
-typeface (`@fontsource-variable/hanken-grotesk`), served from the bundle.
+`src/chart/`. The design assets beyond the code are the Hanken Grotesk typeface
+(`@fontsource-variable/hanken-grotesk`) and a grain texture
+(`src/assets/grain.webp`), both served from the bundle.
 
 Every page opens with the same picture (`components/Sea.tsx`): 0% is the
-surface of the water, a gain stands above it and a loss sinks below. A solid
-line or bead is real money, a dashed or hollow one simulated fills; coral is a
-loss or an alarm and nothing else. A light and a dark theme follow the system's
+surface of the water, a gain stands above it and a loss sinks below. A bot's
+line or bead is solid when it trades real money, dashed or hollow when its
+fills are simulated; coral is a loss or an alarm. On the config page's chart
+the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
 setting, as tokens at the top of `src/styles.css`; motion stops under
 `prefers-reduced-motion`.
 
@@ -144,7 +146,7 @@ script and sets no `innerHTML`: every chart and tooltip is JSX.
 data). A `/configs` row names the bots that hold its template now: the
 showcase's, by each public file's latest switch, for everyone but the operator
 (whose own bots they are), and with a token the account's own, from `GET /bots`
-and one `GET /bots/{id}` per bot. Every other page requires a token; `/bots/:id` polls the API every 15 s. Return curves
+and one `GET /bots/{id}` per bot. Every other page requires a token; `/bots` and `/bots/:id` poll the API every 15 s. Return curves
 (`/returns`, and the chart on `/bots/:id`) come from `GET
 /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
 return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`)

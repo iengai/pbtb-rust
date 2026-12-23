@@ -81,6 +81,7 @@ export function ConfigDetail() {
   const styleNames: Record<string, string> = t.configs.style;
   // One row is the template's own run again; the table is worth showing from two.
   const hasProfile = (data?.capital_profile?.rows.length ?? 0) > 1;
+  const worstOverCapital = Math.max(...(data?.capital_profile?.rows ?? []).map((r) => r.drawdown_worst ?? 0));
 
   const shown = data ?? stub;
 
@@ -135,8 +136,7 @@ export function ConfigDetail() {
                   k: t.configs.list.maxDd,
                   v: fmtMetric("drawdown_worst", data.metrics.drawdown_worst),
                   note:
-                    data.capital_drawdown &&
-                    t.configs.list.worstDd(fmtMetric("drawdown_worst", data.capital_drawdown.worst)),
+                    hasProfile && t.configs.list.worstDd(fmtMetric("drawdown_worst", worstOverCapital)),
                 },
                 { k: t.configs.metric.sharpe_ratio, v: fmtMetric("sharpe_ratio", data.metrics.sharpe_ratio) },
                 { k: t.configs.detail.minCapital, v: fmtCap(data.starting_balance ?? 0) },

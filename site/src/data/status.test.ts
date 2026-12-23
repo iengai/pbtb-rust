@@ -13,6 +13,10 @@ describe("statusOf", () => {
     expect(statusOf({ enabled: true, phase: "running" })).toBe("running");
   });
 
+  it("tells a running bot that is set to off from one that will be kept running", () => {
+    expect(statusOf({ enabled: false, phase: "running" })).toBe("leaving");
+  });
+
   it("does not alarm for a bot whose task was never seen", () => {
     expect(statusOf({ enabled: true, phase: null })).toBe("unknown");
     expect(statusOf({ enabled: false, phase: null })).toBe("off");

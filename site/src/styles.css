@@ -1,5 +1,5 @@
 /* Two themes over one drawing: sky above the 0% surface, water below it.
-   `--sky-*` and `--sea-*` paint the picture, the rest the pages under it. */
+   Status and series colours are chosen per theme, not one flipped into the other. */
 :root {
   color-scheme: light dark;
   --ground: #f3f7f9;
@@ -411,7 +411,6 @@ h2 a { color: inherit; }
 .metric-row > span:last-child { text-align: right; }
 .metric-row + .hint { margin-top: 10px; }
 .desc { color: var(--soft); max-width: 78ch; white-space: pre-line; overflow-wrap: anywhere; }
-.desc.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .foot { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 20px 40px; padding-top: 24px; border-top: 1px solid var(--line); }
 .foot > * { flex: 1 1 320px; display: flex; flex-direction: column; gap: 6px; }
 .foot .drop { flex: 0 1 340px; align-items: flex-end; text-align: right; }
