@@ -71,7 +71,8 @@ decision), then the check.
   enters or matches, or to how orders are sized, updates `docs/DESIGN.md`
   (Decision step, Known limits) in the same PR: every sentence there, and
   in the docs of `Plan` and the brokers, that states the old rule or lists
-  the exit and entry reasons.
+  the exit and entry reasons. A field added to the saved account updates
+  each list of what the state files hold (`grep -rn 'opening time'`).
 - **Generic risk caps** (stop, exposure, per-symbol loss) are config items
   with their own on/off, never hard-coded per strategy.
 

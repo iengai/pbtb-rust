@@ -161,7 +161,7 @@ side) is skipped and counted.
   minutes, a take-profit is sent again at the next pass.
 - A new bot needs a flat account, and a held position must fit the config it
   restarts with. What the exchange does not say (ladder leg, opening time,
-  best price) is in `engine_live_state.json`.
+  best price and close) is in `engine_live_state.json`.
 - Refused at start: `exit.stop_loss`, `ladder.add_mode: scan`, an entry band
   or pullback, a strategy that does not name its symbols.
 
