@@ -8,8 +8,9 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 entry that leaves the open orders without its fill in the ledger and the
 position holds its side's new entries, for at most 5 min.
 
-**Verified.** Unit tests; `fakev9/hsl3` replay: REPLAY_RESULT.
-No live occurrence has been observed.
+**Verified.** Unit tests; `fakev9/hsl3` replay: inputs 166/173, plans 205/209
+and execute 35/42, all unchanged, and the hold never fired in it. No live
+occurrence has been observed.
 
 **Next.** v900 rebuild and paper restart. Then the pre-create filter's
 all-or-nothing skip.
