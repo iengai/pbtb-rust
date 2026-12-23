@@ -4,8 +4,10 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 
 ## 2026-12-23 -- log why Bybit refused a request
 
-**Changed.** A refusal retried as a rate limit logs `retCode` and `retMsg`.
-Behaviour is the same.
+**Changed.** A refusal classified as a rate limit logs `retCode` and
+`retMsg`. Behaviour is the same.
+
+**Verified.** The unit tests; no live line with the message seen yet.
 
 **Why.** The refusals that cut the backfills of D50 were `10016` (23 of 24
 lines, the other `10006`), which Bybit documents as "server error". Lines
