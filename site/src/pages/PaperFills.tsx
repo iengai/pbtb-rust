@@ -1,7 +1,7 @@
 import { useLoad } from "../api/hooks";
 import { api } from "../api/client";
 import type { PaperFill } from "../api/types";
-import { Badge, ErrorBanner, Loading, Tile } from "../components/ui";
+import { AccountBadge, ErrorBanner, Loading, Tile } from "../components/ui";
 import { useLang, useT } from "../i18n/locale";
 import { paperFillsCsv } from "./paperFillsCsv";
 
@@ -39,7 +39,7 @@ export function PaperFillsCard({ botId }: { botId: string }) {
       <div className="card-title chart">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {p.title}
-          <Badge>{p.badge}</Badge>
+          <AccountBadge paper />
         </div>
         <button
           type="button"

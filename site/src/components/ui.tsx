@@ -37,6 +37,12 @@ export function Badge({ children }: { children: ReactNode }) {
   return <span className="badge">{children}</span>;
 }
 
+// Whether a bot trades real money on its exchange account or simulated fills.
+export function AccountBadge({ paper }: { paper: boolean }) {
+  const t = useT();
+  return <span className={paper ? "badge" : "badge live"}>{paper ? t.bots.paperBadge : t.bots.liveBadge}</span>;
+}
+
 // A bot holding a template, as a card names it: the account's own with its
 // phase as the dot and its page behind it, a showcase bot with its public page.
 export type HolderBot = { key: string; name: string; to: string; phase?: Phase | null; mine: boolean };

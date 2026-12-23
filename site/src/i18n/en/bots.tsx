@@ -9,6 +9,8 @@ export const bots = {
   long: "Long",
   short: "Short",
   continueLabel: "Continue",
+  liveBadge: "Live",
+  paperBadge: "Paper",
 
   // --- Bots: the listing ---
   list: {
@@ -93,7 +95,6 @@ export const bots = {
   // --- BotDetail: a paper bot's simulated trades ---
   paperFills: {
     title: "Trade history (paper)",
-    badge: "Paper",
     hint: "Simulated fills: they never reach the exchange, so this is the only record of them.",
     loading: "trade history",
     none: "No trades yet.",

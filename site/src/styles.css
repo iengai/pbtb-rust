@@ -167,8 +167,9 @@ h1.lg { font-size: 22px; }
 .pill.bad { color: var(--danger); background: var(--danger-bg); }
 .badge {
   display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 12px; font-weight: 550; color: var(--muted);
-  border: 1px solid var(--border); background: var(--bg);
+  border: 1px solid var(--border); background: var(--bg); white-space: nowrap;
 }
+.badge.live { color: var(--accent); border-color: currentColor; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips.tight { gap: 5px; }
 
