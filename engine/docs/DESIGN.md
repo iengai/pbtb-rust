@@ -40,10 +40,10 @@ level, like a trailing entry resting on the exchange (`pullback_trigger`); a
 minute that set the extreme itself or opened past the level opens only at its
 close, if the close is past the level.
 
-Rules on `intraday.bar_minutes` bars read simple moving averages of completed
-closes, which `Account.closes` keeps from the 1m candles
-already walked; an average with a bar missing has no value, and paper loads
-the missing bars before it matches. They need `entry.every_minute`:
+Rules on `intraday.bar_minutes` bars read completed bars, whose closes and
+highs the account keeps from the 1m candles already walked
+(`Account.observe_bar`); a rule with a bar missing has no value, and paper
+loads the missing bars before it matches. They need `entry.every_minute`:
 
 - `entry.band`: a flat symbol opens where the minute reaches a level at a
   fraction from an average, as a limit resting there would: maker at the
@@ -56,19 +56,34 @@ the missing bars before it matches. They need `entry.every_minute`:
   fill and by the number of fills: another take-profit, or an average's
   level. Ages are read at multiples of `exit.timed_step_minutes`, and the
   resting orders of the symbol are replaced there and at each intraday bar.
+- `entry.signals` (per symbol `entry_signals`): a flat symbol opens at the
+  market at the close of a bar on which every signal is within its bounds:
+  a return, a z-score (Bollinger), Wilder's RSI, or the distance from a
+  recent high (`domain/signals.rs`). RSI reads a fixed run of bars, so its
+  value does not depend on when the run started.
+- `entry.min_gap_minutes`: one position opens at a time, on any symbol, and
+  the next that long after it. `entry.sell_off_pause`: none opens for a
+  while after every included symbol fell together.
+- `exit.signal`: a market close at the close of a bar on which its signals
+  hold and that close is at its minimum profit or better.
 - `symbols.<SYM>.leg_distances`: one distance per add, not on a `first_fill`
   grid.
 
+`exit.trailing` is checked at every 1m close, or with `step_minutes` and
+`offset_minutes` only at those minutes, and closes at `min_profit` or better.
+
 Paper's hourly step may run minutes after its hour, so in paper and backtest
-alike symbols with a band or a cadence open only in the minute step.
+alike symbols with a band, a cadence or entry signals open only in the minute
+step.
 
 `symbols.<SYM>.initial` replaces `ladder.initial` for that symbol, in the
 same form; its adds scale from that first fill.
 
 For each held position it either forces an exit (max
-hold, per-symbol loss cap, trailing retrace) or emits the resting take-profit,
+hold, per-symbol loss cap, trailing retrace, signal exit) or emits the resting take-profit,
 stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
-of cross-sectional percentiles of the score features, takes the top N, keeps
+of cross-sectional percentiles of the score features (with no score terms, in
+the order of `universe.include`), takes the top N, keeps
 those passing every entry condition, and opens them (by market order, or at the
 band level already reached) within the
 position, daily and exposure limits. `Plan.resting` is the full desired set of
@@ -180,13 +195,17 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   `pbtb-bt` and `pbtb-bc` read both from the `--instruments` file
   (`lotSizeFilter`), and a symbol missing there is unrounded (0).
 - Paper's hourly plan rests from the minute after it was made, so the
-  minutes between the hour and that plan are not matched. Paper fetches 1h
+  minutes between the hour and that plan match no resting order; their own
+  close decisions (forced exits, minute entries) still run. Paper fetches 1h
   bars only for the symbols a strategy names (`universe.include` and symbol
   gates) when it names them all, which keeps that gap to about a minute;
   a whole-market strategy fetches every symbol and waits longer.
 - Paper stamps the hourly step's market fills with the time they were
   priced, the backtest with the whole hour, so a max hold or re-entry
   cooldown measured from such a fill can trail the backtest by one step.
-- A ladder that is not a `first_fill` grid rests one add at a time: a leg
-  reached after another in the same candle waits for the next candle. Bybit's 5 USDT minimum notional is not applied to our
-  broker-tagged orders (seen live), so `min_notional` defaults to 0.
+- A `first_fill` grid (evenly spaced) and a `first_fill_absolute` one (each
+  add at its own distance) rest every add at once. Any other ladder rests one
+  add at a time: a leg reached after another in the same candle waits for the
+  next candle.
+- Bybit's 5 USDT minimum notional is not applied to our broker-tagged orders
+  (seen live), so `min_notional` defaults to 0.

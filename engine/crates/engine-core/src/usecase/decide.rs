@@ -6,6 +6,7 @@ use crate::domain::account::{Account, Position};
 use crate::domain::features::FeatureStore;
 use crate::domain::market::{Candle, DAY_MS, HOUR_MS, Instrument, MINUTE_MS, Ms, Side};
 use crate::domain::order::{Order, OrderKind, Plan, Reason};
+use crate::domain::signals::BarCondition;
 use crate::domain::strategy::{
     AddMode, ExitTarget, LegAnchor, MaLevel, MarketGate, StrategyConfig, in_bounds,
 };
@@ -42,7 +43,7 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
             kept += 1;
             continue;
         };
-        if let Some(reason) = forced_exit(cfg, pos, price, equity, input.now) {
+        if let Some(reason) = forced_exit(cfg, acct, symbol, pos, price, equity, input.now) {
             plan.market
                 .push(close_order(symbol, pos, OrderKind::Market, reason));
             total_notional -= pos.notional(price);
@@ -67,7 +68,9 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
             ));
         }
         let grid = cfg.ladder.add_mode == AddMode::Resting
-            && cfg.leg(pos.legs as usize - 1).map(|l| l.from) == Some(LegAnchor::FirstFill);
+            && cfg
+                .leg(pos.legs as usize - 1)
+                .is_some_and(|l| l.from.is_grid());
         if grid {
             // Every leg of a first-fill grid rests at once, as the exchange
             // would hold them, so one candle can fill several.
@@ -161,7 +164,7 @@ fn ma_price(
     side: Side,
     at: Ms,
 ) -> Option<f64> {
-    let width = Ms::from(cfg.intraday?.bar_minutes) * MINUTE_MS;
+    let width = bar_width(cfg)?;
     let average = acct.average_close(symbol, at, width, level.length)?;
     Some(level.price(side, average))
 }
@@ -239,6 +242,8 @@ fn close_order(symbol: &str, pos: &Position, kind: OrderKind, reason: Reason) ->
 
 fn forced_exit(
     cfg: &StrategyConfig,
+    acct: &Account,
+    symbol: &str,
     pos: &Position,
     price: f64,
     equity: f64,
@@ -257,11 +262,67 @@ fn forced_exit(
     if let Some(t) = &cfg.exit.trailing {
         let run = pos.side.sign() * (pos.best_price / pos.avg_price - 1.0);
         let pullback = -pos.side.sign() * (price / pos.best_price - 1.0);
-        if run >= t.threshold && pullback >= t.retracement {
+        if t.due(now)
+            && run >= t.threshold
+            && pullback >= t.retracement
+            && t.min_profit.is_none_or(|p| profit(pos, price) >= p)
+        {
             return Some(Reason::TrailingExit);
         }
     }
+    if let Some(x) = &cfg.exit.signal
+        && signals_hold(cfg, acct, symbol, &x.signals, now)
+        && x.min_profit.is_none_or(|p| {
+            // The bar's close: a later price would let an hourly step made
+            // late close what the minute's own decision kept.
+            bar_width(cfg)
+                .and_then(|w| acct.last_closes(symbol, now, w, 1))
+                .is_some_and(|c| profit(pos, c[0]) >= p)
+        })
+    {
+        return Some(Reason::SignalExit);
+    }
     None
+}
+
+/// How far `price` is in favour of the position's average, as a fraction.
+fn profit(pos: &Position, price: f64) -> f64 {
+    pos.side.sign() * (price / pos.avg_price - 1.0)
+}
+
+/// Whether an intraday bar of `symbol` completes at `now` with every one of
+/// `signals` holding on it.
+fn signals_hold(
+    cfg: &StrategyConfig,
+    acct: &Account,
+    symbol: &str,
+    signals: &[BarCondition],
+    now: Ms,
+) -> bool {
+    let Some(width) = bar_width(cfg) else {
+        return false;
+    };
+    now.rem_euclid(width) == 0 && signals.iter().all(|c| c.holds(acct, symbol, now, width))
+}
+
+fn bar_width(cfg: &StrategyConfig) -> Option<Ms> {
+    Some(Ms::from(cfg.intraday?.bar_minutes) * MINUTE_MS)
+}
+
+/// Whether `entry.sell_off_pause` holds entries back at `now`.
+fn sell_off_paused(cfg: &StrategyConfig, acct: &Account, now: Ms) -> bool {
+    let (Some(p), Some(width)) = (cfg.entry.sell_off_pause, bar_width(cfg)) else {
+        return false;
+    };
+    let symbols = cfg.universe.include.as_deref().unwrap_or_default();
+    let closes: Option<Vec<Vec<f64>>> = symbols
+        .iter()
+        .map(|s| acct.last_closes(s, now, width, p.bars + p.within_bars))
+        .collect();
+    let Some(closes) = closes else {
+        return true;
+    };
+    (0..p.within_bars).any(|i| closes.iter().all(|c| c[i + p.bars] / c[i] - 1.0 <= -p.drop))
 }
 
 /// The add that brings the position to `k + 1` fills: a resting limit at the
@@ -296,8 +357,11 @@ fn next_add(
         LegAnchor::FirstFill if pos.first_fill_price > 0.0 => pos
             .side
             .adverse(pos.first_fill_price, distance * f64::from(k)),
+        LegAnchor::FirstFillAbsolute if pos.first_fill_price > 0.0 => {
+            pos.side.adverse(pos.first_fill_price, distance)
+        }
         // Without its first fill the position cannot place the grid.
-        LegAnchor::FirstFill => return None,
+        LegAnchor::FirstFill | LegAnchor::FirstFillAbsolute => return None,
     };
     if trigger <= 0.0 {
         return None;
@@ -324,7 +388,7 @@ fn next_add(
         return None;
     }
     let target = match leg.from {
-        LegAnchor::FirstFill => {
+        LegAnchor::FirstFill | LegAnchor::FirstFillAbsolute => {
             pos.first_fill_qty
                 * (0..k as usize)
                     .filter_map(|n| cfg.leg(n))
@@ -385,6 +449,13 @@ fn plan_entries(
             .unwrap_or(0);
         slots = slots.min(cap.saturating_sub(today) as usize);
     }
+    if let Some(gap) = entry.min_gap_minutes {
+        let last = input.account.last_opened_ms;
+        if last > 0 && input.now - last < Ms::from(gap) * MINUTE_MS {
+            return;
+        }
+        slots = slots.min(1);
+    }
     if slots == 0 {
         return;
     }
@@ -401,6 +472,14 @@ fn plan_entries(
         });
         if !ok || !pulled_back(cfg, input, symbol, price) {
             continue;
+        }
+        let signals = cfg.entry_signals(symbol);
+        if !signals.is_empty() && !signals_hold(cfg, input.account, symbol, signals, input.now) {
+            continue;
+        }
+        // After the signals: it is the same for every candidate and costly.
+        if sell_off_paused(cfg, input.account, input.now) {
+            return;
         }
         let kind = match band_level(cfg, input.account, symbol, input.now) {
             None => OrderKind::Market,
@@ -536,7 +615,8 @@ pub fn entry_trigger(
 }
 
 /// Eligible symbols with their price, best score first. The score of a symbol
-/// is the weighted sum of its cross-sectional percentile on each term.
+/// is the weighted sum of its cross-sectional percentile on each term; with
+/// no terms the order is that of `universe.include`.
 pub fn rank<'a>(cfg: &StrategyConfig, input: &'a DecisionInput) -> Vec<(&'a str, f64)> {
     let u = &cfg.universe;
     let min_age_ms = (u.min_age_days * DAY_MS as f64) as Ms;
@@ -583,10 +663,15 @@ pub fn rank<'a>(cfg: &StrategyConfig, input: &'a DecisionInput) -> Vec<(&'a str,
             score[i] += term.weight * p;
         }
     }
+    let listed = |s: &str| {
+        let list = u.include.as_ref().filter(|_| cfg.score.terms.is_empty())?;
+        list.iter().position(|x| x == s)
+    };
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| {
         score[b]
             .total_cmp(&score[a])
+            .then_with(|| listed(rows[a].0).cmp(&listed(rows[b].0)))
             .then_with(|| rows[a].0.cmp(rows[b].0))
     });
     order.into_iter().map(|i| (rows[i].0, rows[i].1)).collect()
@@ -1319,7 +1404,14 @@ mod tests {
                 serde_json::json!({ "S1": { "entry_band": { "length": 1, "offset": -0.5 } } });
         })
         .unwrap();
-        assert_eq!(c.intraday_history(), Some((BAR, 2)));
+        assert_eq!(
+            c.intraday_history(),
+            Some(crate::domain::account::IntradayHistory {
+                width: BAR,
+                closes: 2,
+                highs: 0
+            })
+        );
         let (inst, mut prices, store) = world(2, &c);
         let mut acct = with_closes("S0");
         acct.observe_close("S1", 4 * BAR, 102.0, BAR, 3);
@@ -1391,6 +1483,270 @@ mod tests {
         };
         assert_eq!(at(HOUR_MS + 4 * MINUTE_MS), 0);
         assert_eq!(at(HOUR_MS + 5 * MINUTE_MS), 1);
+    }
+
+    /// A long on 1m bars that opens on a one-bar fall of 1% or more, in the
+    /// order S1, S0, with `patch` applied.
+    fn signal_cfg(patch: &dyn Fn(&mut serde_json::Value)) -> Result<StrategyConfig, String> {
+        intraday_cfg(&|v| {
+            v["intraday"]["bar_minutes"] = 1.into();
+            v["universe"]["include"] = serde_json::json!(["S1", "S0"]);
+            v["score"]["terms"] = serde_json::json!([]);
+            v["entry"]["signals"] = serde_json::json!([
+                { "signal": { "kind": "return", "bars": 1 }, "max": -0.01 }
+            ]);
+            patch(v);
+        })
+    }
+
+    /// Feeds each symbol's closes as the 1m bars ending at `end` and before.
+    fn feed(acct: &mut Account, c: &StrategyConfig, end: Ms, closes: &[(&str, &[f64])]) {
+        let h = c.intraday_history().unwrap();
+        for (s, closes) in closes {
+            for (i, &close) in closes.iter().rev().enumerate().rev() {
+                acct.observe_bar(s, end - i as Ms * MINUTE_MS, close, close, &h);
+            }
+        }
+    }
+
+    fn market_at(c: &StrategyConfig, acct: &Account, now: Ms, price: f64) -> Vec<(String, Reason)> {
+        let (inst, _, store) = world(2, c);
+        let prices = BTreeMap::from([("S0".to_string(), price), ("S1".to_string(), price)]);
+        let input = DecisionInput {
+            now,
+            instruments: &inst,
+            prices: &prices,
+            features: &store,
+            account: acct,
+        };
+        let orders = decide(c, &input).market;
+        orders.into_iter().map(|o| (o.symbol, o.reason)).collect()
+    }
+
+    fn opened(symbols: &[&str]) -> Vec<(String, Reason)> {
+        let entry = |s: &&str| (s.to_string(), Reason::Entry);
+        symbols.iter().map(entry).collect()
+    }
+
+    #[test]
+    fn signals_open_at_the_bar_they_hold_on_in_the_listed_order() {
+        let c = signal_cfg(&|_| {}).unwrap();
+        assert!(c.enters_by_the_minute("S0"));
+        let now = HOUR_MS + 7 * MINUTE_MS;
+        let mut acct = Account::new(1000.0);
+        assert_eq!(market_at(&c, &acct, now, 99.0), vec![], "no bars yet");
+        feed(
+            &mut acct,
+            &c,
+            now,
+            &[("S0", &[100.0, 99.0]), ("S1", &[100.0, 99.0])],
+        );
+        assert_eq!(market_at(&c, &acct, now, 99.0), opened(&["S1", "S0"]));
+        // The next minute has no completed bar yet, then one that did not fall.
+        assert_eq!(market_at(&c, &acct, now + MINUTE_MS, 99.0), vec![]);
+        feed(
+            &mut acct,
+            &c,
+            now + MINUTE_MS,
+            &[("S0", &[99.0]), ("S1", &[97.0])],
+        );
+        assert_eq!(market_at(&c, &acct, now + MINUTE_MS, 97.0), opened(&["S1"]));
+        // A symbol's own list replaces the strategy's.
+        let own = signal_cfg(&|v| {
+            v["symbols"] = serde_json::json!({ "S1": { "entry_signals": [
+                { "signal": { "kind": "return", "bars": 1 }, "max": -0.03 }
+            ] } });
+        })
+        .unwrap();
+        assert_eq!(market_at(&own, &acct, now + MINUTE_MS, 97.0), vec![]);
+    }
+
+    #[test]
+    fn signals_on_wider_bars_hold_only_where_one_completes() {
+        let c = signal_cfg(&|v| v["intraday"]["bar_minutes"] = 5.into()).unwrap();
+        let mut acct = Account::new(1000.0);
+        let h = c.intraday_history().unwrap();
+        for (i, close) in [(0, 100.0), (5, 99.0)] {
+            acct.observe_bar("S0", HOUR_MS + i * MINUTE_MS, close, close, &h);
+        }
+        let at = |m: Ms| market_at(&c, &acct, HOUR_MS + m * MINUTE_MS, 99.0);
+        assert_eq!(at(5), opened(&["S0"]));
+        assert_eq!(at(6), vec![]);
+    }
+
+    #[test]
+    fn a_minimum_gap_opens_one_position_at_a_time() {
+        let c = signal_cfg(&|v| v["entry"]["min_gap_minutes"] = 5.into()).unwrap();
+        let now = 2 * HOUR_MS;
+        let mut acct = Account::new(1000.0);
+        let fall: &[(&str, &[f64])] = &[("S0", &[100.0, 99.0]), ("S1", &[100.0, 99.0])];
+        feed(&mut acct, &c, now, fall);
+        assert_eq!(market_at(&c, &acct, now, 99.0), opened(&["S1"]));
+        for (minutes_ago, expected) in [(4, vec![]), (5, opened(&["S1"]))] {
+            // Opened and closed since: the gap counts from the opening.
+            let ts = now - minutes_ago * MINUTE_MS;
+            acct.apply_fill("S9", &x(Side::Long, OrderSide::Buy, 1.0, 1.0, 0.0, ts));
+            acct.apply_fill("S9", &x(Side::Long, OrderSide::Sell, 1.0, 1.0, 0.0, ts + 1));
+            assert_eq!(market_at(&c, &acct, now, 99.0), expected);
+        }
+    }
+
+    #[test]
+    fn a_sell_off_of_the_whole_universe_pauses_entries() {
+        let c = signal_cfg(&|v| {
+            v["entry"]["sell_off_pause"] =
+                serde_json::json!({ "bars": 1, "drop": 0.05, "within_bars": 3 });
+        })
+        .unwrap();
+        let now = 2 * HOUR_MS;
+        let run = |s0: &[f64], s1: &[f64]| {
+            let mut acct = Account::new(1000.0);
+            feed(&mut acct, &c, now, &[("S0", s0), ("S1", s1)]);
+            market_at(&c, &acct, now, 90.0)
+        };
+        let calm = [94.0, 94.0, 94.0, 94.0, 93.0];
+        let fell = [100.0, 94.0, 94.0, 94.0, 93.0];
+        // One symbol alone falling 6% does not pause; both together do, until
+        // three bars have completed after the drop's own.
+        assert_eq!(run(&fell[1..], &calm[1..]), opened(&["S1", "S0"]));
+        assert_eq!(
+            run(&[100.0, 94.0, 94.0, 93.0], &calm[1..]),
+            opened(&["S1", "S0"])
+        );
+        assert_eq!(
+            run(&[100.0, 94.0, 94.0, 93.0], &[100.0, 94.0, 94.0, 93.0]),
+            vec![]
+        );
+        assert_eq!(run(&fell, &fell), opened(&["S1", "S0"]));
+        assert_eq!(run(&fell[2..], &fell), vec![], "S0 lacks bars");
+    }
+
+    #[test]
+    fn a_signal_exit_closes_at_the_market_from_its_minimum_profit() {
+        let c = signal_cfg(&|v| {
+            v["exit"]["signal"] = serde_json::json!({
+                "signals": [{ "signal": { "kind": "return", "bars": 1 }, "min": 0.01 }],
+                "min_profit": 0.02
+            });
+        })
+        .unwrap();
+        let now = 2 * HOUR_MS;
+        let close = |closes: &[f64], price: f64| {
+            let mut acct = Account::new(1000.0);
+            acct.apply_fill(
+                "S0",
+                &x(Side::Long, OrderSide::Buy, 1.0, 100.0, 0.0, MINUTE_MS),
+            );
+            feed(&mut acct, &c, now, &[("S0", closes)]);
+            market_at(&c, &acct, now, price)
+        };
+        let exit = vec![("S0".to_string(), Reason::SignalExit)];
+        assert_eq!(close(&[100.0, 102.0], 102.0), exit);
+        assert_eq!(close(&[102.5, 103.0], 103.0), vec![], "no signal");
+        // The bar closed under the minimum; the price has moved on since.
+        assert_eq!(close(&[100.0, 101.9], 103.0), vec![]);
+    }
+
+    #[test]
+    fn a_stepped_trailing_exit_waits_for_its_minute_and_profit() {
+        let c = signal_cfg(&|v| {
+            v["exit"]["trailing"] = serde_json::json!({
+                "threshold": 0.02, "retracement": 0.01, "min_profit": 0.005,
+                "step_minutes": 15, "offset_minutes": 2
+            });
+        })
+        .unwrap();
+        let mut acct = Account::new(1000.0);
+        acct.apply_fill(
+            "S0",
+            &x(Side::Long, OrderSide::Buy, 1.0, 100.0, 0.0, MINUTE_MS),
+        );
+        acct.positions.get_mut("S0").unwrap().observe(103.0, 100.0);
+        let at = |m: Ms, price: f64| market_at(&c, &acct, HOUR_MS + m * MINUTE_MS, price).len();
+        assert_eq!([at(16, 101.0), at(17, 101.0), at(18, 101.0)], [0, 1, 0]);
+        assert_eq!(at(17, 100.4), 0);
+    }
+
+    #[test]
+    fn an_absolute_grid_rests_every_add_at_its_own_distance() {
+        let grid = |v: &mut serde_json::Value| {
+            v["ladder"]["repeat"] = serde_json::Value::Null;
+            v["ladder"]["max_legs"] = 4.into();
+            v["ladder"]["legs"] = serde_json::json!([
+                { "distance": 0.02, "from": "first_fill_absolute", "qty_mult": 2.0 },
+                { "distance": 0.05, "from": "first_fill_absolute", "qty_mult": 2.0 },
+                { "distance": 0.06, "from": "first_fill_absolute", "qty_mult": 2.0 }
+            ]);
+            v["symbols"] = serde_json::json!({ "S1": { "leg_distances": [0.01, 0.02, 0.03] } });
+        };
+        let c = signal_cfg(&grid).unwrap();
+        let (inst, prices, store) = world(2, &c);
+        let mut acct = Account::new(1000.0);
+        for s in ["S0", "S1"] {
+            acct.apply_fill(s, &x(Side::Long, OrderSide::Buy, 1.0, 100.0, 0.0, 0));
+        }
+        acct.apply_fill("S1", &x(Side::Long, OrderSide::Buy, 2.0, 99.0, 0.0, 1));
+        let plan = plan_for(&c, &inst, &prices, &store, &acct);
+        let adds = |s: &str| -> Vec<(OrderKind, f64)> {
+            let of = plan.resting.iter().filter(|o| o.symbol == s);
+            of.filter(|o| o.reason == Reason::Add)
+                .map(|o| (o.kind, o.qty))
+                .collect()
+        };
+        let at = |price: f64| OrderKind::Limit { price };
+        let expected = [(98.0, 2.0), (95.0, 4.0), (94.0, 8.0)];
+        assert_eq!(adds("S0"), expected.map(|(p, q)| (at(p), q)).to_vec());
+        assert_eq!(adds("S1"), vec![(at(98.0), 4.0), (at(97.0), 8.0)]);
+
+        let bad = |patch: &dyn Fn(&mut serde_json::Value)| {
+            signal_cfg(&|v| {
+                grid(v);
+                patch(v);
+            })
+            .is_err()
+        };
+        assert!(!bad(&|_| {}));
+        assert!(bad(&|v| v["ladder"]["legs"][1]["distance"] = 0.02.into()));
+        assert!(bad(&|v| v["ladder"]["legs"][1]["from"] = "last_fill".into()));
+        assert!(bad(
+            &|v| v["ladder"]["repeat"] = v["ladder"]["legs"][2].clone()
+        ));
+        // Its last distance would repeat for the third add.
+        assert!(bad(&|v| {
+            v["symbols"]["S1"]["leg_distances"] = serde_json::json!([0.01, 0.02]);
+        }));
+    }
+
+    #[test]
+    fn signal_rules_need_their_prerequisites() {
+        use serde_json::json;
+        let bad = |patch: &dyn Fn(&mut serde_json::Value)| signal_cfg(patch).is_err();
+        assert!(!bad(&|_| {}));
+        assert!(bad(&|v| v["intraday"] = json!(null)));
+        assert!(bad(&|v| v["entry"]["every_minute"] = false.into()));
+        assert!(bad(&|v| v["entry"]["pullback"] = 0.01.into()));
+        assert!(bad(&|v| v["universe"] = json!({})));
+        assert!(bad(&|v| v["entry"]["signals"][0]["max"] = json!(null)));
+        assert!(bad(&|v| v["entry"]["signals"][0]["min"] = 0.5.into()));
+        assert!(bad(
+            &|v| v["entry"]["signals"][0]["signal"]["bars"] = 0.into()
+        ));
+        assert!(bad(&|v| v["entry"]["min_gap_minutes"] = 0.into()));
+        assert!(bad(&|v| {
+            v["entry"]["sell_off_pause"] = json!({ "bars": 1, "drop": -0.05, "within_bars": 3 });
+        }));
+        assert!(bad(&|v| v["exit"]["signal"] = json!({ "signals": [] })));
+        let trailing = |step: u32, offset: u32| {
+            bad(&|v| {
+                v["exit"]["trailing"] = json!({
+                    "threshold": 0.02, "retracement": 0.01,
+                    "step_minutes": step, "offset_minutes": offset
+                });
+            })
+        };
+        assert!(!trailing(15, 14));
+        assert!(trailing(15, 15));
+        assert!(trailing(7, 0));
     }
 
     #[test]

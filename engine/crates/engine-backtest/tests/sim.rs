@@ -793,6 +793,36 @@ fn one_candle_fills_several_grid_legs() {
 }
 
 #[test]
+fn a_signal_entry_and_exit_fill_at_the_close_of_their_minutes() {
+    let mut v = serde_json::to_value(minute_grid_cfg(None)).unwrap();
+    v["intraday"] = json!({ "bar_minutes": 1 });
+    v["entry"]["signals"] = json!([
+        { "signal": { "kind": "from_high", "bars": 3 }, "max": -0.02 }
+    ]);
+    v["exit"] = json!({ "signal": {
+        "signals": [{ "signal": { "kind": "return", "bars": 1 }, "min": 0.001 }],
+        "min_profit": 0.005
+    } });
+    let c = StrategyConfig::from_json(&v.to_string()).unwrap();
+    let d = data(&[(100.0, 101.0, 98.5, 99.6)]);
+    let m = Minutes(vec![
+        (100.0, 101.0, 100.0, 100.0),
+        (100.0, 100.0, 98.5, 98.5), // under the high, but two bars only
+        (98.5, 98.9, 98.5, 98.9),
+        (98.9, 99.2, 98.9, 99.2), // up, short of the minimum profit
+        (99.2, 99.6, 99.2, 99.6),
+        (99.6, 99.6, 99.6, 99.6),
+    ]);
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 98.9), (Reason::SignalExit, 99.6)]
+    );
+    assert_eq!(r.fills[0].ts, 3 * HOUR_MS + 3 * MINUTE_MS);
+    assert_eq!(r.fills[1].ts, 3 * HOUR_MS + 5 * MINUTE_MS);
+}
+
+#[test]
 fn a_band_entry_fills_at_its_level_and_the_exit_moves_to_the_average_at_a_mark() {
     let mut v = serde_json::to_value(minute_grid_cfg(None)).unwrap();
     v["intraday"] = json!({ "bar_minutes": 5 });

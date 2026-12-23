@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::account::IntradayHistory;
 use crate::domain::features::IndicatorSpec;
 use crate::domain::market::{DAY_MS, HOUR_MS, MINUTE_MS, Ms, Side};
+use crate::domain::signals::BarCondition;
 
 /// The config schema version this build reads.
 pub const CONFIG_VERSION: u32 = 1;
@@ -30,8 +32,9 @@ pub struct StrategyConfig {
     /// Per-symbol values that replace the strategy-wide ones.
     #[serde(default)]
     pub symbols: BTreeMap<String, SymbolOverride>,
-    /// The bars whose closes the moving averages of `entry.band` and
-    /// `exit.timed` read. Needs `entry.every_minute`.
+    /// The bars read by the moving averages of `entry.band` and `exit.timed`,
+    /// the signals of `entry` and `exit`, and `entry.sell_off_pause`. Needs
+    /// `entry.every_minute`.
     #[serde(default)]
     pub intraday: Option<Intraday>,
 }
@@ -59,6 +62,8 @@ pub struct SymbolOverride {
     pub take_profit: Option<f64>,
     pub entry_pullback: Option<f64>,
     pub entry_band: Option<MaLevel>,
+    /// Replaces the whole `entry.signals` list.
+    pub entry_signals: Option<Vec<BarCondition>>,
     /// Replaces the whole `exit.timed` list.
     pub timed_exits: Option<Vec<TimedExit>>,
 }
@@ -98,6 +103,7 @@ pub struct UniverseSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScoreSpec {
+    /// Empty ranks the symbols in the order `universe.include` lists them.
     pub terms: Vec<ScoreTerm>,
 }
 
@@ -159,6 +165,31 @@ pub struct EntrySpec {
     /// open wherever inside a minute price reaches them.
     #[serde(default)]
     pub cadence_minutes: Option<u32>,
+    /// A flat symbol opens at the close of an `intraday` bar on which every
+    /// signal holds, at the market. Needs `intraday`; not with `band` or a
+    /// pullback.
+    #[serde(default)]
+    pub signals: Vec<BarCondition>,
+    /// One position opens at a time, on any symbol, and the next at least
+    /// this many minutes after it.
+    #[serde(default)]
+    pub min_gap_minutes: Option<u32>,
+    /// No position opens for a while after the whole universe fell at once.
+    /// Needs `intraday` and `universe.include`.
+    #[serde(default)]
+    pub sell_off_pause: Option<SellOffPause>,
+}
+
+/// Active while, at one of the last `within_bars` completed `intraday` bars,
+/// every `universe.include` symbol's close was at least `drop` (a fraction)
+/// under its close `bars` bars before; and while one of those closes is
+/// missing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SellOffPause {
+    pub bars: usize,
+    pub drop: f64,
+    pub within_bars: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -350,6 +381,17 @@ pub enum LegAnchor {
     /// first fill's quantity times the product of the legs' `qty_mult` up to
     /// `k`, so rounding one leg does not carry into the next.
     FirstFill,
+    /// A grid from the position's first fill with its own spacing: each add
+    /// rests at its own `distance` from that fill, sized as in `FirstFill`.
+    /// Distances must rise from add to add.
+    FirstFillAbsolute,
+}
+
+impl LegAnchor {
+    /// Whether every add rests at once from the position's first fill.
+    pub fn is_grid(self) -> bool {
+        matches!(self, LegAnchor::FirstFill | LegAnchor::FirstFillAbsolute)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -373,6 +415,18 @@ pub struct ExitSpec {
     /// so an exit takes over at the first such mark at or past its age; an
     /// age of zero applies from the fill. 1 when absent.
     pub timed_step_minutes: Option<u32>,
+    /// Market close at the close of an `intraday` bar on which it applies.
+    pub signal: Option<SignalExit>,
+}
+
+/// Applies when every signal holds and the bar's close is at least
+/// `min_profit` (a fraction, negative for a loss) in favour of the average.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignalExit {
+    pub signals: Vec<BarCondition>,
+    #[serde(default)]
+    pub min_profit: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -409,6 +463,26 @@ pub enum ExitTarget {
 pub struct Trailing {
     pub threshold: f64,
     pub retracement: f64,
+    /// Checked only at UTC minutes `offset_minutes` past a multiple of this
+    /// (a divisor of 1440); every minute when absent.
+    #[serde(default)]
+    pub step_minutes: Option<u32>,
+    /// Below `step_minutes`.
+    #[serde(default)]
+    pub offset_minutes: u32,
+    /// Closes only while price is at least this fraction in favour of the
+    /// average, however far the best price ran.
+    #[serde(default)]
+    pub min_profit: Option<f64>,
+}
+
+impl Trailing {
+    /// Whether the exit is checked at `now`.
+    pub fn due(&self, now: Ms) -> bool {
+        self.step_minutes.is_none_or(|m| {
+            now.div_euclid(MINUTE_MS).rem_euclid(i64::from(m)) == i64::from(self.offset_minutes)
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -447,8 +521,8 @@ impl StrategyConfig {
                 .map_err(|m| ConfigError(format!("feature {name}: {m}")))?;
         }
         let known = |f: &str| self.features.contains_key(f);
-        if self.score.terms.is_empty() {
-            return err("score needs at least one term".into());
+        if self.score.terms.is_empty() && self.universe.include.is_none() {
+            return err("score needs at least one term or a universe.include order".into());
         }
         for t in &self.score.terms {
             if !known(&t.feature) {
@@ -577,6 +651,7 @@ impl StrategyConfig {
         if self.ladder.max_legs == 0 {
             return err("ladder.max_legs must be >= 1".into());
         }
+        self.validate_absolute_legs()?;
         for leg in self.ladder.legs.iter().chain(self.ladder.repeat.iter()) {
             if !(leg.distance > 0.0 && leg.qty_mult > 0.0) {
                 return err("ladder legs need distance > 0 and qty_mult > 0".into());
@@ -604,7 +679,9 @@ impl StrategyConfig {
     /// Whether `symbol`'s entries are tied to the minute they are decided at,
     /// so that only a decision at a minute's own close may open it.
     pub fn enters_by_the_minute(&self, symbol: &str) -> bool {
-        self.entry.cadence_minutes.is_some() || self.entry_band(symbol).is_some()
+        self.entry.cadence_minutes.is_some()
+            || self.entry_band(symbol).is_some()
+            || !self.entry_signals(symbol).is_empty()
     }
 
     fn validate_intraday(&self) -> Result<(), ConfigError> {
@@ -664,6 +741,7 @@ impl StrategyConfig {
         if levels().next().is_some() && self.intraday.is_none() {
             return err("a moving-average level needs intraday.bar_minutes");
         }
+        self.validate_signals(!bands.is_empty() || pullback)?;
         let per_minute = !bands.is_empty()
             || !timed.is_empty()
             || self.intraday.is_some()
@@ -674,9 +752,83 @@ impl StrategyConfig {
         Ok(())
     }
 
-    /// Bar length and how many completed bars the moving averages of this
-    /// strategy need; `None` when it uses none.
-    pub fn intraday_history(&self) -> Option<(Ms, usize)> {
+    fn validate_absolute_legs(&self) -> Result<(), ConfigError> {
+        let err = |m: &str| Err(ConfigError(m.into()));
+        let ladder = &self.ladder;
+        let absolute = |l: &Leg| l.from == LegAnchor::FirstFillAbsolute;
+        if ladder.repeat.as_ref().is_some_and(absolute) {
+            return err("first_fill_absolute needs its own distance per leg, not a repeat");
+        }
+        if !ladder.legs.iter().any(absolute) {
+            return Ok(());
+        }
+        if !ladder.legs.iter().all(absolute) || ladder.repeat.is_some() {
+            return err("first_fill_absolute cannot be combined with another leg anchor");
+        }
+        let adds = ladder.legs.len().min(ladder.max_legs as usize - 1);
+        let rises = |symbol: &str| {
+            let d: Vec<f64> = ladder.legs[..adds]
+                .iter()
+                .enumerate()
+                .map(|(n, l)| self.leg_distance(symbol, n, l))
+                .collect();
+            d.windows(2).all(|w| w[0] < w[1])
+        };
+        // An unlisted symbol reads the ladder's own distances.
+        if !rises("") || !self.symbols.keys().all(|s| rises(s)) {
+            return err("first_fill_absolute distances must rise from leg to leg");
+        }
+        Ok(())
+    }
+
+    fn validate_signals(&self, enters_at_a_level: bool) -> Result<(), ConfigError> {
+        let err = |m: &str| Err(ConfigError(m.into()));
+        let e = &self.entry;
+        if !self.all_signals().all(BarCondition::is_valid) {
+            return err("a bar signal needs a positive length (z_score: 2) and min <= max");
+        }
+        let uses_bars = self.all_signals().next().is_some() || e.sell_off_pause.is_some();
+        if uses_bars && self.intraday.is_none() {
+            return err("bar signals and sell_off_pause need intraday.bar_minutes");
+        }
+        let entry_signals = !e.signals.is_empty()
+            || self
+                .symbols
+                .values()
+                .any(|o| o.entry_signals.as_ref().is_some_and(|s| !s.is_empty()));
+        if entry_signals && enters_at_a_level {
+            return err("entry signals cannot be combined with a band or a pullback");
+        }
+        if e.min_gap_minutes == Some(0) {
+            return err("entry.min_gap_minutes must be > 0");
+        }
+        if e.sell_off_pause.is_some_and(|p| {
+            p.bars == 0 || p.within_bars == 0 || !(p.drop.is_finite() && p.drop > 0.0)
+        }) {
+            return err("sell_off_pause needs bars, within_bars and drop > 0");
+        }
+        if let Some(x) = &self.exit.signal
+            && (x.signals.is_empty() || x.min_profit.is_some_and(|p| !p.is_finite()))
+        {
+            return err("exit.signal needs a signal and a finite min_profit");
+        }
+        if let Some(t) = &self.exit.trailing
+            && (t
+                .step_minutes
+                .is_some_and(|m| m == 0 || !1440u32.is_multiple_of(m))
+                || t.offset_minutes >= t.step_minutes.unwrap_or(1)
+                || t.min_profit.is_some_and(|p| !p.is_finite()))
+        {
+            return err(
+                "exit.trailing needs a step dividing 1440, an offset below it, a finite min_profit",
+            );
+        }
+        Ok(())
+    }
+
+    /// The completed intraday bars this strategy's moving averages, signals
+    /// and sell-off pause need; `None` when it uses none.
+    pub fn intraday_history(&self) -> Option<IntradayHistory> {
         let width = i64::from(self.intraday?.bar_minutes) * MINUTE_MS;
         let bands = self
             .entry
@@ -697,7 +849,38 @@ impl StrategyConfig {
                 ExitTarget::Ma(m) => Some(m.length),
                 ExitTarget::TakeProfit(_) => None,
             });
-        Some((width, bands.chain(exits).max()?))
+        let pause = self.entry.sell_off_pause.map(|p| p.bars + p.within_bars);
+        let signals = || self.all_signals().map(|c| c.signal);
+        let closes = bands
+            .chain(exits)
+            .chain(pause)
+            .chain(signals().map(|s| s.closes()))
+            .max()?;
+        Some(IntradayHistory {
+            width,
+            closes,
+            highs: signals().map(|s| s.highs()).max().unwrap_or(0),
+        })
+    }
+
+    /// Every bar condition of the config, of entries and of the exit.
+    fn all_signals(&self) -> impl Iterator<Item = &BarCondition> {
+        self.entry
+            .signals
+            .iter()
+            .chain(
+                self.symbols
+                    .values()
+                    .flat_map(|o| o.entry_signals.iter().flatten()),
+            )
+            .chain(self.exit.signal.iter().flat_map(|x| &x.signals))
+    }
+
+    pub fn entry_signals(&self, symbol: &str) -> &[BarCondition] {
+        self.symbols
+            .get(symbol)
+            .and_then(|o| o.entry_signals.as_deref())
+            .unwrap_or(&self.entry.signals)
     }
 
     pub fn entry_band(&self, symbol: &str) -> Option<&MaLevel> {

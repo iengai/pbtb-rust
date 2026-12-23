@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine_core::domain::account::Execution;
+use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
@@ -89,7 +89,7 @@ impl PaperBroker<'_> {
 }
 
 impl Broker for PaperBroker<'_> {
-    fn account(&mut self) -> Result<engine_core::domain::account::Account, PortError> {
+    fn account(&mut self) -> Result<Account, PortError> {
         Ok(self.state.account.clone())
     }
 
@@ -225,26 +225,21 @@ impl PaperTrader {
             .collect()
     }
 
-    /// The watched symbols whose moving averages lack a close completed by
-    /// `at`, with the start of the 1m bars that [`Self::fill_closes`] needs
-    /// for them: after a start, or minutes that were never matched.
+    /// The watched symbols that lack an intraday bar completed by `at`, with
+    /// the start of the 1m bars that [`Self::fill_closes`] needs for them:
+    /// after a start, or minutes that were never matched.
     pub fn missing_closes(&self, state: &PaperState, at: Ms) -> Option<(Ms, BTreeSet<String>)> {
-        let (width, length) = self.cfg.intraday_history()?;
-        // The level in force during a minute reads the bar before.
-        let keep = length + 1;
+        let history = self.cfg.intraday_history()?;
         let missing: BTreeSet<String> = self
             .watched(state)
             .into_iter()
-            .filter(|s| {
-                let acct = &state.account;
-                acct.average_close(s, at, width, keep).is_none()
-            })
+            .filter(|s| !state.account.has_history(s, at, &history))
             .collect();
-        let from = (at.div_euclid(width) - keep as Ms) * width;
+        let from = (at.div_euclid(history.width) - history.bars() as Ms) * history.width;
         (!missing.is_empty()).then_some((from, missing))
     }
 
-    /// Rebuilds the intraday closes of each symbol from its 1m bars up to
+    /// Rebuilds the intraday bars of each symbol from its 1m bars up to
     /// `at`, and replaces the resting orders of the held ones, whose exits
     /// may rest at an average.
     pub fn fill_closes(
@@ -253,15 +248,15 @@ impl PaperTrader {
         at: Ms,
         bars: &BTreeMap<String, Vec<Candle>>,
     ) {
-        let Some((width, length)) = self.cfg.intraday_history() else {
+        let Some(history) = self.cfg.intraday_history() else {
             return;
         };
         for (symbol, bars) in bars {
-            state.account.closes.remove(symbol);
+            state.account.forget_bars(symbol);
             for b in bars {
                 state
                     .account
-                    .observe_close(symbol, b.ts + MINUTE_MS, b.close, width, length + 1);
+                    .observe_bar(symbol, b.ts + MINUTE_MS, b.high, b.close, &history);
             }
         }
         let held: BTreeSet<String> = bars
@@ -507,7 +502,7 @@ impl PaperTrader {
     /// the bar is observed and its close recorded. Once every symbol is done,
     /// one decision at the minute's close, on the latest closes: every held
     /// symbol with a bar this minute has its reduce-only market orders
-    /// (stops, risk closes, trailing, max hold) executed at that close, and
+    /// (stops, risk closes, trailing and signal exits, max hold) executed at that close, and
     /// the symbols that filled, or whose timed exits may move at that close,
     /// have their resting orders replaced. A flat symbol's bar extends its
     /// range for pullback entries, and with `entry.every_minute` the flat
@@ -522,24 +517,26 @@ impl PaperTrader {
         let mut fills = Vec::new();
         let history = self.cfg.intraday_history();
         for minute in minutes {
-            if minute < state.resting_since_ms {
-                continue;
-            }
-            let resting = state.resting.clone();
             let close = minute + MINUTE_MS;
+            // Before `placed` no order was resting, and what a late hourly step
+            // did had not happened yet; the minute's own decision still runs.
+            let placed = state.resting_since_ms;
+            let live = minute >= placed;
+            let resting = state.resting.clone();
             let mut filled = BTreeSet::new();
             let mut checked = BTreeSet::new();
             for (symbol, symbol_bars) in bars {
                 let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
                     continue;
                 };
-                let placed_at = state.placed_at.remove(symbol);
+                let settled = live || settled_by(&state.account, symbol, minute);
+                let placed_at = live.then(|| state.placed_at.remove(symbol)).flatten();
                 // Resting orders only manage an open position.
-                if state.account.positions.contains_key(symbol) {
+                if settled && state.account.positions.contains_key(symbol) {
                     checked.insert(symbol.clone());
                     let mine: Vec<Order> = resting
                         .iter()
-                        .filter(|o| &o.symbol == symbol)
+                        .filter(|o| live && &o.symbol == symbol)
                         .cloned()
                         .collect();
                     let hits = match_bar(
@@ -571,17 +568,18 @@ impl PaperTrader {
                     }
                 }
                 // Matched, then observed, then priced: the backtest's order.
-                if let Some(p) = state.account.positions.get_mut(symbol) {
-                    p.observe(bar.high, bar.low);
-                } else if !checked.contains(symbol) {
-                    state.account.observe_flat(symbol, bar.high, bar.low);
+                if settled {
+                    if let Some(p) = state.account.positions.get_mut(symbol) {
+                        p.observe(bar.high, bar.low);
+                    } else if !checked.contains(symbol) {
+                        state.account.observe_flat(symbol, bar.high, bar.low);
+                    }
                 }
                 self.prices.insert(symbol.clone(), bar.close);
-                if let Some((width, keep)) = history {
-                    // The level in force during a minute reads the bar before.
+                if let Some(h) = &history {
                     state
                         .account
-                        .observe_close(symbol, close, bar.close, width, keep + 1);
+                        .observe_bar(symbol, close, bar.high, bar.close, h);
                 }
                 if checked.contains(symbol)
                     && state.account.positions.contains_key(symbol)
@@ -600,6 +598,7 @@ impl PaperTrader {
                 .iter()
                 .filter(|s| {
                     !state.account.positions.contains_key(s.as_str())
+                        && (live || settled_by(&state.account, s, minute))
                         && bars
                             .get(s.as_str())
                             .is_some_and(|b| b.iter().any(|b| b.ts == minute))
@@ -615,8 +614,22 @@ impl PaperTrader {
                     .collect();
                 fills.extend(self.enter_at_close(state, close, &flat, &minute_bars));
             }
+            // A re-plan inside this minute does not make orders rest earlier.
+            state.resting_since_ms = state.resting_since_ms.max(placed);
         }
         fills
+    }
+}
+
+/// Whether what `symbol` holds, or its last exit when flat, dates from before
+/// the minute opening at `minute`.
+fn settled_by(account: &Account, symbol: &str, minute: Ms) -> bool {
+    match account.positions.get(symbol) {
+        Some(p) => p.opened_ms.max(p.last_fill_ms) <= minute,
+        None => account
+            .last_exit_ms
+            .get(symbol)
+            .is_none_or(|&t| t <= minute),
     }
 }
 
@@ -1120,6 +1133,88 @@ mod tests {
             assert_eq!(reasons[0], Reason::TakeProfit, "{s}");
             assert_eq!(reasons[1..], [Reason::Add; 59], "{s}");
         }
+    }
+
+    #[test]
+    fn a_restart_reloads_the_bars_and_a_signal_opens_after_an_unmatched_minute() {
+        let cfg = StrategyConfig::from_json(
+            &serde_json::json!({
+                "version": 1, "name": "t", "side": "long",
+                "features": {}, "universe": { "include": ["A"] }, "score": { "terms": [] },
+                "intraday": { "bar_minutes": 1 },
+                "entry": { "top_n": 1, "every_minute": true, "signals": [
+                    { "signal": { "kind": "from_high", "bars": 30 }, "max": -0.05 }
+                ] },
+                "ladder": { "initial": { "quote": 95.0 }, "max_legs": 1 },
+                "exit": { "take_profit": 0.05 }, "risk": { "max_positions": 1 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut trader = PaperTrader::new(cfg, params());
+        trader.set_instruments(vec![Instrument {
+            symbol: "A".into(),
+            listed_ms: 0,
+            min_qty: 0.0,
+            qty_step: 0.0,
+            margin_tiers: Vec::new(),
+        }]);
+        let t = 2 * HOUR_MS;
+        let minutes = |from: Ms, n: i64, price: f64| {
+            let bars: Vec<Candle> = (0..n)
+                .map(|i| bar(from + i * MINUTE_MS, price, price))
+                .collect();
+            BTreeMap::from([("A".to_string(), bars)])
+        };
+        let mut state = PaperState::new(1000.0, 0);
+        let (from, _) = trader.missing_closes(&state, t).unwrap();
+        assert_eq!(from, t - 30 * MINUTE_MS);
+        trader.fill_closes(&mut state, t, &minutes(from, 30, 100.0));
+        assert_eq!(trader.missing_closes(&state, t), None);
+
+        // The highs are not in the saved state: a restart loads them again.
+        let saved = serde_json::to_string(&state).unwrap();
+        let mut state: PaperState = serde_json::from_str(&saved).unwrap();
+        assert!(trader.missing_closes(&state, t).is_some());
+        trader.fill_closes(&mut state, t, &minutes(from, 30, 100.0));
+
+        // The hour's plan rests three minutes late. The signal still opens at
+        // the close of its own minute, and the take-profit waits to rest.
+        let placed = t + 3 * MINUTE_MS;
+        state.resting_since_ms = placed;
+        let fills = trader.on_minute_bars(&mut state, &minutes(t, 1, 95.0));
+        assert_eq!(fills.len(), 1);
+        assert_eq!(
+            (fills[0].reason, fills[0].ts),
+            (Reason::Entry, t + MINUTE_MS)
+        );
+        assert_eq!(state.resting_since_ms, placed);
+        let early = trader.on_minute_bars(&mut state, &minutes(t + MINUTE_MS, 2, 100.0));
+        assert!(early.is_empty(), "{early:?}");
+        assert_eq!(trader.missing_closes(&state, placed), None);
+        let fills = trader.on_minute_bars(&mut state, &minutes(placed, 1, 100.0));
+        assert_eq!((fills[0].reason, fills[0].ts), (Reason::TakeProfit, placed));
+    }
+
+    #[test]
+    fn bars_from_before_a_late_hourly_fill_do_not_touch_its_position() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let mut trader = PaperTrader::new(cfg, PaperParams::default());
+        trader.prices.insert("A".into(), 100.0);
+        let mut state = short_with_take_profit();
+        // Filled 90 s into the hour; the bar before it runs through the stop
+        // and the target.
+        let p = state.account.positions.get_mut("A").unwrap();
+        (p.opened_ms, p.last_fill_ms) = (MINUTE_MS + 30_000, MINUTE_MS + 30_000);
+        state.resting_since_ms = 2 * MINUTE_MS;
+        let before = state.account.positions["A"].clone();
+        let bars = BTreeMap::from([(
+            "A".to_string(),
+            vec![bar(0, 170.0, 150.0), bar(MINUTE_MS, 170.0, 50.0)],
+        )]);
+        assert!(trader.on_minute_bars(&mut state, &bars).is_empty());
+        assert_eq!(state.account.positions["A"], before);
     }
 
     #[test]
