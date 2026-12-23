@@ -7,8 +7,9 @@
 //! symbols are configured lazily before their first create (3.1 step 7,
 //! `exchange_config.rs`); every failed write batch feeds the 10-per-hour
 //! error budget shared with the planning loop (`restart_bot_on_too_many_errors`,
-//! passivbot.py:20544-20566); acknowledged creates are remembered for the
-//! 15 s recent-execution guard.
+//! passivbot.py:20544-20566), except a create batch whose only failures are
+//! entries rejected for margin; sent creates are remembered for the 15 s
+//! recent-execution guard, margin-rejected entries for `MARGIN_RETRY_MS`.
 
 use crate::exchange_config::ExchangeConfigurator;
 use crate::reconcile::{OrderRec, Plan, RecentExecution, MARGIN_RETRY_MS};
@@ -95,7 +96,8 @@ impl Executor {
     /// `restart_bot_on_too_many_errors` (passivbot.py:20544-20566): append
     /// now, prune to the last hour, log `[health] error_budget`, and ask for
     /// a restart at 10. Called once per failed write batch
-    /// (`_handle_order_write_failures`) and once per failed planning cycle
+    /// (`_handle_order_write_failures`; entries rejected for margin do not
+    /// fail one) and once per failed planning cycle
     /// (`_handle_execution_loop_failure`, 6183-6240) -- one counter.
     pub fn note_error(&mut self, now_ms: u64) -> Result<(), ExecError> {
         self.error_times.push(now_ms);
@@ -304,7 +306,9 @@ impl Executor {
                             // executor.py:1090-1100 -> `add_to_recent_order_executions`):
                             // a timed-out create the venue executed late must
                             // not be duplicated 2 s later, and a deterministic
-                            // rejection is retried at the guard's pace.
+                            // rejection is retried at the guard's pace (an
+                            // entry rejected for margin at the longer
+                            // `MARGIN_RETRY_MS`).
                             self.recent.push(RecentExecution {
                                 order: (*o).clone(),
                                 timestamp_ms: now_ms,
