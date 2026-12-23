@@ -185,6 +185,7 @@ fn kline_limit(limit: usize) -> usize {
 fn classify(code: &str, msg: &str) -> ExchangeError {
     let msg = msg.split("origin_string").next().unwrap_or_default();
     if RATE_LIMIT_CODES.contains(&code) {
+        tracing::warn!(code, "[bybit] rate limited");
         return ExchangeError::RateLimited {
             retry_after_ms: 1000,
         };
@@ -336,6 +337,7 @@ impl BybitClient {
             .await
             .map_err(|e| ExchangeError::Network(e.to_string()))?;
         if status.as_u16() == 429 || status.as_u16() == 403 {
+            tracing::warn!(%status, "[bybit] rate limited");
             return Err(ExchangeError::RateLimited {
                 retry_after_ms: 1000,
             });

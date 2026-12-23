@@ -69,11 +69,12 @@ pub const FILLS_REFETCH_OVERLAP_MS: u64 = 60 * 60 * 1000;
 
 /// Pages one trailing backfill attempt walks at most (1000 candles each).
 const BACKFILL_MAX_PAGES: usize = 200;
-/// Wait after a backfill attempt an error interrupted: the held side has no
-/// orders until it completes, and Bybit's kline limit clears within seconds.
-const BACKFILL_ERROR_RETRY_MS: u64 = 10_000;
-/// Wait after an attempt the exchange answered in full without closing the
-/// gap.
+/// Wait after a backfill attempt that an error interrupted or that left a
+/// shorter gap: the held side has no orders until it completes, and a resumed
+/// attempt costs one request while a rate limit lasts.
+const BACKFILL_RESUME_MS: u64 = 10_000;
+/// Wait after an attempt that cannot get further: the exchange has no rows
+/// for the gap, or the anchor is older than the buffer may reach.
 const BACKFILL_UNFILLED_RETRY_MS: u64 = 5 * 60_000;
 
 #[derive(Debug, Default)]
@@ -542,7 +543,7 @@ impl LiveRunner {
             if self
                 .trailing_backfill_ms
                 .get(&symbol)
-                .is_some_and(|retry_at| now < *retry_at)
+                .is_some_and(|retry_at| (self.wall)() < *retry_at)
             {
                 continue;
             }
@@ -568,7 +569,7 @@ impl LiveRunner {
                         since = last + ONE_MIN_MS;
                     }
                     Err(e) => {
-                        wait_ms = BACKFILL_ERROR_RETRY_MS;
+                        wait_ms = BACKFILL_RESUME_MS;
                         tracing::warn!(
                             symbol = %symbol,
                             error = %e,
@@ -579,16 +580,26 @@ impl LiveRunner {
                     }
                 }
             }
-            self.trailing_backfill_ms
-                .insert(symbol.clone(), now + wait_ms);
-            if fetched.is_empty() {
-                continue;
-            }
             let keep = self.m1_keep(&symbol, now);
             let buf = self.candles.entry(symbol.clone()).or_default();
+            let progressed = !fetched.is_empty();
             merge_candles(&mut buf.m1, fetched, keep);
             let m1 = buf.m1.len();
-            match hole(self) {
+            let left = hole(self);
+            if left.is_some_and(|(from, _)| from > start) {
+                wait_ms = BACKFILL_RESUME_MS;
+            }
+            if (keep as u64) < now.saturating_sub(first) / ONE_MIN_MS {
+                wait_ms = BACKFILL_UNFILLED_RETRY_MS;
+            }
+            // From the clock after the walk: a request that timed out would
+            // otherwise have used the wait up.
+            self.trailing_backfill_ms
+                .insert(symbol.clone(), (self.wall)() + wait_ms);
+            if !progressed {
+                continue;
+            }
+            match left {
                 None => tracing::info!(
                     symbol = %symbol,
                     anchor_ms = first,
@@ -2017,7 +2028,16 @@ mod tests {
         let first = anchor + ONE_MIN_MS;
         let client = Arc::new(Klines::default());
         *client.answers.lock().unwrap() = Some(2);
-        let mut r = LiveRunner::new(trailing_cfg(), client.clone()).unwrap();
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(now));
+        let wall = clock.clone();
+        let mut r = LiveRunner::with_clocks(
+            trailing_cfg(),
+            client.clone(),
+            Arc::new(move || wall.load(std::sync::atomic::Ordering::Relaxed)),
+            Arc::new(|| 0.0),
+        )
+        .unwrap();
+        let at = |ms: u64| clock.store(ms, std::sync::atomic::Ordering::Relaxed);
         r.warmup_1m_minutes = 100;
         r.candles.entry(symbol.to_string()).or_default().m1 = (0..100)
             .map(|i| {
@@ -2042,11 +2062,11 @@ mod tests {
         assert!(!available(&r));
 
         *client.answers.lock().unwrap() = None;
-        r.ensure_trailing_candles(&positions, now + BACKFILL_ERROR_RETRY_MS - 1)
-            .await;
+        at(now + BACKFILL_RESUME_MS - 1);
+        r.ensure_trailing_candles(&positions, now).await;
         assert!(!available(&r), "waits out the rate limit");
-        r.ensure_trailing_candles(&positions, now + BACKFILL_ERROR_RETRY_MS)
-            .await;
+        at(now + BACKFILL_RESUME_MS);
+        r.ensure_trailing_candles(&positions, now).await;
         assert!(available(&r));
         let starts = client.starts.lock().unwrap().clone();
         assert_eq!(

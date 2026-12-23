@@ -1954,7 +1954,8 @@ fill-confirmation state D32 lists is still not ported.
 - The backfill now looks for the first missing minute between the anchor and
   the newest row and fetches from there, one page at a time, keeping the
   pages it got. After an error it resumes 10 s later, not 5 min: the side has
-  no orders meanwhile. The 5 min wait stays for a gap the exchange answers
-  without filling. Amends D21 item 3.
+  no orders meanwhile. The 5 min wait stays for a gap that does not shrink
+  without an error and for an anchor beyond the buffer cap. An attempt walks
+  at most 200 pages of 1000. Amends D21 items 3 and 4.
 - Line 9 drops an interrupted backfill whole and starts over next cycle, so
   it leaves no gap (`v9/live.rs` `backfill_m1`).
