@@ -44,12 +44,46 @@ pub struct ClosedPaperAccount {
     pub fills: Vec<PaperFill>,
 }
 
+/// A simulated account as its runtime last saved it. Unrealized PnL is left to
+/// the reader: the record holds no market price.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PaperAccount {
+    /// When the runtime last saved it, Unix milliseconds (UTC).
+    pub saved_ms: i64,
+    /// Realized balance in the settlement coin (USDT): the starting balance
+    /// plus realized PnL less fees.
+    pub balance: f64,
+    pub positions: Vec<PaperPosition>,
+    /// The runtime that keeps it, as in [`PaperFill::source`].
+    pub source: &'static str,
+}
+
+/// One open position of a simulated account.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PaperPosition {
+    pub symbol: String,
+    /// `long` or `short`.
+    pub side: String,
+    /// Base quantity, always positive.
+    pub qty: f64,
+    /// Average entry price.
+    pub entry_price: f64,
+}
+
 /// Read access to the fills a paper bot's simulated account has recorded,
 /// keyed by tenant and bot.
 #[async_trait]
 pub trait PaperFillRepository: Send + Sync {
     /// Every recorded fill, oldest first. Empty when the bot has not traded.
     async fn list(&self, user_id: &str, bot_id: &str) -> Result<Vec<PaperFill>, DomainError>;
+
+    /// The running account: of a bot that was moved between runtimes, the one
+    /// saved last. `None` when no runtime has saved one.
+    async fn account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Option<PaperAccount>, DomainError>;
 
     /// The accounts the bot had before the running one, oldest first.
     async fn list_closed(

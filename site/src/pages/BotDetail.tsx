@@ -35,8 +35,9 @@ import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { GoLiveDialog } from "./GoLive";
+import { PaperAccountCard } from "./PaperAccount";
 import { PaperFillsCard } from "./PaperFills";
-import { loadPaperFills, loadReturns } from "./returnsApi";
+import { loadPaperAccount, loadPaperFills, loadReturns } from "./returnsApi";
 import { statusOf } from "../data/status";
 
 const POLL_MS = 15_000;
@@ -60,6 +61,7 @@ function BotPage({ id }: { id: string }) {
   // one is refused with 409, and is not asked about again.
   const real = bot.data?.paper === false;
   const fills = useLoad(() => (real ? Promise.resolve(null) : loadPaperFills(id)), `paper-fills:${id}`, FILLS_POLL_MS);
+  const account = useLoad(() => (real ? Promise.resolve(null) : loadPaperAccount(id)), `paper-account:${id}`, POLL_MS);
   // The published backtests' index: the bot's template links to its page when
   // the index holds one.
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
@@ -204,6 +206,8 @@ function BotPage({ id }: { id: string }) {
             </div>
 
             {ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />}
+
+            {d.paper && <PaperAccountCard account={account} />}
 
             <div className="two-col">
               <section>

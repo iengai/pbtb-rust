@@ -1,10 +1,13 @@
 use crate::domain::error::DomainError;
-use crate::domain::paperfill::{ClosedPaperAccount, PaperFill, PaperFillRepository};
+use crate::domain::paperfill::{
+    ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository, PaperPosition,
+};
 use crate::infra::aws_error::{repo_err, sdk_err};
 use async_trait::async_trait;
 use aws_sdk_s3::Client;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// The rs runner's paper account, on engine lines 8 and 9
 /// (`runner/crates/runner/src/paper.rs`).
@@ -149,6 +152,86 @@ struct EngineFill {
     reason: String,
 }
 
+/// The account both passivbot runtimes save, the Python one naming the
+/// position's side `position_side`.
+#[derive(Deserialize)]
+struct PassivbotAccount {
+    balance_total: f64,
+    #[serde(default)]
+    positions: Vec<PassivbotPosition>,
+}
+
+#[derive(Deserialize)]
+struct PassivbotPosition {
+    symbol: String,
+    #[serde(alias = "position_side")]
+    pside: String,
+    size: f64,
+    entry_price: f64,
+}
+
+fn parse_passivbot_account(
+    text: &[u8],
+    saved_ms: i64,
+    source: &'static str,
+) -> Result<PaperAccount, serde_json::Error> {
+    let state: PassivbotAccount = serde_json::from_slice(text)?;
+    Ok(PaperAccount {
+        saved_ms,
+        balance: state.balance_total,
+        positions: state
+            .positions
+            .into_iter()
+            .filter(|p| p.size != 0.0)
+            .map(|p| PaperPosition {
+                symbol: p.symbol,
+                side: p.pside.to_lowercase(),
+                qty: p.size.abs(),
+                entry_price: p.entry_price,
+            })
+            .collect(),
+        source,
+    })
+}
+
+#[derive(Deserialize)]
+struct EngineState {
+    account: EngineHoldings,
+}
+
+#[derive(Deserialize)]
+struct EngineHoldings {
+    balance: f64,
+    positions: BTreeMap<String, EnginePosition>,
+}
+
+#[derive(Deserialize)]
+struct EnginePosition {
+    side: String,
+    qty: f64,
+    avg_price: f64,
+}
+
+fn parse_engine_account(text: &[u8], saved_ms: i64) -> Result<PaperAccount, serde_json::Error> {
+    let state: EngineState = serde_json::from_slice(text)?;
+    Ok(PaperAccount {
+        saved_ms,
+        balance: state.account.balance,
+        positions: state
+            .account
+            .positions
+            .into_iter()
+            .map(|(symbol, p)| PaperPosition {
+                symbol,
+                side: p.side,
+                qty: p.qty,
+                entry_price: p.avg_price,
+            })
+            .collect(),
+        source: "pbtb1",
+    })
+}
+
 /// The two figures of an engine account its curve is measured from.
 #[derive(Deserialize)]
 struct EngineAccount {
@@ -184,6 +267,18 @@ async fn get_object(
     bucket: &str,
     key: &str,
 ) -> Result<Option<Vec<u8>>, DomainError> {
+    Ok(get_object_saved(client, bucket, key)
+        .await?
+        .map(|(bytes, _)| bytes))
+}
+
+/// One object's bytes and when it was written, Unix milliseconds; `None`
+/// when it does not exist.
+async fn get_object_saved(
+    client: &Client,
+    bucket: &str,
+    key: &str,
+) -> Result<Option<(Vec<u8>, i64)>, DomainError> {
     let output = match client.get_object().bucket(bucket).key(key).send().await {
         Ok(o) => o,
         Err(e) => {
@@ -193,13 +288,16 @@ async fn get_object(
             return Err(sdk_err("Failed to read a paper account from S3", e));
         }
     };
+    let saved_ms = output
+        .last_modified()
+        .map_or(0, |t| t.secs().saturating_mul(1000));
     let bytes = output
         .body
         .collect()
         .await
         .map_err(|e| repo_err("Failed to read a paper account body", e))?
         .into_bytes();
-    Ok(Some(bytes.to_vec()))
+    Ok(Some((bytes.to_vec(), saved_ms)))
 }
 
 /// How many engine day files are read at once: one GET per traded day keeps
@@ -337,6 +435,29 @@ impl PaperFillRepository for S3PaperFillRepository {
         Ok(fills)
     }
 
+    async fn account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Option<PaperAccount>, DomainError> {
+        let read = |name: &str| {
+            let key = format!("{user_id}/{bot_id}/{name}");
+            async move { get_object_saved(&self.client, &self.bucket_name, &key).await }
+        };
+        let (rs, py, engine) =
+            tokio::try_join!(read(RS_STATE), read(PY_STATE), read(ENGINE_STATE))?;
+        let accounts = [
+            rs.map(|(text, at)| parse_passivbot_account(&text, at, "rs")),
+            py.map(|(text, at)| parse_passivbot_account(&text, at, "py")),
+            engine.map(|(text, at)| parse_engine_account(&text, at)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| repo_err("Failed to parse a paper account", e))?;
+        Ok(accounts.into_iter().max_by_key(|a| a.saved_ms))
+    }
+
     async fn list_closed(
         &self,
         user_id: &str,
@@ -412,6 +533,42 @@ mod tests {
         assert_eq!(f.pnl, Some(12.5));
         assert_eq!(f.maker, Some(false));
         assert_eq!(f.source, "py");
+    }
+
+    #[test]
+    fn a_passivbot_account_reads_from_either_runtime() {
+        let rs = br#"{"balance_total":990.5,"positions":[{"symbol":"BTC/USDT:USDT",
+            "pside":"long","size":0.01,"entry_price":100000.0}],"fills":[]}"#;
+        let py = br#"{"balance_total":990.5,"positions":[{"symbol":"BTC/USDT:USDT",
+            "position_side":"short","size":-0.01,"entry_price":100000.0},
+            {"symbol":"ETH/USDT:USDT","position_side":"long","size":0.0,"entry_price":0.0}]}"#;
+        let a = parse_passivbot_account(rs, 7, "rs").unwrap();
+        assert_eq!((a.saved_ms, a.balance, a.source), (7, 990.5, "rs"));
+        assert_eq!(a.positions.len(), 1);
+        assert_eq!(a.positions[0].side, "long");
+        let b = parse_passivbot_account(py, 8, "py").unwrap();
+        assert_eq!(b.positions.len(), 1, "a flat side is no position");
+        assert_eq!(b.positions[0].side, "short");
+        assert_eq!(b.positions[0].qty, 0.01);
+        assert_eq!(b.positions[0].entry_price, 100_000.0);
+    }
+
+    #[test]
+    fn an_engine_account_reads_its_positions_by_symbol() {
+        let text = br#"{"starting_balance":300.0,"started_ms":1,"account":{"balance":310.0,
+            "positions":{"HYPEUSDT":{"side":"short","qty":2.0,"avg_price":60.0,"legs":2}},
+            "last_exit_ms":{},"opened_per_day":{}},"resting":[]}"#;
+        let a = parse_engine_account(text, 9).unwrap();
+        assert_eq!((a.saved_ms, a.balance, a.source), (9, 310.0, "pbtb1"));
+        assert_eq!(
+            a.positions,
+            vec![PaperPosition {
+                symbol: "HYPEUSDT".into(),
+                side: "short".into(),
+                qty: 2.0,
+                entry_price: 60.0,
+            }]
+        );
     }
 
     #[test]

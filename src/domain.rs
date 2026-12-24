@@ -29,7 +29,9 @@ pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };
 pub use messenger::UserMessenger;
-pub use paperfill::{ClosedPaperAccount, PaperFill, PaperFillRepository};
+pub use paperfill::{
+    ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository, PaperPosition,
+};
 pub use returncurve::ReturnCurveRepository;
 pub use runtime::{BotRuntimeRepository, RuntimePhase, StartLockRepository};
 pub use secret::{random_token, token_digest};

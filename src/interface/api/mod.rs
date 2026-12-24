@@ -242,6 +242,7 @@ impl WebApi {
             (&Method::POST, ["bots", id, "template"]) => h.apply_template(id, parse(body)?).await,
             (&Method::GET, ["bots", id, "returns"]) => h.bot_returns(id).await,
             (&Method::GET, ["bots", id, "paper-fills"]) => h.paper_fills(id).await,
+            (&Method::GET, ["bots", id, "paper-account"]) => h.paper_account(id).await,
             (&Method::PUT, ["bots", id, "showcase"]) => h.set_showcase(id, parse(body)?).await,
             (&Method::GET, ["bots", _, "balance"]) => Err(ApiError::NotAvailable),
 
