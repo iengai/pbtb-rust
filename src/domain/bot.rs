@@ -27,6 +27,9 @@ pub struct Bot {
     /// The operator's explicit showcase choice. `None` on a row that never
     /// made one, which is on the showcase exactly when it carries a link.
     pub showcase: Option<bool>,
+    /// The exchange page of the copy-trading leader a paper bot replicates.
+    /// Never published: who a bot replicates is its owner's alone.
+    pub leader_url: Option<String>,
     pub created_at: i64, // Unix timestamp in seconds
     pub updated_at: i64, // Unix timestamp in seconds
 }
@@ -63,6 +66,7 @@ impl Bot {
             runtime,
             public_url: None,
             showcase: None,
+            leader_url: None,
             created_at,
             updated_at,
         }
@@ -119,6 +123,7 @@ impl Bot {
             runtime: Runtime::default(),
             public_url: None,
             showcase: None,
+            leader_url: None,
             created_at: now,
             updated_at: now,
         }
@@ -180,6 +185,17 @@ impl Bot {
             Self::validate_public_url(self.exchange, u)?;
         }
         self.public_url = url;
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Give the bot the page of the leader it replicates, or take it away,
+    /// under the same rule as its own public link.
+    pub fn set_leader_url(&mut self, url: Option<String>, now: i64) -> Result<(), DomainError> {
+        if let Some(u) = &url {
+            Self::validate_public_url(self.exchange, u)?;
+        }
+        self.leader_url = url;
         self.updated_at = now;
         Ok(())
     }

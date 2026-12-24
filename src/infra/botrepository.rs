@@ -86,6 +86,8 @@ pub struct BotItem {
     pub public_url: Option<String>,
     /// Absent until the operator makes a showcase choice.
     pub showcase: Option<bool>,
+    /// Absent on a bot that replicates no leader. Read as stored, like `public_url`.
+    pub leader_url: Option<String>,
     pub created_at: i64, // Unix timestamp in seconds
     pub updated_at: i64, // Unix timestamp in seconds
 }
@@ -119,6 +121,10 @@ impl BotItem {
                 .and_then(|v| v.as_s().ok())
                 .map(String::from),
             showcase: item.get("showcase").and_then(|v| v.as_bool().ok()).copied(),
+            leader_url: item
+                .get("leader_url")
+                .and_then(|v| v.as_s().ok())
+                .map(String::from),
             created_at: item.get("created_at")?.as_n().ok()?.parse().ok()?,
             updated_at: item.get("updated_at")?.as_n().ok()?.parse().ok()?,
         })
@@ -151,6 +157,9 @@ impl BotItem {
         if let Some(shown) = self.showcase {
             map.insert("showcase".to_string(), AttributeValue::Bool(shown));
         }
+        if let Some(url) = &self.leader_url {
+            map.insert("leader_url".to_string(), AttributeValue::S(url.clone()));
+        }
         map.insert(
             "created_at".to_string(),
             AttributeValue::N(self.created_at.to_string()),
@@ -180,6 +189,7 @@ impl BotItem {
             runtime,
             public_url: self.public_url.clone(),
             showcase: self.showcase,
+            leader_url: self.leader_url.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -197,6 +207,7 @@ impl BotItem {
             runtime: Some(bot.runtime.as_str().to_string()),
             public_url: bot.public_url.clone(),
             showcase: bot.showcase,
+            leader_url: bot.leader_url.clone(),
             created_at: bot.created_at,
             updated_at: bot.updated_at,
         }

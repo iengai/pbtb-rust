@@ -43,7 +43,7 @@ is key entry (`POST /bots`, `POST /bots/{id}/go-live`) and signup; what this has
 | Tool | Scope | Notes |
 | --- | --- | --- |
 | `whoami` | `bots:read` | the account the token resolved to: level, role, scopes, linked identities |
-| `list_bots` | `bots:read` | id, name, exchange, desired state, runtime, `paper` (a paper account, not a real key), observed phase |
+| `list_bots` | `bots:read` | id, name, exchange, desired state, runtime, `paper` (a paper account, not a real key), `leader_url` (the leader a paper bot replicates), observed phase |
 | `get_bot_status` | `bots:read` | observed phase, task id, restart generation |
 | `describe_bot` | `bots:read` | one bot: desired and observed state, and its config *described* |
 | `get_bot_config` | `config:read` | the stored passivbot config, parameters included |

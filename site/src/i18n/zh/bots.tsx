@@ -239,6 +239,15 @@ export const bots: typeof en = {
   },
 
   // --- BotDetail：机器人启动所用的镜像 ---
+  leader: {
+    open: (exchange) => `交易员 ${exchange} 主页`,
+    title: "交易员主页",
+    hint: (exchange) => `这个虚拟盘复刻的是谁？填 TA 的 ${exchange} 带单主页，页面上就会出现打开它的按钮。只有你自己看得到；清空则去掉按钮。`,
+    invalid: (exchange) => `请填 ${exchange} 网站上的 https 链接。`,
+    saved: "交易员主页已保存。",
+    cleared: "交易员主页已去掉。",
+  },
+
   runtimeModal: {
     hint: "机器人在其引擎线内启动时使用的镜像。正在运行的任务仍使用启动时的二进制。",
     saved: (runtime) => `执行程序已设为 ${runtime}。`,

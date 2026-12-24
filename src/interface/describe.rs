@@ -24,6 +24,7 @@ pub(crate) fn bot(bot: &Bot, phase: Option<String>) -> Value {
         "enabled": bot.enabled,
         "runtime": bot.runtime.as_str(),
         "paper": bot.is_paper(),
+        "leader_url": bot.leader_url,
         "phase": phase,
         "created_at": bot.created_at,
         "updated_at": bot.updated_at,

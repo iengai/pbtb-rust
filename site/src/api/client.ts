@@ -146,6 +146,9 @@ export const api = {
     request<{ status: "updated" | "unchanged" }>("PUT", `/bots/${encodeURIComponent(id)}/runtime`, {
       runtime,
     }),
+  /** The page of the leader a paper bot replicates, `null` to clear it; 409 `not_paper` for a bot on a real key. */
+  setLeader: (id: string, url: string | null) =>
+    request<{ status: "updated" | "unchanged" }>("PUT", `/bots/${encodeURIComponent(id)}/leader`, { url }),
   applyTemplate: (id: string, name: string) =>
     request<{ status: "applied" }>("POST", `/bots/${encodeURIComponent(id)}/template`, { name }),
   /** The bot's return series; 404 until the daily collector has written one. */

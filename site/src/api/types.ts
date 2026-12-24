@@ -14,6 +14,8 @@ export type BotSummary = {
   runtime: Runtime;
   /** A paper bot: simulated fills on public market data, no exchange account behind it. */
   paper: boolean;
+  /** The exchange page of the leader a paper bot replicates; read through `exchangeLink` before it is an href. */
+  leader_url?: string | null;
   phase: Phase | null;
   created_at: number;
   updated_at: number;

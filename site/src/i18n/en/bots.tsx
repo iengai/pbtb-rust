@@ -265,6 +265,17 @@ export const bots = {
   },
 
   // --- BotDetail: which image the bot launches on ---
+  leader: {
+    open: (exchange: string) => `Leader on ${exchange}`,
+    title: "Leader's page",
+    hint: (exchange: string) =>
+      `Whose trading does this paper bot replicate? Give their ${exchange} copy-trading page and a button here opens it. ` +
+      "Only you see it; clear the field to take the button away.",
+    invalid: (exchange: string) => `Give an https link on ${exchange}'s site.`,
+    saved: "Leader's page saved.",
+    cleared: "Leader's page removed.",
+  },
+
   runtimeModal: {
     hint:
       "Which image the bot launches on within its engine line. A running task keeps the binary it started " +
