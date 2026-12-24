@@ -195,7 +195,7 @@ pub struct PaperTrader {
 }
 
 impl PaperTrader {
-    /// Logs, once per position, the first snapshot at which a held symbol
+    /// Logs, once per position per run, the first snapshot at which a held symbol
     /// reached its resting stop (`stop`) or its time limit (`time_limit`),
     /// with the ticker's best bid and ask: the paper fills these on 1m bars,
     /// and the quotes show what a real close would have met.
@@ -223,12 +223,10 @@ impl PaperTrader {
                 .exit
                 .max_hold_hours
                 .is_some_and(|h| (now - pos.opened_ms) as f64 >= h * HOUR_MS as f64);
-            for (kind, stop) in [("stop", reached), ("time_limit", None)] {
-                let due = if kind == "stop" {
-                    reached.is_some()
-                } else {
-                    timed_out
-                };
+            for (kind, due, stop) in [
+                ("stop", reached.is_some(), reached),
+                ("time_limit", timed_out, None),
+            ] {
                 if due && self.exit_seen.insert((s.clone(), pos.opened_ms, kind)) {
                     self.spike_log.push(SpikeEvent {
                         ts: now,
@@ -1637,6 +1635,21 @@ mod tests {
         t.log_exit_quotes(&state, &at(2.1), 4_000);
         t.log_exit_quotes(&state, &at(2.2), 7_000);
         t.log_exit_quotes(&state, &at(2.2), HOUR_MS);
+        state.account.positions.clear();
+        t.log_exit_quotes(&state, &at(2.2), HOUR_MS + 3_000);
+        assert!(t.exit_seen.is_empty(), "a flat symbol's entries go");
+        state.account.apply_fill(
+            "A",
+            &engine_core::domain::account::Execution {
+                side: Side::Short,
+                order_side: OrderSide::Sell,
+                qty: 10.0,
+                price: 1.0,
+                fee: 0.0,
+                ts: HOUR_MS + 6_000,
+            },
+        );
+        t.log_exit_quotes(&state, &at(2.2), HOUR_MS + 9_000);
         let log: Vec<(&str, Ms, Option<f64>, Option<f64>)> = t
             .spike_log
             .iter()
@@ -1647,6 +1660,7 @@ mod tests {
             vec![
                 ("stop", 4_000, Some(2.0), Some(2.1 - 0.01)),
                 ("time_limit", HOUR_MS, None, Some(2.2 - 0.01)),
+                ("stop", HOUR_MS + 9_000, Some(2.0), Some(2.2 - 0.01)),
             ]
         );
     }

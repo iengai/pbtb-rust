@@ -101,7 +101,7 @@ snapshot's price as taker (`spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the table's `ath` and
 circulating ratios, and why it was refused; each jump that came due, with
-whether it opened; and, once per position, the first snapshot at which a
+whether it opened; and, once per position per run, the first snapshot at which a
 held symbol reached its resting stop (`stop`, with the trigger) or its
 `max_hold_hours` (`time_limit`). All carry the ticker's best bid and ask.
 

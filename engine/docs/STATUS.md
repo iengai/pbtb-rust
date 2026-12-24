@@ -4,7 +4,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-24 -- spike log records stop touches and time limits
 
-**Changed.** Workspace 0.2.15. A spike paper bot also writes to `engine_spikes/`, once per position, the first snapshot at which a held symbol reached its resting stop (`kind` `stop`, the trigger in `stop`) or its `max_hold_hours` (`time_limit`), with the best bid and ask. Why: paper fills these on 1m bars; whether the stop variant can take real money depends on what a real close would have met (extraction thread).
+**Changed.** Workspace 0.2.15. A spike paper bot also writes to `engine_spikes/`, once per position per run, the first snapshot at which a held symbol reached its resting stop (`kind` `stop`, the trigger in `stop`) or its `max_hold_hours` (`time_limit`), with the best bid and ask. Why: paper fills these on 1m bars; whether the stop variant can take real money depends on what a real close would have met (extraction thread).
 
 **Verified.** Unit test for one stop touch and one time limit per position.
 
