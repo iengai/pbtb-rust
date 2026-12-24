@@ -4,7 +4,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-24 -- spike start reads fewer bars, slower
 
-**Changed.** Workspace 0.2.14. A spike bot's start reads the minute bars only of symbols held or passing the table's rules (`static_refusal`: circulating ratio, copy trading, crypto), with 150 ms more between requests. Why: marks-o-k2-paper's restart at 15:00 UTC read 841 symbols at the client pace and drew 13 `Too many visits` answers from Bybit, whose public limit is per IP and shared with the live bots behind the NAT (other bots were restarting then too).
+**Changed.** Workspace 0.2.14. A spike bot's start reads the minute bars only of symbols held or passing the table's rules (`static_refusal`: circulating ratio, copy trading, crypto), at least 250 ms apart. Why: marks-o-k2-paper's restart at 15:00 UTC read 841 symbols at the client pace and drew 13 `Too many visits` answers from Bybit, whose public limit is per IP and shared with the live bots behind the NAT (other bots were restarting then too).
 
 **Verified.** Engine tests, `static_refusal` unit test.
 

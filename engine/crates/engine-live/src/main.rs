@@ -44,9 +44,9 @@ const EXIT_WIPED_OUT: i32 = 30;
 const FETCH_CONCURRENCY: usize = 6;
 /// A bar is fetched this long after it closes, so the exchange has it.
 const SETTLE_MS: Ms = 5_000;
-/// Extra wait between the start's minute-bar reads, on top of the client's
-/// request pace.
-const SEED_GAP: Duration = Duration::from_millis(150);
+/// Wait after each answer of the start's minute-bar reads, so they come at
+/// least this far apart.
+const SEED_GAP: Duration = Duration::from_millis(250);
 /// How long past an hour the decision waits for that hour's 1m window.
 const MATCH_DEADLINE_MS: Ms = 10 * MINUTE_MS;
 

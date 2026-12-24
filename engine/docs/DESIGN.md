@@ -291,8 +291,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   low), and the watch starts empty after a
   restart, so nothing triggers in its first window unless
   `minute_lows_above` has it read the last window of bars first, for every
-  symbol held or passing the table's rules (`static_refusal`), one request
-  per 250 ms because Bybit's limit is per IP and every bot shares the NAT's;
+  symbol held or passing the table's rules (`static_refusal`), at least 250 ms
+  apart because Bybit's limit is per IP and every bot shares the NAT's;
   a jump standing at the start never triggers, and a symbol the table
   refuses watches from snapshots only. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
