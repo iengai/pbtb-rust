@@ -278,6 +278,7 @@ impl Harness {
             )),
             promote_paper_bot_usecase: Arc::new(PromotePaperBotUseCase::new(
                 bots_dyn.clone(),
+                self.bots.clone(),
                 self.api_keys.clone(),
                 self.configs.clone(),
                 self.bots.clone(),

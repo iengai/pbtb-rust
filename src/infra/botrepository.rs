@@ -979,8 +979,8 @@ impl StartLockRepository for DynamoBotRepository {
         bot_id: &str,
         now: i64,
     ) -> Result<(), DomainError> {
-        // Roll a held lock back to stopped after a failed launch. Conditional on
-        // the row still being `starting` so a concurrent real observation wins.
+        // Roll a held lock back to stopped when no task was launched. Conditional
+        // on the row still being `starting` so a concurrent real observation wins.
         let res = self
             .client
             .update_item()

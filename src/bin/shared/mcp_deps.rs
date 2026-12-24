@@ -97,6 +97,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     ));
     let promote_paper_bot_usecase = Arc::new(PromotePaperBotUseCase::new(
         bots.clone(),
+        start_locks.clone(),
         api_keys.clone(),
         bot_configs.clone(),
         config_switches.clone(),

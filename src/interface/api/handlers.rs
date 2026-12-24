@@ -19,8 +19,9 @@ use crate::domain::user::Role;
 use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, LiveBotRequest, PaperFillsOutcome, PromoteOutcome, RestartOutcome,
-    SetAudienceOutcome, SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome, StopOutcome,
+    AddOutcome, DeleteOutcome, LiveBotRequest, LiveTarget, PaperFillsOutcome, PromoteOutcome,
+    RestartOutcome, SetAudienceOutcome, SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome,
+    StopOutcome,
 };
 
 pub(super) struct Handlers<'a> {
@@ -46,10 +47,17 @@ pub(super) struct AddBotBody {
 
 #[derive(Deserialize)]
 pub(super) struct GoLiveBody {
-    /// The live bot's name; the paper bot keeps its own.
-    pub name: String,
-    pub api_key: String,
-    pub secret_key: String,
+    /// An existing bot to put the strategy on, with the key it holds. Given
+    /// instead of the three fields of a new bot.
+    #[serde(default)]
+    pub bot_id: Option<String>,
+    /// The new live bot's name; the paper bot keeps its own.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub secret_key: Option<String>,
     /// Required on the self-built engine, refused on a passivbot config, which
     /// carries its own.
     #[serde(default)]
@@ -365,10 +373,23 @@ impl Handlers<'_> {
         }
     }
 
-    /// Create a live bot that runs a paper bot's config on a real key. The new
-    /// bot is off: starting it is a separate request.
+    /// Put a paper bot's config on a new live bot or on an existing stopped one.
+    /// The live bot is left off: starting it is a separate request.
     pub async fn go_live(&self, bot_id: &str, body: GoLiveBody) -> ApiResult {
         require(self.principal, WRITE)?;
+        let target = match (body.bot_id, body.name, body.api_key, body.secret_key) {
+            (Some(bot_id), None, None, None) => LiveTarget::Existing { bot_id },
+            (None, Some(name), Some(api_key), Some(secret_key)) => LiveTarget::New {
+                name: name.trim().to_string(),
+                api_key,
+                secret_key,
+            },
+            _ => {
+                return Err(ApiError::BadRequest(
+                    "give either bot_id, or name, api_key and secret_key".into(),
+                ));
+            }
+        };
         let outcome = self
             .deps
             .promote_paper_bot_usecase
@@ -376,9 +397,7 @@ impl Handlers<'_> {
                 self.user_id(),
                 bot_id,
                 LiveBotRequest {
-                    name: body.name.trim().to_string(),
-                    api_key: body.api_key,
-                    secret_key: body.secret_key,
+                    target,
                     leverage: body.leverage,
                 },
             )
@@ -394,6 +413,18 @@ impl Handlers<'_> {
                     StatusCode::CREATED,
                     json!({ "status": "created", "bot": describe::bot(&bot, None) }),
                 ))
+            }
+            PromoteOutcome::Replaced(bot) => {
+                self.audit("go_live", bot_id, "moved_to_existing");
+                self.audit("go_live", &bot.id, "replaced");
+                Self::ok(json!({ "status": "replaced", "bot": describe::bot(&bot, None) }))
+            }
+            PromoteOutcome::TargetNotStopped(bot) => {
+                self.audit("go_live", &bot.id, "target_not_stopped");
+                Err(ApiError::Conflict(json!({
+                    "error": "target_not_stopped",
+                    "message": format!("bot {:?} is not stopped; stop it first", bot.name),
+                })))
             }
             PromoteOutcome::NameTaken(existing) => {
                 self.audit("go_live", bot_id, "already_exists");

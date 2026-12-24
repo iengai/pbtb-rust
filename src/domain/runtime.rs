@@ -240,7 +240,8 @@ pub enum ClaimNote {
 /// Outcome of attempting to claim the exclusive right to launch a bot's task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartClaim {
-    /// The caller won the lock and must now launch exactly one task.
+    /// The caller won the lock: it launches exactly one task, or changes the
+    /// stopped bot without launching and releases the lock.
     Acquired,
     /// The task is already running; nothing to launch.
     AlreadyRunning,
@@ -298,8 +299,8 @@ pub trait StartLockRepository: Send + Sync {
         bot_id: &str,
         task_id: &str,
     ) -> Result<(), DomainError>;
-    /// Release a held `starting` lock back to `stopped` after a failed launch. A
-    /// no-op if the row has already advanced past `starting`.
+    /// Release a held `starting` lock back to `stopped`, after a failed launch
+    /// or by a holder that launches nothing. A no-op if the row has already advanced past `starting`.
     async fn release_start(&self, user_id: &str, bot_id: &str, now: i64)
     -> Result<(), DomainError>;
 }
