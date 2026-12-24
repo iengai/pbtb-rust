@@ -30,7 +30,12 @@ export function ConfigDetail() {
   const narrow = useNarrow();
   const { session } = useAuth();
   const navigate = useNavigate();
-  const { data, error, loading, reload } = useLoad(() => staticData.template(name), `template:${name}`);
+  // A template the public snapshot holds no backtest of may have one the API
+  // serves to the accounts offered it.
+  const { data, error, loading, reload } = useLoad(
+    async () => (await staticData.template(name)) ?? (session ? api.backtest(name) : null),
+    `template:${session ? "own" : "public"}:${name}`,
+  );
   const me = useLoad(() => (session ? api.me() : Promise.resolve(null)), session ? "me" : "me:none");
   const operator = me.data?.role === "operator";
   // The operator reads the audience live, so the switch below shows its result

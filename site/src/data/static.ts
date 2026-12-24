@@ -199,11 +199,17 @@ export function parseOverlay(value: unknown): Overlay | null {
 }
 
 // A template's engine major line, `v8`, from the version a backtest names
-// (`v8.1.0`) or the line the API and the overlay name (`v8`); null when there
-// is none to read.
+// (`v8.1.0`) or the line the API and the overlay name (`v8`, or `pbtb1` for
+// the self-built engine); null when there is none to read.
 export function engineLine(version: string | null | undefined): string | null {
-  const major = /^v?(\d+)/i.exec(version?.trim() ?? "")?.[1];
-  return major ? `v${Number(major)}` : null;
+  const [, name, major] = /^(pbtb|v)?(\d+)/i.exec(version?.trim() ?? "") ?? [];
+  return major ? `${name?.toLowerCase() ?? "v"}${Number(major)}` : null;
+}
+
+// Engine lines in reading order: passivbot's by number, then our own.
+export function compareEngineLines(a: string, b: string): number {
+  const rank = (line: string) => (line.startsWith("v") ? 0 : 1000) + Number(line.replace(/\D/g, ""));
+  return rank(a) - rank(b);
 }
 
 // Whether a template is retired: by the overlay when there is one, which names

@@ -6,6 +6,7 @@ import { saveSession } from "../auth/oauth";
 import { api, ApiError } from "./client";
 import type { BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
+import type { TemplateBacktest } from "../data/static";
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -194,9 +195,43 @@ const templates: TemplateListing[] = [
   { name: "tpl-bzwt9jn2", title: "10-coin basket · Balanced · $1k · BZWT", engine: "v8", exchange: "bybit", min_vip_level: 0, audience: "everyone" },
   { name: "tpl-8ctkayqd", title: "8-coin basket · Bold · $300 · 8CTK", engine: "v8", exchange: "bybit", min_vip_level: 0, audience: "operator" },
   { name: "tpl-san8qrvj", title: "3-coin basket · Steady · $100", engine: "v8", exchange: "bybit", min_vip_level: 3, audience: "everyone" },
+  { name: "tpl-engine00", title: "Self-built engine · $300", title_zh: "自研引擎 · $300", engine: "pbtb1", exchange: "bybit", min_vip_level: 0, audience: "operator" },
   // A published template the committed snapshot holds no backtest of.
   { name: "tpl-v9nobt00", title: "v9 basket · no backtest yet", title_zh: "v9 组合 · 暂无回测", engine: "v9", exchange: "bybit", min_vip_level: 0, audience: "everyone" },
 ];
+
+// A backtest only the API serves: a grid that averages down and once nearly loses it all.
+const engineBacktest: TemplateBacktest = (() => {
+  const points = Array.from({ length: 356 }, (_, i) => {
+    const balance = 100 * Math.exp(i * 0.005);
+    const dip = i > 210 && i < 240 ? 0.55 * Math.sin(((i - 210) / 30) * Math.PI) : 0.04 * (1 + Math.sin(i));
+    return { ts: Date.UTC(2026, 0, 1 + i) / 1000, balance, equity: i ? balance * (1 - dip) : 100 };
+  });
+  return {
+    name: "tpl-engine00",
+    title: "Self-built engine · $300",
+    title_zh: "自研引擎 · $300",
+    style: null,
+    generation: null,
+    positions: "single",
+    engine: "pbtb1",
+    engine_version: "0.2.9",
+    audience: "operator",
+    exchange: "bybit",
+    coins: ["VVV"],
+    start: "2026-01-01",
+    end: "2026-12-22",
+    starting_balance: 300,
+    candle_minutes: 1,
+    strategies: [],
+    metrics: { gain: points[355]!.equity / 100, adg: 0.005, drawdown_worst: 0.54, sharpe_ratio: 0.11 },
+    traded: [{ coin: "VVV", share: 100 }],
+    points,
+    source_sha: "mock",
+    trading_sha: "mock",
+    generated_at: now(),
+  } as unknown as TemplateBacktest;
+})();
 
 const summary = (b: BotDetail): BotSummary => ({
   bot_id: b.bot_id,
@@ -432,6 +467,8 @@ export function installMock(): void {
       showcase[id] = { ...current, public: shown };
       return delay({ status, public: shown, published: shown });
     },
+    listBacktests: () => delay({ backtests: [engineBacktest] }),
+    backtest: (name: string) => delay(name === engineBacktest.name ? engineBacktest : null),
     listTemplates: () => delay({ templates: templates.map((tpl) => ({ ...tpl })) }),
     getTemplate: (name: string) => delay({ name, version: "8.1.0", description: null, min_vip_level: 0 }),
     setTemplateAudience: (name: string, audience: TemplateListing["audience"]) => {
