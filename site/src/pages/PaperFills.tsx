@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Loaded } from "../api/hooks";
 import type { PaperFill, PaperFills } from "../api/types";
-import { AccountBadge, ErrorBanner, Loading } from "../components/ui";
+import { ErrorBanner, Loading } from "../components/ui";
 import { Facts } from "../components/Sea";
 import { useT } from "../i18n/locale";
 import { fillAction, fillKind } from "./fillKind";
@@ -81,10 +81,7 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
   return (
     <section>
       <div className="sec-head">
-        <div>
-          <h2>{p.title}</h2>
-          <AccountBadge paper />
-        </div>
+        <div className="hint">{p.hint}</div>
         <button
           type="button"
           className="btn"
@@ -93,9 +90,6 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
         >
           {p.exportCsv}
         </button>
-      </div>
-      <div className="hint" style={{ marginBottom: 12 }}>
-        {p.hint}
       </div>
       <ErrorBanner error={fills.error} onRetry={fills.reload} />
       {!d && fills.loading && <Loading what={p.loading} />}

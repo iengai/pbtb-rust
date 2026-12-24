@@ -35,7 +35,7 @@ import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { GoLiveDialog } from "./GoLive";
-import { PaperAccountCard } from "./PaperAccount";
+import { PaperDesk } from "./PaperDesk";
 import { PaperFillsCard } from "./PaperFills";
 import { loadPaperAccount, loadPaperFills, loadReturns } from "./returnsApi";
 import { statusOf } from "../data/status";
@@ -122,6 +122,140 @@ function BotPage({ id }: { id: string }) {
       );
     });
 
+  const performance = d && (
+    <Facts
+      items={[
+        { k: t.bots.detail.netPnlTile(label), v: ok ? fmtMoney(ok.stats.pnl, ok.quote) : "—" },
+        {
+          k: t.bots.detail.maxDrawdownTile(label),
+          v: ok ? signed(ok.stats.maxDrawdown) : "—",
+        },
+        { k: t.bots.detail.leverage, v: config?.leverage != null ? `${config.leverage}x` : "—" },
+        { k: t.bots.detail.configSwitches, v: series?.config_switches?.length ?? "—" },
+      ]}
+    />
+  );
+  const buttons = d && (
+    <div className="btn-row">
+      {d.paper && (
+        <button type="button" className="btn" onClick={() => setDialog("goLive")} disabled={!config || action.busy}>
+          {t.bots.goLive.open}
+        </button>
+      )}
+      <button type="button" className="btn danger" onClick={() => setDialog("stop")} disabled={action.busy}>
+        <Stop />
+        {t.bots.detail.stopBot}
+      </button>
+      <button type="button" className="btn" onClick={() => setDialog("restart")} disabled={action.busy}>
+        <Restart />
+        {t.bots.detail.restartBot}
+      </button>
+      {status !== "alarm" && (
+        <button type="button" className="btn primary" onClick={() => void start()} disabled={action.busy}>
+          <Play />
+          {t.bots.detail.runBot}
+        </button>
+      )}
+    </div>
+  );
+  const configuration = d && (
+    <section>
+      {!d.paper && <h2>{t.bots.detail.configuration}</h2>}
+      {config ? (
+        <>
+          <div className="cfg-name" title={config.template_name}>
+            {/* A template the catalogue holds no backtest of has no page to open. */}
+            {configPage ? (
+              <Link to={`/configs/${encodeURIComponent(config.template_name)}`}>{configTitle}</Link>
+            ) : (
+              configTitle
+            )}
+            {config.template_version && <Badge>{engineLabel(config.template_version)}</Badge>}
+          </div>
+          <div className="btn-row" style={{ margin: "14px 0 18px" }}>
+            <Pill tone={config.sides.long ? "ok" : undefined}>
+              {t.bots.detail.sidePillLong(config.sides.long)}
+            </Pill>
+            <Pill tone={config.sides.short ? "ok" : undefined}>
+              {t.bots.detail.sidePillShort(config.sides.short)}
+            </Pill>
+          </div>
+          <div className="kv">
+            <div className="k">{t.bots.detail.coins}</div>
+            <div>
+              {config.coins ? (
+                <Chips items={Array.from(new Set([...config.coins.long, ...config.coins.short]))} />
+              ) : (
+                "—"
+              )}
+            </div>
+            <div className="k">{t.bots.detail.riskLevel}</div>
+            <div>{config.risk ? t.bots.detail.riskValue(config.risk.long, config.risk.short) : "—"}</div>
+            <div className="k">{t.bots.detail.strategy}</div>
+            <div>
+              {config.strategies.length
+                ? config.strategies
+                    .map((s) => t.bots.detail.strategyEntry(s.name, sideLabel(s.side)))
+                    .join(", ")
+                : "—"}
+            </div>
+            <div className="k">{t.bots.detail.tunedOn}</div>
+            <div>{config.tuned_on ? t.bots.detail.tunedOnValue(config.tuned_on) : "—"}</div>
+          </div>
+        </>
+      ) : (
+        <p className="lede">{t.bots.detail.noConfig}</p>
+      )}
+      <div className="btn-row" style={{ marginTop: 20 }}>
+        <button type="button" className="btn" onClick={() => setDialog("template")}>
+          {t.bots.detail.changeConfig}
+        </button>
+        <button type="button" className="btn" onClick={() => setDialog("sides")} disabled={!config}>
+          {t.bots.detail.sides}
+        </button>
+        {!isPbtbEngine(config?.engine) && (
+          <button type="button" className="btn" onClick={() => setDialog("runtime")}>
+            {t.bots.detail.runtime}
+          </button>
+        )}
+      </div>
+      <div className="hint" style={{ marginTop: 10 }}>
+        {t.bots.detail.configHint}
+      </div>
+    </section>
+  );
+  const housekeeping = d && (
+    <section className="foot">
+      <div className="hint">
+        {[
+          exchangeLabel(d.exchange),
+          t.bots.detail.engineLine(runtimeLabel(d.runtime, config?.engine)),
+          d.observed_at
+            ? t.bots.detail.taskObserved(relativeTime(d.observed_at, lang))
+            : t.bots.detail.noTaskObserved,
+        ].join(" · ")}
+        {d.image && (
+          <div className="mono">
+            {t.bots.detail.imageLine(d.image.image, shortDigest(d.image.digest), d.image.task_definition)}
+          </div>
+        )}
+        {ok?.caption && (
+          <div>
+            <ChartCaption caption={ok.caption} />
+          </div>
+        )}
+      </div>
+      <div className="drop">
+        <button type="button" className="btn danger" onClick={() => setDialog("delete")}>
+          <Trash />
+          {t.bots.detail.deleteBot}
+        </button>
+        <div className="hint">{t.bots.detail.deleteHint}</div>
+      </div>
+    </section>
+  );
+  const strip = ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />;
+
   return (
     <>
       {d && (
@@ -170,143 +304,41 @@ function BotPage({ id }: { id: string }) {
                 </button>
               </div>
             )}
-            <div className="facts-row">
-              <Facts
-                items={[
-                  { k: t.bots.detail.netPnlTile(label), v: ok ? fmtMoney(ok.stats.pnl, ok.quote) : "—" },
-                  {
-                    k: t.bots.detail.maxDrawdownTile(label),
-                    v: ok ? signed(ok.stats.maxDrawdown) : "—",
-                  },
-                  { k: t.bots.detail.leverage, v: config?.leverage != null ? `${config.leverage}x` : "—" },
-                  { k: t.bots.detail.configSwitches, v: series?.config_switches?.length ?? "—" },
-                ]}
+            {d.paper ? (
+              <PaperDesk
+                account={account}
+                buttons={buttons}
+                zones={{
+                  trades: <PaperFillsCard botId={id} fills={fills} />,
+                  returns: (
+                    <>
+                      {performance}
+                      {strip}
+                      {series && <Months series={series} />}
+                    </>
+                  ),
+                  config: (
+                    <>
+                      {configuration}
+                      {housekeeping}
+                    </>
+                  ),
+                }}
               />
-              <div className="btn-row">
-                {d.paper && (
-                  <button type="button" className="btn" onClick={() => setDialog("goLive")} disabled={!config || action.busy}>
-                    {t.bots.goLive.open}
-                  </button>
-                )}
-                <button type="button" className="btn danger" onClick={() => setDialog("stop")} disabled={action.busy}>
-                  <Stop />
-                  {t.bots.detail.stopBot}
-                </button>
-                <button type="button" className="btn" onClick={() => setDialog("restart")} disabled={action.busy}>
-                  <Restart />
-                  {t.bots.detail.restartBot}
-                </button>
-                {status !== "alarm" && (
-                  <button type="button" className="btn primary" onClick={() => void start()} disabled={action.busy}>
-                    <Play />
-                    {t.bots.detail.runBot}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />}
-
-            {d.paper && <PaperAccountCard account={account} />}
-
-            <div className="two-col">
-              <section>
-                <h2>{t.bots.detail.configuration}</h2>
-                {config ? (
-                  <>
-                    <div className="cfg-name" title={config.template_name}>
-                      {/* A template the catalogue holds no backtest of has no page to open. */}
-                      {configPage ? (
-                        <Link to={`/configs/${encodeURIComponent(config.template_name)}`}>{configTitle}</Link>
-                      ) : (
-                        configTitle
-                      )}
-                      {config.template_version && <Badge>{engineLabel(config.template_version)}</Badge>}
-                    </div>
-                    <div className="btn-row" style={{ margin: "14px 0 18px" }}>
-                      <Pill tone={config.sides.long ? "ok" : undefined}>
-                        {t.bots.detail.sidePillLong(config.sides.long)}
-                      </Pill>
-                      <Pill tone={config.sides.short ? "ok" : undefined}>
-                        {t.bots.detail.sidePillShort(config.sides.short)}
-                      </Pill>
-                    </div>
-                    <div className="kv">
-                      <div className="k">{t.bots.detail.coins}</div>
-                      <div>
-                        {config.coins ? (
-                          <Chips items={Array.from(new Set([...config.coins.long, ...config.coins.short]))} />
-                        ) : (
-                          "—"
-                        )}
-                      </div>
-                      <div className="k">{t.bots.detail.riskLevel}</div>
-                      <div>{config.risk ? t.bots.detail.riskValue(config.risk.long, config.risk.short) : "—"}</div>
-                      <div className="k">{t.bots.detail.strategy}</div>
-                      <div>
-                        {config.strategies.length
-                          ? config.strategies
-                              .map((s) => t.bots.detail.strategyEntry(s.name, sideLabel(s.side)))
-                              .join(", ")
-                          : "—"}
-                      </div>
-                      <div className="k">{t.bots.detail.tunedOn}</div>
-                      <div>{config.tuned_on ? t.bots.detail.tunedOnValue(config.tuned_on) : "—"}</div>
-                    </div>
-                  </>
-                ) : (
-                  <p className="lede">{t.bots.detail.noConfig}</p>
-                )}
-                <div className="btn-row" style={{ marginTop: 20 }}>
-                  <button type="button" className="btn" onClick={() => setDialog("template")}>
-                    {t.bots.detail.changeConfig}
-                  </button>
-                  <button type="button" className="btn" onClick={() => setDialog("sides")} disabled={!config}>
-                    {t.bots.detail.sides}
-                  </button>
-                  {!isPbtbEngine(config?.engine) && (
-                    <button type="button" className="btn" onClick={() => setDialog("runtime")}>
-                      {t.bots.detail.runtime}
-                    </button>
-                  )}
+            ) : (
+              <>
+                <div className="facts-row">
+                  {performance}
+                  {buttons}
                 </div>
-                <div className="hint" style={{ marginTop: 10 }}>
-                  {t.bots.detail.configHint}
+                {strip}
+                <div className="two-col">
+                  {configuration}
+                  {series && <Months series={series} />}
                 </div>
-              </section>
-              {series && <Months series={series} />}
-            </div>
-
-            {d.paper && <PaperFillsCard botId={id} fills={fills} />}
-
-            <section className="foot">
-              <div className="hint">
-                {[
-                  exchangeLabel(d.exchange),
-                  t.bots.detail.engineLine(runtimeLabel(d.runtime, config?.engine)),
-                  d.observed_at
-                    ? t.bots.detail.taskObserved(relativeTime(d.observed_at, lang))
-                    : t.bots.detail.noTaskObserved,
-                ].join(" · ")}
-                {d.image && (
-                  <div className="mono">
-                    {t.bots.detail.imageLine(d.image.image, shortDigest(d.image.digest), d.image.task_definition)}
-                  </div>
-                )}
-                {ok?.caption && (
-                  <div>
-                    <ChartCaption caption={ok.caption} />
-                  </div>
-                )}
-              </div>
-              <div className="drop">
-                <button type="button" className="btn danger" onClick={() => setDialog("delete")}>
-                  <Trash />
-                  {t.bots.detail.deleteBot}
-                </button>
-                <div className="hint">{t.bots.detail.deleteHint}</div>
-              </div>
-            </section>
+                {housekeeping}
+              </>
+            )}
 
             {dialog === "stop" && (
               <Modal title={t.bots.stopModal.title} onClose={close}>
