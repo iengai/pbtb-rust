@@ -6,8 +6,8 @@ const account: PaperAccount = {
   saved_ms: 1,
   balance: 1000,
   positions: [
-    { symbol: "SOL/USDT:USDT", side: "long", qty: 2, entry_price: 100 },
-    { symbol: "HYPEUSDT", side: "short", qty: 10, entry_price: 50 },
+    { symbol: "SOL/USDT:USDT", position_side: "long", qty: 2, entry_price: 100 },
+    { symbol: "HYPEUSDT", position_side: "short", qty: 10, entry_price: 50 },
   ],
   source: "rs",
 };

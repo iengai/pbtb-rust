@@ -1037,7 +1037,7 @@ async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
         balance: 990.5,
         positions: vec![PaperPosition {
             symbol: "HYPEUSDT".into(),
-            side: "long".into(),
+            position_side: "long".into(),
             qty: 2.0,
             entry_price: 60.0,
         }],
@@ -1053,7 +1053,7 @@ async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
         body(&mine),
         json!({"bot_id": "pp", "account": {
             "saved_ms": 5, "balance": 990.5, "source": "pbtb1",
-            "positions": [{"symbol": "HYPEUSDT", "side": "long", "qty": 2.0, "entry_price": 60.0}],
+            "positions": [{"symbol": "HYPEUSDT", "position_side": "long", "qty": 2.0, "entry_price": 60.0}],
         }})
     );
 

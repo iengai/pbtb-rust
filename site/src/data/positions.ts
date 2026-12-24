@@ -29,7 +29,7 @@ export function priceAccount(account: PaperAccount, marks: Record<string, number
   const positions = account.positions.map((p): PricedPosition => {
     const mark = marks[bybitSymbol(p.symbol)] ?? null;
     if (mark == null) return { ...p, mark, value: null, pnl: null, pnlPct: null };
-    const pnl = (p.side === "short" ? p.entry_price - mark : mark - p.entry_price) * p.qty;
+    const pnl = (p.position_side === "short" ? p.entry_price - mark : mark - p.entry_price) * p.qty;
     const cost = p.entry_price * p.qty;
     return { ...p, mark, value: mark * p.qty, pnl, pnlPct: cost > 0 ? (pnl / cost) * 100 : null };
   });

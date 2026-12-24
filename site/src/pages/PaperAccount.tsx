@@ -11,7 +11,7 @@ const orDash = (v: number | null, fmt: (v: number) => string) => (v == null ? "â
 
 function PositionRow({ position: p }: { position: PricedPosition }) {
   const t = useT().bots.paperAccount;
-  const short = p.side === "short";
+  const short = p.position_side === "short";
   return (
     <div className="tr">
       <div className="what">
@@ -90,7 +90,7 @@ export function PaperAccountCard({ account }: { account: Loaded<PaperAccount | n
                   <div className="num">{t.pnl}</div>
                 </div>
                 {a.positions.map((p) => (
-                  <PositionRow position={p} key={`${p.symbol}-${p.side}`} />
+                  <PositionRow position={p} key={`${p.symbol}-${p.position_side}`} />
                 ))}
               </div>
               <div className="hint" style={{ marginTop: 8 }}>

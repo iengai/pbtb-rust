@@ -51,7 +51,7 @@ pub struct PaperAccount {
     /// When the runtime last saved it, Unix milliseconds (UTC).
     pub saved_ms: i64,
     /// Realized balance in the settlement coin (USDT): the starting balance
-    /// plus realized PnL less fees.
+    /// plus realized PnL less fees and, on `pbtb1`, net funding paid.
     pub balance: f64,
     pub positions: Vec<PaperPosition>,
     /// The runtime that keeps it, as in [`PaperFill::source`].
@@ -63,15 +63,15 @@ pub struct PaperAccount {
 pub struct PaperPosition {
     pub symbol: String,
     /// `long` or `short`.
-    pub side: String,
+    pub position_side: String,
     /// Base quantity, always positive.
     pub qty: f64,
     /// Average entry price.
     pub entry_price: f64,
 }
 
-/// Read access to the fills a paper bot's simulated account has recorded,
-/// keyed by tenant and bot.
+/// Read access to what a paper bot's simulated account has recorded (its
+/// fills, balance and open positions), keyed by tenant and bot.
 #[async_trait]
 pub trait PaperFillRepository: Send + Sync {
     /// Every recorded fill, oldest first. Empty when the bot has not traded.

@@ -407,9 +407,9 @@ export function installMock(): void {
           saved_ms: Date.now() - 20_000,
           balance: 1012.48,
           positions: [
-            { symbol: "BTC/USDT:USDT", side: "long", qty: 0.004, entry_price: 87650.2 },
-            { symbol: "SOL/USDT:USDT", side: "long", qty: 3.2, entry_price: 121.07 },
-            { symbol: "1000PEPE/USDT:USDT", side: "short", qty: 41000, entry_price: 0.0040213 },
+            { symbol: "BTC/USDT:USDT", position_side: "long", qty: 0.004, entry_price: 87650.2 },
+            { symbol: "SOL/USDT:USDT", position_side: "long", qty: 3.2, entry_price: 121.07 },
+            { symbol: "1000PEPE/USDT:USDT", position_side: "short", qty: 41000, entry_price: 0.0040213 },
           ],
           source: "rs",
         },

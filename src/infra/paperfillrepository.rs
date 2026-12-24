@@ -185,7 +185,7 @@ fn parse_passivbot_account(
             .filter(|p| p.size != 0.0)
             .map(|p| PaperPosition {
                 symbol: p.symbol,
-                side: p.pside.to_lowercase(),
+                position_side: p.pside.to_lowercase(),
                 qty: p.size.abs(),
                 entry_price: p.entry_price,
             })
@@ -223,7 +223,7 @@ fn parse_engine_account(text: &[u8], saved_ms: i64) -> Result<PaperAccount, serd
             .into_iter()
             .map(|(symbol, p)| PaperPosition {
                 symbol,
-                side: p.side,
+                position_side: p.side,
                 qty: p.qty,
                 entry_price: p.avg_price,
             })
@@ -545,10 +545,10 @@ mod tests {
         let a = parse_passivbot_account(rs, 7, "rs").unwrap();
         assert_eq!((a.saved_ms, a.balance, a.source), (7, 990.5, "rs"));
         assert_eq!(a.positions.len(), 1);
-        assert_eq!(a.positions[0].side, "long");
+        assert_eq!(a.positions[0].position_side, "long");
         let b = parse_passivbot_account(py, 8, "py").unwrap();
         assert_eq!(b.positions.len(), 1, "a flat side is no position");
-        assert_eq!(b.positions[0].side, "short");
+        assert_eq!(b.positions[0].position_side, "short");
         assert_eq!(b.positions[0].qty, 0.01);
         assert_eq!(b.positions[0].entry_price, 100_000.0);
     }
@@ -564,7 +564,7 @@ mod tests {
             a.positions,
             vec![PaperPosition {
                 symbol: "HYPEUSDT".into(),
-                side: "short".into(),
+                position_side: "short".into(),
                 qty: 2.0,
                 entry_price: 60.0,
             }]
