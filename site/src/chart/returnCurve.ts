@@ -221,15 +221,17 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   const first = view[0]!.ts;
   const axis = { from: range.days == null ? first : Math.min(first, endTs - range.days * 86400), to: endTs };
   const sorted = (s.config_switches || []).slice().sort((a, b) => a.ts - b.ts);
-  const switches = sorted.filter((c) => c.ts >= first && c.ts <= last.ts);
+  // A config chosen before the first day traded is the one it opened with, not a switch.
+  const start = opened ? view[1]!.ts : first;
+  const switches = sorted.filter((c) => c.ts >= start && c.ts <= last.ts);
 
   // The config already running when the view opens, then every switch inside
   // it; each period runs to the next head or to the view's end.
-  const active = sorted.filter((c) => c.ts <= first).pop();
+  const active = sorted.filter((c) => c.ts <= start).pop();
   const heads = [
     ...(active ? [{ ts: first, template_name: active.template_name, startsInside: false }] : []),
     ...sorted
-      .filter((c) => c.ts > first && c.ts <= last.ts)
+      .filter((c) => c.ts > start && c.ts <= last.ts)
       .map((c) => ({ ts: c.ts, template_name: c.template_name, startsInside: true })),
   ];
   const periods: Period[] = heads.map((h, i) => ({
@@ -247,7 +249,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     reset: reset ?? null,
     axis,
     // Daily points do not fall on the window's edge: a day and a half is no gap.
-    since: first - axis.from > 1.5 * 86400 ? view[opened ? 1 : 0]!.ts : null,
+    since: first - axis.from > 1.5 * 86400 ? start : null,
     stats: { label, ret: last.return_pct, peak, maxDrawdown, days, pnl, totalPnl },
     caption,
     quote: quoteOf(s.exchange),

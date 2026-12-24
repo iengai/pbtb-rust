@@ -62,6 +62,14 @@ describe("selectWindow", () => {
     }
   });
 
+  it("reads a config chosen before the first day traded as the opening one, not a switch", () => {
+    const config_switches = [{ ts: 99 * DAY + 3600, template_name: "a" }];
+    const win = selectWindow({ points: [traded(100, 2, 9)], config_switches }, 1);
+    if (win.kind !== "ok") throw new Error(win.reason);
+    expect(win.switches).toEqual([]);
+    expect(win.periods).toEqual([{ start: 99 * DAY, end: 100 * DAY, template_name: "a", startsInside: false }]);
+  });
+
   it("leaves the opening out of a window that starts after it", () => {
     const points = Array.from({ length: 100 }, (_, i) => traded(i + 1, i + 1, 1));
     const win = selectWindow({ points }, 0);
