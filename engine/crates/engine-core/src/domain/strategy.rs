@@ -232,7 +232,7 @@ pub struct SpikeEntry {
     /// their low (a price between two snapshots may have gone lower), as
     /// many per check as the request pace allows (symbols a jump could open
     /// first), and a start reads the last window of bars of every symbol
-    /// first, so it watches at once.
+    /// held or passing the symbol table's rules first, so it watches at once.
     pub minute_lows_above: Option<f64>,
 }
 

@@ -208,6 +208,13 @@ pub fn refusal(
             return Some("below_ath");
         }
     }
+    static_refusal(spec, Some(&f))
+}
+
+/// The first of the spike's rules that read only the symbol table (the
+/// circulating ratio, copy trading, crypto) that a symbol fails.
+pub fn static_refusal(spec: &SpikeEntry, facts: Option<&SymbolFacts>) -> Option<&'static str> {
+    let f = facts.cloned().unwrap_or_default();
     if let Some(m) = spec.min_circulating_ratio {
         let r = match spec.circulating {
             CirculatingRatio::CircRatio => f.circ_ratio,
@@ -355,6 +362,28 @@ mod tests {
             w.observe(&s, 602_000, &snap(1.1)).is_empty(),
             "1.1 over the 1.05 low is under 10%"
         );
+    }
+
+    #[test]
+    fn the_table_rules_alone_ignore_price() {
+        let s = SpikeEntry {
+            copy_trading_only: true,
+            crypto_only: true,
+            ..spec()
+        };
+        let good = SymbolFacts {
+            circ_ratio: Some(0.7),
+            copy_trading: Some("both".into()),
+            crypto: Some(true),
+            ..SymbolFacts::default()
+        };
+        assert_eq!(static_refusal(&s, Some(&good)), None);
+        let thin = SymbolFacts {
+            circ_ratio: Some(0.5),
+            ..good.clone()
+        };
+        assert_eq!(static_refusal(&s, Some(&thin)), Some("circulating"));
+        assert_eq!(static_refusal(&s, None), Some("circulating"));
     }
 
     #[test]
