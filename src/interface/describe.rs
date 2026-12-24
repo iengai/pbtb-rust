@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::domain::bot::Bot;
 use crate::domain::botconfig::BotConfig;
 use crate::domain::configtemplate::Audience;
-use crate::domain::paperfill::PaperFill;
+use crate::domain::paperfill::{PaperAccount, PaperFill};
 use crate::usecase::{TaskImage, TemplateListing, TemplatePreview};
 
 /// A bot as every listing shows it. No `api_key` or `secret_key`: they are
@@ -149,6 +149,12 @@ pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Valu
         "realized_pnl": realized,
         "fills": shown,
     })
+}
+
+/// A paper bot's simulated account: its balance and open positions, without
+/// a market price. `account` is `null` before the first run saves one.
+pub(crate) fn paper_account(bot_id: &str, account: Option<&PaperAccount>) -> Value {
+    json!({ "bot_id": bot_id, "account": account })
 }
 
 #[cfg(test)]

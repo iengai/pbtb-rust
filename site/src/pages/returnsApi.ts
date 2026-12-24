@@ -1,5 +1,5 @@
 import { api, ApiError } from "../api/client";
-import type { PaperFills } from "../api/types";
+import type { PaperAccount, PaperFills } from "../api/types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 
 // A bot's return series, or null when the collector has not written one yet:
@@ -21,6 +21,18 @@ export async function loadPaperFills(botId: string): Promise<PaperFills | null> 
     return await api.paperFills(botId);
   } catch (e) {
     if (e instanceof ApiError && e.status === 409 && e.body.error === "not_paper") return null;
+    throw e;
+  }
+}
+
+// A paper bot's account, or null when there is none to show: a bot on a real
+// key (409), one that has never run, or one not found, which the page already
+// says from the bot itself.
+export async function loadPaperAccount(botId: string): Promise<PaperAccount | null> {
+  try {
+    return (await api.paperAccount(botId)).account;
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || (e.status === 409 && e.body.error === "not_paper"))) return null;
     throw e;
   }
 }

@@ -15,7 +15,9 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
-use pbtb_rust::domain::paperfill::{ClosedPaperAccount, PaperFill, PaperFillRepository};
+use pbtb_rust::domain::paperfill::{
+    ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository,
+};
 use pbtb_rust::domain::returncurve::ReturnCurveRepository;
 use pbtb_rust::domain::showcase::{Published, ShowcasePublisher};
 use pbtb_rust::domain::templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
@@ -142,6 +144,7 @@ impl ReturnCurveRepository for InMemoryReturnCurves {
 #[derive(Default)]
 pub struct InMemoryPaperFills {
     fills: Mutex<HashMap<(String, String), Vec<PaperFill>>>,
+    accounts: Mutex<HashMap<(String, String), PaperAccount>>,
 }
 
 impl InMemoryPaperFills {
@@ -150,6 +153,13 @@ impl InMemoryPaperFills {
             .lock()
             .unwrap()
             .insert((user_id.to_string(), bot_id.to_string()), fills);
+    }
+
+    pub fn put_account(&self, user_id: &str, bot_id: &str, account: PaperAccount) {
+        self.accounts
+            .lock()
+            .unwrap()
+            .insert((user_id.to_string(), bot_id.to_string()), account);
     }
 }
 
@@ -163,6 +173,19 @@ impl PaperFillRepository for InMemoryPaperFills {
             .get(&(user_id.to_string(), bot_id.to_string()))
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Option<PaperAccount>, DomainError> {
+        Ok(self
+            .accounts
+            .lock()
+            .unwrap()
+            .get(&(user_id.to_string(), bot_id.to_string()))
+            .cloned())
     }
 
     async fn list_closed(

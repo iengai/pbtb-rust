@@ -398,6 +398,23 @@ export function installMock(): void {
         fills,
       });
     },
+    paperAccount: (id: string) => {
+      const b = find(id);
+      if (!b.paper) return Promise.reject(new ApiError(409, { error: "not_paper" }, "not_paper"));
+      return delay({
+        bot_id: id,
+        account: {
+          saved_ms: Date.now() - 20_000,
+          balance: 1012.48,
+          positions: [
+            { symbol: "BTC/USDT:USDT", position_side: "long", qty: 0.004, entry_price: 87650.2 },
+            { symbol: "SOL/USDT:USDT", position_side: "long", qty: 3.2, entry_price: 121.07 },
+            { symbol: "1000PEPE/USDT:USDT", position_side: "short", qty: 41000, entry_price: 0.0040213 },
+          ],
+          source: "rs",
+        },
+      });
+    },
     showcaseCandidates: () =>
       delay({
         bots: bots.map((b) => ({

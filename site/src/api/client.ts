@@ -9,6 +9,7 @@ import type {
   BotSummary,
   GoLiveBody,
   Me,
+  PaperAccount,
   PaperFills,
   RestartStatus,
   ShowcaseCandidate,
@@ -150,6 +151,9 @@ export const api = {
   botReturns: (id: string) => request<BotReturnSeries>("GET", `/bots/${encodeURIComponent(id)}/returns`),
   /** A paper bot's simulated trades; 409 `not_paper` for a bot on a real key. */
   paperFills: (id: string) => request<PaperFills>("GET", `/bots/${encodeURIComponent(id)}/paper-fills`),
+  /** A paper bot's balance and open positions, null before its first run; 409 `not_paper` for a bot on a real key. */
+  paperAccount: (id: string) =>
+    request<{ bot_id: string; account: PaperAccount | null }>("GET", `/bots/${encodeURIComponent(id)}/paper-account`),
 
   /** The operator's own bots and whether each is on the public showcase page; 403 `operator_only` otherwise. */
   showcaseCandidates: () => request<{ bots: ShowcaseCandidate[] }>("GET", "/showcase"),

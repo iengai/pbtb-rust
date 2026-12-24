@@ -120,6 +120,29 @@ export const bots: typeof en = {
     created: (name) => `${name} 已建好，现在是停着的。点启动后开始用真钱交易。`,
   },
 
+  // --- BotDetail：虚拟盘当前持仓 ---
+  paperAccount: {
+    title: "当前持仓",
+    loading: "当前持仓",
+    live: "实时",
+    connecting: "正在连接行情…",
+    equity: "账户权益 (USDT)",
+    balance: "余额 (USDT)",
+    unrealized: "未实现盈亏 (USDT)",
+    positionValue: "仓位价值 (USDT)",
+    timesEquity: (times) => `权益的 ${times} 倍`,
+    coin: "币种",
+    long: "多",
+    short: "空",
+    qty: "数量",
+    entry: "持仓均价",
+    mark: "标记价格",
+    value: "仓位价值 (USDT)",
+    pnl: "未实现盈亏",
+    none: "现在没有持仓。",
+    hint: "按 Bybit 实时标记价格计算，没有扣平仓手续费。百分比是相对开仓价值的涨跌，没有乘杠杆。",
+  },
+
   // --- BotDetail：虚拟盘成交记录 ---
   paperFills: {
     title: "交易记录",

@@ -19,9 +19,9 @@ use crate::domain::user::Role;
 use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, LiveBotRequest, LiveTarget, PaperFillsOutcome, PromoteOutcome,
-    RestartOutcome, SetAudienceOutcome, SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome,
-    StopOutcome,
+    AddOutcome, DeleteOutcome, LiveBotRequest, LiveTarget, PaperAccountOutcome, PaperFillsOutcome,
+    PromoteOutcome, RestartOutcome, SetAudienceOutcome, SetRuntimeOutcome, SetShowcaseOutcome,
+    StartOutcome, StopOutcome,
 };
 
 pub(super) struct Handlers<'a> {
@@ -724,6 +724,30 @@ impl Handlers<'_> {
                 &fills,
                 describe::API_PAPER_FILLS,
             )),
+        }
+    }
+
+    /// A paper bot's simulated balance and open positions. The page prices
+    /// them itself: the runtimes save no market price. A bot on a real key
+    /// answers 409 `not_paper`.
+    pub async fn paper_account(&self, bot_id: &str) -> ApiResult {
+        require(self.principal, READ)?;
+        let outcome = self
+            .deps
+            .mcp
+            .get_paper_fills_usecase
+            .account(self.user_id(), bot_id)
+            .await
+            .map_err(|e| ApiError::from_domain("reading the paper account", e))?;
+        match outcome {
+            PaperAccountOutcome::NotFound => Err(ApiError::NotFound),
+            PaperAccountOutcome::NotPaper => Err(ApiError::Conflict(json!({
+                "error": "not_paper",
+                "message": "this bot trades a real exchange account; its positions are on the exchange",
+            }))),
+            PaperAccountOutcome::Account(account) => {
+                Self::ok(describe::paper_account(bot_id, account.as_ref()))
+            }
         }
     }
 

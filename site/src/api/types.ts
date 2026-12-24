@@ -133,6 +133,23 @@ export type PaperFill = {
   source: string;
 };
 
+/** One open position of a paper bot's simulated account. */
+export type PaperPosition = {
+  symbol: string;
+  position_side: "long" | "short" | string;
+  qty: number;
+  entry_price: number;
+};
+
+/** A paper bot's account as its runtime last saved it (`GET /bots/{id}/paper-account`); it holds no market price. */
+export type PaperAccount = {
+  saved_ms: number;
+  /** Starting balance plus realized PnL less fees and, on `pbtb1`, net funding paid. */
+  balance: number;
+  positions: PaperPosition[];
+  source: string;
+};
+
 /** The newest fills oldest first; `total`, `fees` and `realized_pnl` cover every recorded fill. */
 export type PaperFills = {
   bot_id: string;

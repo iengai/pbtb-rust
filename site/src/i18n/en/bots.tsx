@@ -141,6 +141,29 @@ export const bots = {
     created: (name: string) => `${name} is created and switched off. Run it to start trading real money.`,
   },
 
+  // --- BotDetail: a paper bot's open positions ---
+  paperAccount: {
+    title: "Open positions",
+    loading: "open positions",
+    live: "Live",
+    connecting: "Connecting to prices…",
+    equity: "Equity (USDT)",
+    balance: "Balance (USDT)",
+    unrealized: "Unrealized PnL (USDT)",
+    positionValue: "Position value (USDT)",
+    timesEquity: (times: string) => `${times}x equity`,
+    coin: "Coin",
+    long: "Long",
+    short: "Short",
+    qty: "Qty",
+    entry: "Avg entry",
+    mark: "Mark price",
+    value: "Value (USDT)",
+    pnl: "Unrealized PnL",
+    none: "No open positions.",
+    hint: "Priced at Bybit's live mark price, before closing fees. Percentages are against the entry value, without leverage.",
+  },
+
   // --- BotDetail: a paper bot's simulated trades ---
   paperFills: {
     title: "Trade history",

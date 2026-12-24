@@ -24,7 +24,7 @@ use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
-use pbtb_rust::domain::paperfill::PaperFill;
+use pbtb_rust::domain::paperfill::{PaperAccount, PaperFill, PaperPosition};
 use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
 use pbtb_rust::domain::user::Role;
 use pbtb_rust::interface::mcp::{AuthError, Principal, TokenVerifier};
@@ -1023,6 +1023,50 @@ async fn paper_fills_are_read_for_the_callers_own_paper_bot_only() {
         StatusCode::NOT_FOUND,
         "another tenant's paper bot is indistinguishable from none"
     );
+}
+
+#[tokio::test]
+async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
+    let h = harness!();
+    h.given_bot(a_paper_bot(USER, "pp")).await;
+    h.given_bot(a_paper_bot(USER, "fresh")).await;
+    h.given_bot(a_bot(USER, "real")).await;
+    h.given_bot(a_paper_bot(SOMEONE_ELSE, "theirs")).await;
+    let account = PaperAccount {
+        saved_ms: 5,
+        balance: 990.5,
+        positions: vec![PaperPosition {
+            symbol: "HYPEUSDT".into(),
+            position_side: "long".into(),
+            qty: 2.0,
+            entry_price: 60.0,
+        }],
+        source: "pbtb1",
+    };
+    h.paper_fills.put_account(USER, "pp", account.clone());
+    h.paper_fills.put_account(SOMEONE_ELSE, "theirs", account);
+    let api = h.http_api(TOKEN);
+
+    let mine = api.handle(get("/bots/pp/paper-account")).await;
+    assert_eq!(mine.status(), StatusCode::OK);
+    assert_eq!(
+        body(&mine),
+        json!({"bot_id": "pp", "account": {
+            "saved_ms": 5, "balance": 990.5, "source": "pbtb1",
+            "positions": [{"symbol": "HYPEUSDT", "position_side": "long", "qty": 2.0, "entry_price": 60.0}],
+        }})
+    );
+
+    let fresh = api.handle(get("/bots/fresh/paper-account")).await;
+    assert_eq!(fresh.status(), StatusCode::OK);
+    assert!(body(&fresh)["account"].is_null());
+
+    let real = api.handle(get("/bots/real/paper-account")).await;
+    assert_eq!(real.status(), StatusCode::CONFLICT);
+    assert_eq!(body(&real)["error"], json!("not_paper"));
+
+    let not_mine = api.handle(get("/bots/theirs/paper-account")).await;
+    assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
 }
 
 // ---------------------------------------------------------------- templates

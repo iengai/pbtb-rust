@@ -225,7 +225,10 @@ Bucket: {project}-{env}-bot-configs
   `paper_state_rs.json` and `engine_fills/` are also read by the web/MCP Lambda
   (`S3PaperFillRepository`) for a paper bot's trade history
   (`GET /bots/{id}/paper-fills`, `get_paper_fills`), and by the collector
-  Lambda (`daily_pnl_snapshot`, the same reader) for its return curve.
+  Lambda (`daily_pnl_snapshot`, the same reader) for its return curve. The
+  web/MCP Lambda reads the balance and open positions from the two passivbot
+  records and `engine_state.json`, whichever was written last
+  (`GET /bots/{id}/paper-account`, `get_paper_account`).
 - `{user_id}/{bot_id}/paper_state_rs.json` — the same for a paper bot on the
   rs runner (`runner/crates/runner/src/paper.rs`, saved after every change).
   The two runtimes keep separate accounts and neither reads the other's, so a
