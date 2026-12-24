@@ -1857,7 +1857,7 @@ dependencies = [
 [[package]]
 name = "passivbot_rust"
 version = "0.1.0"
-source = "git+https://github.com/iengai/passivbot.git?rev=5091ff60b5580e833b53baf3d35830a4ccdfc5c7#5091ff60b5580e833b53baf3d35830a4ccdfc5c7"
+source = "git+https://github.com/iengai/passivbot.git?rev=022ecde6f00967fdda2e7b522031a4b09c97cc57#022ecde6f00967fdda2e7b522031a4b09c97cc57"
 dependencies = [
  "log",
  "ndarray",
@@ -1890,7 +1890,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "passivbot_rust 0.1.0 (git+https://github.com/iengai/passivbot.git?rev=5091ff60b5580e833b53baf3d35830a4ccdfc5c7)",
+ "passivbot_rust 0.1.0 (git+https://github.com/iengai/passivbot.git?rev=022ecde6f00967fdda2e7b522031a4b09c97cc57)",
  "passivbot_rust 0.1.0 (git+https://github.com/iengai/passivbot.git?rev=e808cfd33fcd2bc086619cd56131744549161826)",
  "pb-snapshot",
  "serde_json",
@@ -1927,7 +1927,7 @@ dependencies = [
  "aws-sdk-s3",
  "clap",
  "libc",
- "passivbot_rust 0.1.0 (git+https://github.com/iengai/passivbot.git?rev=5091ff60b5580e833b53baf3d35830a4ccdfc5c7)",
+ "passivbot_rust 0.1.0 (git+https://github.com/iengai/passivbot.git?rev=022ecde6f00967fdda2e7b522031a4b09c97cc57)",
  "passivbot_rust 0.1.0 (git+https://github.com/iengai/passivbot.git?rev=e808cfd33fcd2bc086619cd56131744549161826)",
  "pb-exchange-bybit",
  "pb-snapshot",

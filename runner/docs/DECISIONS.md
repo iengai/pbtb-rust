@@ -2012,3 +2012,21 @@ fill-confirmation state D32 lists is still not ported.
   symbol trails or the buffer covers the anchor. Passivbot keeps such pages
   in its disk cache.
 - Replaces the last item of D50.
+
+## D53 (2026-12-24) Line 9 pinned at `022ecde`: the HSL bootstrap is kept
+
+- Each HSL evaluation derived the 90-day event tape again. With seven
+  symbols over 17 scopes that was about 90 % of the evaluation and 75 % of
+  the capture and evaluation together, although its bootstrap part reads
+  only facts at or before the anchor.
+- `022ecde`, one commit on `5091ff6`, keeps what the forward part needs from
+  the bootstrap under a SHA-256 of those facts. A changed fact, policy, an
+  unavailable cycle or a compaction boundary takes the full derivation.
+- Outputs are bit-identical, so it falls under the rule D51 set for the
+  fork. It is temporary: upstream issue 2553 covers it, and a release that
+  fixes it replaces the patch.
+- Evidence, x86_64: an evaluation of all scopes takes 0.75-1.2 s -> 0.06-0.08
+  s, about 0.09-0.17 s by cycle 1000; the capture before it (0.1-0.2 s) is
+  unchanged. 488 engine tests; `pb-hslcheck9` on `fakev9/hsl3`, 14,202
+  calls, no mismatch; 540,000 random evaluations against `5091ff6`, no
+  difference. Not measured on ARM or on a bot.

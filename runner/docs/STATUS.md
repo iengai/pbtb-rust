@@ -2,6 +2,18 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-24 -- line 9's HSL evaluation takes a tenth of the CPU
+
+**Changed.** Line 9 is pinned at `022ecde` (D53): the replay keeps its
+bootstrap between evaluations, outputs unchanged.
+
+**Verified.** Engine tests, the recorded `fakev9/hsl3` run and random
+evaluations against `5091ff6`, on x86_64. No bot has run it.
+
+**Next.** A v900 image on the paper bot after the first line-9 real-key bot
+has started on the image its shadow checked. Compare cycle time, CPU and
+plans before any real-key bot gets it.
+
 ## 2026-12-24 -- a held short is planned with a negative size
 
 **Changed.** Both lines hand the engine a held position with the sign of its
