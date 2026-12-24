@@ -245,6 +245,9 @@ Scope is the runner layer only; the strategy is the engine crate (D2).
 ## Upgrade procedure (engine tag bump)
 
 1. New branch `pb-runner/rlib-<newtag>` in the fork; rebase the rlib plumbing.
+   For each storage patch on the old branch, check the upstream issue its
+   DECISIONS entry names: drop the patch if this tag fixes it, else carry it
+   and say so in the entry of step 6.
 2. Re-record fake-exchange fixtures with the new Python version; run diffcheck.
 3. Diff `OrchestratorInput`/`OrchestratorOutput` and PORT_INVENTORY section 2 between tags; port the delta in the snapshot builder; P4.2 acceptance must pass again.
 4. Shadow run (P5.2) for at least 3 days.
