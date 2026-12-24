@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "engine-backtest"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "engine-core",
  "serde",
@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "engine-bc"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -1239,7 +1239,7 @@ dependencies = [
 
 [[package]]
 name = "engine-cli"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "engine-core"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "serde",
  "serde_json",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "engine-data"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "engine-core",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "engine-lab"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "engine-live"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "engine-opt"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "engine-recorder"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "async-trait",

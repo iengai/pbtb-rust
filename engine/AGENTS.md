@@ -74,6 +74,8 @@ decision), then the check.
   the exit and entry reasons. A field added to the saved account updates
   the lists of what the state files hold: `docs/DESIGN.md`, `LiveState` in
   `engine-live/src/store.rs`, and `docs/data-model.md` at the repo root.
+  A change to when or how a run is liquidated bumps the workspace version
+  and updates the veto line in `docs/BC_SCORER.md` too.
 - **Generic risk caps** (stop, exposure, per-symbol loss) are config items
   with their own on/off, never hard-coded per strategy.
 

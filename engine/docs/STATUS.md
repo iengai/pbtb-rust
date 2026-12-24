@@ -2,6 +2,16 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- backtest: liquidation inside the hour, leverage limit, balance curve
+
+**Changed.** Workspace 0.2.11. `pbtb-bt` checks liquidation and the intrabar drawdown each minute while every held symbol has 1m candles, and takes an optional `max_leverage` in `--params` (`docs/DESIGN.md`, Execution). `equity.csv` has two more columns, `balance` and `low` (the hour's lowest equity). A run can therefore end in a liquidation, or show a deeper drawdown, that an hourly check missed; the decision step, paper and real accounts are unchanged. Why: a ladder that filled about 200 times its equity in a two-minute crash and closed on the rebound was booked as a large win. `scripts/backtest_engine_templates.py` builds the web console's backtest curves from these runs.
+
+Backtest numbers from before this entry are void when their window holds such a crash (2026-08-22 05:10 UTC on ONDO is one).
+
+**Verified.** Unit tests for both rules and the curve. The original Husky VVV config on 1m candles, 2026-10-20 to 12-03: fills and hourly equity identical to the version before.
+
+**Next.** Paper has no leverage limit and checks liquidation hourly: decide whether it follows.
+
 ## 2026-12-24 -- spike symbol table, cooldown and log
 
 **Changed.** Workspace 0.2.10. `symbol_table.json` takes the extraction thread's format (`circ_ratio`, `circ_fd`, `ath`, `copy_trading` as `both`/…, `crypto`); `entry.spike` gains `circulating`, `crypto_only` and `loss_cooldown_hours`, and its all-time high is the higher of the table's and the highest snapshot seen. `Account.last_loss_exit_ms` is new in the saved account (default empty). `min_below_ath` and `copy_trading_only` change meaning under config v1; no shipped config uses `entry.spike` yet, so v1 stays. Paper writes every jump and its outcome, with the best bid and ask, to `engine_spikes/`. Why: the Mark S. replica and its stop variant need these, and the spread at trigger and fill calibrates the replay's slippage.
