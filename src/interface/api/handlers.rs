@@ -854,9 +854,9 @@ impl Handlers<'_> {
         }
     }
 
-    /// A bot's return series for a listing: `None` where the collector has
-    /// written none, and where the read failed, which costs that bot its curve
-    /// and not the page.
+    /// A bot's return series for a listing: `None` where no chart store is
+    /// configured, where the collector has written none, and where the read
+    /// failed, which costs that bot its curve and not the page.
     async fn returns_of(&self, bot_id: &str) -> Option<Value> {
         let returns = self.deps.mcp.get_bot_returns_usecase.as_ref()?;
         returns
