@@ -4,6 +4,7 @@
 
 use std::str::FromStr;
 
+use futures_util::stream::{self, StreamExt};
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -91,6 +92,9 @@ pub(super) struct AudienceBody {
     /// `everyone` publishes the template, `operator` retires it.
     pub audience: String,
 }
+
+/// How many bots a listing reads the state of at once.
+const READS_AT_ONCE: usize = 8;
 
 impl Handlers<'_> {
     fn user_id(&self) -> &str {
@@ -216,11 +220,44 @@ impl Handlers<'_> {
             .await
             .map_err(|e| ApiError::from_domain("listing bots", e))?;
 
-        let mut out = Vec::with_capacity(bots.len());
-        for bot in bots {
-            let phase = self.phase_of(&bot.id).await;
-            out.push(describe::bot(&bot, phase));
-        }
+        let out: Vec<Value> = stream::iter(bots)
+            .map(|bot| async move { describe::bot(&bot, self.phase_of(&bot.id).await) })
+            .buffered(READS_AT_ONCE)
+            .collect()
+            .await;
+        Self::ok(json!({ "bots": out }))
+    }
+
+    /// Everything the console's first screen shows, in one answer: each bot as
+    /// the listing has it, with its config described and its return series.
+    ///
+    /// One request rather than two per bot, because concurrent requests to an
+    /// idle Lambda each wait out a cold start of their own.
+    pub async fn overview(&self) -> ApiResult {
+        require(self.principal, READ)?;
+        let bots = self
+            .deps
+            .mcp
+            .list_bots_usecase
+            .execute(self.user_id())
+            .await
+            .map_err(|e| ApiError::from_domain("listing bots", e))?;
+
+        let out: Vec<Value> = stream::iter(bots)
+            .map(|bot| async move {
+                let (phase, config, returns) = tokio::join!(
+                    self.phase_of(&bot.id),
+                    self.config_of(&bot.id),
+                    self.returns_of(&bot.id),
+                );
+                let mut body = describe::bot(&bot, phase);
+                body["config"] = json!(config);
+                body["returns"] = json!(returns);
+                body
+            })
+            .buffered(READS_AT_ONCE)
+            .collect()
+            .await;
         Self::ok(json!({ "bots": out }))
     }
 
@@ -237,21 +274,7 @@ impl Handlers<'_> {
             .await
             .map_err(|e| ApiError::from_domain("reading the bot's status", e))?;
 
-        // A bot with no config yet is a normal state — the one the add flow
-        // leaves a bot in — so it renders as `null`, not as a fault.
-        let config = match self
-            .deps
-            .mcp
-            .get_bot_config_usecase
-            .execute(self.user_id(), bot_id)
-            .await
-        {
-            Ok(config) => Some(describe::config(&config)),
-            Err(e) => {
-                tracing::info!(bot_id, error = %e, "no config for the bot detail view");
-                None
-            }
-        };
+        let config = self.config_of(bot_id).await;
 
         // What the task runs is read for display only: an ECS fault leaves it
         // `null` rather than failing the page.
@@ -810,6 +833,39 @@ impl Handlers<'_> {
             .into_iter()
             .find(|b| b.id == bot_id)
             .ok_or(ApiError::NotFound)
+    }
+
+    /// A bot's config described, or `None` where there is none to show: the bot
+    /// has no config yet, the state the add flow leaves it in, or the read
+    /// failed. Either is logged and costs the bot its config, not the response.
+    async fn config_of(&self, bot_id: &str) -> Option<Value> {
+        match self
+            .deps
+            .mcp
+            .get_bot_config_usecase
+            .execute(self.user_id(), bot_id)
+            .await
+        {
+            Ok(config) => Some(describe::config(&config)),
+            Err(e) => {
+                tracing::info!(bot_id, error = %e, "no config to describe for the bot");
+                None
+            }
+        }
+    }
+
+    /// A bot's return series for a listing: `None` where the collector has
+    /// written none, and where the read failed, which costs that bot its curve
+    /// and not the page.
+    async fn returns_of(&self, bot_id: &str) -> Option<Value> {
+        let returns = self.deps.mcp.get_bot_returns_usecase.as_ref()?;
+        returns
+            .execute(self.user_id(), bot_id)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(bot_id, error = %e, "return curve read failed for the overview");
+                None
+            })
     }
 
     /// A runtime-read failure degrades that bot's phase to `null` rather than
