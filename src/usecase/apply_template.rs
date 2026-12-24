@@ -125,6 +125,9 @@ impl ApplyTemplateUseCase {
         let paper = bot.as_ref().is_some_and(Bot::is_paper);
         let line = config.engine_line()?;
         line.ensure_trades_on(runtime, template.exchange()?)?;
+        if bot.is_some() && !paper {
+            config.ensure_real_money_consent()?;
+        }
         self.engines.resolve(line, runtime, paper)?;
         Ok(config)
     }

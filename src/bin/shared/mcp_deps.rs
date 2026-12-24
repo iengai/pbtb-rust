@@ -95,6 +95,14 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         api_keys.clone(),
         clock.clone(),
     ));
+    let promote_paper_bot_usecase = Arc::new(PromotePaperBotUseCase::new(
+        bots.clone(),
+        api_keys.clone(),
+        bot_configs.clone(),
+        config_switches.clone(),
+        clock.clone(),
+        engines.clone(),
+    ));
     let get_template_usecase = Arc::new(GetTemplateUseCase::new(templates.clone()));
     let set_template_audience_usecase = Arc::new(SetTemplateAudienceUseCase::new(
         templates.clone(),
@@ -186,6 +194,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     Ok(api::Deps {
         mcp,
         add_bot_usecase,
+        promote_paper_bot_usecase,
         signup_usecase,
         showcase_usecase,
         set_template_audience_usecase,

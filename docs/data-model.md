@@ -179,7 +179,9 @@ Bucket: {project}-{env}-bot-configs
   config is passivbot's own document plus the `pbtb` block; its line is the
   `config_version` major. A config for the self-built engine (`engine/`)
   carries a top-level `engine` object instead, `{"name": "pbtb", "major": 1}`,
-  beside the same `pbtb` block and `live.user` (the `api-keys.json` entry);
+  beside the same `pbtb` block and `live.user` (the `api-keys.json` entry),
+  and on a real key `live.real_money: {"leverage": N}`, the consent the engine
+  asks for, written when a paper bot is moved to live (`BotConfig::consent_to_real_money`);
   the strategy, in the engine's own schema, is under `strategy` and the
   platform never edits inside it. Its line is `pbtb<major>`; passivbot edits
   (risk level, leverage, coins, side switches, the runtime switch) are refused

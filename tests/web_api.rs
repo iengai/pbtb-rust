@@ -4,7 +4,7 @@
 //! What is asserted here is what a browser-facing API on a trading account gets
 //! wrong: that nothing answers without the bearer, that a token's scope is
 //! honoured, that a bot in another tenant is indistinguishable from none, that
-//! the one route which accepts exchange keys stores them and never returns them,
+//! the routes which accept exchange keys store them and never return them,
 //! and that no route hands out a strategy's parameters.
 
 mod common;
@@ -18,8 +18,10 @@ use common::oauth::FakeIssuer;
 use common::telegram::STRANGER_ID;
 use common::{BOT_USERNAME, Harness, NOW, RESOURCE};
 use http::{Request, Response, StatusCode, header};
-use pbtb_rust::domain::bot::Bot;
+use pbtb_rust::domain::bot::{Bot, BotRepository};
+use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::configtemplate::ConfigTemplate;
+use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
 use pbtb_rust::domain::paperfill::PaperFill;
@@ -594,6 +596,211 @@ fn a_paper_bot(user_id: &str, name: &str) -> Bot {
         "1000".to_string(),
         NOW,
     )
+}
+
+fn go_live(bot_id: &str, given: Value) -> Request<Bytes> {
+    let mut given = given;
+    for (field, value) in [
+        ("name", "live"),
+        ("api_key", "AKIA-live"),
+        ("secret_key", "live-secret"),
+    ] {
+        if given.get(field).is_none() {
+            given[field] = json!(value);
+        }
+    }
+    request(
+        "POST",
+        &format!("/bots/{bot_id}/go-live"),
+        Some(TOKEN),
+        Some(given),
+    )
+}
+
+fn put_config(h: &Harness, bot: &Bot, config_data: Value) {
+    let mut template = a_template("tpl");
+    template.config_data = config_data;
+    h.configs.put(
+        BotConfig::from_template(bot.user_id.clone(), bot.id.clone(), &template, NOW)
+            .expect("a config from the template"),
+    );
+}
+
+#[tokio::test]
+async fn going_live_copies_the_paper_bot_and_starts_nothing() {
+    let h = harness!();
+    let paper = a_paper_bot(USER, "pp");
+    h.given_bot(paper.clone()).await;
+    let mut edited = a_template("tpl").config_data;
+    edited["live"]["forced_mode_short"] = json!("");
+    put_config(&h, &paper, edited.clone());
+    let api = h.http_api(TOKEN);
+
+    let created = api.handle(go_live("pp", json!({}))).await;
+    let text = String::from_utf8_lossy(created.body()).to_string();
+    assert_eq!(created.status(), StatusCode::CREATED, "{text}");
+    assert!(!text.contains("AKIA-live") && !text.contains("live-secret"));
+    let created = body(&created);
+    assert_eq!(created["status"], json!("created"));
+    assert_eq!(created["bot"]["bot_id"], json!("live"));
+    assert_eq!(created["bot"]["paper"], json!(false));
+    assert_eq!(created["bot"]["enabled"], json!(false));
+
+    assert_eq!(
+        h.api_keys.get(USER, "live"),
+        Some(("AKIA-live".to_string(), "live-secret".to_string()))
+    );
+    let copied = h.configs.get(USER, "live").await.expect("a config");
+    edited["live"]["user"] = json!("live");
+    assert_eq!(copied.config_data, edited, "the paper bot's own edits too");
+    assert!(h.ecs.launches().is_empty(), "real money starts with a Run");
+
+    let source = BotRepository::find(h.bots.as_ref(), USER, "pp")
+        .await
+        .expect("read")
+        .expect("the paper bot stays");
+    assert!(source.is_paper());
+    let kept = h.configs.get(USER, "pp").await.expect("its config");
+    assert_eq!(kept.config_data["live"]["user"], json!("pp"));
+}
+
+#[tokio::test]
+async fn going_live_is_refused_before_anything_is_written() {
+    let h = harness!();
+    let paper = a_paper_bot(USER, "pp");
+    h.given_bot(paper.clone()).await;
+    h.given_bot(a_paper_bot(USER, "bare")).await;
+    h.given_bot(a_bot(USER, "real")).await;
+    let mut renamed = a_bot(USER, "renamed");
+    renamed.id = "452425891".into();
+    renamed.api_key = "another-key".into();
+    h.given_bot(renamed).await;
+    h.given_bot(a_paper_bot(SOMEONE_ELSE, "theirs")).await;
+    put_config(&h, &paper, a_template("tpl").config_data);
+    let api = h.http_api(TOKEN);
+
+    for (source, given, status) in [
+        ("theirs", json!({}), StatusCode::NOT_FOUND),
+        ("real", json!({}), StatusCode::CONFLICT),
+        ("pp", json!({ "name": "real" }), StatusCode::CONFLICT),
+        ("pp", json!({ "name": "452425891" }), StatusCode::CONFLICT),
+        ("pp", json!({ "name": "a#b" }), StatusCode::BAD_REQUEST),
+        (
+            "pp",
+            json!({ "api_key": " paper " }),
+            StatusCode::BAD_REQUEST,
+        ),
+        ("pp", json!({ "secret_key": " " }), StatusCode::BAD_REQUEST),
+        (
+            "pp",
+            json!({ "api_key": "key-of-the-bot" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        ("pp", json!({ "leverage": 5 }), StatusCode::BAD_REQUEST),
+        ("bare", json!({}), StatusCode::BAD_REQUEST),
+    ] {
+        let label = format!("{source} {given}");
+        let refused = api.handle(go_live(source, given)).await;
+        assert_eq!(refused.status(), status, "{label}");
+        if label.contains(" paper ") {
+            let text = String::from_utf8_lossy(refused.body()).to_string();
+            assert!(text.contains("paper key"), "{text}");
+        }
+    }
+    assert_eq!(h.api_keys.get(USER, "live"), None);
+    assert!(h.configs.get(USER, "live").await.is_err());
+    assert!(h.configs.get(USER, "452425891").await.is_err());
+
+    let read_only = h.http_api_with(read_only(USER));
+    let refused = read_only.handle(go_live("pp", json!({}))).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_self_built_engine_bot_goes_live_only_with_a_leverage() {
+    let h = harness!();
+    let paper = a_paper_bot(USER, "pp");
+    h.given_bot(paper.clone()).await;
+    put_config(
+        &h,
+        &paper,
+        json!({
+            "engine": { "name": "pbtb", "major": 1 },
+            "pbtb": { "name": "tpl", "exchange": "bybit" },
+            "live": { "user": "" },
+            "strategy": { "side": "long" },
+        }),
+    );
+    let api = h.http_api(TOKEN);
+
+    let refused = api.handle(go_live("pp", json!({}))).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        body(&refused)["error"]
+            .as_str()
+            .unwrap()
+            .contains("leverage")
+    );
+
+    let created = api.handle(go_live("pp", json!({ "leverage": 20 }))).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let live = h.configs.get(USER, "live").await.expect("a config");
+    assert_eq!(
+        live.config_data["live"],
+        json!({ "user": "live", "real_money": { "leverage": 20 } })
+    );
+    let kept = h.configs.get(USER, "pp").await.expect("its config");
+    assert!(kept.config_data["live"].get("real_money").is_none());
+
+    // The template it came from is a paper one, so the live bot refuses it and
+    // keeps the config it can start with.
+    let mut template = a_template("paper-only");
+    template.config_data = kept.config_data;
+    h.templates.add(template);
+    let apply = |bot: &str| {
+        request(
+            "POST",
+            &format!("/bots/{bot}/template"),
+            Some(TOKEN),
+            Some(json!({ "name": "paper-only" })),
+        )
+    };
+    assert_eq!(
+        api.handle(apply("live")).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(api.handle(apply("pp")).await.status(), StatusCode::OK);
+    let live = h.configs.get(USER, "live").await.expect("a config");
+    assert_eq!(
+        live.config_data["live"]["real_money"]["leverage"],
+        json!(20)
+    );
+}
+
+#[tokio::test]
+async fn a_runtime_that_places_no_real_orders_does_not_go_live() {
+    let h = harness!();
+    let mut paper = a_paper_bot(USER, "pp");
+    paper.runtime = Runtime::Rs;
+    h.given_bot(paper.clone()).await;
+    put_config(
+        &h,
+        &paper,
+        json!({
+            "config_version": "v9.0.0",
+            "pbtb": { "name": "tpl", "exchange": "bybit" },
+            "live": { "account": { "user": "", "leverage": 5 } },
+        }),
+    );
+    let refused = h.http_api(TOKEN).handle(go_live("pp", json!({}))).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        body(&refused)["error"]
+            .as_str()
+            .unwrap()
+            .contains("places no orders")
+    );
+    assert_eq!(h.api_keys.get(USER, "live"), None);
 }
 
 fn a_fill(ts_ms: i64, pnl: f64, fee: f64) -> PaperFill {

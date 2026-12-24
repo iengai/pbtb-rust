@@ -16,9 +16,9 @@ Three things the web needs that the MCP surface must not, or need not, offer:
 - **Key entry.** Adding a bot with real keys means entering exchange keys. A
   tool argument lands in a model's context and a transcript, so `add_bot` is
   absent from MCP by design (its `add_paper_bot` takes a name and a balance, no
-  credential); a browser posting over TLS has no such audience. `POST /bots` is
-  the one route on any surface that accepts a secret. The body is handed to the use
-  case and nothing of it is logged or echoed.
+  credential); a browser posting over TLS has no such audience. `POST /bots` and
+  `POST /bots/{id}/go-live` are the only routes on any surface that accept a
+  secret. The body is handed to the use case and nothing of it is logged or echoed.
 - **Signing up.** `POST /signup` creates the account a principal is resolved
   from, so it is the one route that answers a subject with no account. A tool
   cannot be reached before that account exists.
@@ -93,9 +93,10 @@ All under `/api/v1`. Bodies and responses are JSON; every response carries
 | `POST /bots/{id}/start` | write | Run bot | claims the start lock; `started` / `already_running` / `already_starting`; 409 `stopping` (retry); 403 `quota_exceeded` past the level's ceiling |
 | `POST /bots/{id}/stop` | write | Stop bot | `stopped` / `not_running` / `already_stopping`; 409 `start_in_progress` (retry) |
 | `POST /bots/{id}/restart` | write | Restart bot | `restarting` (the task stops with desired state kept on; the reconcile Lambda relaunches it) / `started` (nothing was running); 409 `start_in_progress` / `stopping` (retry); 403 `quota_exceeded` for a bot that is off past the level's ceiling |
+| `POST /bots/{id}/go-live` | write | — | moves a paper bot's strategy to a real account: `{name, api_key, secret_key, leverage?}` → 201 `created` with the new `bot`, which has the paper bot's stored config (its edits included) and runtime and is switched off; the paper bot is not touched. `leverage` (1–125) is required for a self-built engine config, where it is written as `live.real_money`, and a 400 on a passivbot config, which carries its own; what the engine refuses on a real account (engine/docs/DESIGN.md § Real accounts) is found out at its start, not here. 409 `already_exists` for a name or id in use (never an overwrite), 409 `not_paper`; 400 for a key another of the account's bots uses, a paper bot with no config, and one on `rs` at line 9, whose task definition has no `--live` |
 | `PUT /bots/{id}/sides` | write | Sides | `{side: "long"\|"short", enabled}` |
 | `PUT /bots/{id}/runtime` | write | Runtime | `{runtime: "py"\|"rs"}` |
-| `POST /bots/{id}/template` | write | Choose config | `{name}`, applies on the next start or restart; 403 `insufficient_level` for a template above the caller's level, 403 `operator_only` for an operator-only template unless the account is the operator's |
+| `POST /bots/{id}/template` | write | Choose config | `{name}`, applies on the next start or restart; 403 `insufficient_level` for a template above the caller's level, 403 `operator_only` for an operator-only template unless the account is the operator's; 400 for a self-built engine template without `live.real_money` on a bot with a real key, which the engine would refuse to start |
 | `GET /bots/{id}/balance` | read | Balance | 501: a placeholder in telebot, so a placeholder here |
 | `GET /bots/{id}/returns` | read | — | the bot's return series as the daily collector wrote it: a return index plus realized PnL in the settlement coin (`realized_usdt` / `cum_realized_usdt` per point, `total_realized_usdt` overall), no balance; 404 until it has; 501 where no chart bucket is configured |
 | `GET /bots/{id}/paper-fills` | read | — | a paper bot's simulated trades, which reach no exchange: `{bot_id, total, truncated, fees, realized_pnl, fills:[{ts_ms, symbol, side, position_side, qty, price, fee, pnl, reason, maker, source}]}`, oldest first, the newest 10 000 (`truncated` past that; totals cover all); read from every paper account the bot has under its S3 prefix (`source`: `rs`, `py`, `pbtb1`; [data-model.md](data-model.md)); `reason` is passivbot's order type or the engine's reason; `pnl` (before fees) is what the runtime recorded (`null` where it recorded none), or for `pbtb1` replayed from the whole fill log with the engine's average-entry rule (`null` for a reduce with nothing held); `maker` is `null` where the runtime does not record it; `realized_pnl` is `null` when any fill lacks `pnl`; 409 `not_paper` for a bot on a real key |
