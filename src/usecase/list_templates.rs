@@ -46,15 +46,14 @@ impl ListTemplatesUseCase {
     }
 }
 
-async fn listings(
+pub(crate) async fn listings(
     templates: &dyn ConfigTemplateRepository,
     role: Role,
 ) -> Result<Vec<TemplateListing>, DomainError> {
     let mut listings = Vec::new();
     for name in templates.list().await? {
         let template = templates.get(&name).await?;
-        let operator_only = template.is_operator_only();
-        if operator_only && !role.is_operator() {
+        if !template.admits(role) {
             continue;
         }
         // A template marked for an exchange this service does not trade on
@@ -73,7 +72,7 @@ async fn listings(
             exchange,
             engine: template.engine_line().ok(),
             min_vip_level: template.min_vip_level(),
-            operator_only,
+            operator_only: template.is_operator_only(),
             name,
         });
     }

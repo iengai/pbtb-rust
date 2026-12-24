@@ -874,6 +874,35 @@ impl Handlers<'_> {
         Self::ok(body)
     }
 
+    // ---------------------------------------------------------------- backtests
+
+    /// The backtests the public site does not carry, one row per template
+    /// without its curve, of the templates this account is listed.
+    pub async fn list_backtests(&self) -> ApiResult {
+        require(self.principal, READ)?;
+        let rows = self
+            .deps
+            .get_template_backtests_usecase
+            .list(self.role())
+            .await
+            .map_err(|e| ApiError::from_domain("listing the backtests", e))?;
+        Self::ok(json!({ "backtests": rows }))
+    }
+
+    /// One of them with its curve. An operator-only template answers a member
+    /// as one without a backtest does.
+    pub async fn get_backtest(&self, template: &str) -> ApiResult {
+        require(self.principal, READ)?;
+        let backtest = self
+            .deps
+            .get_template_backtests_usecase
+            .get(self.role(), template)
+            .await
+            .map_err(|e| ApiError::from_domain("reading the backtest", e))?
+            .ok_or(ApiError::NotFound)?;
+        Self::ok(backtest)
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /// The caller's bot by id, or `NotFound`. Looked up within the tenant, so a

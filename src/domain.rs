@@ -16,6 +16,7 @@ pub mod runtime;
 pub mod secret;
 pub mod showcase;
 pub mod templateaudience;
+pub mod templatebacktest;
 pub mod user;
 
 pub use bot::{ApiKeyRepository, Bot, BotRepository};
@@ -37,4 +38,5 @@ pub use runtime::{BotRuntimeRepository, RuntimePhase, StartLockRepository};
 pub use secret::{random_token, token_digest};
 pub use showcase::{Published, ShowcasePublisher};
 pub use templateaudience::{PublishedTemplate, PublishedTemplates, TemplateAudiencePublisher};
+pub use templatebacktest::TemplateBacktestRepository;
 pub use user::{Role, User, UserRepository, UserStatus};
