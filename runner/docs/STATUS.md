@@ -2,6 +2,19 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-24 -- line 9 resumes an interrupted anchor backfill
+
+**Changed.** A trailing backfill cut short keeps its 1000-row pages and the
+next cycle goes on after them; one backfill per symbol, from the older anchor
+of its two sides (D52). `[trailing] anchor backfill complete` marks
+the end; until then the side plans on the warmup rows' extrema.
+
+**Verified.** A unit test of the page walk: refused part-way, ending short,
+and an anchor the held pages do not lead on from.
+
+**Next.** v900 rebuild and paper restart, before the line's first real-key
+bot starts with weeks-old positions.
+
 ## 2026-12-23 -- line 9's HSL replay keeps a tenth of the memory
 
 **Changed.** Line 9 is pinned at `5091ff6` (D51): compact price and tape

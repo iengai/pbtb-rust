@@ -9,7 +9,8 @@
 //! Cross-cycle state kept here: the markets, 1m/1h candle buffers, fills and
 //! closed pnl since the fill-history start (`fill_history_start`), the EMA
 //! cache, the symbols the process has tracked, the hysteresis balance, the
-//! trailing bundles and anchors, the entry-cooldown position-delta guard,
+//! trailing bundles and anchors, the pages of an unfinished anchor backfill,
+//! the entry-cooldown position-delta guard,
 //! the realized-loss memory origin, the coin HSL replays, the acknowledged
 //! entries being followed (`entry_confirm`) and the shared OHLCV rate-limit
 //! backoff.
@@ -145,6 +146,10 @@ struct Buffers {
     /// First 1m row a held trailing side needs; the buffer keeps rows back
     /// to it (within `live.max_memory_candles_per_symbol`).
     trailing_floor: Option<u64>,
+    /// Consecutive pages of an anchor backfill that has not reached `m1` yet.
+    /// They join `m1` only once they do, so `m1` never has a gap from a
+    /// backfill cut short.
+    backfill: Vec<Candle>,
 }
 
 pub struct LiveRunner9 {
@@ -636,7 +641,9 @@ impl LiveRunner9 {
     /// or as far as the buffer cap reaches. Only rows before the buffer's
     /// first row are taken: the buffer already holds finalized rows from
     /// there on, and a page reaching the present would carry the still-open
-    /// minute.
+    /// minute. An attempt cut short keeps its pages and the next cycle goes on
+    /// after them: weeks of 1m rows do not fit one phase budget once Bybit
+    /// starts refusing pages.
     async fn backfill_m1(&mut self, symbol: &str, anchor_ms: u64, deadline: Instant) -> Result<()> {
         let cap = self.m1_cap();
         let first = (anchor_ms / ONE_MIN_MS + 1) * ONE_MIN_MS;
@@ -649,28 +656,28 @@ impl LiveRunner9 {
         };
         let (until, newest) = (until.ts, newest.ts);
         let start = first.max(newest.saturating_sub((cap - 1) * ONE_MIN_MS));
+        let mut rows = std::mem::take(&mut buf.backfill);
         if until <= start {
             return Ok(());
         }
-        let mut since = start;
-        let mut rows = Vec::new();
-        for _ in 0..cap / 1000 + 2 {
-            let page = self
-                .ohlcv_gate
-                .fetch(ohlcv_retry::BYBIT, deadline, symbol, || {
-                    self.client.fetch_ohlcv(symbol, "1m", Some(since), 1000)
-                })
-                .await?;
-            let Some(last) = page.last().map(|c| c[0] as u64) else {
-                break;
-            };
-            rows.extend(page);
-            if last + ONE_MIN_MS >= until || last < since {
-                break;
-            }
-            since = last + ONE_MIN_MS;
-        }
+        let (gate, client) = (&self.ohlcv_gate, &self.client);
+        let walked = walk_backfill(&mut rows, start, until, cap / 1000 + 2, |since| {
+            gate.fetch(ohlcv_retry::BYBIT, deadline, symbol, move || {
+                client.fetch_ohlcv_page(symbol, "1m", since, 1000)
+            })
+        })
+        .await;
         let buf = self.candles.get_mut(symbol).expect("buffer");
+        if let Err(e) = walked {
+            let rows_held = rows.len();
+            buf.backfill = rows;
+            return Err(anyhow!("{e} (keeping {rows_held} rows)"));
+        }
+        tracing::info!(
+            symbol,
+            rows = rows.len(),
+            "[trailing] anchor backfill complete"
+        );
         prepend(&mut buf.m1, rows, start, until);
         Ok(())
     }
@@ -925,7 +932,9 @@ impl LiveRunner9 {
         }
         let fill_anchors = self.fill_anchors();
         let mono = (self.mono)();
-        let backfill_deadline = ohlcv_retry::phase_deadline();
+        let mut trailing_sides = Vec::new();
+        // One backfill per symbol, from the older anchor of its two sides.
+        let mut backfill_from: BTreeMap<&str, u64> = BTreeMap::new();
         for p in &positions {
             let pside = pside_name(p.pside);
             if !trailing::is_trailing(&self.cfg, &p.symbol, pside)? {
@@ -954,9 +963,19 @@ impl LiveRunner9 {
                 unavailable.insert(key);
                 continue;
             };
-            if let Err(e) = self.backfill_m1(&p.symbol, anchor, backfill_deadline).await {
-                tracing::warn!(symbol = %p.symbol, error = %e, "[trailing] anchor backfill failed");
+            backfill_from
+                .entry(&p.symbol)
+                .and_modify(|a| *a = anchor.min(*a))
+                .or_insert(anchor);
+            trailing_sides.push((p, pside, anchor));
+        }
+        let backfill_deadline = ohlcv_retry::phase_deadline();
+        for (symbol, anchor) in backfill_from {
+            if let Err(e) = self.backfill_m1(symbol, anchor, backfill_deadline).await {
+                tracing::warn!(symbol, error = %e, "[trailing] anchor backfill failed");
             }
+        }
+        for (p, pside, anchor) in trailing_sides {
             let m1 = self
                 .candles
                 .get(&p.symbol)
@@ -978,6 +997,11 @@ impl LiveRunner9 {
             self.anchors.forget(key);
         }
         self.trailing_held = held_now;
+        for buf in self.candles.values_mut() {
+            if buf.trailing_floor.is_none() {
+                buf.backfill = Vec::new();
+            }
+        }
 
         // HSL wave -> mode overrides.
         if hsl::enabled(&self.cfg)? {
@@ -1903,12 +1927,55 @@ fn merge_rows<T: Copy>(buf: &mut Vec<T>, mut fresh: Vec<T>, ts: fn(&T) -> u64, k
     }
 }
 
+/// Fetch 1m pages from `start` until they reach `until`, appending to `rows`,
+/// which holds the pages of an earlier attempt and keeps the new ones on an
+/// error. `rows` that do not lead on from `start` are fetched again. Ending
+/// short of `until` is an error too.
+async fn walk_backfill<F, Fut>(
+    rows: &mut Vec<Candle>,
+    start: u64,
+    until: u64,
+    max_pages: u64,
+    mut fetch: F,
+) -> std::result::Result<(), ExchangeError>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<Vec<[f64; 6]>, ExchangeError>>,
+{
+    let next = rows.last().map_or(0, |c| c.ts + ONE_MIN_MS);
+    let mut since = if rows.first().is_some_and(|c| c.ts <= start) && next >= start {
+        next
+    } else {
+        rows.clear();
+        start
+    };
+    for _ in 0..max_pages {
+        if since >= until {
+            break;
+        }
+        let page = fetch(since).await?;
+        let Some(last) = page.last().map(|c| c[0] as u64) else {
+            break;
+        };
+        rows.extend(page.into_iter().map(Candle::new));
+        if last < since {
+            break;
+        }
+        since = last + ONE_MIN_MS;
+    }
+    if since < until {
+        return Err(ExchangeError::Other(format!(
+            "no 1m rows from {since} on, wanted up to {until}"
+        )));
+    }
+    Ok(())
+}
+
 /// Put the fetched rows in `[first, until)` ahead of `buf`, whose first row
 /// is at `until`.
-fn prepend(buf: &mut Vec<Candle>, rows: Vec<[f64; 6]>, first: u64, until: u64) {
+fn prepend(buf: &mut Vec<Candle>, rows: Vec<Candle>, first: u64, until: u64) {
     let mut out: Vec<Candle> = rows
         .into_iter()
-        .map(Candle::new)
         .filter(|c| c.ts >= first && c.ts < until)
         .map(|c| (c.ts, c))
         .collect::<BTreeMap<u64, Candle>>()
@@ -2465,11 +2532,68 @@ mod tests {
         let row = |m: u64, c: f64| [(m * ONE_MIN_MS) as f64, c, c, c, c, 1.0];
         let mut buf: Vec<Candle> = (5..=7).map(|m| Candle::new(row(m, 1.0))).collect();
         // The page runs past the buffer into the still-open minute 8.
-        let page: Vec<[f64; 6]> = (2..=8).map(|m| row(m, 2.0)).collect();
+        let page: Vec<Candle> = (2..=8).map(|m| Candle::new(row(m, 2.0))).collect();
         prepend(&mut buf, page, 3 * ONE_MIN_MS, 5 * ONE_MIN_MS);
         let ts: Vec<u64> = buf.iter().map(|c| c.ts / ONE_MIN_MS).collect();
         assert_eq!(ts, vec![3, 4, 5, 6, 7]);
         assert!(buf[2..].iter().all(|c| c.c == 1.0));
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_backfill_goes_on_after_its_pages() {
+        let min = |m: u64| m * ONE_MIN_MS;
+        let asked = std::cell::RefCell::new(Vec::new());
+        // Two-row pages; `fail_at` refuses the page that starts there.
+        let page = |since: u64, fail_at: u64| {
+            asked.borrow_mut().push(since / ONE_MIN_MS);
+            let out = if since == min(fail_at) {
+                Err(ExchangeError::RateLimited {
+                    retry_after_ms: 1000,
+                })
+            } else {
+                Ok((0..2)
+                    .map(|i| [(since + min(i)) as f64, 1.0, 1.0, 1.0, 1.0, 1.0])
+                    .collect())
+            };
+            std::future::ready(out)
+        };
+        let minutes =
+            |rows: &[Candle]| -> Vec<u64> { rows.iter().map(|c| c.ts / ONE_MIN_MS).collect() };
+        let mut rows = Vec::new();
+        let r = walk_backfill(&mut rows, min(10), min(18), 9, |s| page(s, 14)).await;
+        assert!(r.is_err());
+        assert_eq!(minutes(&rows), vec![10, 11, 12, 13]);
+        // A start moved ahead within the held rows still goes on after them.
+        walk_backfill(&mut rows, min(11), min(18), 9, |s| page(s, 0))
+            .await
+            .unwrap();
+        assert_eq!(minutes(&rows), (10..18).collect::<Vec<_>>());
+        assert_eq!(*asked.borrow(), vec![10, 12, 14, 14, 16]);
+
+        // Pages that end short of the buffer are held, not passed as complete.
+        let mut short = Vec::new();
+        let r = walk_backfill(&mut short, min(10), min(14), 9, |s| {
+            let rows = if s == min(10) {
+                vec![[s as f64, 1.0, 1.0, 1.0, 1.0, 1.0]]
+            } else {
+                Vec::new()
+            };
+            std::future::ready(Ok(rows))
+        })
+        .await;
+        assert!(r.is_err());
+        assert_eq!(minutes(&short), vec![10]);
+
+        // An older anchor, or one past the held rows, starts over.
+        for start in [8, 30] {
+            let mut rows: Vec<Candle> = (10..14)
+                .map(|m| Candle::new([min(m) as f64, 1.0, 1.0, 1.0, 1.0, 1.0]))
+                .collect();
+            walk_backfill(&mut rows, min(start), min(start + 4), 9, |s| page(s, 0))
+                .await
+                .unwrap();
+            assert_eq!(minutes(&rows), (start..start + 4).collect::<Vec<_>>());
+        }
     }
 
     fn rec(pside: PositionSide, side: Side, t: &str, price: f64) -> OrderRec {
