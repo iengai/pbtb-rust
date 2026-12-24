@@ -27,7 +27,8 @@ lands on the host.** App/image/passivbot churn never touches the NAT lifecycle.
 `terraform apply` **destroy + recreate** the NAT. During the relaunch + cloud-init
 window **all trading egress is blackholed** (the private route + EIP re-attach to
 the new instance in the same apply), and **telebot stays DOWN until the first
-`telebot-deploy` writes `/etc/telebot/telebot.env`.**
+`telebot-deploy` writes `/etc/telebot/telebot.env`**, unless the
+`telebot-webhook` lambda serves the bot (`pbtb_ops.py telegram-webhook status`).
 
 Procedure **without** a standby NAT — this is the fallback, and it costs the
 bots several minutes of blackholed egress. Prefer the standby procedure in the
@@ -220,7 +221,8 @@ image and the applied base-env come from the same commit.
 
 6. **Bring telebot back.** Wait for the new primary's cloud-init, then run the
    **telebot-deploy** workflow (`tag=latest`, `passivbot_revisions=latest`).
-   Verify telebot responds in Telegram.
+   If the `telebot-webhook` lambda was serving the bot, this takes it over: run
+   `pbtb_ops.py telegram-webhook on` afterwards. Verify telebot responds in Telegram.
 
 7. **Flip back.** Set `nat_egress_active = "primary"` and re-run the step-3
    apply. Same few-second gap; confirm with the step-4 `describe-addresses` that

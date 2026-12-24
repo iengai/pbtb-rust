@@ -75,7 +75,10 @@ pub fn known_sender() -> teloxide::dispatching::UpdateHandler<DependencyMap> {
     })
 }
 
-/// Terminates every update the gate did not pass, telling the sender why.
+const STATE_UNAVAILABLE: &str = "⚠️ I could not read where this chat was, so nothing was done. \
+     Please try again. If you just sent a key, delete that message first.";
+
+/// Terminates every update no branch took, telling the sender why.
 ///
 /// Answering costs one API call but keeps a refusal distinguishable from the
 /// bot being down; a silent drop reproduces exactly the "telebot never answers"
@@ -94,13 +97,24 @@ pub fn refuse_unresolved(site_url: String) -> teloxide::dispatching::UpdateHandl
                     Sender::Suspended => "account suspended",
                     Sender::Nobody => "no sender",
                     Sender::Unavailable(_) => "sender lookup failed",
-                    Sender::Known(_) => "unreachable: a known sender was routed",
+                    Sender::Known(_) => "no branch took it",
                 }
             );
             let text = match sender {
                 Sender::Unbound | Sender::Nobody => onboarding_text(&site_url),
                 Sender::Suspended => "⛔ This account is suspended.".to_string(),
                 Sender::Unavailable(text) => text,
+                // The branches take every message and button press unless the
+                // chat's stored state could not be read; other kinds of update
+                // (an edit, a membership change) have no branch.
+                Sender::Known(_)
+                    if matches!(
+                        u.kind,
+                        UpdateKind::Message(_) | UpdateKind::CallbackQuery(_)
+                    ) =>
+                {
+                    STATE_UNAVAILABLE.to_string()
+                }
                 Sender::Known(_) => return Ok(()),
             };
             if let Some(chat) = u.chat()

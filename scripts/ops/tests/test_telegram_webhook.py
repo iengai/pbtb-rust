@@ -38,7 +38,7 @@ class SwitchTest(unittest.TestCase):
         with mock.patch.multiple(pbtb_ops, telegram=telegram, ssm=ssm, nat_instance=lambda c, a: "i-1",
                                  aws=lambda args, *r, **k: URL,
                                  read_secret=lambda name, a: TOKEN,
-                                 cmd_smoke_lambda=lambda a: did.append(f"smoke {a.name}")), \
+                                 check_function_takes_secret=lambda url, secret: did.append("check secret")), \
                 contextlib.redirect_stdout(out):
             try:
                 pbtb_ops.cmd_telegram_webhook(argparse.Namespace(action=action, env="dev", profile="", region="r"))
@@ -50,12 +50,16 @@ class SwitchTest(unittest.TestCase):
     def test_on_proves_the_function_then_stops_the_poller_then_sets_the_webhook(self):
         did, _, ended = self.run_action("on", unit="disabled")
         self.assertIsNone(ended)
-        self.assertEqual(did, ["smoke telebot-webhook", "disable --now", "setWebhook", "getWebhookInfo"])
+        self.assertEqual(did, ["check secret", "disable --now", "setWebhook", "getWebhookInfo"])
 
     def test_a_poller_that_did_not_stop_leaves_the_webhook_unset(self):
         did, _, ended = self.run_action("on", unit="enabled")
-        self.assertIsInstance(ended, RuntimeError)
+        self.assertIn("NOBODY", str(ended))
         self.assertNotIn("setWebhook", did)
+
+    def test_a_host_that_does_not_come_back_says_the_bot_is_unserved(self):
+        _, _, ended = self.run_action("off", unit="disabled")
+        self.assertIn("NOBODY", str(ended))
 
     def test_a_refused_webhook_says_the_bot_is_unserved(self):
         _, _, ended = self.run_action("on", unit="disabled", fail="setWebhook")
@@ -72,6 +76,17 @@ class SwitchTest(unittest.TestCase):
 
 
 class HelpersTest(unittest.TestCase):
+    def test_only_a_405_proves_the_function_holds_the_secret(self):
+        def answer(code):
+            return mock.patch.object(pbtb_ops.urllib.request, "urlopen", side_effect=pbtb_ops.urllib.error.HTTPError(
+                URL, code, "", None, None))
+
+        with answer(405):
+            pbtb_ops.check_function_takes_secret(URL, "s")
+        for code in (401, 403, 502):
+            with answer(code), self.assertRaises(RuntimeError):
+                pbtb_ops.check_function_takes_secret(URL, "s")
+
     def test_telegram_sends_one_update_at_a_time(self):
         self.assertEqual(pbtb_ops.webhook_params(URL, "s")["max_connections"], 1)
 

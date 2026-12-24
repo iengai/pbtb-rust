@@ -37,7 +37,8 @@ client rather than starting at the server.
 2. **Who serves the bot?** `pbtb_ops.py telegram-webhook status`. A webhook URL
    means the `telebot-webhook` lambda: read the pending count and last delivery
    error it prints, then `lambda-logs telebot-webhook` for step 4's INFO lines
-   (a 401 there is a secret mismatch: `telegram-webhook on` sets it again).
+   (a 401 there is a secret mismatch: `lambda-deploy` target=telebot-webhook so
+   the function rereads it, then `telegram-webhook on`).
    Skip step 3. No URL and a disabled unit means nobody serves it: `on` or `off`.
 3. **Is the container still polling?** Measure the socket, not the log:
    ```
@@ -63,7 +64,7 @@ client rather than starting at the server.
    `handler <name> exceeded 30s and was abandoned`. teloxide processes one
    chat's updates strictly in order, so a single stuck handler silences the
    whole bot and looks exactly like a dead process.
-5. Only now suspect the deployment: `deploy-audit`, the image tag, the env.
+6. Only now suspect the deployment: `deploy-audit`, the image tag, the env.
 
 ## bot-not-running
 

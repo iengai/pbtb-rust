@@ -110,11 +110,12 @@ jobs:
           ENV_CONTENT=$(printf '%s\nAPP__ECS__TD_PASSIVBOT_BY_ENGINE=%s\n' "$BASE" "${{ steps.td.outputs.table }}")
           ENV_B64=$(printf '%s' "$ENV_CONTENT" | base64 -w0)
 
-          # A disabled unit is `pbtb_ops.py telegram-webhook on`'s doing: starting
-          # the container would delete the webhook and take the bot back.
           # Build the remote script. Single-quoted lines stay literal (the health
           # loop's $(...)/$ok must run on the host, not here); only the env-file
           # line interpolates $ENV_B64 (base64 -> safe chars only).
+          # The is-enabled line: `pbtb_ops.py telegram-webhook on` disables the unit
+          # when it hands the bot to the lambda, and starting the container would
+          # delete the webhook.
           REMOTE=$(printf '%s\n' \
             'set -e' \
             'install -d -m 700 /etc/telebot' \

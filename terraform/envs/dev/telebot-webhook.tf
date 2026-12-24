@@ -101,31 +101,24 @@ resource "aws_iam_role_policy" "telebot_webhook_app" {
           "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
           "dynamodb:DeleteItem", "dynamodb:Query"
         ]
-        Resource = [local.dynamodb_table_arn, "${local.dynamodb_table_arn}/index/*"]
+        Resource = local.dynamodb_table_arn
       },
       {
         Sid    = "S3Configs"
         Effect = "Allow"
         Action = [
-          "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket",
-          "s3:PutObject", "s3:DeleteObject"
+          "s3:GetObject", "s3:ListBucket", "s3:PutObject", "s3:DeleteObject"
         ]
         Resource = [local.s3_bucket_arn, "${local.s3_bucket_arn}/*"]
       },
       {
         Sid      = "EcsRunTasks"
         Effect   = "Allow"
-        Action   = ["ecs:RunTask", "ecs:StopTask", "ecs:DescribeTasks", "ecs:ListTasks"]
+        Action   = ["ecs:RunTask", "ecs:StopTask", "ecs:DescribeTasks"]
         Resource = "*"
         Condition = {
           ArnEquals = { "ecs:cluster" = local.ecs_cluster_arn }
         }
-      },
-      {
-        Sid      = "EcsDescribe"
-        Effect   = "Allow"
-        Action   = ["ecs:DescribeTaskDefinition", "ecs:DescribeClusters"]
-        Resource = "*"
       },
       {
         Sid      = "PassTaskRoles"

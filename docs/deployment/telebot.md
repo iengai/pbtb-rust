@@ -39,7 +39,7 @@ To the function, the first time:
 3. `pbtb_ops.py telegram-webhook new-secret`, then
    `lambda-deploy -f target=telebot-webhook`. The function refuses to start on
    the placeholder secret, so the deploy's smoke call fails without the first.
-4. `pbtb_ops.py telegram-webhook on`: checks the function answers, disables the
+4. `pbtb_ops.py telegram-webhook on`: checks the function accepts the secret, disables the
    container's unit, sets the webhook. Messages sent in between are queued by
    Telegram and delivered.
 

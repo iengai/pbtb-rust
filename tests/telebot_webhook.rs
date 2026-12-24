@@ -10,6 +10,7 @@ use http::{Method, Request, StatusCode};
 use pbtb_rust::domain::bot::Bot;
 use pbtb_rust::domain::conversation::{ConversationRepository, InboundUpdateRepository};
 use pbtb_rust::domain::engine::Runtime;
+use pbtb_rust::domain::error::DomainError;
 use pbtb_rust::domain::exchange::Exchange;
 use serde_json::{Value, json};
 
@@ -174,4 +175,35 @@ async fn an_update_id_is_claimed_once() {
     assert!(h.bots.claim_update(5, NOW + 10).await.expect("claim"));
     assert!(!h.bots.claim_update(5, NOW + 10).await.expect("claim"));
     assert!(h.bots.claim_update(6, NOW + 10).await.expect("claim"));
+}
+
+/// Reads fail, as they do while DynamoDB is unreachable.
+struct Unreadable;
+
+#[async_trait::async_trait]
+impl ConversationRepository for Unreadable {
+    async fn load(&self, _: i64, _: &str, _: i64) -> Result<Option<String>, DomainError> {
+        Err(DomainError::CorruptRecord("unreadable".to_string()))
+    }
+    async fn save(&self, _: i64, _: &str, _: &str, _: i64) -> Result<(), DomainError> {
+        Ok(())
+    }
+    async fn clear(&self, _: i64, _: &str) -> Result<(), DomainError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_chat_whose_state_cannot_be_read_is_told_so() {
+    let mut h = harness!();
+    h.with_conversations(std::sync::Arc::new(Unreadable));
+    for update in [
+        text_message(USER_ID, "List"),
+        callback(USER_ID, &format!("select_bot:{BOT_ID}")),
+    ] {
+        let before = h.telegram.calls().await.len();
+        assert!(h.send(update).await);
+        assert!(h.telegram.calls().await.len() > before);
+    }
+    assert!(h.transcript().await.contains("Please try again"));
 }
