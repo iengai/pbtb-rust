@@ -46,9 +46,12 @@ line 9 also exposes the wrapper's input checks as `orchestrator_input::validate`
 - **Never** deploy, restart, or stop live bots, apply Terraform, upload to the
   config S3 bucket, or start CodeBuild without an explicit instruction in the
   current session.
-- **Never** modify strategy logic in `passivbot_rust`. The only allowed change
-  to the engine is build plumbing (make it usable as an rlib), on a branch
-  named `pb-runner/rlib-<tag>` in the `iengai/passivbot` fork.
+- **Never** modify strategy logic in `passivbot_rust`. Two kinds of engine
+  change are allowed, on branch `pb-runner/rlib-<tag>` of the
+  `iengai/passivbot` fork: build plumbing (make it usable as an rlib), and
+  in-memory storage that keeps every evaluation output bit-identical. A
+  storage patch is temporary: its DECISIONS entry names the upstream issue
+  that retires it.
 - Pin, do not track: passivbot by tag, ccxt Rust port by commit. Upgrades
   follow the procedure in `docs/PLAN.md` ("Upgrade procedure").
 - AWS: `AWS_PROFILE=dev`; in Git Bash set `MSYS_NO_PATHCONV=1` for `aws logs`.

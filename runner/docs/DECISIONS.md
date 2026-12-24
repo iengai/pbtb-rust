@@ -1969,10 +1969,19 @@ fill-confirmation state D32 lists is still not ported.
   minutes and keeps the committed tape as its length and SHA-256: each call
   derives the whole tape again and only compares it with the committed
   prefix. The owners hold 7 MB.
-- It changes storage, not strategy logic, with every output bit-identical.
-  AGENTS.md allows only build plumbing in the engine, so this commit is an
-  exception the owner has to approve; the rule itself stands. The recorded
-  fixtures keep `066966f` as their source.
+- It changes storage, not strategy logic: every evaluation output is
+  bit-identical. Supersedes D2's "The only change we make is build plumbing";
+  its "zero logic fork" stands.
+  AGENTS.md allowed only build plumbing in the engine; the owner approved
+  storage changes with identical outputs in the fork on 2026-12-24, and the
+  rule says so. The recorded fixtures keep `066966f` as their source.
+- The patch is temporary: the fork must not drift from upstream. Upstream
+  issue 2557 (what the replay owners retain) covers both parts. Once a
+  release fixes it, line 9 moves to that release through the upgrade
+  procedure (PLAN.md) and the patch is dropped.
+  Issue 2553 (the whole tape is derived every call) would replace the tape
+  part as well. Issue 2551 (position facts pile up) is not in this patch;
+  the six-hour rebuild of D47 bounds it.
 - Two differences the runner does not reach: a committed step whose zero
   changes sign makes the replay rebuild where `==` appended, and
   `committed_events` (diagnostics) restarts at 1 when an unavailable replay
