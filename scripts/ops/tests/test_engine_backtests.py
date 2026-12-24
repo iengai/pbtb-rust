@@ -109,6 +109,25 @@ class Refining(unittest.TestCase):
         self.assertEqual([c[0] for c in engine.calls], ["backtest"])
 
 
+class Delisting(unittest.TestCase):
+    def found(self, volume: float, last_hour: int, end_hour: int) -> int:
+        with tempfile.TemporaryDirectory() as out:
+            runner = backtester(FakeEngine([], []))
+            runner.args.store = Path(out)
+            bars = [(START_MS, 1, 1, 1, 1, 9, 9), (START_MS + last_hour * HOUR_MS, 1, 1, 1, 1, volume, 0)]
+            (Path(out) / "AUSDT.npy").write_bytes(b"header" + b"".join(bet.BAR.pack(*bar) for bar in bars))
+            missing = [{"symbol": s, "hour_ms": str(START_MS + 5 * HOUR_MS)} for s in ("AUSDT", "UNSTOREDUSDT")]
+            return len(runner.delisting_hours(missing, START_MS + end_hour * HOUR_MS))
+
+    def test_the_hour_a_coins_history_ends_on_untraded_is_its_delisting(self):
+        self.assertEqual(self.found(volume=0, last_hour=5, end_hour=100), 1)
+
+    def test_a_traded_an_inner_or_a_recent_hour_is_not(self):
+        self.assertEqual(self.found(volume=3, last_hour=5, end_hour=100), 0)
+        self.assertEqual(self.found(volume=0, last_hour=9, end_hour=100), 0)
+        self.assertEqual(self.found(volume=0, last_hour=5, end_hour=6), 0)
+
+
 class Jobs(unittest.TestCase):
     def test_the_balance_is_the_templates_capital(self):
         self.assertEqual((job(pbtb={"capital_usdt": 455}).balance, job().balance), (455.0, bet.DEFAULT_BALANCE))

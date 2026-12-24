@@ -18,8 +18,8 @@ The stores are ``pbtb-bt``'s own (``engine/AGENTS.md`` has the commands). The
 script tops them up from Bybit as each template needs, ``--passivbot-root``
 backing the 1h and 1m ones, and repeats a run until every hour it matched was on
 1m candles and every coin it traded had its funding fetched for the window. The
-hour a coin was listed in never has all 60 candles and runs on its 1h bar. A
-template that does not get there fails and keeps the artifact it had.
+hour a coin was listed or delisted in never has all 60 candles and runs on its
+1h bar. A template that does not get there fails and keeps the artifact it had.
 ``--no-fill`` runs on what the stores hold.
 
 A template runs from ``--start-date`` (its own ``backtest.start_date`` without
@@ -40,6 +40,7 @@ import json
 import os
 import re
 import statistics
+import struct
 import subprocess
 import sys
 import time
@@ -72,6 +73,8 @@ HOUR_MS = 3_600_000
 # Trading opens within this long after an instrument's `launchTime` (GRAMUSDT: 37
 # minutes), so the hour it opens in, never whole on 1m candles, is one of these.
 LISTING_MS = 2 * HOUR_MS
+# A row of the 1h store's arrays: ts, open, high, low, close, volume, turnover.
+BAR = struct.Struct("<7d")
 
 
 def engine_version() -> str:
@@ -143,6 +146,19 @@ class Backtester:
                 first[row["symbol"]] = min(hour, first.get(row["symbol"], hour))
         return set(first.items())
 
+    def delisting_hours(self, missing: list[dict], end_ms: int) -> set[tuple[str, int]]:
+        """Of the hours a run lacked, those a coin's 1h history ends on without a trade,
+        a day or more before the run does."""
+        found = set()
+        for row in missing:
+            path, hour = Path(self.args.store) / f"{row['symbol']}.npy", int(row["hour_ms"])
+            if hour > end_ms - DAY_S * 1000 or not path.exists():
+                continue
+            ts, *_, volume, _ = BAR.unpack(path.read_bytes()[-BAR.size:])
+            if int(ts) == hour and volume == 0:
+                found.add((row["symbol"], hour))
+        return found
+
     def call(self, *cmd: str, check: bool = True) -> None:
         proc = self.run([str(self.args.pbtb_bt), *cmd], capture_output=True, text=True, encoding="utf-8")
         if check and proc.returncode != 0:
@@ -177,7 +193,7 @@ class Backtester:
     def refined(self, job: Job, out: Path) -> tuple[Path, dict]:
         """The run once it matched on 1m candles and paid every coin's funding.
 
-        A coin's listing hour is let through on its 1h bar once a download was
+        A coin's listing or delisting hour is let through on its 1h bar once a download was
         tried, since a store that is only behind can lack that hour too.
 
         ``missing_funding`` names only the coins without any rate, so each traded
@@ -191,7 +207,8 @@ class Backtester:
         for _ in range(MAX_PASSES):
             result, summary = self.backtest(job, out)
             missing = read_rows(result / "missing_1m.csv")
-            lacking = len(missing) - (len(self.listing_hours(missing)) if tried else 0)
+            partial = self.listing_hours(missing) | self.delisting_hours(missing, seconds(job.end) * 1000)
+            lacking = len(missing) - (len(partial) if tried else 0)
             lacks = f"{lacking} hour(s) of 1m candles, funding of {summary['missing_funding']}"
             unfunded = {f["symbol"] for f in read_rows(result / "fills.csv")} - funded if self.args.fill else set()
             if not lacking and not summary["missing_funding"] and not unfunded:
