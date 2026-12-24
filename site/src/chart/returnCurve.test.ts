@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { selectWindow } from "./returnCurve";
+import { periodUnder } from "./water";
 
 const DAY = 86400;
 const days = (from: number, to: number) =>
@@ -79,5 +80,29 @@ describe("selectWindow", () => {
   it("does not measure a re-funded first day from the money it replaced", () => {
     const points = [traded(100, 0, 5)];
     expect(selectWindow({ points, capital_resets: [100 * DAY] }, 1)).toMatchObject({ reason: "resetAfterWindow" });
+  });
+
+  it("ends an earlier account's curve where the running one opens, each on its own base", () => {
+    const config_switches = [{ ts: 85 * DAY, template_name: "a" }];
+    const earlier_accounts = [{ points: [traded(90, 1, 1), traded(95, 4, 3), traded(99, 7, 1), traded(100, 5, 1)] }];
+    const win = selectWindow({ points: [traded(100, 2, 9), traded(101, 3, 1)], earlier_accounts, config_switches }, 0);
+    if (win.kind !== "ok") throw new Error(win.reason);
+    // Day 100 is the closed account's last and the running one's first: 5% stands at the opening, day 99.
+    expect(win.earlier.map((v) => v.map((p) => [p.ts / DAY, Math.round(p.return_pct)]))).toEqual([
+      [
+        [89, 0],
+        [90, 1],
+        [95, 4],
+        [99, 5],
+      ],
+    ]);
+    expect([win.view[0]!.ts / DAY, win.stats.pnl, Math.round(win.stats.ret)]).toEqual([99, 10, 3]);
+    expect([periodUnder(win, 0.1), periodUnder(win, 1)]).toEqual([-1, 0]);
+  });
+
+  it("shows no earlier account in a window that opens inside the running one's history", () => {
+    const points = Array.from({ length: 60 }, (_, i) => traded(41 + i, i, 1));
+    const win = selectWindow({ points, earlier_accounts: [{ points: [traded(38, 1, 1), traded(39, 2, 1)] }] }, 0);
+    expect(win.kind === "ok" && win.earlier).toEqual([]);
   });
 });

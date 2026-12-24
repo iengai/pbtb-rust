@@ -221,6 +221,7 @@ h2 a { color: inherit; }
 .to { right: 0; }
 .to.live { bottom: 8px; font-size: 17px; color: var(--text); }
 
+.past { opacity: .5; }
 .pool { fill: var(--curve); fill-opacity: .16; stroke: none; }
 .pool.down { fill: var(--curve-down); fill-opacity: .24; }
 .curve, .glow, .stick, .line, .base { fill: none; stroke-linejoin: round; stroke-linecap: round; }

@@ -46,6 +46,7 @@ mod tests {
     use super::*;
     use crate::domain::bot::Bot;
     use crate::domain::exchange::Exchange;
+    use crate::domain::paperfill::ClosedPaperAccount;
     use async_trait::async_trait;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -104,6 +105,14 @@ mod tests {
                 maker: Some(true),
                 source: "rs",
             }])
+        }
+
+        async fn list_closed(
+            &self,
+            _user_id: &str,
+            _bot_id: &str,
+        ) -> Result<Vec<ClosedPaperAccount>, DomainError> {
+            Ok(Vec::new())
         }
     }
 

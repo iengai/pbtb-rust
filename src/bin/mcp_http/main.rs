@@ -59,6 +59,8 @@ struct Server {
     link: Option<LinkFlow>,
 }
 
+/// Runs inside the cold start, which a caller waits out, so independent round
+/// trips are joined rather than awaited in turn.
 async fn build() -> anyhow::Result<Server> {
     let configs: Configs = load_config().context("Failed to load config")?;
 
@@ -67,44 +69,23 @@ async fn build() -> anyhow::Result<Server> {
             .load()
             .await,
     );
-    let resource = read_param(
-        &ssm,
-        &configs.mcp.resource_url_param,
-        "APP__MCP__RESOURCE_URL_PARAM",
-    )
-    .await?;
-
     let issuer = configs.mcp.issuer.trim().to_string();
-    let (tokens, metadata): (Arc<dyn TokenVerifier>, Metadata) = if issuer.is_empty() {
-        // The shared bearer stands for one account, named here because the
-        // token itself names nobody.
-        let user_id = configs.mcp.user_id.trim().to_string();
-        if user_id.is_empty() {
-            bail!("APP__MCP__USER_ID: set it to the account the shared bearer acts as");
-        }
-        let token = read_param(&ssm, &configs.mcp.token_param, "APP__MCP__TOKEN_PARAM").await?;
-        (
-            Arc::new(StaticToken::new(token, user_id)),
-            Metadata::unissued(&resource),
-        )
-    } else {
-        let (client, table) = setup_dynamodb_with_configs(&configs).await;
-        let repository = Arc::new(DynamoBotRepository::new(client, table));
-        let identities: Arc<dyn IdentityRepository> = repository.clone();
-        let users: Arc<dyn UserRepository> = repository;
-        let verifier = OAuthTokens::discover(&issuer, &resource, identities, users).await?;
-        (
-            Arc::new(verifier),
-            Metadata {
-                resource: resource.clone(),
-                authorization_servers: vec![issuer.clone()],
-            },
-        )
-    };
 
-    let link = build_link(&configs, &ssm, &issuer, &resource).await?;
+    let (resource, link_secret) = tokio::try_join!(
+        read_param(
+            &ssm,
+            &configs.mcp.resource_url_param,
+            "APP__MCP__RESOURCE_URL_PARAM",
+        ),
+        read_link_secret(&configs, &ssm, &issuer),
+    )?;
 
-    let deps = api_deps(&configs).await?;
+    let ((tokens, metadata), link, deps) = tokio::try_join!(
+        build_tokens(&configs, &ssm, &issuer, &resource),
+        build_link(&configs, link_secret, &issuer, &resource),
+        api_deps(&configs),
+    )?;
+
     Ok(Server {
         mcp: HttpMcp::new(deps.mcp.clone(), tokens.clone(), metadata.clone()),
         api: WebApi::new(deps, tokens, metadata),
@@ -112,28 +93,73 @@ async fn build() -> anyhow::Result<Server> {
     })
 }
 
-/// Wire the link flow, or leave it off.
-///
-/// Off is the default and off means unreachable: without an issuer to send
-/// people to, or a client registered with it, the routes are not served at all
-/// rather than served and failing.
-async fn build_link(
+async fn build_tokens(
     configs: &Configs,
     ssm: &aws_sdk_ssm::Client,
     issuer: &str,
     resource: &str,
-) -> anyhow::Result<Option<LinkFlow>> {
-    let client_id = configs.link.client_id.trim();
-    if issuer.is_empty() || client_id.is_empty() {
-        return Ok(None);
+) -> anyhow::Result<(Arc<dyn TokenVerifier>, Metadata)> {
+    if issuer.is_empty() {
+        // The shared bearer stands for one account, named here because the
+        // token itself names nobody.
+        let user_id = configs.mcp.user_id.trim().to_string();
+        if user_id.is_empty() {
+            bail!("APP__MCP__USER_ID: set it to the account the shared bearer acts as");
+        }
+        let token = read_param(ssm, &configs.mcp.token_param, "APP__MCP__TOKEN_PARAM").await?;
+        return Ok((
+            Arc::new(StaticToken::new(token, user_id)),
+            Metadata::unissued(resource),
+        ));
     }
 
-    let secret = read_param(
+    let (client, table) = setup_dynamodb_with_configs(configs).await;
+    let repository = Arc::new(DynamoBotRepository::new(client, table));
+    let identities: Arc<dyn IdentityRepository> = repository.clone();
+    let users: Arc<dyn UserRepository> = repository;
+    let verifier = OAuthTokens::discover(issuer, resource, identities, users).await?;
+    Ok((
+        Arc::new(verifier),
+        Metadata {
+            resource: resource.to_string(),
+            authorization_servers: vec![issuer.to_string()],
+        },
+    ))
+}
+
+/// The link flow's client secret, or `None` where the flow is off.
+///
+/// Off is the default and off means unreachable: without an issuer to send
+/// people to, or a client registered with it, the routes are not served at all
+/// rather than served and failing.
+async fn read_link_secret(
+    configs: &Configs,
+    ssm: &aws_sdk_ssm::Client,
+    issuer: &str,
+) -> anyhow::Result<Option<String>> {
+    if issuer.is_empty() || configs.link.client_id.trim().is_empty() {
+        return Ok(None);
+    }
+    read_param(
         ssm,
         &configs.link.client_secret_param,
         "APP__LINK__CLIENT_SECRET_PARAM",
     )
-    .await?;
+    .await
+    .map(Some)
+}
+
+/// Wire the link flow, or leave it off when it has no secret.
+async fn build_link(
+    configs: &Configs,
+    secret: Option<String>,
+    issuer: &str,
+    resource: &str,
+) -> anyhow::Result<Option<LinkFlow>> {
+    let Some(secret) = secret else {
+        return Ok(None);
+    };
+    let client_id = configs.link.client_id.trim();
     let redirect_uri = format!("{}{}", resource.trim_end_matches('/'), PATH_CALLBACK);
 
     let (client, table) = setup_dynamodb_with_configs(configs).await;

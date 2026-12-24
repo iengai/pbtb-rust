@@ -1993,3 +1993,22 @@ fill-confirmation state D32 lists is still not ported.
   165 -> 54 MB after an evaluation and peaks (VmHWM) at 165 -> 79 MB; CPU is
   about the same. Not measured on ARM or on a bot; the 384 MiB limit stays
   until the paper bots have shown their peak.
+
+## D52 (2026-12-24) Line 9 keeps the pages of an interrupted anchor backfill
+
+- `backfill_m1` had one 10 s candle phase per cycle for all held sides and
+  dropped its rows on an error. Each refusal costs 5 s of it, and on
+  2026-12-23 the line-8 backfills were refused after 1 to 7 pages (24
+  refusals logged). A last fill weeks back could miss the budget every cycle
+  and start over each time. Meanwhile the trailing extrema come from the
+  warmup rows alone: line 9 still plans (passivbot's "degraded candle
+  extrema"), unlike line 8, but on a wrong high and low.
+- It now fetches one 1000-row page a request and keeps every page that
+  arrived, apart from `m1`; the next cycle goes on after them. They join
+  `m1` only once they reach it: pages that end short of it are an error.
+- One backfill per symbol, from the older anchor of its two sides
+  (passivbot's `_preload_trailing_candles`). Kept pages that do not lead on
+  from that anchor are discarded, and so are all of them once no side of the
+  symbol trails or the buffer covers the anchor. Passivbot keeps such pages
+  in its disk cache.
+- Replaces the last item of D50.

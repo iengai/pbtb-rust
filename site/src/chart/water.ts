@@ -200,7 +200,9 @@ export function periodUnder(win: Extract<ChartWindow, { kind: "ok" }>, at: numbe
   if (at == null) return win.periods.length - 1;
   const { from, to } = win.axis;
   const ts = from + at * (to - from);
-  // In the empty stretch the picture reads its first point, and so does this.
+  // The periods are the running account's, none of an earlier one's days.
+  if (win.earlier.length > 0 && ts < win.view[0]!.ts) return -1;
+  // In an empty stretch the picture reads its first point, and so does this.
   return periodAt(win.periods, Math.min(win.view.at(-1)!.ts, Math.max(win.view[0]!.ts, ts)));
 }
 

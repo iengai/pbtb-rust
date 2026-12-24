@@ -261,12 +261,16 @@ async fn process_paper_bot(
         .list(&bot.user_id, &bot.id)
         .await
         .context("read paper fills")?;
-    let (days, _) = model::aggregate(&paper::ledger(&fills, balance));
-    let returns = model::compute_points(&days, balance);
+    let closed = state
+        .paper_fills
+        .list_closed(&bot.user_id, &bot.id)
+        .await
+        .context("read closed paper accounts")?;
+    let returns = paper::curve(&fills, balance);
     let switches = ConfigSwitchRepository::list_for_bot(&*state.bots, &bot.user_id, &bot.id)
         .await
         .context("read config switches")?;
-    let series = model::BotReturnSeries::new(
+    let mut series = model::BotReturnSeries::new(
         &bot.id,
         &bot.name,
         bot.exchange.as_str(),
@@ -274,6 +278,7 @@ async fn process_paper_bot(
         &switches,
         now_ms / 1000,
     );
+    series.earlier_accounts = paper::earlier_accounts(&closed);
 
     s3_writer::put_series(
         &state.s3,

@@ -167,7 +167,8 @@ Bucket: {project}-{env}-bot-configs
         ├── engine_state.json   # Paper account of a self-built engine bot (pbtb1)
         ├── engine_live_state.json # The same bot's memory when it trades a real key
         ├── engine_live_fills/  # Its fills on the real account, one object per UTC day
-        └── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
+        ├── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
+        └── closed_accounts/{name}/ # engine_state.json + engine_fills/ of a paper account started over
 ```
 
 - `predefined/` — reusable configuration templates. The key is the template's
@@ -235,7 +236,9 @@ Bucket: {project}-{env}-bot-configs
   orders, how far the 1h decisions, 1m matching and funding payments have
   got, and the net funding paid, saved after
   every pass and read back when the task restarts. Deleting the bot leaves it
-  behind; delete it together with `engine_fills/` to start the account over.
+  behind. To start the account over, stop the bot and move this file and
+  `engine_fills/` together to `closed_accounts/<YYYYMMDD>/`: the collector draws
+  each account kept there as an earlier curve ahead of the reset.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`
   shape (`ts, symbol, side, order_side, qty, price, fee, reason`), for
@@ -259,9 +262,9 @@ The exchange-archive bucket (`{project}-{env}-exchange-archive`, private, versio
 
 ## S3 (return curves)
 
-The collector reads each exchange its own way into one neutral ledger: Bybit's signed transaction log, which carries the balance after every entry, and on Hyperliquid the public `info` queries keyed by the account address (fills' closed PnL net of fees, funding, the non-funding ledger's transfers), with the balance walked back from the account's cash at the time of the read. A paper bot reaches no exchange: its ledger is its simulated account's fills (the same reader as `GET /bots/{id}/paper-fills`), realized PnL less fees walked forward from the starting balance its secret stores, recomputed whole each run with no `_state/` file; the curve is realized-only (open positions do not move it, and a self-built engine bot's paper funding, kept only in `engine_state.json`, is left out) and follows the account of the newest fill when the bot moved between runtimes. Money fields named `usdt` hold the exchange's quote coin: USDC on Hyperliquid.
+The collector reads each exchange its own way into one neutral ledger: Bybit's signed transaction log, which carries the balance after every entry, and on Hyperliquid the public `info` queries keyed by the account address (fills' closed PnL net of fees, funding, the non-funding ledger's transfers), with the balance walked back from the account's cash at the time of the read. A paper bot reaches no exchange: its ledger is its simulated account's fills (the same reader as `GET /bots/{id}/paper-fills`), realized PnL less fees walked forward from the starting balance its secret stores, recomputed whole each run with no `_state/` file; the curve is realized-only (open positions do not move it, and a self-built engine bot's paper funding, kept only in `engine_state.json`, is left out) and follows the account of the newest fill when the bot moved between runtimes. The accounts under `closed_accounts/` go beside it as `earlier_accounts[{points}]`, each with its own index from its own starting balance and in none of the totals. Money fields named `usdt` hold the exchange's quote coin: USDC on Hyperliquid.
 
-The chart bucket (`{project}-{env}-return-charts`) is the daily collector's, keyed by tenant like the config bucket: `charts/{user_id}/{bot_id}.json` is the series the API serves to the bot's owner (`GET /api/v1/bots/{id}/returns`), `_state/{user_id}/{bot_id}.json` the accumulated ledger only the collector reads. The prefix is one Terraform local shared by the collector and the API function. The console reads a tenant's curves through the API after sign-in.
+The chart bucket (`{project}-{env}-return-charts`) is the daily collector's, keyed by tenant like the config bucket: `charts/{user_id}/{bot_id}.json` is the series the API serves to the bot's owner (`GET /api/v1/bots/{id}/returns`, `GET /api/v1/overview`), `_state/{user_id}/{bot_id}.json` the accumulated ledger only the collector reads. The prefix is one Terraform local shared by the collector and the API function. The console reads a tenant's curves through the API after sign-in.
 
 `public/` is the one prefix that leaves the bucket: the showcase CDN serves it (`terraform/envs/dev/showcase-cdn.tf`; the bucket's only policy, pinned to this prefix and to that distribution), and the site's showcase and catalogue pages read it from there. It holds `public/index.json` (every showcase bot: opaque id, name, exchange, link or `null`, current return, a 30-day sparkline) and `public/bots/{id}.json` (the curve as index and return per day, the config switches and capital resets each with the rounded capital the bot ran at, never a balance or a realized figure). `{id}` is `sha256("{user_id}#{bot_id}")` cut to twelve hex characters: a collision-safe key across tenants (bot ids are per-tenant names), not a shield for the `user_id`, which a keyed hash would be. The published set is every bot, but a paper bot, whose account row is the operator's and that is on the showcase (`showcase`, or with no choice made, `public_url`); the switch neither lists nor publishes a paper bot. Two writers keep the prefix to it, both in `infra::showcasestore` and both rebuilding `index.json` from the files present, with `Cache-Control: public, max-age=30`: the showcase switch (`PUT /api/v1/bots/{id}/showcase`) writes or removes that one bot's file as it saves the choice, and each collector run writes the day's files and removes the files of bots not published, deciding on the rows as it re-reads them at the end of the run.
 

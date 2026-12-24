@@ -19,6 +19,8 @@ export const returns = {
   range: {
     sinceRefunding: "since re-funding",
     refundedOn: (day: string) => `re-funded ${day}`,
+    resetOn: (day: string) => `reset ${day}`,
+    sinceReset: (day: string) => `since the reset on ${day}`,
     dataFrom: (day: string) => `data from ${day}`,
     total: "Total",
   },
