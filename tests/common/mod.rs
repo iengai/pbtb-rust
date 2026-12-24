@@ -20,7 +20,12 @@ use std::sync::Arc;
 
 use pbtb_rust::domain;
 use pbtb_rust::infra::DynamoBotRepository;
-use pbtb_rust::interface::telegram::{Deps, router, webhook};
+use pbtb_rust::interface::telegram::{
+    Deps, router,
+    states::{BotContext, DialogueState},
+    storage::ChatStorage,
+    webhook,
+};
 use pbtb_rust::interface::{api, mcp};
 use pbtb_rust::usecase::*;
 use serde_json::Value;
@@ -174,6 +179,20 @@ impl Harness {
             self.deps_map.clone(),
             SITE_URL.to_string(),
         )
+    }
+
+    /// Keep the chats' state in `conversations` from here on.
+    pub fn with_conversations(
+        &mut self,
+        conversations: Arc<dyn domain::conversation::ConversationRepository>,
+    ) {
+        let clock = Arc::new(FixedClock(NOW));
+        self.deps_map.insert(ChatStorage::<DialogueState>::new(
+            conversations.clone(),
+            clock.clone(),
+        ));
+        self.deps_map
+            .insert(ChatStorage::<BotContext>::new(conversations, clock));
     }
 
     /// Build the production dispatcher over this harness's dependencies. `send`

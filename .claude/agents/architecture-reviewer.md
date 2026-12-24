@@ -54,7 +54,7 @@ Dependencies point inward only:
   mapping lives HERE; storage types (e.g. `AttributeValue`) must not leak outward.
 - **`src/interface/telegram/`** — parse input → call a usecase → render output. No business
   logic, no direct repository/infra concretes.
-- **Composition root is `src/main.rs`** — the ONLY place concrete infra is constructed and
+- **Composition roots are the bins** (`src/main.rs`, `src/bin/`) — the ONLY places concrete infra is constructed and
   injected (via `Arc` into a `Deps` struct). Wiring anywhere else is a violation.
 
 ## What to hunt, by dimension
@@ -63,7 +63,7 @@ Dependencies point inward only:
 - domain importing a framework, the AWS SDK, or any sibling layer
 - usecase importing a `crate::infra` concrete instead of a domain trait
 - interface reaching past usecase straight into a repository/infra
-- concrete infra constructed outside `main.rs`
+- concrete infra constructed outside `src/main.rs` and `src/bin/`
 
 **2. Domain purity.** `Result<_, String>` in domain instead of `DomainError`. Storage or
 transport types (DynamoDB items, teloxide types, serde wire structs) embedded in entities.
@@ -104,7 +104,7 @@ git grep -n "use crate::infra" -- src/interface
 git grep -nE "max\(.*(long|short).*\)|leverage" -- src/usecase src/interface
 
 # concrete infra built outside the composition root (heuristic)
-git grep -nE "(DynamoDb|S3|Ecs)[A-Za-z]*::new" -- src ':!src/main.rs'
+git grep -nE "(DynamoDb|S3|Ecs)[A-Za-z]*::new" -- src ':!src/main.rs' ':!src/bin'
 ```
 
 ## Verification (suppress false positives)

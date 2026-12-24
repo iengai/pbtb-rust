@@ -6,7 +6,7 @@ Guidance for AI agents working in this repo. This file is the agent entry point:
 
 - PBTB-Rust is a Telegram bot for managing Passivbot trading bot configurations on AWS.
 - Architecture: **Interface → Use Case → Domain ← Infrastructure** (Clean Architecture / DDD). Composition roots: the bins.
-- Binaries: the telebot (`src/main.rs` long-polls, `src/bin/telebot_webhook` is pushed to); Lambdas and MCP servers under `src/bin/`; the `rs` runner in `runner/`.
+- Binaries: the telebot (`src/main.rs` polls, `src/bin/telebot_webhook` is pushed to); Lambdas and MCP servers under `src/bin/`; the `rs` runner in `runner/`.
 
 ## Documentation map
 

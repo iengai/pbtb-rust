@@ -656,7 +656,7 @@ def engine_table_findings(c: dict, a, latest_by_family: dict, host_table: str | 
         try:
             lam = aws(["lambda", "get-function-configuration", "--function-name", fname], a.profile, a.region)
         except RuntimeError as e:
-            # Merged but not applied yet: the other launchers still get checked.
+            # A launcher declared in Terraform but never applied; the others still get checked.
             if "ResourceNotFoundException" not in str(e):
                 raise
             findings.append(f"lambda {short} does not exist -> {fix}")
@@ -751,6 +751,26 @@ def read_secret(name: str, a) -> str:
     return v
 
 
+def check_function_takes_secret(url: str, secret: str) -> None:
+    """Prove the function would accept Telegram's calls, without sending an update.
+
+    It checks the secret before the method, so a GET answered 405 passed the
+    secret and came in through the public URL."""
+    req = urllib.request.Request(url, headers={"X-Telegram-Bot-Api-Secret-Token": secret})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            code = r.status
+    except urllib.error.HTTPError as e:
+        code = e.code
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise RuntimeError(f"the function URL does not answer: {getattr(e, 'reason', e)}") from None
+    if code == 401:
+        raise RuntimeError("the function holds another secret than SSM: run lambda-deploy "
+                           "(target=telebot-webhook), then retry")
+    if code != 405:
+        raise RuntimeError(f"the function URL answered {code}, not 405")
+
+
 def host_unit(nat: str, action: str, want: str, a) -> None:
     """Run systemctl on the host's telebot unit and insist on the state it leaves."""
     out = ssm(nat, [f"systemctl {action} telebot; echo STATE=$(systemctl is-active telebot)", HOST_UNIT_PROBE], a)
@@ -784,19 +804,22 @@ def cmd_telegram_webhook(a):
         url = aws(["lambda", "get-function-url-config", "--function-name", fname, "--query", "FunctionUrl"],
                   a.profile, a.region)
         secret = read_secret(c["webhook_secret_param"], a)
-        cmd_smoke_lambda(argparse.Namespace(**{**vars(a), "name": "telebot-webhook"}))
+        check_function_takes_secret(url, secret)
         # The poller first, so no update is carried out by both. Telegram keeps
         # what arrives in between and pushes it once the webhook is set.
-        host_unit(nat, "disable --now", "disabled", a)
         try:
+            host_unit(nat, "disable --now", "disabled", a)
             telegram(token, "setWebhook", webhook_params(url, secret))
         except RuntimeError as e:
-            raise SystemExit(f"{e}\nNOBODY serves the bot now: retry `on`, or go back with `off`")
+            raise SystemExit(f"{e}\nNOBODY may be serving the bot now: retry `on`, or go back with `off`")
     elif a.action == "off":
         if not nat:
             raise SystemExit("NAT instance not found: nothing would serve the bot")
         telegram(token, "deleteWebhook")
-        host_unit(nat, "enable --now", "enabled", a)
+        try:
+            host_unit(nat, "enable --now", "enabled", a)
+        except RuntimeError as e:
+            raise SystemExit(f"{e}\nNOBODY may be serving the bot now: retry `off`, or go back with `on`")
 
     info = telegram(token, "getWebhookInfo")
     print(f"webhook: {info.get('url') or '(none: the bot is polled for)'}")

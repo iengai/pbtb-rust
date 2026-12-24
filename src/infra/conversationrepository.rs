@@ -5,7 +5,8 @@
 //!   pk = telegram_update#<update_id>, sk = claim   (expires_at)
 //!
 //! `expires_at` is the table's TTL attribute. TTL deletion can lag by days, so
-//! a read checks the expiry itself.
+//! loading a chat state checks the expiry itself. An update claim holds until
+//! the row is deleted.
 use crate::domain::conversation::{ConversationRepository, InboundUpdateRepository};
 use crate::domain::error::DomainError;
 use crate::infra::aws_error::sdk_err;

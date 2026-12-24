@@ -28,18 +28,14 @@ pub struct Telebot {
 }
 
 pub async fn telebot(configs: &Configs) -> anyhow::Result<Telebot> {
-    // Setup DynamoDB
     let (dynamodb_client, table_name) = setup_dynamodb_with_configs(configs).await;
-    // Setup S3
     let (s3_client, bucket_name) = setup_s3_with_configs(configs).await;
-    // Setup ECS (for telebot Run/Stop -> RunTask/StopTask actuation)
     let (ecs_client, cluster_arn, td_by_engine) = setup_ecs_with_configs(configs).await;
     // engine line -> passivbot task definition; a bad table fails startup.
     let engines =
         EngineTaskDefinitions::parse(&td_by_engine).context("APP__ECS__TD_PASSIVBOT_BY_ENGINE")?;
     let container_name = configs.ecs.td_passivbot_container_name.clone();
 
-    // Create repositories
     let bot_repository = Arc::new(DynamoBotRepository::new(dynamodb_client, table_name));
     let template_repository = Arc::new(S3TemplateRepository::new(
         s3_client.clone(),
@@ -53,10 +49,8 @@ pub async fn telebot(configs: &Configs) -> anyhow::Result<Telebot> {
     // Use cases depend on the domain ApiKeyRepository port, not the concrete infra impl.
     let api_keys_repo: Arc<dyn domain::ApiKeyRepository> = api_keys_repository.clone();
 
-    // Create clock
     let clock = Arc::new(SystemClock);
 
-    // Create use cases - Bot management
     let list_bots_usecase = Arc::new(ListBotsUseCase::new(bot_repository.clone()));
     let add_bot_usecase = Arc::new(AddBotUseCase::new(
         bot_repository.clone(),
@@ -68,10 +62,8 @@ pub async fn telebot(configs: &Configs) -> anyhow::Result<Telebot> {
         api_keys_repo.clone(),
     ));
 
-    // Create use cases - Template management
     let list_templates_usecase = Arc::new(ListTemplatesUseCase::new(template_repository.clone()));
 
-    // Create use cases - Bot config management
     // DynamoBotRepository also implements ConfigSwitchRepository; the same Arc is
     // upcast into that port so applying a template records the switch timeline the
     // return-curve chart annotates.
@@ -102,7 +94,6 @@ pub async fn telebot(configs: &Configs) -> anyhow::Result<Telebot> {
         clock.clone(),
     ));
 
-    // Create use cases - Runtime / desired-state management
     // DynamoBotRepository implements BotRepository, BotRuntimeRepository and
     // StartLockRepository, so coerce the same Arc into each trait object.
     let bots_dyn: Arc<dyn domain::BotRepository> = bot_repository.clone();
@@ -126,7 +117,6 @@ pub async fn telebot(configs: &Configs) -> anyhow::Result<Telebot> {
     ));
     let unbind_telegram_usecase = Arc::new(UnbindTelegramUseCase::new(identities));
 
-    // Create use cases - ECS actuation (Run/Stop buttons -> RunTask/StopTask)
     // A launch is routed to the task definition registered for the engine line the
     // bot's stored config targets (config_version), so a proven v7 strategy is
     // never started on a v8 binary or vice versa.
@@ -162,28 +152,21 @@ pub async fn telebot(configs: &Configs) -> anyhow::Result<Telebot> {
         clock.clone(),
     ));
 
-    // Construct dependencies
     let deps = Deps {
-        // Bot management
         list_bots_usecase,
         add_bot_usecase,
         delete_bot_usecase,
-        // Template management
         list_templates_usecase,
-        // Bot config management
         apply_template_usecase,
         get_bot_config_usecase,
         update_bot_config_usecase,
         set_strategy_side_usecase,
         set_bot_runtime_usecase,
         set_bot_public_url_usecase,
-        // Runtime / desired-state management
         get_bot_runtime_usecase,
-        // Sender resolution and Telegram binding
         resolve_sender_usecase,
         bind_telegram_usecase,
         unbind_telegram_usecase,
-        // ECS actuation
         start_bot_usecase,
         stop_bot_usecase,
         restart_bot_usecase,

@@ -43,6 +43,9 @@ Two distinct profiles are in play, and both resolve to the same `dev` account:
   both the backend and the provider point at the dev account. The `dev` profile
   must exist in your AWS config for either to work.
 
+A new function's role lists only actions its binary calls: grep `src/` for each
+one rather than copying another function's policy.
+
 ## CI roles
 
 A GitHub Actions role that only named workflows may use trusts a GitHub
@@ -170,7 +173,8 @@ rebuild):
    `tag=latest` and `passivbot_revisions=latest`. It composes
    `/etc/telebot/telebot.env` (base-env + the resolved passivbot task-def ARN),
    writes it to the NAT via SSM, and restarts telebot. Until this runs, telebot is
-   down.
+   down, unless the `telebot-webhook` lambda serves the bot; then this takes the
+   bot over, so run `pbtb_ops.py telegram-webhook on` afterwards.
 4. **Verify before resuming.** Confirm egress works again and telebot is running,
    then resume trading.
 
