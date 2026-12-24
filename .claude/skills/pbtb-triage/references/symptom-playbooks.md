@@ -34,7 +34,12 @@ client rather than starting at the server.
    is why this failure produces no backlog. Only ✓✓ messages are the bot's
    responsibility. Ask which icon the unanswered ones carry **before** opening
    anything server-side.
-2. **Is the container still polling?** Measure the socket, not the log:
+2. **Who serves the bot?** `pbtb_ops.py telegram-webhook status`. A webhook URL
+   means the `telebot-webhook` lambda: read the pending count and last delivery
+   error it prints, then `lambda-logs telebot-webhook` for step 4's INFO lines
+   (a 401 there is a secret mismatch: `telegram-webhook on` sets it again).
+   Skip step 3. No URL and a disabled unit means nobody serves it: `on` or `off`.
+3. **Is the container still polling?** Measure the socket, not the log:
    ```
    PID=$(docker inspect -f '{{.State.Pid}}' telebot)
    nsenter -t $PID -n ss -tani | grep -A1 149.154
@@ -48,13 +53,13 @@ client rather than starting at the server.
    and drops every update queued before it; to peek without consuming, omit
    the offset (`limit=3&timeout=0`). `getWebhookInfo.pending_update_count`
    stays 0 for a long-polling bot and says nothing about who is consuming.
-3. **Did an update reach a handler?** `pbtb_ops.py telebot-logs --app` (docker
+4. **Did an update reach a handler?** `pbtb_ops.py telebot-logs --app` (docker
    logs) — application logs are NOT in journald, which is what the command
    reads without `--app`, so that view looks convincingly empty. Every received
    update is one INFO line from
    the `middlewares::install` inspector; compare that count against the number
    of ✓✓ messages the user sent.
-4. **Did a handler wedge?** `with_deadline` logs
+5. **Did a handler wedge?** `with_deadline` logs
    `handler <name> exceeded 30s and was abandoned`. teloxide processes one
    chat's updates strictly in order, so a single stuck handler silences the
    whole bot and looks exactly like a dead process.
@@ -88,7 +93,7 @@ sits Enabled · Stopped (or `🛑 Stopping` for ten minutes).
 2. `Failed to load configs` / missing field → **env/binary skew** (see the lambda
    row in the component map). Mitigate by restoring the key the old binary needs
    (`update-function-configuration` with the FULL variable map), then deploy the
-   right binary, then `terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`
+   right binary, then `terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`
    to drop the key.
 3. `SkippedNotEnabled` → the user turned the bot off; correct behaviour.
 4. `SkippedSuperseded` → the row has moved past the stopped task: a duplicate or

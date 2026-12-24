@@ -3,6 +3,7 @@ pub mod botconfig;
 pub mod clock;
 pub mod configswitch;
 pub mod configtemplate;
+pub mod conversation;
 pub mod engine;
 pub mod entitlement;
 pub mod error;
@@ -22,6 +23,7 @@ pub use botconfig::RiskLevel;
 pub use clock::SystemClock;
 pub use configswitch::ConfigSwitchRepository;
 pub use configtemplate::ConfigTemplate;
+pub use conversation::{ConversationRepository, InboundUpdateRepository};
 pub use engine::{EngineLine, EngineVersion, Runtime};
 pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,

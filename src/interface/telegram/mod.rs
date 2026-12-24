@@ -7,8 +7,10 @@ pub mod keyboards;
 pub mod middlewares;
 pub mod router;
 pub mod states;
+pub mod storage;
 pub mod types;
 pub mod views;
+pub mod webhook;
 // The redaction policy is adapter-independent and lives at the interface root.
 // Re-exported here so the `super::redaction` path the sibling modules use
 // resolves without a `use` line in each of them.

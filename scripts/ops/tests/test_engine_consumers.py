@@ -126,11 +126,12 @@ class ConsumerScanTest(unittest.TestCase):
 
 class MissingTargetsTest(unittest.TestCase):
     ALL = ("-target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http "
-           "-target=aws_ssm_parameter.telebot_base_env")
+           "-target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env")
 
     def test_the_incident_apply_is_caught(self):
         cmd = ("terraform apply -target='module.passivbot_task[\"9\"]' "
-               "-target=module.lambda_task_state_change_handler -target=aws_ssm_parameter.telebot_base_env")
+               "-target=module.lambda_task_state_change_handler -target=module.lambda_telebot_webhook "
+               "-target=aws_ssm_parameter.telebot_base_env")
         self.assertEqual(engine_consumers.missing_targets(cmd), ["module.lambda_mcp_http"])
 
     def test_a_complete_apply_passes(self):
@@ -139,13 +140,14 @@ class MissingTargetsTest(unittest.TestCase):
 
     def test_one_consumer_alone_drags_the_task_definitions_in(self):
         self.assertEqual(engine_consumers.missing_targets("terraform apply -target=module.lambda_mcp_http"),
-                         ["aws_ssm_parameter.telebot_base_env", "module.lambda_task_state_change_handler"])
+                         ["aws_ssm_parameter.telebot_base_env", "module.lambda_task_state_change_handler",
+                          "module.lambda_telebot_webhook"])
 
     def test_a_reader_of_a_consumer_drags_the_task_definitions_in(self):
         self.assertIn("aws_lambda_permission.mcp_http_invoke", engine_consumers.dependents())
         self.assertIn("aws_iam_role_policy.gh_deploy", engine_consumers.dependents())
         self.assertEqual(len(engine_consumers.missing_targets(
-            "terraform apply -target=aws_lambda_permission.mcp_http_invoke")), 3)
+            "terraform apply -target=aws_lambda_permission.mcp_http_invoke")), 4)
 
     def test_an_apply_of_an_unrelated_block_is_not_concerned(self):
         self.assertEqual(engine_consumers.missing_targets(
@@ -160,7 +162,8 @@ class MissingTargetsTest(unittest.TestCase):
         cmd = ("bash -lc 'cd /app && terraform apply -target=module.lambda_task_state_change_handler "
                "-target=module.passivbot_task'")
         self.assertEqual(engine_consumers.missing_targets(cmd),
-                         ["aws_ssm_parameter.telebot_base_env", "module.lambda_mcp_http"])
+                         ["aws_ssm_parameter.telebot_base_env", "module.lambda_mcp_http",
+                          "module.lambda_telebot_webhook"])
 
     def test_target_forms(self):
         self.assertEqual(engine_consumers.targets_of(

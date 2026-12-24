@@ -42,7 +42,7 @@ Dependency Flow: Interface → Use Case → Domain ← Infrastructure
 
 ## Dependency Injection and the Composition Root
 
-The composition root is `src/main.rs`. At runtime it constructs the concrete Infrastructure implementations, wraps them in `Arc`, coerces each into the domain trait object the use cases require, injects them into the use cases, and passes the assembled use cases as a `Deps` struct to the Telegram interface layer.
+The Telegram bot's composition root is `src/bin/shared/telebot_deps.rs`, compiled into the two binaries that run it. At runtime it constructs the concrete Infrastructure implementations, wraps them in `Arc`, coerces each into the domain trait object the use cases require, injects them into the use cases, and passes the assembled use cases as a `Deps` struct to the Telegram interface layer.
 
 ```rust
 // Domain: defines abstraction
@@ -72,9 +72,10 @@ Use cases depend on domain ports rather than concrete infra types — for exampl
 
 ## Binaries
 
-The crate produces two binaries, both built on the same Domain/Use Case/Infrastructure core:
+The binaries that act on bots from Telegram and from ECS events, all built on the same Domain/Use Case/Infrastructure core:
 
-- **`src/main.rs`** — the Telegram bot. It long-polls the Telegram Bot API via teloxide, wires every use case in its composition root (DynamoDB, S3, and ECS clients; `RunTaskUseCase`, `EcsTaskController`, `StartBotUseCase`, `StopBotUseCase`, `RestartBotUseCase`, the bot/template/config use cases), and dispatches updates through the interface layer.
+- **`src/main.rs`** — the Telegram bot, long-polling the Telegram Bot API via teloxide. Its composition root wires every use case (DynamoDB, S3, and ECS clients; `RunTaskUseCase`, `EcsTaskController`, `StartBotUseCase`, `StopBotUseCase`, `RestartBotUseCase`, the bot/template/config use cases), and updates go through the interface layer's handler tree.
+- **`src/bin/telebot_webhook/`** — the same bot behind a Lambda Function URL, for Telegram to push updates to. `src/interface/telegram/webhook.rs` admits a request by the secret Telegram sends with it, claims the update id (Telegram pushes an update again when it saw no 2xx, a timed-out one included), and runs the same handler tree. Only one of the two binaries can serve the bot at a time ([deployment/telebot.md](deployment/telebot.md)).
 - **`src/bin/task_state_change_handler/`** — an AWS Lambda that listens to ECS **Task State Change** events (RUNNING and STOPPED) delivered via EventBridge.
   - On **RUNNING** it records observed-running state via `RecordRunningTaskUseCase`.
   - On **STOPPED** it parses the stop into a `StopInfo` (container `exitCode`, `stopCode`, `stoppedReason`; a task stopped before it had a container reads exit `-1`) and delegates the restart-or-skip decision to `ReconcileStoppedTaskUseCase`.
@@ -89,10 +90,10 @@ The dispatcher is built in `src/interface/telegram/router.rs`. It installs middl
 2. **callbacks** (`callbacks.rs`) — inline keyboard button presses.
 3. **dialogue** (`dialogue.rs`) — stateful multi-step flows (add bot, overwrite a bot's keys, delete bot).
 
-Two in-memory stores back the conversation, injected into the dispatcher via teloxide's `InMemStorage`:
+Two per-chat states back the conversation. They are kept in the bots table through `ChatStorage` (`storage.rs`, teloxide's `Storage` over the `ConversationRepository` port), because consecutive messages can reach different function instances:
 
-- `DialogueState` — the current flow step.
-- `BotContext` — the currently selected bot id.
+- `DialogueState` — the current flow step, forgotten an hour after its last change and removed when the flow ends, since the add-bot flow holds credentials in it.
+- `BotContext` — the currently selected bot id, kept 30 days.
 
 `keyboards.rs` defines the menu and button layouts.
 

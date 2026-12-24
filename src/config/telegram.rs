@@ -33,6 +33,20 @@ pub struct TelegramConfig {
     /// Env: APP__TELEGRAM__BOT_USERNAME.
     #[serde(default)]
     pub bot_username: String,
+
+    /// SSM parameter holding the bot token. Only `telebot_webhook` reads it; the
+    /// polling binary takes the token itself as `TELOXIDE_TOKEN`.
+    ///
+    /// Env: APP__TELEGRAM__TOKEN_PARAM.
+    #[serde(default)]
+    pub token_param: String,
+
+    /// SSM parameter holding the secret Telegram sends with every pushed update.
+    /// Only `telebot_webhook` reads it.
+    ///
+    /// Env: APP__TELEGRAM__WEBHOOK_SECRET_PARAM.
+    #[serde(default)]
+    pub webhook_secret_param: String,
 }
 
 impl TelegramConfig {
@@ -70,6 +84,8 @@ mod tests {
             allowed_user_ids: ids.to_string(),
             site_url: String::new(),
             bot_username: String::new(),
+            token_param: String::new(),
+            webhook_secret_param: String::new(),
         }
     }
 

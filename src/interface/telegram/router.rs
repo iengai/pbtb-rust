@@ -1,9 +1,13 @@
 // Rust
+use crate::domain::clock::Clock;
+use crate::domain::conversation::ConversationRepository;
 use crate::interface::telegram::{
     Deps, bind, callbacks, commands, dialogue, middlewares,
     states::{BotContext, DialogueState},
+    storage::ChatStorage,
 };
-use teloxide::dispatching::{DefaultKey, dialogue::InMemStorage};
+use std::sync::Arc;
+use teloxide::dispatching::DefaultKey;
 use teloxide::{dispatching::Dispatcher, prelude::*};
 
 /// The handler tree every update is routed through.
@@ -30,11 +34,15 @@ pub fn schema(site_url: String) -> teloxide::dispatching::UpdateHandler<Dependen
 }
 
 /// What handlers extract from: the use cases plus the two dialogue storages.
-pub fn deps_map(deps: Deps) -> DependencyMap {
+pub fn deps_map(
+    deps: Deps,
+    conversations: Arc<dyn ConversationRepository>,
+    clock: Arc<dyn Clock>,
+) -> DependencyMap {
     dptree::deps![
         deps,
-        InMemStorage::<DialogueState>::new(),
-        InMemStorage::<BotContext>::new()
+        ChatStorage::<DialogueState>::new(conversations.clone(), clock.clone()),
+        ChatStorage::<BotContext>::new(conversations, clock)
     ]
 }
 
@@ -54,8 +62,10 @@ pub fn dispatcher(
         .build()
 }
 
-pub async fn run(bot: Bot, deps: Deps, site_url: String) -> anyhow::Result<()> {
-    let mut dispatcher = dispatcher(bot, deps_map(deps), site_url);
+/// Long-poll Telegram until told to stop. Starting deletes the bot's webhook, so
+/// this takes the bot over from the webhook function if that was serving it.
+pub async fn run(bot: Bot, deps: DependencyMap, site_url: String) -> anyhow::Result<()> {
+    let mut dispatcher = dispatcher(bot, deps, site_url);
     shutdown_on_sigterm(dispatcher.shutdown_token());
 
     dispatcher.dispatch().await;

@@ -1,5 +1,61 @@
 # Telebot deploy
 
+The Telegram bot has two deployments of the same handlers, and Telegram serves
+one of them at a time:
+
+- **`telebot-webhook`**, a Lambda behind a Function URL that Telegram pushes
+  updates to (`terraform/envs/dev/telebot-webhook.tf`). It shares nothing with
+  the NAT host.
+- **The container on the NAT host**, which polls Telegram: everything below
+  § Switching between the two.
+
+`python scripts/ops/pbtb_ops.py telegram-webhook status` says which one is serving.
+
+## Switching between the two
+
+Setting a webhook stops polling, and a polling container deletes the webhook
+when it starts. So the container's systemd unit is disabled while the function
+serves the bot, and `telebot-deploy` leaves a disabled unit stopped: it
+refreshes the image tag and `telebot.env` and reports `telebot-standby`.
+
+To the function, the first time:
+
+1. Build its bootstrap ([lambda.md](lambda.md), `BIN_NAME=telebot_webhook`) into
+   `target/lambda/telebot_webhook/bootstrap`, with those of the other targets.
+2. Scoped apply. It creates the function and its URL; Telegram does not use
+   them yet:
+   ```bash
+   terraform -chdir=terraform/envs/dev apply \
+     -target=module.lambda_telebot_webhook \
+     -target=aws_ssm_parameter.telebot_webhook_secret \
+     -target=aws_lambda_function_url.telebot_webhook \
+     -target=aws_lambda_permission.telebot_webhook_invoke \
+     -target=aws_iam_role_policy.telebot_webhook_app \
+     -target=aws_iam_role_policy.gh_lambda_deploy \
+     -target=module.lambda_task_state_change_handler \
+     -target=module.lambda_mcp_http \
+     -target=aws_ssm_parameter.telebot_base_env
+   ```
+3. `pbtb_ops.py telegram-webhook new-secret`, then
+   `lambda-deploy -f target=telebot-webhook`. The function refuses to start on
+   the placeholder secret, so the deploy's smoke call fails without the first.
+4. `pbtb_ops.py telegram-webhook on`: checks the function answers, disables the
+   container's unit, sets the webhook. Messages sent in between are queued by
+   Telegram and delivered.
+
+Back to the container: `pbtb_ops.py telegram-webhook off`, then `telebot-deploy`
+if `telebot.env` may be behind. The chat state is in the bots table, so a
+conversation continues across a switch either way.
+
+To rotate the secret, repeat steps 3 and 4. The function reads it at cold start,
+so Telegram's calls are refused, and retried, until step 4.
+
+A rebuilt NAT host starts with the unit enabled, and the first `telebot-deploy`
+to it starts the container, which takes the bot over from the function. Run
+`telegram-webhook on` after it.
+
+## The container
+
 The telebot (pbtb-rust control bot) runs as a container co-located on the dev NAT instance (tag `Name=nat-instance`). Two GitHub Actions workflows manage its lifecycle: `telebot-build` produces and pushes the image to ECR, and `telebot-deploy` lands the image and its config on the NAT host. Neither uses Terraform, and a normal telebot deploy has **no NAT impact** — app/image/passivbot churn never touches the NAT instance lifecycle.
 
 ## Config model

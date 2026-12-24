@@ -214,7 +214,8 @@ image and the applied base-env come from the same commit.
      -target=module.network.aws_instance.nat \
      -target=aws_ssm_parameter.telebot_base_env \
      -target=module.lambda_task_state_change_handler \
-     -target=module.lambda_mcp_http
+     -target=module.lambda_mcp_http \
+     -target=module.lambda_telebot_webhook
    ```
 
 6. **Bring telebot back.** Wait for the new primary's cloud-init, then run the
@@ -344,7 +345,7 @@ carried by chained `moved` blocks. Terraform refuses a targeted plan that leaves
 a moved instance out, so this one apply must target the whole map, not a single
 line:
 
-`terraform apply -target=module.passivbot_task -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`
+`terraform apply -target=module.passivbot_task -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`
 
 Expected: 3 to add (the "8" family + log group, the lambda's config-read
 policy), 3 to change (the "7" task definition -- only its `Version` tag, family
@@ -367,7 +368,7 @@ still works once telebot-deploy is done).
    the one line that inherited the original family.
 3. Scoped apply -- the new family, the lambda (bakes the table), and the telebot
    base-env parameter in `telebot.tf` (carries the families):
-   `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
+   `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`.
    Never a blanket apply (see the NAT section above). Then
    `pbtb_ops.py engine-table-check --skip-telebot`.
 4. `telebot-deploy` with `passivbot_revisions=latest`, then `pbtb_ops.py engine-table-check`.
@@ -492,7 +493,7 @@ the pb-runner image of line 8; `<major>rs-paper` -- its image for paper bots;
    back-to-back; here only the table gains a key the new binary already
    understands.
 4. Scoped apply, as for a new line:
-   `terraform apply -target='module.passivbot_task["8rs"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
+   `terraform apply -target='module.passivbot_task["8rs"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`.
 5. `telebot-deploy` with the post-merge image tag (`latest`, or that merge's
    SHA) and `passivbot_revisions=latest` (pins accept the same keys: `8rs=3`).
    An older telebot image fails the same way the old lambda does once the
@@ -647,6 +648,7 @@ lock, or the NAT.
     -target=aws_iam_role_policy.gh_lambda_deploy \
     -target=module.lambda_task_state_change_handler \
     -target=module.lambda_mcp_http \
+    -target=module.lambda_telebot_webhook \
     -target=aws_ssm_parameter.telebot_base_env
   ```
   Then set GitHub secret `AWS_LAMBDA_DEPLOY_ROLE_ARN` from the

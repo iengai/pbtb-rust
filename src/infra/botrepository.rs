@@ -417,8 +417,8 @@ impl ConfigSwitchItem {
 }
 
 pub struct DynamoBotRepository {
-    client: Client,
-    table_name: String,
+    pub(super) client: Client,
+    pub(super) table_name: String,
 }
 
 impl DynamoBotRepository {

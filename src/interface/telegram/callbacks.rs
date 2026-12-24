@@ -2,24 +2,25 @@ use super::{
     Deps,
     redaction::redact,
     states::{BotContext, DialogueState},
+    storage::ChatStorage,
     types,
 };
 use crate::domain::engine::Runtime;
 use crate::usecase::SetRuntimeOutcome;
-use teloxide::dispatching::dialogue::{Dialogue, InMemStorage};
+use teloxide::dispatching::dialogue::Dialogue;
 use teloxide::prelude::*;
 
 use crate::usecase::TelegramSender;
 use teloxide::types::CallbackQuery;
 
-type MyDialogue = Dialogue<DialogueState, InMemStorage<DialogueState>>;
-type MyBotContext = Dialogue<BotContext, InMemStorage<BotContext>>;
+type MyDialogue = Dialogue<DialogueState, ChatStorage<DialogueState>>;
+type MyBotContext = Dialogue<BotContext, ChatStorage<BotContext>>;
 
 pub fn routes() -> teloxide::dispatching::UpdateHandler<DependencyMap> {
     dptree::entry().branch(
         Update::filter_callback_query()
-            .enter_dialogue::<CallbackQuery, InMemStorage<DialogueState>, DialogueState>()
-            .enter_dialogue::<CallbackQuery, InMemStorage<BotContext>, BotContext>()
+            .enter_dialogue::<CallbackQuery, ChatStorage<DialogueState>, DialogueState>()
+            .enter_dialogue::<CallbackQuery, ChatStorage<BotContext>, BotContext>()
             .endpoint(
                 |bot: Bot,
                  q: CallbackQuery,
