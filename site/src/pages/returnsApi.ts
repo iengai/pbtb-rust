@@ -1,4 +1,5 @@
 import { api, ApiError } from "../api/client";
+import type { PaperFills } from "../api/types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 
 // A bot's return series, or null when the collector has not written one yet:
@@ -8,6 +9,18 @@ export async function loadReturns(botId: string): Promise<BotReturnSeries | null
     return await api.botReturns(botId);
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+// A paper bot's simulated trades, or null for a bot on a real key: the API
+// refuses that one with 409, which to a page that asked before it knew the
+// bot's kind is "nothing to list", not an error.
+export async function loadPaperFills(botId: string): Promise<PaperFills | null> {
+  try {
+    return await api.paperFills(botId);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && e.body.error === "not_paper") return null;
     throw e;
   }
 }
