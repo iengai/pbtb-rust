@@ -228,6 +228,7 @@ impl WebApi {
             (&Method::POST, ["me", "telegram", "bind-ticket"]) => h.bind_ticket().await,
             (&Method::DELETE, ["me", "telegram"]) => h.unbind_telegram().await,
 
+            (&Method::GET, ["overview"]) => h.overview().await,
             (&Method::GET, ["bots"]) => h.list_bots().await,
             (&Method::POST, ["bots"]) => h.add_bot(parse(body)?).await,
             (&Method::GET, ["bots", id]) => h.get_bot(id).await,

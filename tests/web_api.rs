@@ -122,7 +122,7 @@ async fn nothing_answers_without_a_bearer() {
     let h = harness!();
     let api = h.http_api(TOKEN);
 
-    for path in ["/me", "/bots", "/templates", "/bots/x"] {
+    for path in ["/me", "/overview", "/bots", "/templates", "/bots/x"] {
         let response = api.handle(request("GET", path, None, None)).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
         assert!(
@@ -583,6 +583,57 @@ async fn a_return_curve_is_read_under_the_callers_own_tenant() {
 
     let not_mine = api.handle(get("/bots/no-such/returns")).await;
     assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_overview_carries_each_bots_config_and_curve_for_the_caller_alone() {
+    let h = harness!();
+    h.given_bot(a_bot(USER, "abot")).await;
+    h.configs.put(
+        pbtb_rust::domain::botconfig::BotConfig::from_template(
+            USER.to_string(),
+            "abot".to_string(),
+            &a_template("v7-template"),
+            NOW,
+        )
+        .expect("a config from the template"),
+    );
+    h.given_bot(a_bot(USER, "quiet")).await;
+    h.given_bot(a_bot(SOMEONE_ELSE, "theirs")).await;
+    let curve = json!({ "id": "abot", "points": [{ "ts": 1, "index": 100.0 }] });
+    h.curves.put(USER, "abot", curve.clone());
+    h.curves
+        .put(SOMEONE_ELSE, "theirs", json!({ "id": "theirs" }));
+    let api = h.http_api(TOKEN);
+
+    let response = api.handle(get("/overview")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let overview = body(&response);
+    let listing = body(&api.handle(get("/bots")).await);
+    let detail = body(&api.handle(get("/bots/abot")).await);
+
+    let rows = overview["bots"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "the caller's bots, and no one else's");
+    for (row, listed) in rows.iter().zip(listing["bots"].as_array().unwrap()) {
+        for (key, value) in listed.as_object().unwrap() {
+            assert_eq!(&row[key], value, "{key} reads as the listing has it");
+        }
+    }
+    let row = |id: &str| rows.iter().find(|r| r["bot_id"] == id).unwrap();
+    assert_eq!(row("abot")["returns"], curve);
+    assert!(row("abot")["config"].is_object());
+    assert_eq!(row("abot")["config"], detail["config"]);
+    assert_eq!(row("quiet")["returns"], Value::Null);
+    assert_eq!(row("quiet")["config"], Value::Null);
+
+    let text = overview.to_string();
+    assert!(
+        !text.contains("entry_grid_spacing")
+            && !text.contains("\"bot\"")
+            && !text.contains("secret-of-the-bot")
+            && !text.contains("key-of-the-bot"),
+        "the overview leaked: {text}"
+    );
 }
 
 // ---------------------------------------------------------------- paper fills
