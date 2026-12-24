@@ -143,17 +143,11 @@ export function Configs() {
   // A template without a backtest has no position class on record, so a position filter leaves it
   // out; it follows the sort's order nowhere and comes after the backtested ones.
   const pendingShown = positions === "all" ? pending.filter((tpl) => inFilters(tpl, exchange, engine)) : [];
-  // The bots holding each template now. The account's own come from the API,
-  // one read per bot since the list carries no config; the showcase's from the
-  // public files, left out for the operator, whose own bots they are.
+  // The bots holding each template now. The account's own come from the API;
+  // the showcase's from the public files, left out for the operator, whose own
+  // bots they are.
   const mine = useLoad(
-    async () => {
-      if (!session) return [];
-      const { bots } = await api.listBots();
-      // A bot whose read fails (deleted since the list, a 5xx) is left out alone.
-      const read = await Promise.all(bots.map((b) => api.getBot(b.bot_id).catch(() => null)));
-      return read.filter((b) => b != null);
-    },
+    async () => (session ? (await api.overview()).bots : []),
     session ? "bots:configs" : "bots:configs:none",
   );
   const showcase = useLoad(() => staticData.showcaseBots(), "showcase:bots");

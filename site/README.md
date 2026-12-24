@@ -146,10 +146,11 @@ script and sets no `innerHTML`: every chart and tooltip is JSX.
 `/configs`, `/configs/:name`, `/p` and `/p/bots/:id` render without a token (static
 data). A `/configs` row names the bots that hold its template now: the
 showcase's, by each public file's latest switch, for everyone but the operator
-(whose own bots they are), and with a token the account's own, from `GET /bots`
-and one `GET /bots/{id}` per bot. Every other page requires a token; `/bots` and `/bots/:id` poll the API every 15 s. Return curves
-(`/returns`, and the chart on `/bots/:id`) come from `GET
-/api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
+(whose own bots they are), and with a token the account's own, from `GET
+/overview`. Every other page requires a token; `/bots` opens with one `GET /overview` (bots, configs and
+curves: concurrent requests to an idle API each wait out a cold start) and then polls `GET /bots` every
+15 s, `/bots/:id` polls its bot as often. Return curves (`/returns`, and the chart on `/bots/:id`) come
+from `GET /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
 return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`,
 `earlier_accounts[{points}]` of a paper bot that was started over)
 the daily collector writes under the owner's tenant, so an account only ever

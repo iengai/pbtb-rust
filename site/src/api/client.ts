@@ -5,6 +5,7 @@
 import { API_URL } from "../auth/oauth";
 import type {
   BotDetail,
+  BotOverview,
   BotSummary,
   Me,
   PaperFills,
@@ -119,6 +120,8 @@ export const api = {
     request<{ token: string; url: string | null; expires_in: number }>("POST", "/me/telegram/bind-ticket"),
   unbindTelegram: () => request<{ released: number }>("DELETE", "/me/telegram"),
 
+  /** Every bot with its config and return series in one request: what a page opens with. */
+  overview: () => request<{ bots: BotOverview[] }>("GET", "/overview"),
   listBots: () => request<{ bots: BotSummary[] }>("GET", "/bots"),
   getBot: (id: string) => request<BotDetail>("GET", `/bots/${encodeURIComponent(id)}`),
   addBot: (body: { name: string; exchange: string; api_key: string; secret_key: string; overwrite?: boolean }) =>

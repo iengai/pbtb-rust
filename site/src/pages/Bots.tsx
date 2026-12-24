@@ -1,10 +1,10 @@
-import { type CSSProperties, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
-import type { BotSummary } from "../api/types";
+import type { BotOverview, BotSummary } from "../api/types";
 import { Begins, CurvePaths, useDay, useRangeLabel, useTicks } from "../chart/ReturnSea";
-import { type BotReturnSeries, DEFAULT_RANGE, RANGES, selectWindow } from "../chart/returnCurve";
+import { DEFAULT_RANGE, RANGES, selectWindow } from "../chart/returnCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
 import { useNarrow, useRoom } from "../chart/useWidth";
 import { type Pt, type Span, VIEW_W, at, rangeOf, signed, spanOf, spread, until, xOf, yOf } from "../chart/water";
@@ -14,57 +14,31 @@ import { exchangeLabel } from "../data/exchange";
 import { runtimeLabel } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
-import { loadReturns } from "./returnsApi";
 import { byStatus, statusOf } from "../data/status";
 
 const POLL_MS = 15_000;
 
-// Every bot's return series, keyed by bot id; null for a bot the collector has
-// not written yet, which has no curve. Undefined until all have answered, so
-// the picture is drawn once and not bot by bot.
-function useSeries(bots: BotSummary[] | undefined) {
-  const [series, setSeries] = useState<Record<string, BotReturnSeries | null>>();
-  const ids = (bots ?? []).map((b) => b.bot_id).join(" ");
-  useEffect(() => {
-    if (!ids) return;
-    let alive = true;
-    void Promise.all(
-      ids.split(" ").map(async (id) => [id, await loadReturns(id).catch(() => null)] as const),
-    ).then((pairs) => alive && setSeries(Object.fromEntries(pairs)));
-    return () => {
-      alive = false;
-    };
-  }, [ids]);
-  return series;
-}
-
-type ConfigInfo = { template: string | null; title: string | null; title_zh: string | null; engine: string | null };
-
-// The listing route carries no config; the template name and engine line come
-// from each bot's detail, fetched in parallel once the list is in.
-function useConfigs(bots: BotSummary[] | undefined) {
-  const [configs, setConfigs] = useState<Record<string, ConfigInfo>>({});
-  const ids = (bots ?? []).map((b) => b.bot_id).join(" ");
-  useEffect(() => {
-    if (!ids) return;
-    let alive = true;
-    void Promise.all(
-      ids.split(" ").map(async (id) => {
-        const config = (await api.getBot(id).catch(() => null))?.config;
-        const info: ConfigInfo = {
-          template: config?.template_name ?? null,
-          title: config?.title ?? null,
-          title_zh: config?.title_zh ?? null,
-          engine: config?.engine ?? null,
-        };
-        return [id, info] as const;
-      }),
-    ).then((pairs) => alive && setConfigs(Object.fromEntries(pairs)));
-    return () => {
-      alive = false;
-    };
-  }, [ids]);
-  return configs;
+// The bots with their configs and curves, which come in one answer when the page
+// opens. A poll asks for the states alone and keeps the rest, unless the list
+// has a bot it does not know.
+function useFleet() {
+  const have = useRef<BotOverview[] | null>(null);
+  return useLoad(
+    async () => {
+      if (have.current) {
+        const known = new Map(have.current.map((b) => [b.bot_id, b]));
+        const { bots } = await api.listBots();
+        const merged = bots.flatMap((b) => {
+          const old = known.get(b.bot_id);
+          return old ? [{ ...old, ...b }] : [];
+        });
+        if (merged.length === bots.length) return (have.current = merged);
+      }
+      return (have.current = (await api.overview()).bots);
+    },
+    "bots",
+    POLL_MS,
+  );
 }
 
 type Kind = "all" | "live" | "paper";
@@ -72,10 +46,8 @@ type Kind = "all" | "live" | "paper";
 export function Bots() {
   const t = useT();
   const { lang } = useLang();
-  const { data, error, loading, reload } = useLoad(() => api.listBots(), "bots", POLL_MS);
-  const bots = useMemo(() => (data ? byStatus(data.bots) : undefined), [data]);
-  const series = useSeries(data?.bots);
-  const configs = useConfigs(data?.bots);
+  const { data, error, loading, reload } = useFleet();
+  const bots = useMemo(() => (data ? byStatus(data) : undefined), [data]);
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
   const [range, setRange] = useState(DEFAULT_RANGE);
   const [kind, setKind] = useState<Kind>("all");
@@ -88,13 +60,13 @@ export function Bots() {
     // One window for all, ending at the newest point of any: a bot that stopped
     // long ago would otherwise bring its own old window into the shared picture
     // and squeeze every other curve to one side.
-    const to = Math.max(...Object.values(series ?? {}).flatMap((s) => (s?.points ?? []).map((p) => p.ts)));
-    for (const [id, s] of Object.entries(series ?? {})) {
+    const to = Math.max(...(data ?? []).flatMap((b) => (b.returns?.points ?? []).map((p) => p.ts)));
+    for (const { bot_id: id, returns: s } of data ?? []) {
       const win = s && selectWindow(s, range, to);
       if (win?.kind === "ok") out[id] = win.view.map((p) => ({ ts: p.ts, v: p.return_pct }));
     }
     return { curves: out, axis: { from: to - (RANGES[range]!.days ?? 0) * 86400, to } };
-  }, [series, range]);
+  }, [data, range]);
   const shown = (bots ?? []).filter((b) => kind === "all" || (kind === "paper") === b.paper);
   // Switched-off bots are folded away, out of the list and the sea, until asked
   // for. A selection with nothing else has nothing to fold them behind.
@@ -103,11 +75,12 @@ export function Bots() {
   const inView = (b: BotSummary) => !isOff(b) || allOff || unfolded[b.paper ? "paper" : "live"] === true;
   const both = bots?.some((b) => b.paper) && bots.some((b) => !b.paper);
 
-  const configName = (id: string) => {
-    const c = configs[id];
-    if (!c) return "…";
-    if (!c.template) return "—";
-    return templateTitle(catalog.data?.find((row) => row.name === c.template) ?? { ...c, name: c.template }, lang);
+  const configName = (c: BotOverview["config"]) => {
+    if (!c) return "—";
+    return templateTitle(
+      catalog.data?.find((row) => row.name === c.template_name) ?? { name: c.template_name, title: c.title, title_zh: c.title_zh },
+      lang,
+    );
   };
   const start = (bot: BotSummary) =>
     void action.run(async () => {
@@ -124,7 +97,6 @@ export function Bots() {
           contenders={bots.every(isOff) ? bots : bots.filter((b) => !isOff(b))}
           curves={curves}
           axis={axis}
-          ready={series != null}
           hot={shown.some((b) => b.bot_id === hot && inView(b)) ? hot : null}
           onHot={setHot}
           range={range}
@@ -217,11 +189,11 @@ export function Bots() {
                             </button>
                           )}
                         </div>
-                        <div className="cfg" title={configs[b.bot_id]?.template ?? undefined}>
-                          {configName(b.bot_id)}
+                        <div className="cfg" title={b.config?.template_name}>
+                          {configName(b.config)}
                         </div>
                         <div className="hide-sm muted">
-                          {b.bot_id in configs ? runtimeLabel(b.runtime, configs[b.bot_id]!.engine) : "…"}
+                          {runtimeLabel(b.runtime, b.config?.engine ?? null)}
                         </div>
                       </div>
                     );
@@ -254,7 +226,6 @@ function Fleet({
   contenders,
   curves,
   axis,
-  ready,
   hot,
   onHot,
   range,
@@ -269,7 +240,6 @@ function Fleet({
   curves: Record<string, Pt[]>;
   /** The time every curve is drawn over: the whole range asked for. */
   axis: Span;
-  ready: boolean;
   hot: string | null;
   onHot: (id: string | null) => void;
   range: number;
@@ -289,7 +259,7 @@ function Fleet({
   const drawn = bots.flatMap((b) => (curves[b.bot_id] ? [{ b, pts: curves[b.bot_id]! }] : []));
   const covered = spanOf(drawn.map((d) => d.pts));
   const span = covered && axis;
-  const replay = useReplay(ready && span ? `${range}:${kind}:${span.from}:${span.to}` : "");
+  const replay = useReplay(span ? `${range}:${kind}:${span.from}:${span.to}` : "");
 
   const last = (b: BotSummary) => curves[b.bot_id]?.at(-1)?.v ?? null;
   const ranked = contenders.filter((b) => last(b) != null).sort((a, b) => last(b)! - last(a)!);
@@ -339,7 +309,7 @@ function Fleet({
   if (!span) {
     return (
       <Sea height={height} zero={top + (narrow ? 190 : 210)} over={over}>
-        <div className="calm">{ready ? t.bots.detail.noReturnDataHint : t.common.loading}</div>
+        <div className="calm">{t.bots.detail.noReturnDataHint}</div>
       </Sea>
     );
   }

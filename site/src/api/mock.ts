@@ -239,6 +239,8 @@ export function installMock(): void {
       me.identities = me.identities.filter((it) => it.provider !== "telegram");
       return delay({ released: 1 });
     },
+    overview: () =>
+      delay({ bots: bots.map((b) => ({ ...summary(b), config: b.config, returns: b.phase === null ? null : fakeSeries(b) })) }),
     listBots: () => delay({ bots: bots.map(summary) }),
     getBot: (id: string) => delay({ ...find(id) }),
     addBot: (body: { name: string; exchange?: string; overwrite?: boolean }) => {

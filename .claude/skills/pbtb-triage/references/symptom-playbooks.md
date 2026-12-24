@@ -144,8 +144,8 @@ scoped `terraform apply`. Before reading code:
 
 1. A stale *curve* is the collector, not the site: `lambda-logs daily-pnl --since 1d`
    and `aws s3 ls s3://scalable-cluster-dev-return-charts/charts/<user_id>/` timestamps.
-   The API reads that object as-is (`GET /api/v1/bots/{id}/returns`), so a 404 there
-   means the collector never wrote the bot.
+   The API reads that object as-is (`GET /api/v1/bots/{id}/returns`), so a 404 there, or a
+   `returns` of `null` in `GET /api/v1/overview`, means the collector never wrote the bot.
 2. A stale *page*: `gh run list -R iengai/pbtb-rust --workflow=pages-publish.yml --limit 3`;
    `gh api repos/iengai/pbtb-rust/pages --jq .build_type` must be `workflow`.
 3. A stale *showcase* (`/p`, `/p/bots/:id`, the live runs on `/configs/:name`): the pages read it from the
