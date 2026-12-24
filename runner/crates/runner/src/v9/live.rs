@@ -1633,13 +1633,14 @@ impl LiveRunner9 {
     /// the symbol's source is the rows held so far, including the pages that
     /// arrived before the failure, as passivbot falls back to its candle
     /// cache (`hsl_candles.acquire`); a cold window (~130 requests) fills
-    /// across cycles. A source without rows starts from the host's shared
-    /// closes once their newest hour matches the exchange's. The failed read's tail is taken from the 1m candle
+    /// across cycles. The failed read's tail is taken from the 1m candle
     /// buffer when it reaches back to the held rows, as passivbot's cache
     /// holds the candle phase's rows. Held rows that still end more than
     /// `HSL_STALE_TAIL_MS` before the last finalized minute make the
     /// symbol's pairs unavailable: a cold window filled oldest-first would
-    /// otherwise be forward-filled from a close days old.
+    /// otherwise be forward-filled from a close days old. A source without
+    /// rows starts from the host's shared closes once their newest hour
+    /// matches the exchange's.
     async fn refresh_hsl_sources(&mut self, now: u64, positions: &[Position]) -> Result<()> {
         let start = hsl::history_start_ms(&self.cfg, now as i64)?.max(0) as u64;
         let floor = start.saturating_sub(ONE_MIN_MS) / ONE_MIN_MS * ONE_MIN_MS;

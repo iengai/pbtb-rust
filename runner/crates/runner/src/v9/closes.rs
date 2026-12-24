@@ -70,10 +70,15 @@ impl SharedCloses {
         }
     }
 
-    /// Drop a file whose closes differ from the exchange's.
-    pub fn discard(&self, symbol: &str) {
-        if let Some(Err(e)) = self.path(symbol).map(std::fs::remove_file) {
-            tracing::warn!(symbol, error = %e, "[closes] shared file not removed");
+    /// Drop a file whose closes differ from the exchange's. One that stays
+    /// would be read and refused every cycle, so the store goes off.
+    pub fn discard(&mut self, symbol: &str) {
+        match self.path(symbol).map(std::fs::remove_file) {
+            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => {
+                tracing::warn!(symbol, error = %e, "[closes] shared file not removable; going on without them");
+                self.dir = None;
+            }
+            _ => {}
         }
     }
 }
@@ -134,7 +139,7 @@ mod tests {
     #[test]
     fn a_second_bot_reads_what_the_first_wrote_up_to_the_first_gap() {
         let mut first = store("gap");
-        let second = SharedCloses::new(first.dir.clone().unwrap());
+        let mut second = SharedCloses::new(first.dir.clone().unwrap());
         assert!(second.read("A/USDT:USDT", at(0), at(9)).is_empty());
         first.write("A/USDT:USDT", &rows(0..5));
         first.write("A/USDT:USDT", &rows(6..9));
@@ -149,6 +154,16 @@ mod tests {
         assert!(second.read("C/USDT:USDT", at(0), at(8)).is_empty());
         second.discard("A/USDT:USDT");
         assert!(first.read("A/USDT:USDT", at(0), at(9)).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_removed_turns_the_store_off() {
+        let mut store = store("stuck");
+        store.discard("A/USDT:USDT");
+        assert!(store.dir.is_some(), "nothing to remove");
+        std::fs::create_dir(store.path("A/USDT:USDT").unwrap()).unwrap();
+        store.discard("A/USDT:USDT");
+        assert!(store.dir.is_none());
     }
 
     #[test]
