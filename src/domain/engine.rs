@@ -213,24 +213,6 @@ impl EngineLine {
         }
     }
 
-    /// Refuse a runtime that places no orders on a real key: the line 9
-    /// pb-runner task definition runs without `--live`, so a bot moved there
-    /// from a paper account would read as running and never trade.
-    pub fn ensure_trades_real_money(self, runtime: Runtime) -> Result<(), DomainError> {
-        match (self, runtime) {
-            (Self::Passivbot(v), Runtime::Rs) if v.major() == 9 => {
-                Err(DomainError::InvalidConfig(format!(
-                    "{} only plans on a real key on engine {self} and places no orders; \
-                     set the paper bot's runtime to `{}` ({}) first",
-                    runtime.image_label(),
-                    Runtime::Py,
-                    Runtime::Py.image_label()
-                )))
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// Refuse an exchange the line's image has no client for. The self-built
     /// engine trades on Bybit alone.
     pub fn ensure_trades_on(self, runtime: Runtime, exchange: Exchange) -> Result<(), DomainError> {
@@ -273,23 +255,6 @@ impl fmt::Display for EngineVersion {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn line_9_pb_runner_is_the_one_image_that_places_no_real_orders() {
-        let pb = |major| EngineLine::Passivbot(EngineVersion::new(major));
-        assert!(pb(9).ensure_trades_real_money(Runtime::Rs).is_err());
-        for (line, runtime) in [
-            (pb(9), Runtime::Py),
-            (pb(8), Runtime::Rs),
-            (pb(8), Runtime::Py),
-            (EngineLine::Pbtb(1), Runtime::Rs),
-        ] {
-            assert!(
-                line.ensure_trades_real_money(runtime).is_ok(),
-                "{line} {runtime}"
-            );
-        }
-    }
 
     #[test]
     fn only_lines_before_v9_keep_paper_bots_apart() {

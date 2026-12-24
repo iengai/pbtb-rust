@@ -949,32 +949,6 @@ async fn a_self_built_engine_bot_goes_live_only_with_a_leverage() {
     );
 }
 
-#[tokio::test]
-async fn a_runtime_that_places_no_real_orders_does_not_go_live() {
-    let h = harness!();
-    let mut paper = a_paper_bot(USER, "pp");
-    paper.runtime = Runtime::Rs;
-    h.given_bot(paper.clone()).await;
-    put_config(
-        &h,
-        &paper,
-        json!({
-            "config_version": "v9.0.0",
-            "pbtb": { "name": "tpl", "exchange": "bybit" },
-            "live": { "account": { "user": "", "leverage": 5 } },
-        }),
-    );
-    let refused = h.http_api(TOKEN).handle(go_live("pp", json!({}))).await;
-    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        body(&refused)["error"]
-            .as_str()
-            .unwrap()
-            .contains("places no orders")
-    );
-    assert_eq!(h.api_keys.get(USER, "live"), None);
-}
-
 fn a_fill(ts_ms: i64, pnl: f64, fee: f64) -> PaperFill {
     PaperFill {
         ts_ms,

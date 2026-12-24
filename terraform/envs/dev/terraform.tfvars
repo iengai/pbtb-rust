@@ -113,14 +113,12 @@ passivbot_engines = {
   # trades its simulated account regardless (runner D45), and a real key could
   # only plan. Sized as `8rs`: hyperionx-paper peaks at 19 MiB (2026-12-24).
   "8rs-paper" = { image_tag = "v810-e4a14bbb4e0a6188579f515b16297cb3a904914b", memory = 64, cpu = 32, family_suffix = "-v8-rs-paper", image_repo = "pb_runner" }
-  # pb-runner image of line 9 (`v900`, moving like `v810`). No `--live`: a
-  # bot with a real key only plans and logs here until the line-9 shadow
-  # has run, while a paper bot (API key `paper`) trades its simulated
-  # account regardless (runner D35). Adding `--live` here goes with dropping
-  # the refusal in `EngineLine::ensure_trades_real_money`. 384 MiB from paper
-  # runs with 17 coins: 160-235 MB RSS over a day, with steps after native HSL
-  # replays (D42).
-  "9rs" = { image_tag = "v900", memory = 384, family_suffix = "-v9-rs", image_repo = "pb_runner" }
+  # pb-runner image of line 9 (`v900`, moving like `v810`). With `--live` a
+  # bot with a real key trades it, while a paper bot (API key `paper`) trades
+  # its simulated account regardless (runner D35). 384 MiB is about
+  # twice what the SisyphusProtocol shadow peaked at (174 MB with 17 coins,
+  # 2026-12-24, D51).
+  "9rs" = { image_tag = "v900", memory = 384, family_suffix = "-v9-rs", image_repo = "pb_runner", command = ["--live"] }
   # The self-built engine's line 1 (engine/crates/engine-live, built by the
   # engine-image workflow into the pb-runner repo under the moving tag
   # `pbtb1`). Launched for a config with `engine: {name: "pbtb", major: 1}`,
