@@ -94,9 +94,9 @@ impl SpikeWatch {
             .map(|&(ts, _)| ts)
     }
 
-    /// Lets the watch trigger from its next snapshot on, once it holds the
-    /// last window of bars: the snapshot after that only marks which symbols
-    /// already stand above the level.
+    /// Lets the watch trigger from its second snapshot on once it holds the
+    /// last window of bars; the first only marks which symbols already
+    /// stand above the level.
     pub fn seed(&mut self) {
         self.seeded = true;
     }

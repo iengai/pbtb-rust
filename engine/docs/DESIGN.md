@@ -87,7 +87,8 @@ first fill from the realised balance, without open profit or loss.
 `entry.spike` (paper only) opens no position at a scan. Paper takes a
 snapshot of every listed USDT perpetual's last price every `check_seconds`
 (`SpikeWatch`, `domain/spike.rs`); a symbol whose price stands `rise` above
-its lowest snapshot of the last `window_seconds` jumps, once until a
+its window's low over the last `window_seconds` (its snapshots, plus
+completed one-minute bars under `minute_lows_above`) jumps, once until a
 snapshot below that level. A jump on a flat symbol that passes the spike's
 rules (24h change from the ticker; distance below the all-time high, the
 higher of the bot's `symbol_table.json` and the highest snapshot seen; the
@@ -277,7 +278,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   this to dips inside the current minute (measured on Mark S.'s signals of
   2026-11-06..12-23: 89% within 60 s of the trade-based trigger with
   snapshots alone, 98% with the bars). Snapshots pause while paper
-  matches a minute (a few seconds), and the watch starts empty after a
+  matches a minute (a few seconds) and while a snapshot's bars are read
+  (at most one check's worth of requests, the nearest to `rise` first), and the watch starts empty after a
   restart, so nothing triggers in its first window unless
   `minute_lows_above` has it read the last window of bars of every symbol
   first (about a minute at the request pace); a jump standing at the start

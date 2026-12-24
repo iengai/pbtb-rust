@@ -189,7 +189,8 @@ pub struct EntrySpec {
 }
 
 /// Opens at the market where a symbol's last price stands at least `rise`
-/// (a fraction) above its lowest snapshot of the last `window_seconds`,
+/// (a fraction) above its window's low over the last `window_seconds` (its
+/// snapshots, plus completed one-minute bars under `minute_lows_above`),
 /// `delay_seconds` after the snapshot that saw it, at that later snapshot's
 /// price. Snapshots of every symbol are taken each `check_seconds`. A
 /// symbol rising to the level counts again only after one snapshot below
@@ -821,9 +822,9 @@ impl StrategyConfig {
                 return err("entry.spike.loss_cooldown_hours must be >= 0");
             }
             if s.minute_lows_above
-                .is_some_and(|m| !(m.is_finite() && m >= 0.0 && m <= s.rise))
+                .is_some_and(|m| !(m.is_finite() && m > 0.0 && m <= s.rise))
             {
-                return err("entry.spike.minute_lows_above must be 0 to rise");
+                return err("entry.spike.minute_lows_above must be above 0 and at most rise");
             }
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
                 return err("entry.spike.min_below_ath must be 0-1");

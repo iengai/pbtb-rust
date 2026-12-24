@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
 use engine_core::ports::{Fill, PortError};
-use engine_live::bybit::{BASE_URL, BybitPublic, Interval};
+use engine_live::bybit::{BASE_URL, BybitPublic, Interval, REQUEST_GAP};
 use engine_live::envelope::{self, Mode};
 use engine_live::memory;
 use engine_live::paper::PaperTrader;
@@ -379,10 +379,10 @@ async fn watch_spikes(
                             .as_ref()
                             .map_or(0, |s| s.window_seconds),
                     ) * 1000;
-                    let last = now.div_euclid(MINUTE_MS) * MINUTE_MS - MINUTE_MS;
+                    let last = (now - SETTLE_MS).div_euclid(MINUTE_MS) * MINUTE_MS - MINUTE_MS;
                     // Bars are read only where a lower price between two
                     // snapshots could make the jump, once per minute each.
-                    let want: Vec<String> = t
+                    let mut want: Vec<(f64, String)> = t
                         .iter()
                         .filter(|(s, k)| {
                             trader.is_listed(s)
@@ -392,8 +392,20 @@ async fn watch_spikes(
                                     .low(s, now, span)
                                     .is_some_and(|l| k.price >= l * (1.0 + above))
                         })
-                        .map(|(s, _)| s.clone())
+                        .map(|(s, k)| {
+                            (
+                                k.price / trader.spike.low(s, now, span).unwrap_or(k.price),
+                                s.clone(),
+                            )
+                        })
                         .collect();
+                    // The reads must end inside one check; the rest wait for
+                    // the next snapshot, the nearest to `rise` first.
+                    want.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    let fit = (every / REQUEST_GAP.as_millis() as Ms)
+                        .saturating_sub(2)
+                        .max(1) as usize;
+                    let want: Vec<String> = want.into_iter().take(fit).map(|(_, s)| s).collect();
                     add_minute_lows(market, trader, &want, now).await;
                 }
                 trader.held = state.account.positions.keys().cloned().collect();
@@ -423,7 +435,10 @@ async fn add_minute_lows(
     };
     let from = (now - Ms::from(spec.window_seconds) * 1000).div_euclid(MINUTE_MS) * MINUTE_MS;
     for s in symbols {
-        match market.klines(s, Interval::Minute, from, now).await {
+        match market
+            .klines(s, Interval::Minute, from, now - SETTLE_MS)
+            .await
+        {
             Ok(bars) => {
                 let lows: Vec<(Ms, f64)> = bars.iter().map(|c| (c.ts, c.low)).collect();
                 trader.spike.add_bars(s, &lows);
