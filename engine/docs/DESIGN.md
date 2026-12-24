@@ -93,7 +93,7 @@ rules (24h change from the ticker; distance below the all-time high, the
 higher of the bot's `symbol_table.json` and the highest snapshot seen; the
 table's circulating ratio, `circ_ratio` or `circ_fd` by `circulating`; with
 `copy_trading_only` copy trading open both ways, with `crypto_only` a crypto
-asset; a missing fact fails) and is not within `loss_cooldown_hours` of a
+asset; any other missing fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` later, at that
 snapshot's price as taker (`spike_entries`, within the position and exposure

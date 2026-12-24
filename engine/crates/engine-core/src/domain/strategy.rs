@@ -223,7 +223,7 @@ pub struct SpikeEntry {
     #[serde(default)]
     pub crypto_only: bool,
     /// No position opens on a symbol for this long after one closed on it
-    /// at a loss (a stop or a time exit).
+    /// by a fill that realized a loss before fees (a stop or a time exit).
     #[serde(default)]
     pub loss_cooldown_hours: Option<f64>,
 }

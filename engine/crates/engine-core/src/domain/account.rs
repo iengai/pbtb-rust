@@ -83,7 +83,8 @@ pub struct Account {
     pub positions: BTreeMap<String, Position>,
     /// When each symbol's last position fully closed.
     pub last_exit_ms: BTreeMap<String, Ms>,
-    /// When each symbol's last position that closed at a loss closed.
+    /// When each symbol last had a position closed by a fill that realized a loss
+    /// before fees.
     #[serde(default)]
     pub last_loss_exit_ms: BTreeMap<String, Ms>,
     /// Positions opened per UTC day number.

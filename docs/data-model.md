@@ -250,12 +250,14 @@ Bucket: {project}-{env}-bot-configs
   "circ_fd", "ath", "copy_trading", "crypto"}}}`, each optional
   (`copy_trading` is the directions open, `both` for long and short). Whoever keeps the facts writes
   it; without it, or for a contract it leaves out, every rule that needs a
-  fact fails; one that goes missing or unreadable later leaves the last
+  fact fails, except the all-time high, which then is the highest snapshot
+  the bot has seen; one that goes missing or unreadable later leaves the last
   table loaded in force.
 - `{user_id}/{bot_id}/engine_spikes/<YYYY-MM-DD>.jsonl` — a spike bot's
   jumps of one UTC day, one JSON object per line: `kind` `trigger` (with
   the window's low, the highest price seen, the 24h change, the table's
-  facts and the first rule refused) or `due` (whether it opened), each with
+  `ath`, `circ_ratio` and `circ_fd`, and in `refused` the first rule failed
+  or `held` / `pending`) or `due` (whether it opened), each with
   the price and the ticker's best bid and ask. For comparing paper with a
   replay of the same trades; nothing reads it back.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of

@@ -4,7 +4,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-24 -- spike symbol table, cooldown and log
 
-**Changed.** Workspace 0.2.10. `symbol_table.json` takes the extraction thread's format (`circ_ratio`, `circ_fd`, `ath`, `copy_trading` as `both`/…, `crypto`); `entry.spike` gains `circulating`, `crypto_only` and `loss_cooldown_hours`, and its all-time high is the higher of the table's and the highest snapshot seen. `Account.last_loss_exit_ms` is new in the saved account (default empty). Paper writes every jump and its outcome, with the best bid and ask, to `engine_spikes/`. Why: the Mark S. replica and its stop variant need these, and the spread at trigger and fill calibrates the replay's slippage.
+**Changed.** Workspace 0.2.10. `symbol_table.json` takes the extraction thread's format (`circ_ratio`, `circ_fd`, `ath`, `copy_trading` as `both`/…, `crypto`); `entry.spike` gains `circulating`, `crypto_only` and `loss_cooldown_hours`, and its all-time high is the higher of the table's and the highest snapshot seen. `Account.last_loss_exit_ms` is new in the saved account (default empty). `min_below_ath` and `copy_trading_only` change meaning under config v1; no shipped config uses `entry.spike` yet, so v1 stays. Paper writes every jump and its outcome, with the best bid and ask, to `engine_spikes/`. Why: the Mark S. replica and its stop variant need these, and the spread at trigger and fill calibrates the replay's slippage.
 
 **Verified.** Unit tests per rule, the cooldown and the log.
 

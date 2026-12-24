@@ -208,8 +208,8 @@ pub const LIVE_FILLS_LOG: &str = "engine_live_fills";
 /// A spike bot's jumps and what it did with them, one UTC day per object.
 pub const SPIKES_LOG: &str = "engine_spikes";
 
-/// The day's object of a fill log: one JSON fill per line, the backtest report's `Fill`
-/// shape, rewritten whole on each new fill of that UTC day.
+/// The day's object of a day log: one JSON row per line (a fill log holds the backtest
+/// report's `Fill` shape), rewritten whole on each new row of that UTC day.
 pub fn fills_object(log: &str, day: &str) -> String {
     format!("{log}/{day}.jsonl")
 }
@@ -249,8 +249,8 @@ pub async fn save_state(store: &dyn ObjectStore, state: &PaperState) -> anyhow::
 }
 
 /// `entry.spike`'s facts per contract, written by whoever keeps them (the
-/// bot only reads it): `{"symbols": {"<SYMBOL>": {"circulating_ratio": ..,
-/// "ath": .., "copy_trading": ..}}}`. Re-read every hour.
+/// bot only reads it): `{"updated_at": .., "symbols": {"<SYMBOL>": {"circ_ratio": ..,
+/// "circ_fd": .., "ath": .., "copy_trading": "both", "crypto": true}}}`. Re-read every hour.
 pub const SYMBOL_TABLE_OBJECT: &str = "symbol_table.json";
 
 #[derive(Debug, Default, serde::Deserialize)]
