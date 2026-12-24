@@ -141,7 +141,7 @@ export const bots = {
     created: (name: string) => `${name} is created and switched off. Run it to start trading real money.`,
   },
 
-  // --- BotDetail: a paper bot's open positions ---
+  // --- BotDetail: a paper bot's account, tabs and open positions ---
   paperAccount: {
     tabs: { positions: "Positions", trades: "Trades", returns: "Returns", config: "Configuration" },
     loading: "open positions",
@@ -161,7 +161,7 @@ export const bots = {
     value: "Value (USDT)",
     pnl: "Unrealized PnL",
     none: "No open positions.",
-    neverRan: "This bot has not run yet. Its account and positions show here once it does.",
+    noAccount: "No account saved yet. It shows here once the bot places its first order.",
     hint: "Priced at Bybit's live mark price, before closing fees. Percentages are against the entry value, without leverage.",
   },
 

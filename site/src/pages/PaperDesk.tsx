@@ -66,6 +66,7 @@ export function PaperDesk({
 
   return (
     <>
+      <ErrorBanner error={account.error} onRetry={account.reload} />
       <div className="facts-row">
         <Facts
           items={[
@@ -73,6 +74,9 @@ export function PaperDesk({
             {
               k: t.unrealized,
               v: <span className={`fill${pnlTone(a && a.pnl)}`}>{orDash(a && a.pnl, fmtPnl)}</span>,
+              note: a && a.positions.length > 0 && (
+                <span className={`feed${live ? " live" : ""}`}>{live ? t.live : t.connecting}</span>
+              ),
             },
             {
               k: t.positionValue,
@@ -102,7 +106,7 @@ export function PaperDesk({
           ))}
         </div>
         <div className="zone-body" role="tabpanel" id="zone" aria-labelledby={`tab-${tab}`}>
-          {tab === "positions" ? <Positions account={account} priced={a} live={live} /> : zones[tab]}
+          {tab === "positions" ? <Positions account={account} priced={a} /> : zones[tab]}
         </div>
       </div>
     </>
@@ -112,18 +116,15 @@ export function PaperDesk({
 function Positions({
   account,
   priced: a,
-  live,
 }: {
   account: Loaded<PaperAccount | null>;
   priced: PricedAccount | null;
-  live: boolean;
 }) {
   const t = useT().bots.paperAccount;
   return (
     <section>
-      <ErrorBanner error={account.error} onRetry={account.reload} />
       {!a && account.loading && <Loading what={t.loading} />}
-      {!a && !account.loading && !account.error && <div className="msg">{t.neverRan}</div>}
+      {!a && !account.loading && !account.error && <div className="msg">{t.noAccount}</div>}
       {a && a.positions.length === 0 && <div className="msg">{t.none}</div>}
       {a && a.positions.length > 0 && (
         <>
@@ -141,7 +142,7 @@ function Positions({
             ))}
           </div>
           <div className="hint" style={{ marginTop: 12 }}>
-            <span className={`feed${live ? " live" : ""}`}>{live ? t.live : t.connecting}</span> {t.hint}
+            {t.hint}
           </div>
         </>
       )}

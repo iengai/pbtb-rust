@@ -15,7 +15,7 @@ surface of the water, a gain stands above it and a loss sinks below. A bot's
 line or bead is solid when it trades real money, dashed or hollow when its
 fills are simulated; coral is a loss or an alarm. A paper bot's open positions and trade list alone take an
 exchange's colours, green for a buy, a long or a gain and red for a sell, a short or a loss. A paper bot's page keeps the account's worth in view and
-puts positions, trades, returns and configuration in tabs under it; a real bot's page is one column. On the config page's chart
+puts positions, trades, returns and configuration in tabs under it; a real bot's page has no tabs. On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
 setting, as tokens at the top of `src/styles.css`; motion stops under
 `prefers-reduced-motion`.

@@ -120,7 +120,7 @@ export const bots: typeof en = {
     created: (name) => `${name} 已建好，现在是停着的。点启动后开始用真钱交易。`,
   },
 
-  // --- BotDetail：虚拟盘当前持仓 ---
+  // --- BotDetail：虚拟盘账户、分区标签和当前持仓 ---
   paperAccount: {
     tabs: { positions: "持仓", trades: "交易记录", returns: "收益", config: "配置" },
     loading: "当前持仓",
@@ -140,7 +140,7 @@ export const bots: typeof en = {
     value: "仓位价值 (USDT)",
     pnl: "未实现盈亏",
     none: "现在没有持仓。",
-    neverRan: "这个机器人还没启动过，启动后这里会显示账户和持仓。",
+    noAccount: "还没有账户记录，机器人第一次下单后会显示在这里。",
     hint: "按 Bybit 实时标记价格计算，没有扣平仓手续费。百分比是相对开仓价值的涨跌，没有乘杠杆。",
   },
 
