@@ -37,8 +37,8 @@ use super::mcp::http::{Metadata, bearer, insufficient_scope, refuse};
 use super::redaction::redact;
 use crate::domain::error::{DomainError, Retryability};
 use crate::usecase::{
-    AddBotUseCase, BotShowcaseUseCase, PromotePaperBotUseCase, SetTemplateAudienceUseCase,
-    SignupOutcome, SignupUseCase,
+    AddBotUseCase, BotShowcaseUseCase, GetTemplateBacktestsUseCase, PromotePaperBotUseCase,
+    SetTemplateAudienceUseCase, SignupOutcome, SignupUseCase,
 };
 
 /// Every route lives under this prefix, so the MCP protocol keeps `/` and the
@@ -57,6 +57,7 @@ pub struct Deps {
     pub signup_usecase: Arc<SignupUseCase>,
     pub showcase_usecase: Arc<BotShowcaseUseCase>,
     pub set_template_audience_usecase: Arc<SetTemplateAudienceUseCase>,
+    pub get_template_backtests_usecase: Arc<GetTemplateBacktestsUseCase>,
 }
 
 pub struct WebApi {
@@ -253,6 +254,9 @@ impl WebApi {
             (&Method::PUT, ["templates", name, "audience"]) => {
                 h.set_template_audience(name, parse(body)?).await
             }
+
+            (&Method::GET, ["backtests"]) => h.list_backtests().await,
+            (&Method::GET, ["backtests", template]) => h.get_backtest(template).await,
 
             _ => Err(ApiError::NotFound),
         }

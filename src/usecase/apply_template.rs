@@ -106,7 +106,7 @@ impl ApplyTemplateUseCase {
                 current: vip_level,
             });
         }
-        if template.is_operator_only() && !role.is_operator() {
+        if !template.admits(role) {
             return Err(DomainError::OperatorOnly);
         }
         let now = self.clock.now();

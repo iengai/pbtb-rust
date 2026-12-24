@@ -4,9 +4,19 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-24 -- spike window lows from minute bars
 
-**Changed.** Workspace 0.2.11. `entry.spike.minute_lows_above` (default off): symbols at least that far above their snapshot low get the completed one-minute bars of the window, read once a minute each, and their lows count in the window's low; a start reads the last window of bars of every listed symbol, so the watch triggers from its second snapshot, never on a jump already standing. Why: the extraction thread measured that snapshots alone find 89% of the replay's triggers within 60 s, snapshots plus minute lows 98%.
+**Changed.** Workspace 0.2.12. `entry.spike.minute_lows_above` (default off): symbols at least that far above their snapshot low get the completed one-minute bars of the window, read once a minute each, and their lows count in the window's low; a start reads the last window of bars of every listed symbol, so the watch triggers from its second snapshot, never on a jump already standing. Why: the extraction thread measured that snapshots alone find 89% of the replay's triggers within 60 s, snapshots plus minute lows 98%.
 
 **Verified.** Unit tests for the bar low and the seeded start.
+
+## 2026-12-24 -- backtest: liquidation inside the hour, leverage limit, balance curve
+
+**Changed.** Workspace 0.2.11. `pbtb-bt` checks liquidation and the intrabar drawdown each minute while every held symbol has 1m candles, and takes an optional `max_leverage` in `--params` (`docs/DESIGN.md`, Execution). `equity.csv` has two more columns, `balance` and `low` (the hour's lowest equity). A run can therefore end in a liquidation, or show a deeper drawdown, that an hourly check missed; the decision step, paper and real accounts are unchanged. Why: a ladder that filled about 200 times its equity in a two-minute crash and closed on the rebound was booked as a large win. `scripts/backtest_engine_templates.py` builds the web console's backtest curves from these runs.
+
+Backtest numbers from before this entry are void when their window holds such a crash (2026-08-22 05:10 UTC on ONDO is one).
+
+**Verified.** Unit tests for both rules and the curve. The original Husky VVV config on 1m candles, 2026-10-20 to 12-03: fills and hourly equity identical to the version before.
+
+**Next.** Paper has no leverage limit and checks liquidation hourly: decide whether it follows.
 
 ## 2026-12-24 -- spike symbol table, cooldown and log
 

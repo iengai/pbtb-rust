@@ -1,6 +1,7 @@
 use crate::domain::engine::EngineLine;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::{Exchange, declared_exchange};
+use crate::domain::user::Role;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -88,6 +89,11 @@ impl ConfigTemplate {
             .and_then(|m| m.get("audience"))
             .and_then(|v| v.as_str())
             == Some("operator")
+    }
+
+    /// Whether an account of `role` is addressed by the template's audience.
+    pub fn admits(&self, role: Role) -> bool {
+        !self.is_operator_only() || role.is_operator()
     }
 
     /// Publish the template to everyone, or retire it to the operator's
@@ -218,7 +224,10 @@ mod tests {
 
     #[test]
     fn the_audience_operator_reads_the_pbtb_block() {
-        assert!(template(json!({ "pbtb": { "audience": "operator" } })).is_operator_only());
+        let retired = template(json!({ "pbtb": { "audience": "operator" } }));
+        assert!(retired.is_operator_only());
+        assert!(retired.admits(Role::Operator) && !retired.admits(Role::Member));
+        assert!(template(json!({})).admits(Role::Member));
     }
 
     #[test]

@@ -23,6 +23,7 @@ import { exchangeLabel } from "../data/exchange";
 import {
   type OverlayTemplate,
   SLOW_EDGE_MS,
+  compareEngineLines,
   engineLine,
   isRetired,
   staticData,
@@ -45,7 +46,24 @@ function inFilters(tpl: { exchange: string; engine: string | null }, exchange: s
 export function Configs() {
   const t = useT();
   const { session } = useAuth();
-  const { data, error, loading, reload } = useLoad(() => staticData.templates(), "templates");
+  const snapshot = useLoad(() => staticData.templates(), "templates");
+  // The backtests the public snapshot leaves out, which the API serves to the
+  // accounts offered their templates. While they cannot be read, the list
+  // draws without them and says so.
+  const own = useLoad(
+    async () => (session ? (await api.listBacktests()).backtests : []),
+    session ? "backtests" : "backtests:none",
+  );
+  const data = useMemo(
+    () => snapshot.data && [...snapshot.data, ...(own.data ?? [])],
+    [snapshot.data, own.data],
+  );
+  const error = snapshot.error ?? own.error;
+  const loading = snapshot.loading;
+  const reload = () => {
+    snapshot.reload();
+    own.reload();
+  };
   // Whose catalogue this is: the operator's account is offered the retired
   // templates under their own tab, anyone else (a member, a visitor, a session
   // the API knows no account for) the published ones alone.
@@ -125,7 +143,7 @@ export function Configs() {
     () =>
       Array.from(
         new Set([...offered, ...pending].map((tpl) => engineLine(tpl.engine)).filter((e) => e != null)),
-      ).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))),
+      ).sort(compareEngineLines),
     [offered, pending],
   );
 
@@ -186,7 +204,8 @@ export function Configs() {
     setEngine("all");
   };
   // The list is drawn once what decides it has answered: which templates it
-  // holds (the role, then the live audience or the overlay) and the showcase
+  // holds (the role, the account's own backtests, then the live audience or
+  // the overlay) and the showcase
   // bots a visitor's rows name, up to the slow-edge deadline. Drawn from the
   // snapshot first, a retired template would show and then leave, moving every
   // one after it. The account's own bots are not waited on; they fill in where
@@ -194,6 +213,7 @@ export function Configs() {
   const settled =
     data != null &&
     (!session || !me.loading) &&
+    !own.loading &&
     (operator ? !live.loading : !overlay.loading) &&
     (operator || !showcase.loading || showcaseLate);
 

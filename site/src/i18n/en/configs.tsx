@@ -1,3 +1,4 @@
+import { isPbtbEngine } from "../../data/runtime";
 import type { ReactNode } from "react";
 
 // The Configs list, a template's detail page and the metric labels the backtest
@@ -87,7 +88,8 @@ export const configs = {
     style: "Order logic",
     generation: "Generation",
     engine: "Engine",
-    engineValue: (version: string) => `passivbot ${version} · runs on py or rs`,
+    engineValue: (version: string) =>
+      isPbtbEngine(version) ? `${version} · our own engine` : `passivbot ${version} · runs on py or rs`,
     // The capital in a template's title: the least it is offered for, which the
     // backtest started with.
     minCapital: "Min capital",
@@ -95,7 +97,7 @@ export const configs = {
     // Appended when the page shows a capital profile.
     minCapitalProfileHint: "That is not the same result: see the capital profile below.",
     metricsTitle: "Backtest metrics",
-    metricsHint: "USD figures from analysis.json",
+    metricsHint: "USD figures from the backtest",
   },
 
   // The capital profile: the same parameters and window, started from each balance.
