@@ -89,7 +89,10 @@ module "lambda_mcp_http" {
   # A tool call can wait on ECS RunTask and a DynamoDB CAS round trip; the client
   # gives up long before this, so the ceiling is only there to bound a hang.
   timeout_seconds = 30
-  memory_mb       = 256
+
+  # Bought for the CPU that comes with it, not the memory (about 40 MB is used):
+  # a cold start is TLS handshakes, and someone is waiting on it.
+  memory_mb = 1024
 
   environment_variables = {
     ENV = var.env
