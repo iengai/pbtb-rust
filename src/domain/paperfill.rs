@@ -34,10 +34,27 @@ pub struct PaperFill {
     pub source: &'static str,
 }
 
+/// A simulated account that was closed when the bot was started over, kept
+/// for its history. Its money has nothing to do with the running account's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedPaperAccount {
+    pub started_ms: i64,
+    pub starting_balance: f64,
+    /// Every fill it recorded, oldest first.
+    pub fills: Vec<PaperFill>,
+}
+
 /// Read access to the fills a paper bot's simulated account has recorded,
 /// keyed by tenant and bot.
 #[async_trait]
 pub trait PaperFillRepository: Send + Sync {
     /// Every recorded fill, oldest first. Empty when the bot has not traded.
     async fn list(&self, user_id: &str, bot_id: &str) -> Result<Vec<PaperFill>, DomainError>;
+
+    /// The accounts the bot had before the running one, oldest first.
+    async fn list_closed(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Vec<ClosedPaperAccount>, DomainError>;
 }
