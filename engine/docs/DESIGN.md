@@ -286,8 +286,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   2026-11-06..12-23: 89% within 60 s of the trade-based trigger with
   snapshots alone, 98% with the bars). Snapshots pause while paper
   matches a minute (a few seconds) and while a snapshot's bars are read
-  (only symbols a jump could open: not held, passing the spike's rules;
-  at most one check's worth of requests, the highest above their low first), and the watch starts empty after a
+  (at most one check's worth of requests: symbols a jump could open, not
+  held and passing the spike's rules, first, then the highest above their
+  low), and the watch starts empty after a
   restart, so nothing triggers in its first window unless
   `minute_lows_above` has it read the last window of bars of every symbol
   first (about a minute at the request pace); a jump standing at the start

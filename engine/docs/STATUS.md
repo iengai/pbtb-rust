@@ -2,9 +2,9 @@
 
 Newest entry first: what changed, what was verified, next action.
 
-## 2026-12-24 -- spike bar reads only where a jump could open
+## 2026-12-24 -- spike bar reads put openable symbols first
 
-**Changed.** Workspace 0.2.13. Minute bars are read only for symbols not held whose spike rules pass, and a tick that defers reads logs `spike minute bars deferred`. Why: in a market-wide move (2026-12-05 10:37 UTC) 437 symbols stood 3% over their low at once, 257 of them passing the rules (extraction thread, `t13_gate.csv`). Paper still has no margin test on spike entries and re-adds; the replay refuses them when margin runs out.
+**Changed.** Workspace 0.2.13. When a tick's minute-bar reads exceed one check, symbols not held whose spike rules pass are read first, and the tick logs `spike minute bars deferred`; with room every candidate is still read, so held and refused jumps keep triggering (and latching) as the replay's do. Why: in a market-wide move (2026-12-05 10:37 UTC) 437 symbols stood 3% over their low at once, 257 of them passing the rules (extraction thread, `t13_gate.csv`). Paper still has no margin test on spike entries and re-adds; the replay refuses them when margin runs out.
 
 **Verified.** Engine tests; the threshold 0.03 loses 1 of 1,283 replay triggers against no threshold (`t13_gate.csv`).
 
