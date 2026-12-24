@@ -120,7 +120,7 @@ module "ecr" {
       # can push the live image past the newest 20. The `8rs-paper` line pins
       # an immutable tag instead, protected here under the same name. `rec` is
       # the market recorder's moving tag (market-recorder.tf).
-      protected_tags = ["v810", "v900", "pbtb1", "v810-c0759a6c21af825747427b84c6cbbf35c35cb416", "rec"]
+      protected_tags = ["v810", "v900", "pbtb1", "v810-e4a14bbb4e0a6188579f515b16297cb3a904914b", "rec"]
     }
   }
 }
