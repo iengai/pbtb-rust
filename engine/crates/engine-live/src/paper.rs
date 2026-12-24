@@ -135,9 +135,11 @@ impl Broker for PaperBroker<'_> {
     }
 }
 
-/// One line of a spike bot's log: a jump (`trigger`), with the values its
-/// rules read and the first one it failed, or a jump whose delay ran out
-/// (`due`), with whether it opened. Bid and ask are the ticker's best.
+/// One line of a spike bot's log: a jump (`trigger`), with its prices, 24h
+/// change, the table's `ath`, `circ_ratio` and `circ_fd`, and why it was
+/// refused (the first rule failed, `held` or `pending`), or a jump whose
+/// delay ran out (`due`), with whether it opened. Bid and ask are the
+/// ticker's best.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct SpikeEvent {
     pub ts: Ms,

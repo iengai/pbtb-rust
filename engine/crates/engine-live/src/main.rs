@@ -319,7 +319,9 @@ async fn load_facts(store: &dyn ObjectStore, trader: &mut PaperTrader) {
             tracing::info!(symbols = t.symbols.len(), "symbol table");
             trader.facts = t.symbols;
         }
-        Ok(None) => tracing::warn!("no symbol table: spikes on symbols without facts are skipped"),
+        Ok(None) => {
+            tracing::warn!("no symbol table: rules that need a fact fail, except the all-time high")
+        }
         Err(e) => tracing::error!("symbol table: {e}; keeping the last one"),
     }
 }
