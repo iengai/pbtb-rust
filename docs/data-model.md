@@ -268,7 +268,8 @@ Bucket: {project}-{env}-bot-configs
   jumps of one UTC day, one JSON object per line: `kind` `trigger` (with
   the window's low, the highest price seen, the 24h change, the table's
   `ath`, `circ_ratio` and `circ_fd`, and in `refused` the first rule failed
-  or `held` / `pending`) or `due` (whether it opened), or, once per
+  or `held` / `pending`, and under `max_runup` the symbol's low over its
+  span in `runup_low`) or `due` (whether it opened), or, once per
   position per run, `stop` (the snapshot that reached the resting stop, with its
   trigger in `stop`) or `time_limit`; each with the price and the ticker's
   best bid and ask. For comparing paper with a

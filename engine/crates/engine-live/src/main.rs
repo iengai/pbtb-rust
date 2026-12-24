@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
 use engine_core::domain::spike::{refusal, static_refusal};
+use engine_core::domain::strategy::SpikeEntry;
 use engine_core::ports::{Fill, PortError};
 use engine_live::bybit::{BASE_URL, BybitPublic, Interval, REQUEST_GAP};
 use engine_live::envelope::{self, Mode};
@@ -356,22 +357,37 @@ async fn watch_spikes(
         .as_ref()
         .and_then(|s| s.minute_lows_above);
     loop {
+        // The start reads only symbols the table lets open or that are
+        // held, at a slower pace: the exchange's limit is per IP, shared
+        // with every bot behind the NAT.
+        let start_symbols = |trader: &PaperTrader, spec: &SpikeEntry| -> Vec<String> {
+            trader
+                .listed()
+                .filter(|s| {
+                    state.account.positions.contains_key(s.as_str())
+                        || static_refusal(spec, trader.facts.get(s.as_str())).is_none()
+                })
+                .cloned()
+                .collect()
+        };
+        if let (Some(spec), false) = (trader.cfg.entry.spike.clone(), trader.runup.is_read()) {
+            if let Some(r) = spec.max_runup {
+                let symbols = start_symbols(trader, &spec);
+                add_runup_hours(market, trader, &symbols, now_ms(), r.span()).await;
+                tracing::info!(
+                    symbols = symbols.len(),
+                    days = r.days,
+                    "spike watch read the run-up span of hour bars"
+                );
+            }
+            trader.runup.mark_read();
+        }
         if let (Some(_), Some(spec), false) = (
             lows_above,
             trader.cfg.entry.spike.clone(),
             trader.spike.is_seeded(),
         ) {
-            // The start reads only symbols the table lets open or that are
-            // held, at a slower pace: the exchange's limit is per IP, shared
-            // with every bot behind the NAT.
-            let symbols: Vec<String> = trader
-                .listed()
-                .filter(|s| {
-                    state.account.positions.contains_key(s.as_str())
-                        || static_refusal(&spec, trader.facts.get(s.as_str())).is_none()
-                })
-                .cloned()
-                .collect();
+            let symbols = start_symbols(trader, &spec);
             add_minute_lows(market, trader, &symbols, now_ms(), SEED_GAP).await;
             trader.spike.seed();
             tracing::info!(
@@ -416,6 +432,13 @@ async fn watch_spikes(
                                     &spec,
                                     k,
                                     trader.spike.high(s).unwrap_or(k.price).max(k.price),
+                                    spec.max_runup.and_then(|r| {
+                                        trader.runup.low_before(
+                                            s,
+                                            now.div_euclid(MINUTE_MS) * MINUTE_MS,
+                                            r.span(),
+                                        )
+                                    }),
                                     trader.facts.get(s.as_str()),
                                 )
                                 .is_none();
@@ -467,6 +490,7 @@ async fn add_minute_lows(
         return;
     };
     let from = (now - Ms::from(spec.window_seconds) * 1000).div_euclid(MINUTE_MS) * MINUTE_MS;
+    let runup = spec.max_runup.is_some();
     for s in symbols {
         match market
             .klines(s, Interval::Minute, from, now - SETTLE_MS)
@@ -475,12 +499,45 @@ async fn add_minute_lows(
             Ok(bars) => {
                 let lows: Vec<(Ms, f64)> = bars.iter().map(|c| (c.ts, c.low)).collect();
                 trader.spike.add_bars(s, &lows);
+                if runup {
+                    for &(ts, low) in &lows {
+                        trader.runup.add(s, ts, low);
+                    }
+                }
             }
             Err(e) => tracing::warn!("minute bars {s}: {e}"),
         }
         if !gap.is_zero() {
             tokio::time::sleep(gap).await;
         }
+    }
+}
+
+/// Gives `max_runup` the hour bars of the `span` before `now` for
+/// `symbols`, the one still in progress included, each read followed by
+/// `SEED_GAP`; a symbol whose fetch fails starts from its snapshots.
+async fn add_runup_hours(
+    market: &BybitPublic,
+    trader: &mut PaperTrader,
+    symbols: &[String],
+    now: Ms,
+    span: Ms,
+) {
+    let from = (now - span).div_euclid(HOUR_MS) * HOUR_MS;
+    for s in symbols {
+        match market.klines(s, Interval::Hour, from, now + HOUR_MS).await {
+            Ok(bars) => {
+                for c in bars {
+                    if c.ts + HOUR_MS <= now {
+                        trader.runup.add_hour(s, c.ts, c.low);
+                    } else {
+                        trader.runup.add(s, c.ts, c.low);
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("hour bars {s}: {e}"),
+        }
+        tokio::time::sleep(SEED_GAP).await;
     }
 }
 
