@@ -226,6 +226,12 @@ pub struct SpikeEntry {
     /// by a fill that realized a loss before fees (a stop or a time exit).
     #[serde(default)]
     pub loss_cooldown_hours: Option<f64>,
+    /// With a value, the window's low also takes the lows of the completed
+    /// one-minute bars inside it, for every symbol at least this fraction
+    /// above its low (a price between two snapshots may have gone lower), and
+    /// a start reads the last window of bars of every symbol first, so it
+    /// watches at once.
+    pub minute_lows_above: Option<f64>,
 }
 
 /// Which circulating ratio of the symbol table `min_circulating_ratio`
@@ -813,6 +819,11 @@ impl StrategyConfig {
                 .is_some_and(|h| !(h.is_finite() && h >= 0.0))
             {
                 return err("entry.spike.loss_cooldown_hours must be >= 0");
+            }
+            if s.minute_lows_above
+                .is_some_and(|m| !(m.is_finite() && m >= 0.0 && m <= s.rise))
+            {
+                return err("entry.spike.minute_lows_above must be 0 to rise");
             }
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
                 return err("entry.spike.min_below_ath must be 0-1");

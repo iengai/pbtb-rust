@@ -272,9 +272,16 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   next candle.
 - `entry.spike` reads the window's low from snapshots of the last price
   taken every `check_seconds`, not from every trade, so a dip between snapshots is not its low and
-  a jump can trigger later or not at all. Snapshots pause while paper
+  a jump can trigger later or not at all. With `minute_lows_above` the
+  completed one-minute bars of symbols that far above their low narrow
+  this to dips inside the current minute (measured on Mark S.'s signals of
+  2026-11-06..12-23: 89% within 60 s of the trade-based trigger with
+  snapshots alone, 98% with the bars). Snapshots pause while paper
   matches a minute (a few seconds), and the watch starts empty after a
-  restart, so nothing triggers in its first window, and the highest
+  restart, so nothing triggers in its first window unless
+  `minute_lows_above` has it read the last window of bars of every symbol
+  first (about a minute at the request pace); a jump standing at the start
+  never triggers. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots and cannot run it.
 - `exit.scale_out` places one part at a time, so a minute that runs through

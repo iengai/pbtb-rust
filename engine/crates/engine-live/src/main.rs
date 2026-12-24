@@ -345,7 +345,22 @@ async fn watch_spikes(
         sleep_until(until).await;
         return;
     };
+    let lows_above = trader
+        .cfg
+        .entry
+        .spike
+        .as_ref()
+        .and_then(|s| s.minute_lows_above);
     loop {
+        if lows_above.is_some() && !trader.spike.is_seeded() {
+            let symbols: Vec<String> = trader.listed().cloned().collect();
+            add_minute_lows(market, trader, &symbols, now_ms()).await;
+            trader.spike.seed();
+            tracing::info!(
+                symbols = symbols.len(),
+                "spike watch read the last window of minute bars"
+            );
+        }
         let tick = (now_ms().div_euclid(every) + 1) * every;
         if tick >= until {
             sleep_until(until).await;
@@ -354,8 +369,35 @@ async fn watch_spikes(
         sleep_until(tick).await;
         match market.tickers().await {
             Ok(t) => {
+                let now = now_ms();
+                if let Some(above) = lows_above {
+                    let span = Ms::from(
+                        trader
+                            .cfg
+                            .entry
+                            .spike
+                            .as_ref()
+                            .map_or(0, |s| s.window_seconds),
+                    ) * 1000;
+                    let last = now.div_euclid(MINUTE_MS) * MINUTE_MS - MINUTE_MS;
+                    // Bars are read only where a lower price between two
+                    // snapshots could make the jump, once per minute each.
+                    let want: Vec<String> = t
+                        .iter()
+                        .filter(|(s, k)| {
+                            trader.is_listed(s)
+                                && trader.spike.bars_through(s).is_none_or(|b| b < last)
+                                && trader
+                                    .spike
+                                    .low(s, now, span)
+                                    .is_some_and(|l| k.price >= l * (1.0 + above))
+                        })
+                        .map(|(s, _)| s.clone())
+                        .collect();
+                    add_minute_lows(market, trader, &want, now).await;
+                }
                 trader.held = state.account.positions.keys().cloned().collect();
-                let fills = trader.on_tickers(state, &t, now_ms());
+                let fills = trader.on_tickers(state, &t, now);
                 if !fills.is_empty() {
                     record(store, store::FILLS_LOG, &fills).await;
                     save(store, state).await;
@@ -364,6 +406,29 @@ async fn watch_spikes(
                 append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
             }
             Err(e) => tracing::warn!("tickers: {e}"),
+        }
+    }
+}
+
+/// Gives the spike watch the completed one-minute bars of its window for
+/// `symbols`; a symbol whose fetch fails keeps its snapshots only.
+async fn add_minute_lows(
+    market: &BybitPublic,
+    trader: &mut PaperTrader,
+    symbols: &[String],
+    now: Ms,
+) {
+    let Some(spec) = trader.cfg.entry.spike.as_ref() else {
+        return;
+    };
+    let from = (now - Ms::from(spec.window_seconds) * 1000).div_euclid(MINUTE_MS) * MINUTE_MS;
+    for s in symbols {
+        match market.klines(s, Interval::Minute, from, now).await {
+            Ok(bars) => {
+                let lows: Vec<(Ms, f64)> = bars.iter().map(|c| (c.ts, c.low)).collect();
+                trader.spike.add_bars(s, &lows);
+            }
+            Err(e) => tracing::warn!("minute bars {s}: {e}"),
         }
     }
 }
