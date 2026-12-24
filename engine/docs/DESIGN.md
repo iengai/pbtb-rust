@@ -306,7 +306,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   hour of the span counts once wholly inside it. A symbol that starts
   passing the table after the start (it is reloaded hourly) has only the
   snapshots since the start until it triggers: its hour bars are read
-  then, and the trigger is judged again when it comes due. The highest
+  then, and the trigger is judged again when it comes due (not with
+  `delay_seconds` 0, where it is due at once). A failed read is retried
+  at each snapshot until it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots and cannot run it.
 - `exit.scale_out` places one part at a time, so a minute that runs through

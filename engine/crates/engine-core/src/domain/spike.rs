@@ -45,7 +45,8 @@ pub struct SymbolFacts {
 
 /// A symbol whose price jumped at `ts` to `price` over the window's `low`:
 /// it opens at the first snapshot at or after `due`. `high` is the highest
-/// snapshot of the symbol the watch has seen.
+/// snapshot of the symbol the watch has seen; `runup_low` is set by the
+/// caller under `max_runup`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trigger {
     pub symbol: String,
@@ -54,6 +55,7 @@ pub struct Trigger {
     pub price: f64,
     pub low: f64,
     pub high: f64,
+    pub runup_low: Option<f64>,
 }
 
 /// The snapshots of the last window, per symbol, and which symbols stand
@@ -170,6 +172,7 @@ impl SpikeWatch {
                     price: t.price,
                     low,
                     high,
+                    runup_low: None,
                 });
             }
         }

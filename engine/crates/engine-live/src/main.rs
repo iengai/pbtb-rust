@@ -465,6 +465,12 @@ async fn watch_spikes(
                 }
                 trader.held = state.account.positions.keys().cloned().collect();
                 let fills = trader.on_tickers(state, &t, now);
+                if !fills.is_empty() {
+                    record(store, store::FILLS_LOG, &fills).await;
+                    save(store, state).await;
+                }
+                let events = std::mem::take(&mut trader.spike_log);
+                append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
                 // A trigger on a symbol without hour bars (it passed the
                 // table only after the start) has them read before it comes
                 // due, where `max_runup` judges it again.
@@ -477,12 +483,6 @@ async fn watch_spikes(
                         .collect();
                     add_runup_hours(market, trader, &late, now, r.span(), Duration::ZERO).await;
                 }
-                if !fills.is_empty() {
-                    record(store, store::FILLS_LOG, &fills).await;
-                    save(store, state).await;
-                }
-                let events = std::mem::take(&mut trader.spike_log);
-                append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
             }
             Err(e) => tracing::warn!("tickers: {e}"),
         }

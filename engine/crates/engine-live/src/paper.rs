@@ -348,7 +348,7 @@ impl PaperTrader {
                 runup_hours: spec.max_runup.map(|_| self.runup.has_hours(&t.symbol)),
             });
             if refused.is_none() {
-                self.pending.push(t);
+                self.pending.push(Trigger { runup_low, ..t });
             }
         }
         let (due, wait): (Vec<Trigger>, Vec<Trigger>) = std::mem::take(&mut self.pending)
@@ -361,7 +361,14 @@ impl PaperTrader {
         if let Some(r) = spec.max_runup {
             for t in &due {
                 let minute = t.ts.div_euclid(MINUTE_MS) * MINUTE_MS;
-                let low = self.runup.low_before(&t.symbol, minute, r.span());
+                // The trigger's own low stands for minutes a roll since has
+                // folded into an hour still partly after the trigger's minute.
+                let low = self
+                    .runup
+                    .low_before(&t.symbol, minute, r.span())
+                    .into_iter()
+                    .chain(t.runup_low)
+                    .reduce(f64::min);
                 let refused = low.is_some_and(|l| t.price / l - 1.0 >= r.limit);
                 runup.insert(t.symbol.clone(), (low, refused));
             }
