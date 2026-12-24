@@ -42,11 +42,14 @@ class FakeEngine:
         if cmd[1] == "backtest":
             out = Path(cmd[cmd.index("--out") + 1]) / cmd[cmd.index("--balance") + 1]
             out.mkdir(parents=True, exist_ok=True)
-            (out / "summary.json").write_text(json.dumps(self.summaries.pop(0)), encoding="utf-8")
+            summary = self.summaries.pop(0)
+            (out / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
             with (out / "fills.csv").open("w", newline="", encoding="utf-8") as handle:
                 writer = csv.DictWriter(handle, list(fill(0, "buy", 1, 1)))
                 writer.writeheader()
                 writer.writerows(self.fills)
+            hours = [f"AUSDT,{START_MS + i * HOUR_MS}" for i in range(summary["missing_minutes"])]
+            (out / "missing_1m.csv").write_text("\n".join(["symbol,hour_ms", *hours]), encoding="utf-8")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def named(self, name: str) -> list[list[str]]:
@@ -65,9 +68,18 @@ COMPLETE = {"missing_minutes": 0, "missing_funding": []}
 
 
 class Refining(unittest.TestCase):
-    def refine(self, engine: FakeEngine, a_job: bet.Job, fill_stores: bool = True):
+    def refine(self, engine: FakeEngine, a_job: bet.Job, fill_stores: bool = True, launched: int = 0):
         with tempfile.TemporaryDirectory() as out:
-            return backtester(engine, fill_stores).refined(a_job, Path(out))
+            runner = backtester(engine, fill_stores)
+            runner.args.instruments = Path(out) / "instruments.json"
+            runner.args.instruments.write_text(
+                json.dumps([{"symbol": "AUSDT", "launchTime": str(launched)}]), encoding="utf-8")
+            return runner.refined(a_job, Path(out))
+
+    def test_the_hour_a_coin_was_listed_in_needs_no_1m_candles(self):
+        engine = FakeEngine([COMPLETE | {"missing_minutes": 1}], [fill(0, "buy", 1, 1)])
+        self.refine(engine, job(), launched=START_MS - 14 * 60_000)
+        self.assertEqual(engine.named("fill-1m"), [])
 
     def test_it_repeats_until_every_hour_was_on_1m_candles(self):
         engine = FakeEngine([COMPLETE | {"missing_minutes": 5}, COMPLETE], [fill(0, "buy", 1, 1)])

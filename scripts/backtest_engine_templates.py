@@ -17,9 +17,10 @@ Usage::
 The stores are ``pbtb-bt``'s own (``engine/AGENTS.md`` has the commands). The
 script tops them up from Bybit as each template needs, ``--passivbot-root``
 backing the 1h and 1m ones, and repeats a run until every hour it matched was on
-1m candles and every coin it traded had its funding fetched for the window; a template that does not get
-there fails and keeps the artifact it had. ``--no-fill`` runs on what the stores
-hold.
+1m candles and every coin it traded had its funding fetched for the window. The
+hour a coin was listed in never has all 60 candles and runs on its 1h bar. A
+template that does not get there fails and keeps the artifact it had.
+``--no-fill`` runs on what the stores hold.
 
 A template runs from ``--start-date`` (its own ``backtest.start_date`` without
 the flag, else ``DEFAULT_START``) at its ``backtest.starting_balance``, else its
@@ -43,6 +44,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from functools import cached_property
 from pathlib import Path
 
 import backtest_templates as bt
@@ -66,6 +68,10 @@ MAX_PASSES = 12
 # What an artifact repeats of the template's `pbtb` block.
 LABELS = ("title", "title_zh", "style", "generation", "profile", "audience")
 DAY_S = 86400
+HOUR_MS = 3_600_000
+# Trading opens within this long after an instrument's `launchTime` (GRAMUSDT: 37
+# minutes), so the hour it opens in, never whole on 1m candles, is one of these.
+LISTING_MS = 2 * HOUR_MS
 
 
 def engine_version() -> str:
@@ -122,6 +128,19 @@ class Backtester:
         self.market = ["--store", str(args.store), "--instruments", str(args.instruments)]
         self.passivbot = ["--passivbot-root", str(args.passivbot_root)] if args.passivbot_root else []
 
+    @cached_property
+    def launches(self) -> dict[str, int]:
+        rows = json.loads(Path(self.args.instruments).read_text(encoding="utf-8"))
+        return {row["symbol"]: int(row.get("launchTime") or 0) for row in rows}
+
+    def fillable(self, result: Path) -> int:
+        """How many of a run's hours without 1m candles are not their coin's first."""
+        def is_first(row: dict) -> bool:
+            since_launch = int(row["hour_ms"]) - self.launches.get(row["symbol"], 0)
+            return -HOUR_MS < since_launch <= LISTING_MS
+
+        return sum(not is_first(row) for row in read_rows(result / "missing_1m.csv"))
+
     def call(self, *cmd: str, check: bool = True) -> None:
         proc = self.run([str(self.args.pbtb_bt), *cmd], capture_output=True, text=True, encoding="utf-8")
         if check and proc.returncode != 0:
@@ -165,13 +184,14 @@ class Backtester:
                 self.fill_funding(job, funded)
         for _ in range(MAX_PASSES):
             result, summary = self.backtest(job, out)
-            lacks = f"{summary['missing_minutes']} hour(s) of 1m candles, funding of {summary['missing_funding']}"
+            lacking = self.fillable(result) if summary["missing_minutes"] else 0
+            lacks = f"{lacking} hour(s) of 1m candles, funding of {summary['missing_funding']}"
             unfunded = {f["symbol"] for f in read_rows(result / "fills.csv")} - funded if self.args.fill else set()
-            if not summary["missing_minutes"] and not summary["missing_funding"] and not unfunded:
+            if not lacking and not summary["missing_funding"] and not unfunded:
                 return result, summary
             if not self.args.fill:
                 break
-            if summary["missing_minutes"]:
+            if lacking:
                 # A symbol-hour that fails to download shows in the next pass's lacks.
                 self.call(
                     "fill-1m", "--minutes", str(self.args.minutes), "--instruments", str(self.args.instruments),
