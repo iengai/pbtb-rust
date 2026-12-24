@@ -736,7 +736,7 @@ def telegram(token: str, method: str, params: dict | None = None) -> dict | bool
             body = json.load(r)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"telegram {method}: HTTP {e.code} {e.read().decode('utf-8', 'replace')[:200]}") from None
-    except (urllib.error.URLError, TimeoutError) as e:
+    except OSError as e:
         raise RuntimeError(f"telegram {method}: {getattr(e, 'reason', e)}") from None
     if not body.get("ok"):
         raise RuntimeError(f"telegram {method}: {body.get('description')}")
@@ -775,8 +775,9 @@ def host_unit(nat: str, action: str, want: str, a) -> None:
     """Run systemctl on the host's telebot unit and insist on the state it leaves."""
     out = ssm(nat, [f"systemctl {action} telebot; echo STATE=$(systemctl is-active telebot)", HOST_UNIT_PROBE], a)
     print(out)
-    if f"UNIT={want}" not in out.splitlines() or (want == "disabled" and "STATE=active" in out.splitlines()):
-        raise RuntimeError(f"the telebot unit on the NAT host is not {want}")
+    lines = out.splitlines()
+    if f"UNIT={want}" not in lines or ("STATE=active" in lines) != (want == "enabled"):
+        raise RuntimeError(f"the telebot unit on the NAT host is not {want} and {'running' if want == 'enabled' else 'stopped'}")
 
 
 def cmd_telegram_webhook(a):
@@ -815,8 +816,8 @@ def cmd_telegram_webhook(a):
     elif a.action == "off":
         if not nat:
             raise SystemExit("NAT instance not found: nothing would serve the bot")
-        telegram(token, "deleteWebhook")
         try:
+            telegram(token, "deleteWebhook")
             host_unit(nat, "enable --now", "enabled", a)
         except RuntimeError as e:
             raise SystemExit(f"{e}\nNOBODY may be serving the bot now: retry `off`, or go back with `on`")

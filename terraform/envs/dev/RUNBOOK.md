@@ -41,6 +41,8 @@ next section, which costs seconds instead.
    (re)publishes base-env.
 3. **Immediately** run the **telebot-deploy** workflow (tag `latest`,
    `passivbot_revisions=latest`). This writes the env file and brings telebot up.
+   If the `telebot-webhook` lambda was serving the bot, run
+   `pbtb_ops.py telegram-webhook on` afterwards.
 4. Verify telebot is running and egress works before resuming trading.
 
 > The **first** application of the config-decoupling refactor is exactly this:

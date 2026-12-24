@@ -106,7 +106,7 @@ impl<D: ChatState> Storage<D> for ChatStorage<D> {
                 let parsed = serde_json::from_str(&state).ok();
                 if parsed.is_none() {
                     // A state another version of the bot wrote. Failing the read
-                    // would leave the chat unanswered until it expired.
+                    // would refuse the chat's every message until it expired.
                     tracing::warn!(
                         chat_id = chat_id.0,
                         slot = D::SLOT,
