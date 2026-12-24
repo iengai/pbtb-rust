@@ -56,6 +56,7 @@ impl MarketParams {
 
 #[derive(Debug, Clone)]
 pub struct SideState {
+    /// Signed: a short is negative.
     pub position_size: f64,
     pub position_price: f64,
     pub trailing: TrailingPriceBundle,

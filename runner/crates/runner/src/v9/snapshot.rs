@@ -74,6 +74,7 @@ pub struct SideState {
     /// The mode override the EMA bundle was prepared with (before the HSL
     /// wave); it decides whether unstuck EMAs are loaded.
     pub prepared_mode: Option<String>,
+    /// Signed: a short is negative.
     pub size: f64,
     pub price: f64,
     /// `_orchestrator_trailing_input`'s bundle.

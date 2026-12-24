@@ -1357,6 +1357,176 @@ mod tests {
         assert!(cycle.planned.len() > 1);
     }
 
+    /// The line-8 runner on a short: the engine takes a short position as a
+    /// negative size, and with the wrong sign it plans no close at all.
+    #[cfg(feature = "engine-v8")]
+    #[tokio::test]
+    async fn line_8_closes_and_adds_to_a_short() {
+        use crate::bot_params::ConfigView;
+        use crate::exchange_config::ExchangeConfigurator;
+        use crate::execute::Executor;
+        use crate::live::LiveRunner;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let mut raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/configs/fake_v8/grid_v7.json"
+        ))
+        .unwrap();
+        raw["live"]["approved_coins"] = serde_json::json!({"long": [], "short": ["A"]});
+        raw["live"]["minimum_coin_age_days"] = serde_json::json!(0);
+        raw["live"]["market_orders_allowed"] = serde_json::json!(true);
+        raw["coin_overrides"] = serde_json::json!({});
+        let bot = raw["bot"].as_object_mut().unwrap();
+        let (long, short) = (bot["long"].clone(), bot["short"].clone());
+        bot.insert("short".into(), long);
+        bot.insert("long".into(), short);
+        raw["bot"]["short"]["risk"]["entry_cooldown_minutes"] = serde_json::json!(0.0);
+        let strategy = &mut raw["bot"]["short"]["strategy"]["trailing_grid_v7"];
+        strategy["entry"]["initial_ema_dist"] = serde_json::json!(-0.03);
+        strategy["entry"]["trailing_grid_ratio"] = serde_json::json!(0.0);
+        strategy["close"]["grid_markup_start"] = serde_json::json!(0.04);
+        strategy["close"]["grid_markup_end"] = serde_json::json!(0.04);
+        strategy["close"]["grid_qty_pct"] = serde_json::json!(1.0);
+        strategy["close"]["trailing_grid_ratio"] = serde_json::json!(0.0);
+        let cfg = ConfigView::new(raw).unwrap();
+
+        let t0 = 1_800_000_000_000 / ONE_MIN_MS * ONE_MIN_MS;
+        let now = Arc::new(AtomicU64::new(t0 + 30_000));
+        let clock = now.clone();
+        let wall: Arc<dyn Fn() -> u64 + Send + Sync> =
+            Arc::new(move || clock.load(Ordering::Relaxed));
+        let clock = now.clone();
+        let mono: Arc<dyn Fn() -> f64 + Send + Sync> =
+            Arc::new(move || clock.load(Ordering::Relaxed) as f64 / 1000.0);
+        let public = Arc::new(Public {
+            now: now.clone(),
+            dip_ms: u64::MAX,
+        });
+        let ex = Arc::new(
+            PaperExchange::open(
+                public,
+                Arc::new(MemoryStore::default()),
+                10_000.0,
+                0.0,
+                wall.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        let mut runner =
+            LiveRunner::with_clocks(cfg.clone(), ex.clone(), wall.clone(), mono).unwrap();
+        runner.warmup().await.unwrap();
+        runner.configure_exchange().await.unwrap();
+        let mut configurator = ExchangeConfigurator::from_config(&cfg);
+        configurator.set_markets(runner.markets().values());
+        let mut executor = Executor::new(ex.clone(), false, configurator);
+
+        // The entry threshold is below the market: the first entry fills at once.
+        let cycle = runner.plan(&[]).await.unwrap();
+        executor.execute(&cycle.plan, t0 + 30_000).await.unwrap();
+        let positions = ex.fetch_positions().await.unwrap();
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].pside, PositionSide::Short);
+        let (size, entry) = (positions[0].size, positions[0].entry_price);
+
+        let t = t0 + 3 * ONE_MIN_MS;
+        now.store(t, Ordering::Relaxed);
+        let cycle = runner.plan(&[]).await.unwrap();
+        executor.execute(&cycle.plan, t).await.unwrap();
+        let orders = ex.fetch_open_orders().await.unwrap();
+        let (closes, entries): (Vec<_>, Vec<_>) = orders.iter().partition(|o| o.reduce_only);
+        assert_eq!(closes.len(), 1, "{orders:?}");
+        assert_eq!((closes[0].side, closes[0].qty), (Side::Buy, size));
+        assert!((closes[0].price - entry * 0.96).abs() <= 0.1);
+        // The adds rest as a ladder above the entry, as a long's do below it.
+        assert!(entries.len() > 1, "{orders:?}");
+        assert!(entries
+            .iter()
+            .all(|o| o.side == Side::Sell && o.price > entry));
+    }
+
+    /// The line-9 runner on a short with the coin HSL on: the close rests and
+    /// the HSL scope is usable, so the hard stop can act on the pair.
+    #[cfg(feature = "engine-v9")]
+    #[tokio::test]
+    async fn line_9_closes_a_short_and_its_hsl_reads_it() {
+        use crate::v9::bot_params::ConfigV9;
+        use crate::v9::live::{executor, LiveRunner9};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let mut raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/configs/fake_v9/tm_hslcoin.json"
+        ))
+        .unwrap();
+        let bot = &mut raw["bot"];
+        bot["short"] = bot["long"].clone();
+        bot["long"] = serde_json::json!({"enabled": false});
+        bot["global"]["universe"]["approved_coins"] = serde_json::json!(["A"]);
+        let close = &mut bot["global"]["strategy"]["trailing_martingale"]["close"];
+        for (key, value) in close.as_object_mut().unwrap() {
+            *value = serde_json::json!(match key.as_str() {
+                "qty_fraction" => 1.0,
+                "threshold_base" => 0.04,
+                _ => 0.0,
+            });
+        }
+        let cfg = ConfigV9::new(raw).unwrap();
+
+        let t0 = 1_800_000_000_000 / ONE_MIN_MS * ONE_MIN_MS;
+        let now = Arc::new(AtomicU64::new(t0 + 30_000));
+        let clock = now.clone();
+        let wall: Arc<dyn Fn() -> u64 + Send + Sync> =
+            Arc::new(move || clock.load(Ordering::Relaxed));
+        let public = Arc::new(Public {
+            now: now.clone(),
+            dip_ms: u64::MAX,
+        });
+        let ex = Arc::new(
+            PaperExchange::open(
+                public,
+                Arc::new(MemoryStore::default()),
+                10_000.0,
+                0.0,
+                wall.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        let mut runner = LiveRunner9::new(cfg, ex.clone(), wall, false).unwrap();
+        let clock = now.clone();
+        runner.set_monotonic_clock(Arc::new(move || {
+            clock.load(Ordering::Relaxed) as f64 / 1000.0
+        }));
+        runner.warmup().await.unwrap();
+        runner.configure_exchange().await.unwrap();
+        let mut exec = executor(runner.config(), ex.clone());
+        exec.exchange_config_mut()
+            .set_markets(runner.markets().values());
+
+        // The entry rests just above the market; the next bar's high fills it.
+        // The first cycle only ranks the coins.
+        runner.plan().await.unwrap();
+        let cycle = runner.plan().await.unwrap();
+        let plan = runner.plan_orders(&cycle, &[]).await.unwrap();
+        let report = exec.execute(&plan, t0 + 30_000).await.unwrap();
+        runner.record_wave(&cycle, &report);
+        let t = t0 + 3 * ONE_MIN_MS;
+        now.store(t, Ordering::Relaxed);
+        let cycle = runner.plan().await.unwrap();
+        assert_eq!(cycle.positions.len(), 1);
+        let (size, entry) = (cycle.positions[0].size, cycle.positions[0].entry_price);
+        assert_eq!(cycle.positions[0].pside, PositionSide::Short);
+
+        assert!(cycle.hsl_overrides.is_empty(), "{:?}", cycle.hsl_overrides);
+        let plan = runner.plan_orders(&cycle, &[]).await.unwrap();
+        exec.execute(&plan, t).await.unwrap();
+        let orders = ex.fetch_open_orders().await.unwrap();
+        let closes: Vec<_> = orders.iter().filter(|o| o.reduce_only).collect();
+        assert_eq!(closes.len(), 1, "{orders:?}");
+        assert_eq!((closes[0].side, closes[0].qty), (Side::Buy, size));
+        assert!((closes[0].price - entry * 0.96).abs() <= 0.1);
+    }
+
     #[test]
     fn state_round_trips_through_json() {
         let mut st = PaperState::new(1000.0, 5);

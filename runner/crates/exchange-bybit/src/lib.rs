@@ -96,6 +96,17 @@ pub struct Position {
     pub updated_ms: Option<u64>,
 }
 
+impl Position {
+    /// The size with the sign of its side, as the passivbot engine takes it:
+    /// a short is negative. Bybit reports every size unsigned.
+    pub fn signed_size(&self) -> f64 {
+        match self.pside {
+            PositionSide::Long => self.size.abs(),
+            PositionSide::Short => -self.size.abs(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenOrder {
     pub id: String,
