@@ -163,6 +163,7 @@ let bots: BotDetail[] = [
     enabled: true,
     runtime: "rs",
     paper: true,
+    leader_url: "https://www.bybit.com/copyTrade/trade-center/detail?leaderMark=mock3",
     phase: "running",
     created_at: now() - 86400 * 60,
     updated_at: now() - 86400 * 6,
@@ -383,6 +384,10 @@ export function installMock(): void {
     setRuntime: (id: string, runtime: "py" | "rs") => {
       const b = find(id);
       b.runtime = runtime;
+      return delay({ status: "updated" });
+    },
+    setLeader: (id: string, url: string | null) => {
+      find(id).leader_url = url;
       return delay({ status: "updated" });
     },
     applyTemplate: (id: string, name: string) => {

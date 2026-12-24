@@ -194,6 +194,7 @@ impl BotTools {
                 "enabled": bot.enabled,
                 "runtime": bot.runtime.as_str(),
                 "paper": bot.is_paper(),
+                "leader_url": bot.leader_url,
                 "phase": phase,
             }));
         }

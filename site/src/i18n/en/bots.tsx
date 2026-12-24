@@ -264,6 +264,18 @@ export const bots = {
       `Sides set: long ${long ? "on" : "off"} · short ${short ? "on" : "off"}.`,
   },
 
+  // --- BotDetail: the leader a paper bot replicates ---
+  leader: {
+    open: (exchange: string) => `Leader on ${exchange}`,
+    title: "Leader's page",
+    hint: (exchange: string) =>
+      `Whose trading does this paper bot replicate? Give their ${exchange} copy-trading page and a button here opens it. ` +
+      "Only you see it; clear the field to take the button away.",
+    invalid: (exchange: string) => `Give an https link on ${exchange}'s site.`,
+    saved: "Leader's page saved.",
+    cleared: "Leader's page removed.",
+  },
+
   // --- BotDetail: which image the bot launches on ---
   runtimeModal: {
     hint:

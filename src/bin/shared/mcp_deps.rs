@@ -125,6 +125,8 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         clock.clone(),
         showcase_publisher,
     ));
+    let set_bot_leader_url_usecase =
+        Arc::new(SetBotLeaderUrlUseCase::new(bots.clone(), clock.clone()));
     let list_identities_usecase = Arc::new(ListIdentitiesUseCase::new(identities.clone()));
     let users: Arc<dyn domain::UserRepository> = bot_repository.clone();
     let tickets: Arc<dyn domain::LinkTicketRepository> = bot_repository.clone();
@@ -208,6 +210,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         promote_paper_bot_usecase,
         signup_usecase,
         showcase_usecase,
+        set_bot_leader_url_usecase,
         set_template_audience_usecase,
         get_template_backtests_usecase,
     })

@@ -20,8 +20,8 @@ use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
 use crate::usecase::{
     AddOutcome, DeleteOutcome, LiveBotRequest, LiveTarget, PaperAccountOutcome, PaperFillsOutcome,
-    PromoteOutcome, RestartOutcome, SetAudienceOutcome, SetRuntimeOutcome, SetShowcaseOutcome,
-    StartOutcome, StopOutcome,
+    PromoteOutcome, RestartOutcome, SetAudienceOutcome, SetLeaderUrlOutcome, SetRuntimeOutcome,
+    SetShowcaseOutcome, StartOutcome, StopOutcome,
 };
 
 pub(super) struct Handlers<'a> {
@@ -93,6 +93,13 @@ pub(super) struct TemplateBody {
 #[derive(Deserialize)]
 pub(super) struct ShowcaseBody {
     pub public: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct LeaderBody {
+    /// The leader's page on the bot's exchange; `null` or absent clears it.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -800,6 +807,36 @@ impl Handlers<'_> {
             body["status"].as_str().unwrap_or("unknown"),
         );
         Self::ok(body)
+    }
+
+    /// Record the page of the leader a paper bot replicates, or clear it.
+    pub async fn set_leader(&self, bot_id: &str, body: LeaderBody) -> ApiResult {
+        require(self.principal, WRITE)?;
+        let outcome = self
+            .deps
+            .set_bot_leader_url_usecase
+            .execute(self.user_id(), bot_id, body.url)
+            .await
+            .map_err(|e| {
+                self.audit("set_leader", bot_id, "error");
+                ApiError::from_domain("setting the leader's page", e)
+            })?;
+        let (status, answer) = match outcome {
+            SetLeaderUrlOutcome::Updated => ("updated", Self::ok(json!({ "status": "updated" }))),
+            SetLeaderUrlOutcome::Unchanged => {
+                ("unchanged", Self::ok(json!({ "status": "unchanged" })))
+            }
+            SetLeaderUrlOutcome::NotPaper => (
+                "not_paper",
+                Err(ApiError::Conflict(json!({
+                    "error": "not_paper",
+                    "message": "only a paper bot carries the page of the leader it replicates",
+                }))),
+            ),
+            SetLeaderUrlOutcome::BotNotFound => ("bot_not_found", Err(ApiError::NotFound)),
+        };
+        self.audit("set_leader", bot_id, status);
+        answer
     }
 
     // ---------------------------------------------------------------- templates

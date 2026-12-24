@@ -9,7 +9,7 @@ One table holds the tenant's rows under a shared partition key `pk = "user_id#<u
 ```
 Bot row      pk = "user_id#<user_id>", sk = "<bot_id>"
              Attributes: name, exchange, api_key, secret_key, enabled,
-                         runtime, public_url, showcase, created_at, updated_at
+                         runtime, public_url, showcase, leader_url, created_at, updated_at
              (enabled = desired state; there is no status attribute)
 
 Runtime row  pk = "user_id#<user_id>", sk = "ecs_task_metadata#<bot_id>"
@@ -34,6 +34,7 @@ The bot's configured identity and desired state.
 | `runtime` | Which image runs the bot's engine line: `py` (passivbot, Python) or `rs` (pb-runner, Rust). Optional; a row without it reads as `py`. Read at launch only (`/runtime <bot_id> py\|rs` sets it; applies on the next Run or Restart) |
 | `public_url` | The bot's page on its exchange: an https URL on `bybit.com` (a copy-trading page) or `hyperliquid.xyz` (a vault), or a subdomain of either, matching the bot's `exchange`. Optional; written by `/public <bot_id> <url>` (the operator's account only) or by the ops `set-public-url` (any account; the collector publishes only an operator's bots, so on a member's bot the link is inert); `off` removes it. Read as stored |
 | `showcase` | Whether the bot is on the public showcase page: a boolean the operator sets from the console (`PUT /api/v1/bots/{id}/showcase`). Optional; absent means no choice was made, and the bot is shown exactly when it carries `public_url`. Independent of the link: hiding keeps `public_url`, and a bot without one can be shown (its page has no exchange button) |
+| `leader_url` | On a paper bot, the page of the copy-trading leader it replicates, under the same URL rule as `public_url`. Optional; set by its owner from the console (`PUT /api/v1/bots/{id}/leader`), shown to that account alone and never published; an overwrite with a real key drops it |
 | `created_at` | Creation timestamp |
 | `updated_at` | Last-modified timestamp |
 

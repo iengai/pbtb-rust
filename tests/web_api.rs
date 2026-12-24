@@ -1069,6 +1069,48 @@ async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
     assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn a_paper_bot_carries_the_page_of_the_leader_it_replicates() {
+    let h = harness!();
+    let link = "https://www.bybit.com/copyTrade/trade-center/detail?leaderMark=a%2Fb%3D%3D";
+    h.given_bot(a_paper_bot(USER, "pp")).await;
+    h.given_bot(a_bot(USER, "real")).await;
+    h.given_bot(a_paper_bot(SOMEONE_ELSE, "theirs")).await;
+    let set = |bot: &str, url: Value| {
+        request(
+            "PUT",
+            &format!("/bots/{bot}/leader"),
+            Some(TOKEN),
+            Some(json!({ "url": url })),
+        )
+    };
+    let api = h.http_api(TOKEN);
+    let shown = async || body(&api.handle(get("/bots/pp")).await)["leader_url"].clone();
+
+    assert_eq!(shown().await, Value::Null, "a fresh bot replicates no one");
+    let updated = api.handle(set("pp", json!(link))).await;
+    assert_eq!(body(&updated), json!({ "status": "updated" }));
+    assert_eq!(shown().await, json!(link), "stored and read back as given");
+    let again = api.handle(set("pp", json!(link))).await;
+    assert_eq!(body(&again), json!({ "status": "unchanged" }));
+
+    let off_site = api
+        .handle(set("pp", json!("https://bybit.com.evil.example/x")))
+        .await;
+    assert_eq!(off_site.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(shown().await, json!(link), "a refused link changes nothing");
+
+    let real = api.handle(set("real", json!(link))).await;
+    assert_eq!(real.status(), StatusCode::CONFLICT);
+    assert_eq!(body(&real)["error"], json!("not_paper"));
+    let not_mine = api.handle(set("theirs", json!(link))).await;
+    assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
+
+    let cleared = api.handle(set("pp", Value::Null)).await;
+    assert_eq!(body(&cleared), json!({ "status": "updated" }));
+    assert_eq!(shown().await, Value::Null);
+}
+
 // ---------------------------------------------------------------- templates
 
 #[tokio::test]

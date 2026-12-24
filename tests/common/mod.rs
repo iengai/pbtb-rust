@@ -323,6 +323,10 @@ impl Harness {
                 engines(),
             )),
             signup_usecase: Arc::new(SignupUseCase::new(identities, users, clock.clone())),
+            set_bot_leader_url_usecase: Arc::new(SetBotLeaderUrlUseCase::new(
+                bots_dyn.clone(),
+                clock.clone(),
+            )),
             showcase_usecase: Arc::new(BotShowcaseUseCase::new(
                 bots_dyn,
                 clock,

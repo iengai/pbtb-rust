@@ -14,7 +14,7 @@ import {
 } from "../chart/returnCurve";
 import { useScrub } from "../chart/useReplay";
 import { monthlyReturns, periodUnder, signed } from "../chart/water";
-import { Play, Restart, Stop, Trash } from "../components/icons";
+import { External, Play, Restart, Stop, Trash } from "../components/icons";
 import { BackLink, Facts } from "../components/Sea";
 import {
   AccountBadge,
@@ -30,7 +30,7 @@ import {
   relativeTime,
   templateTitle,
 } from "../components/ui";
-import { exchangeLabel } from "../data/exchange";
+import { exchangeLabel, exchangeLink } from "../data/exchange";
 import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
@@ -43,7 +43,7 @@ import { statusOf } from "../data/status";
 const POLL_MS = 15_000;
 const FILLS_POLL_MS = 60_000;
 
-type Dialog = "stop" | "restart" | "goLive" | "delete" | "template" | "sides" | "runtime" | null;
+type Dialog = "stop" | "restart" | "goLive" | "delete" | "template" | "sides" | "runtime" | "leader" | null;
 
 // One page instance per bot: moving to another bot drops what was loaded for
 // the last one, so its name and account never stand over the new bot's buttons.
@@ -106,6 +106,7 @@ function BotPage({ id }: { id: string }) {
   const ok = win?.kind === "ok" ? win : null;
   const label = rangeLabel(ok ? ok.stats.label : { kind: "range", k: RANGES[range]!.k });
   const status = d ? statusOf(d) : null;
+  const leaderPage = d?.paper ? exchangeLink(d.leader_url, d.exchange) : null;
   const config = d?.config;
   const configPage = catalog.data?.some((tpl) => tpl.name === config?.template_name);
   const configTitle = config ? templateTitle({ ...config, name: config.template_name }, lang) : null;
@@ -137,6 +138,12 @@ function BotPage({ id }: { id: string }) {
   );
   const buttons = d && (
     <div className="btn-row">
+      {leaderPage && (
+        <a className="btn" href={leaderPage} target="_blank" rel="noopener noreferrer">
+          {t.bots.leader.open(exchangeLabel(d.exchange))}
+          <External />
+        </a>
+      )}
       {d.paper && (
         <button type="button" className="btn" onClick={() => setDialog("goLive")} disabled={!config || action.busy}>
           {t.bots.goLive.open}
@@ -216,6 +223,11 @@ function BotPage({ id }: { id: string }) {
         {!isPbtbEngine(config?.engine) && (
           <button type="button" className="btn" onClick={() => setDialog("runtime")}>
             {t.bots.detail.runtime}
+          </button>
+        )}
+        {d.paper && (
+          <button type="button" className="btn" onClick={() => setDialog("leader")}>
+            {t.bots.leader.title}
           </button>
         )}
       </div>
@@ -404,6 +416,7 @@ function BotPage({ id }: { id: string }) {
             {dialog === "delete" && <DeleteDialog bot={d} onClose={close} onDeleted={() => navigate("/bots")} />}
             {dialog === "template" && <TemplateDialog bot={d} onClose={close} onDone={done} />}
             {dialog === "sides" && <SidesDialog bot={d} onClose={close} onDone={done} />}
+            {dialog === "leader" && <LeaderDialog bot={d} onClose={close} onDone={done} />}
             {dialog === "runtime" && <RuntimeDialog bot={d} onClose={close} onDone={done} />}
           </>
         )}
@@ -631,6 +644,48 @@ function RuntimeDialog({ bot, onClose, onDone }: { bot: Detail; onClose: () => v
             void action.run(async () => {
               await api.setRuntime(bot.bot_id, rt);
               onDone(t.bots.runtimeModal.saved(runtimeLabel(rt)));
+            })
+          }
+        >
+          {t.common.save}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function LeaderDialog({ bot, onClose, onDone }: { bot: Detail; onClose: () => void; onDone: (msg: string) => void }) {
+  const [url, setUrl] = useState(bot.leader_url ?? "");
+  const action = useAction();
+  const t = useT();
+  const typed = url.trim();
+  const valid = typed === "" || exchangeLink(typed, bot.exchange) !== null;
+  return (
+    <Modal title={t.bots.leader.title} onClose={onClose}>
+      <div className="hint">{t.bots.leader.hint(exchangeLabel(bot.exchange))}</div>
+      <input
+        className="input"
+        type="url"
+        value={url}
+        onChange={(e) => setUrl(e.target.value)}
+        placeholder="https://"
+        aria-label={t.bots.leader.title}
+        autoFocus
+      />
+      {!valid && <div className="hint">{t.bots.leader.invalid(exchangeLabel(bot.exchange))}</div>}
+      <ErrorBanner error={action.error} onDismiss={action.clear} />
+      <div className="actions">
+        <button type="button" className="btn ghost" onClick={onClose}>
+          {t.common.cancel}
+        </button>
+        <button
+          type="button"
+          className="btn primary"
+          disabled={!valid || typed === (bot.leader_url ?? "") || action.busy}
+          onClick={() =>
+            void action.run(async () => {
+              await api.setLeader(bot.bot_id, typed || null);
+              onDone(typed ? t.bots.leader.saved : t.bots.leader.cleared);
             })
           }
         >
