@@ -268,8 +268,10 @@ Bucket: {project}-{env}-bot-configs
   jumps of one UTC day, one JSON object per line: `kind` `trigger` (with
   the window's low, the highest price seen, the 24h change, the table's
   `ath`, `circ_ratio` and `circ_fd`, and in `refused` the first rule failed
-  or `held` / `pending`) or `due` (whether it opened), each with
-  the price and the ticker's best bid and ask. For comparing paper with a
+  or `held` / `pending`) or `due` (whether it opened), or, once per
+  position, `stop` (the snapshot that reached the resting stop, with its
+  trigger in `stop`) or `time_limit`; each with the price and the ticker's
+  best bid and ask. For comparing paper with a
   replay of the same trades; nothing reads it back.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`
