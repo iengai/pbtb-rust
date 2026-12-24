@@ -849,9 +849,9 @@ impl StrategyConfig {
                 return err("entry.spike.minute_lows_above must be above 0 and at most rise");
             }
             if s.max_runup
-                .is_some_and(|r| !(positive(r.days) && positive(r.limit)))
+                .is_some_and(|r| !(positive(r.days) && r.days <= 30.0 && positive(r.limit)))
             {
-                return err("entry.spike.max_runup needs days > 0 and limit > 0");
+                return err("entry.spike.max_runup needs days in (0, 30] and limit > 0");
             }
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
                 return err("entry.spike.min_below_ath must be 0-1");

@@ -303,7 +303,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   refuses watches from snapshots only. `max_runup` likewise reads its span
   of hour bars at the start for the same symbols, so a start under it
   takes about a quarter second per symbol before it watches; the oldest
-  hour of the span counts once wholly inside it. The highest
+  hour of the span counts once wholly inside it. A symbol that starts
+  passing the table after the start (it is reloaded hourly) has no hour
+  bars, only the snapshots since the start. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots and cannot run it.
 - `exit.scale_out` places one part at a time, so a minute that runs through

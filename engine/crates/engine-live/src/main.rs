@@ -356,7 +356,6 @@ async fn watch_spikes(
         .spike
         .as_ref()
         .and_then(|s| s.minute_lows_above);
-    let mut runup_read = false;
     loop {
         // The start reads only symbols the table lets open or that are
         // held, at a slower pace: the exchange's limit is per IP, shared
@@ -371,7 +370,7 @@ async fn watch_spikes(
                 .cloned()
                 .collect()
         };
-        if let (Some(spec), false) = (trader.cfg.entry.spike.clone(), runup_read) {
+        if let (Some(spec), false) = (trader.cfg.entry.spike.clone(), trader.runup.is_read()) {
             if let Some(r) = spec.max_runup {
                 let symbols = start_symbols(trader, &spec);
                 add_runup_hours(market, trader, &symbols, now_ms(), r.span()).await;
@@ -381,7 +380,7 @@ async fn watch_spikes(
                     "spike watch read the run-up span of hour bars"
                 );
             }
-            runup_read = true;
+            trader.runup.mark_read();
         }
         if let (Some(_), Some(spec), false) = (
             lows_above,

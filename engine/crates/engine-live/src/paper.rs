@@ -12,9 +12,7 @@ use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
-use engine_core::domain::spike::{
-    RunupLows, SpikeWatch, SymbolFacts, Ticker, Trigger, refusal, static_refusal,
-};
+use engine_core::domain::spike::{RunupLows, SpikeWatch, SymbolFacts, Ticker, Trigger, refusal};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
@@ -308,11 +306,7 @@ impl PaperTrader {
         if let Some(r) = spec.max_runup {
             self.runup.roll(now, r.span());
             for (s, t) in &listed {
-                if state.account.positions.contains_key(s)
-                    || static_refusal(&spec, self.facts.get(s)).is_none()
-                {
-                    self.runup.add(s, minute, t.price);
-                }
+                self.runup.add(s, minute, t.price);
             }
         }
         for t in self.spike.observe(&spec, now, &listed) {

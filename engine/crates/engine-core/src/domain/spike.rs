@@ -197,9 +197,19 @@ pub struct RunupLows {
     hours: BTreeMap<String, VecDeque<(Ms, f64)>>,
     minutes: BTreeMap<String, BTreeMap<Ms, f64>>,
     rolled: Ms,
+    read: bool,
 }
 
 impl RunupLows {
+    /// Marks the start's read of hour bars as done.
+    pub fn mark_read(&mut self) {
+        self.read = true;
+    }
+
+    pub fn is_read(&self) -> bool {
+        self.read
+    }
+
     /// A low seen in the minute opening at `open` (a snapshot's price, a
     /// minute bar's low), or the low so far of an hour bar still in
     /// progress, at its hour's open.
