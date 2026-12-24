@@ -76,10 +76,15 @@ class Refining(unittest.TestCase):
                 json.dumps([{"symbol": "AUSDT", "launchTime": str(launched)}]), encoding="utf-8")
             return runner.refined(a_job, Path(out))
 
-    def test_the_hour_a_coin_was_listed_in_needs_no_1m_candles(self):
-        engine = FakeEngine([COMPLETE | {"missing_minutes": 1}], [fill(0, "buy", 1, 1)])
+    def test_a_listing_hour_is_let_through_after_one_download(self):
+        engine = FakeEngine([COMPLETE | {"missing_minutes": n} for n in (3, 1)], [fill(0, "buy", 1, 1)])
         self.refine(engine, job(), launched=START_MS - 14 * 60_000)
-        self.assertEqual(engine.named("fill-1m"), [])
+        self.assertEqual((len(engine.named("backtest")), len(engine.named("fill-1m"))), (2, 1))
+
+    def test_only_the_first_hour_after_a_listing_is_let_through(self):
+        engine = FakeEngine([COMPLETE | {"missing_minutes": 2}], [])
+        with self.assertRaisesRegex(RuntimeError, "lack 1 hour"):
+            self.refine(engine, job(), fill_stores=False, launched=START_MS - 14 * 60_000)
 
     def test_it_repeats_until_every_hour_was_on_1m_candles(self):
         engine = FakeEngine([COMPLETE | {"missing_minutes": 5}, COMPLETE], [fill(0, "buy", 1, 1)])

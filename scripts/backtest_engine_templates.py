@@ -131,15 +131,17 @@ class Backtester:
     @cached_property
     def launches(self) -> dict[str, int]:
         rows = json.loads(Path(self.args.instruments).read_text(encoding="utf-8"))
-        return {row["symbol"]: int(row.get("launchTime") or 0) for row in rows}
+        rows = rows.values() if isinstance(rows, dict) else rows
+        return {row["symbol"]: int(row.get("launchTime") or 0) for row in rows if "symbol" in row}
 
-    def fillable(self, result: Path) -> int:
-        """How many of a run's hours without 1m candles are not their coin's first."""
-        def is_first(row: dict) -> bool:
-            since_launch = int(row["hour_ms"]) - self.launches.get(row["symbol"], 0)
-            return -HOUR_MS < since_launch <= LISTING_MS
-
-        return sum(not is_first(row) for row in read_rows(result / "missing_1m.csv"))
+    def listing_hours(self, missing: list[dict]) -> set[tuple[str, int]]:
+        """Of the hours a run lacked, each coin's first one if the coin was listed in it."""
+        first: dict[str, int] = {}
+        for row in missing:
+            hour = int(row["hour_ms"])
+            if -HOUR_MS < hour - self.launches.get(row["symbol"], 0) <= LISTING_MS:
+                first[row["symbol"]] = min(hour, first.get(row["symbol"], hour))
+        return set(first.items())
 
     def call(self, *cmd: str, check: bool = True) -> None:
         proc = self.run([str(self.args.pbtb_bt), *cmd], capture_output=True, text=True, encoding="utf-8")
@@ -173,7 +175,10 @@ class Backtester:
         return result, json.loads((result / "summary.json").read_text(encoding="utf-8"))
 
     def refined(self, job: Job, out: Path) -> tuple[Path, dict]:
-        """The run once it matched on 1m candles alone and paid every coin's funding.
+        """The run once it matched on 1m candles and paid every coin's funding.
+
+        A coin's listing hour is let through on its 1h bar once a download was
+        tried, since a store that is only behind can lack that hour too.
 
         ``missing_funding`` names only the coins without any rate, so each traded
         coin is topped up over the whole window whatever it says."""
@@ -182,9 +187,11 @@ class Backtester:
             self.fill_hours(job)
             if funded:
                 self.fill_funding(job, funded)
+        tried = not self.args.fill
         for _ in range(MAX_PASSES):
             result, summary = self.backtest(job, out)
-            lacking = self.fillable(result) if summary["missing_minutes"] else 0
+            missing = read_rows(result / "missing_1m.csv")
+            lacking = len(missing) - (len(self.listing_hours(missing)) if tried else 0)
             lacks = f"{lacking} hour(s) of 1m candles, funding of {summary['missing_funding']}"
             unfunded = {f["symbol"] for f in read_rows(result / "fills.csv")} - funded if self.args.fill else set()
             if not lacking and not summary["missing_funding"] and not unfunded:
@@ -197,6 +204,7 @@ class Backtester:
                     "fill-1m", "--minutes", str(self.args.minutes), "--instruments", str(self.args.instruments),
                     *self.passivbot, "--need", str(result / "missing_1m.csv"), check=False,
                 )
+                tried = True
             if unfunded:
                 self.fill_funding(job, unfunded)
                 funded |= unfunded
