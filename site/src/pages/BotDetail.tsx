@@ -35,10 +35,11 @@ import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { PaperFillsCard } from "./PaperFills";
-import { loadReturns } from "./returnsApi";
+import { loadPaperFills, loadReturns } from "./returnsApi";
 import { statusOf } from "../data/status";
 
 const POLL_MS = 15_000;
+const FILLS_POLL_MS = 60_000;
 
 type Dialog = "stop" | "restart" | "goLive" | "delete" | "template" | "sides" | "runtime" | null;
 
@@ -53,6 +54,11 @@ function BotPage({ id }: { id: string }) {
   const { state } = useLocation() as { state: { notice?: string } | null };
   const navigate = useNavigate();
   const bot = useLoad(() => api.getBot(id), `bot:${id}`, POLL_MS);
+  // Asked for beside the bot rather than after it, so a slow connection waits
+  // once. Whether the bot is paper is only known from its own answer: a real
+  // one is refused with 409, and is not asked about again.
+  const real = bot.data?.paper === false;
+  const fills = useLoad(() => (real ? Promise.resolve(null) : loadPaperFills(id)), `paper-fills:${id}`, FILLS_POLL_MS);
   // The published backtests' index: the bot's template links to its page when
   // the index holds one.
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
@@ -266,7 +272,7 @@ function BotPage({ id }: { id: string }) {
               {series && <Months series={series} />}
             </div>
 
-            {d.paper && <PaperFillsCard botId={id} />}
+            {d.paper && <PaperFillsCard botId={id} fills={fills} />}
 
             <section className="foot">
               <div className="hint">
