@@ -118,6 +118,10 @@ name = "mcp_http"
 path = "src/bin/mcp_http/main.rs"
 
 [[bin]]
+name = "telebot_webhook"
+path = "src/bin/telebot_webhook/main.rs"
+
+[[bin]]
 name = "task_state_change_handler"
 path = "src/bin/task_state_change_handler/main.rs"
 

@@ -110,6 +110,8 @@ jobs:
           ENV_CONTENT=$(printf '%s\nAPP__ECS__TD_PASSIVBOT_BY_ENGINE=%s\n' "$BASE" "${{ steps.td.outputs.table }}")
           ENV_B64=$(printf '%s' "$ENV_CONTENT" | base64 -w0)
 
+          # A disabled unit is `pbtb_ops.py telegram-webhook on`'s doing: starting
+          # the container would delete the webhook and take the bot back.
           # Build the remote script. Single-quoted lines stay literal (the health
           # loop's $(...)/$ok must run on the host, not here); only the env-file
           # line interpolates $ENV_B64 (base64 -> safe chars only).
@@ -118,6 +120,7 @@ jobs:
             'install -d -m 700 /etc/telebot' \
             "printf '%s' '$ENV_B64' | base64 -d > /etc/telebot/telebot.env" \
             'chmod 600 /etc/telebot/telebot.env' \
+            'if [ "$(systemctl is-enabled telebot 2>/dev/null)" = disabled ]; then echo telebot-standby: env written, not started, the telebot-webhook lambda serves the bot; exit 0; fi' \
             'systemctl restart telebot' \
             'ok=0; for i in $(seq 1 12); do sleep 5; if docker ps --filter name=telebot --filter status=running | grep -q telebot; then ok=1; break; fi; done' \
             'if [ $ok -ne 1 ]; then echo telebot-not-running; systemctl --no-pager --lines=30 status telebot || true; docker logs --tail 50 telebot 2>&1 || true; exit 1; fi' \

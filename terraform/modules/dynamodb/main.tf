@@ -19,8 +19,8 @@ resource "aws_dynamodb_table" "bots" {
     enabled = true
   }
 
-  # Only the link flow's short-lived tickets carry `expires_at`; no other row
-  # shape has the attribute, so enabling this cannot reach a bot, a config or a
+  # Only the link flow's tickets and the Telegram bot's chat state and update
+  # claims carry `expires_at`; no other row shape has the attribute, so enabling this cannot reach a bot, a config or a
   # runtime record. Deletion lags by up to 48 hours, so it is a sweeper, not the
   # expiry check — that is enforced on read.
   ttl {

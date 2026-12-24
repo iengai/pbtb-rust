@@ -4,6 +4,7 @@ pub mod botconfigrepository;
 pub mod botrepository;
 pub mod client;
 pub mod configtemplaterepository;
+mod conversationrepository;
 pub mod paperfillrepository;
 pub mod publicobjects;
 pub mod returncurverepository;

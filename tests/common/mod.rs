@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use pbtb_rust::domain;
 use pbtb_rust::infra::DynamoBotRepository;
-use pbtb_rust::interface::telegram::{Deps, router};
+use pbtb_rust::interface::telegram::{Deps, router, webhook};
 use pbtb_rust::interface::{api, mcp};
 use pbtb_rust::usecase::*;
 use serde_json::Value;
@@ -115,7 +115,7 @@ impl Harness {
         Some(Self {
             _db: db,
             telegram,
-            bots,
+            bots: bots.clone(),
             configs,
             api_keys,
             ecs,
@@ -125,7 +125,7 @@ impl Harness {
             showcase: Arc::new(InMemoryShowcasePublisher::default()),
             template_audiences: Arc::new(InMemoryTemplateAudiencePublisher::default()),
             schema: router::schema(SITE_URL.to_string()),
-            deps_map: router::deps_map(deps),
+            deps_map: router::deps_map(deps, bots.clone(), Arc::new(FixedClock(NOW))),
             bot,
             me: me_stub(),
         })
@@ -159,6 +159,21 @@ impl Harness {
             }
             ControlFlow::Continue(_) => false,
         }
+    }
+
+    /// The push entrance over this harness's dependencies, admitting only
+    /// requests that carry `secret`.
+    pub fn webhook(&self, secret: &str) -> webhook::Webhook {
+        let bot = self.bot.clone();
+        webhook::Webhook::new(
+            secret.to_string(),
+            self.bots.clone(),
+            Arc::new(FixedClock(NOW)),
+            Arc::new(move || bot.clone()),
+            self.me.clone(),
+            self.deps_map.clone(),
+            SITE_URL.to_string(),
+        )
     }
 
     /// Build the production dispatcher over this harness's dependencies. `send`

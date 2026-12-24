@@ -20,6 +20,8 @@ definition of "in sync".
 | candle collector lambda code | `gh workflow run lambda-deploy.yml --ref main -f target=hl-candle-collector` | local agent App |
 | lambda env / IAM, task definitions, base-env | `terraform -chdir=terraform/envs/dev apply -target=… -auto-approve` — **always scoped**; a blanket apply reaches the NAT instance, whose replacement blackholes all trading egress (AGENTS.md invariant) | the owner, `AWS_PROFILE=dev` |
 | passivbot image | `python scripts/build_passivbot_image.py --tag vX.Y.Z-arm64 --no-wait`, then `pbtb_ops.py codebuild-log <build-id>` | dev profile; source at `E:/projects/passivbot` checked out at that tag |
+| telebot-webhook lambda code | `gh workflow run lambda-deploy.yml --ref main -f target=telebot-webhook` | local agent App |
+| who serves the Telegram bot | `pbtb_ops.py telegram-webhook on` (the lambda) or `off` (the NAT host's container); docs/deployment/telebot.md § Switching between the two | the owner, `AWS_PROFILE=dev` |
 | mcp-http lambda code | `gh workflow run lambda-deploy.yml --ref main -f target=mcp-http` | local agent App |
 | web console (site) | `gh workflow run pages-publish.yml --ref main` (also on every push to main touching `site/`; the showcase is not in the build, the pages read it from the showcase CDN, so a switch or a collector run needs no publish) | local agent App |
 
@@ -31,8 +33,8 @@ the merged change, or any undeployed commit on main for that binary, changes
 coupled to it and hands the whole order below to the owner in the PR's
 Rollout section; the apply is the owner's.
 
-Two launchers hold the passivbot task-definition table from different sources:
-the lambda gets it baked at `terraform apply`, telebot gets it from
+The launchers hold the passivbot task-definition table from different sources:
+the lambdas get it baked at `terraform apply`, the telebot container gets it from
 `telebot-deploy`. **Every passivbot apply is followed by a telebot-deploy.**
 
 When a change alters the *shape* of the env a binary reads (a renamed or new
@@ -48,19 +50,19 @@ merge → (telebot-build runs) → scoped terraform apply → telebot-deploy →
 A new optional attribute on the bot row is erased by any deployed binary that
 saves the whole row (`BotRepository::save` is a `PutItem` of the fields that
 binary knows). Every binary whose use cases call it (grep `bots.save(` under
-`src/usecase/` and follow the use case to its composition root; today telebot and
-`-f target=mcp-http`) ships before the attribute's first write.
+`src/usecase/` and follow the use case to its composition root; today telebot,
+`-f target=telebot-webhook` and `-f target=mcp-http`) ships before the attribute's first write.
 
 A new *value* of an attribute every reader parses (an `Exchange` variant, a
 `runtime`) is the reverse: an old binary reads the row as `CorruptRecord`, and a
 `find_all` reader (the collector) then fails its whole run. Every reader of bot
 rows — `daily-pnl-snapshot-deploy`, `lambda-deploy`, telebot, `-f
-target=mcp-http` — ships before any writer can produce the value.
+target=telebot-webhook`, `-f target=mcp-http` — ships before any writer can produce the value.
 
 If `lambda-deploy` fails mid-window, mitigate immediately: put the key the old
 binary needs back with `aws lambda update-function-configuration --environment
 file://<full map>` (it replaces the whole map — fetch it first), smoke, fix the
-build, deploy, then `terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`
+build, deploy, then `terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`
 to remove the key again. Verify after each step with `smoke-lambda task-state`.
 
 ## Before you apply
@@ -85,7 +87,9 @@ to remove the key again. Verify after each step with `smoke-lambda task-state`.
 
 - `python scripts/ops/pbtb_ops.py deploy-audit` → no findings.
 - `python scripts/ops/pbtb_ops.py smoke-lambda task-state` → 200, no FunctionError.
-- telebot: `pbtb_ops.py telebot-logs --since 10m --env-dump` → container up,
+- telebot-webhook: `smoke-lambda telebot-webhook` → a 401 refusal, and
+  `telegram-webhook status` → no new delivery error.
+- telebot container, when it serves the bot: `pbtb_ops.py telebot-logs --since 10m --env-dump` → container up,
   `restarts=0`, env has the table, log shows `Starting Telegram bot...`.
 - Running bots: `bot-status all --memory` — the count of RUNNING tasks did not
   change, and no task is above 85% of its limit. Only pb-runner (rs) tasks have
@@ -164,7 +168,7 @@ egress outage".
 2. Add `"9" = { image_tag = "v9.0.0-arm64", memory = <measured MiB> }` to
    `passivbot_engines` in `terraform.tfvars`. Never set `family_suffix = ""` —
    that is reserved for the line that inherited the original family.
-3. `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env`.
+3. `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`.
    The targets are every consumer of the engine table:
    `python scripts/ops/engine_consumers.py` lists them, and the `guard-shell`
    hook refuses an apply that targets a passivbot line, a consumer or a block

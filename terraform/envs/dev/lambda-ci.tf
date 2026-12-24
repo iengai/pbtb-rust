@@ -54,7 +54,9 @@ resource "aws_iam_role_policy" "gh_lambda_deploy" {
             module.lambda_task_state_change_handler.function_arn,
             "${module.lambda_task_state_change_handler.function_arn}:*",
             module.lambda_hl_candle_collector.function_arn,
-            "${module.lambda_hl_candle_collector.function_arn}:*"
+            "${module.lambda_hl_candle_collector.function_arn}:*",
+            module.lambda_telebot_webhook.function_arn,
+            "${module.lambda_telebot_webhook.function_arn}:*"
           ],
           [for arn in module.lambda_mcp_http[*].function_arn : arn],
           [for arn in module.lambda_mcp_http[*].function_arn : "${arn}:*"],

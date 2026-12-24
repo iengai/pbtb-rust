@@ -1,6 +1,7 @@
 use crate::domain::exchange::Exchange;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub enum DialogueState {
     #[default]
     Start,
@@ -32,7 +33,7 @@ pub enum DialogueState {
 }
 
 /// Main state that tracks selected bot (if any)
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct BotContext {
     pub selected_bot_id: Option<String>,
 }

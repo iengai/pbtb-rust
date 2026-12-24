@@ -140,6 +140,9 @@ class LambdaDriftTest(unittest.TestCase):
         found = pbtb_ops.lambda_drift_problem({"mcp_http"}, [("f2", ["src/bin/shared/mcp_deps.rs"])])
         self.assertIn("mcp_http", found)
 
+    def test_the_telebot_composition_root_belongs_to_both_telebot_binaries(self):
+        self.assertEqual(pbtb_ops.binaries_touched(["src/bin/shared/telebot_deps.rs"]), {"telebot", "telebot_webhook"})
+
     def test_the_log_parses_into_commits_with_their_files(self):
         log = "\x00aaa\n\nsrc/a.rs\ndocs/b.md\n\x00bbb\n\x00ccc\n\nsrc/bin/mcp_http/main.rs\n"
         self.assertEqual(pbtb_ops.later_commits(log),

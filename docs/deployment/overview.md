@@ -8,7 +8,8 @@ you are touching before you touch it.
 | --- | --- | --- | --- |
 | Infra | All AWS resources (network, NAT, ECS, DynamoDB, S3, ECR, the Lambda's config/wiring) | `terraform` in `terraform/envs/dev` | Yes — a `user_data`/AMI change replaces it |
 | Lambda code | `task_state_change_handler` bootstrap binary | `lambda-deploy` GitHub Actions workflow (`aws lambda update-function-code`, bypasses Terraform) | No |
-| telebot | telebot container image + its on-host config | `telebot-build` (push to `main`) then `telebot-deploy` (manual) | No |
+| telebot (function) | `telebot_webhook` bootstrap, the Telegram bot Telegram pushes to | `lambda-deploy` with `target=telebot-webhook`; which of the two telebots serves is `pbtb_ops.py telegram-webhook` | No |
+| telebot (container) | telebot container image + its on-host config | `telebot-build` (push to `main`) then `telebot-deploy` (manual) | No |
 | Market recorder | `pbtb-rec` image (`pb-runner:rec`), one ECS service task | `recorder-image` (manual, moves `rec`), then the task's next start; the service itself is the targeted apply in `market-recorder.tf` | No |
 
 Details per surface: [infra](./infra.md), [lambda](./lambda.md),
@@ -44,7 +45,7 @@ sweeps the NAT in by accident.
 
 The Lambda base module's `data.archive_file` (`terraform/modules/lambda/base/main.tf`)
 zips each function's `target/lambda/<bin>/bootstrap` (`task_state_change_handler`,
-`daily_pnl_snapshot`, `hl_candle_collector`, and `mcp_http` while it is enabled).
+`daily_pnl_snapshot`, `hl_candle_collector`, `telebot_webhook`, and `mcp_http` while it is enabled).
 That data source is evaluated on **every** `terraform plan`, `apply`, or `import`
 in `envs/dev` whose graph reaches the function; a scoped command needs only the
 bootstraps of the modules its `-target`s reach. If one does not exist, the command

@@ -376,7 +376,7 @@ CASES: list[tuple[str, bool, bool]] = [
     # (command, allowed with the identity env, allowed without it)
     ("terraform plan -target=module.lambda_mcp_http", True, True),
     ("AWS_PROFILE=dev terraform -chdir=terraform/envs/dev plan -input=false -no-color", True, True),
-    ("terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http "
+    ("terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook "
      "-target=aws_ssm_parameter.telebot_base_env", True, True),
     ("terraform apply -input=false -target module.chart_bucket", True, True),
     ("terraform -chdir=terraform/envs/dev apply -auto-approve -target=module.network.aws_instance.nat", True, True),
@@ -392,9 +392,9 @@ CASES: list[tuple[str, bool, bool]] = [
     ("terraform apply -target='module.passivbot_task[\"9\"]' -target=module.lambda_task_state_change_handler "
      "-target=aws_ssm_parameter.telebot_base_env", False, False),
     ("terraform apply -target='module.passivbot_task[\"9\"]' -target=module.lambda_task_state_change_handler "
-     "-target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env", True, True),
+     "-target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env", True, True),
     ("terraform apply -target=module.passivbot_task -target module.lambda_task_state_change_handler "
-     "-target module.lambda_mcp_http -target aws_ssm_parameter.telebot_base_env", True, True),
+     "-target module.lambda_mcp_http -target module.lambda_telebot_webhook -target aws_ssm_parameter.telebot_base_env", True, True),
     ("terraform -chdir=terraform/envs/dev apply -target=module.passivbot_task.aws_ecs_task_definition.main", False, False),
     ("terraform plan -target='module.passivbot_task[\"9\"]'", True, True),
     # any one consumer drags a pending task-definition change in with it
@@ -404,16 +404,16 @@ CASES: list[tuple[str, bool, bool]] = [
     # a block reading a consumer's output drags the consumer, and so the task definitions, in
     ("terraform apply -target=aws_lambda_permission.mcp_http_invoke", False, False),
     ("terraform apply \\\n  -target=module.passivbot_task \\\n  -target=module.lambda_mcp_http", False, False),
-    ("terraform apply \\\n  -target=module.passivbot_task \\\n  -target=module.lambda_mcp_http \\\n"
+    ("terraform apply \\\n  -target=module.passivbot_task \\\n  -target=module.lambda_mcp_http \\\n  -target=module.lambda_telebot_webhook \\\n"
      "  -target=module.lambda_task_state_change_handler \\\n  -target=aws_ssm_parameter.telebot_base_env", True, True),
     ("terraform plan -target=module.passivbot_task -target=module.lambda_task_state_change_handler "
-     "-target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env && "
+     "-target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env && "
      "terraform apply -target=module.passivbot_task", False, False),
     ("terraform apply -target=aws_iam_role_policy.gh_deploy", False, False),
     ("bash -lc 'cd /app/terraform/envs/dev && terraform apply -target=module.lambda_task_state_change_handler "
      "-target=module.passivbot_task'", False, False),
     ("terraform apply -target=module.passivbot_task -target=module.lambda_task_state_change_handler.aws_iam_role.x "
-     "-target=module.lambda_mcp_http -target=aws_ssm_parameter.telebot_base_env", False, False),
+     "-target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env", False, False),
     ("aws ecs deregister-task-definition --task-definition scalable-cluster-dev-passivbot-v9:1", False, False),
     ("python scripts/ops/pbtb_ops.py engine-table-check --deregister scalable-cluster-dev-passivbot-v9:1 "
      "&& aws ecs deregister-task-definition --task-definition scalable-cluster-dev-passivbot-v9:1", True, True),

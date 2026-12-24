@@ -1,4 +1,4 @@
-use teloxide::dispatching::dialogue::{Dialogue, InMemStorage};
+use teloxide::dispatching::dialogue::Dialogue;
 use teloxide::prelude::*;
 
 use crate::domain::exchange::Exchange;
@@ -8,17 +8,18 @@ use super::{
     Deps,
     redaction::redact,
     states::{BotContext, DialogueState},
+    storage::ChatStorage,
 };
 use crate::usecase::{AddOutcome, RestartOutcome, StartOutcome, StopOutcome};
 
-type MyDialogue = Dialogue<DialogueState, InMemStorage<DialogueState>>;
-type MyBotContext = Dialogue<BotContext, InMemStorage<BotContext>>;
+type MyDialogue = Dialogue<DialogueState, ChatStorage<DialogueState>>;
+type MyBotContext = Dialogue<BotContext, ChatStorage<BotContext>>;
 
 pub fn routes() -> teloxide::dispatching::UpdateHandler<DependencyMap> {
     dptree::entry().branch(
         Update::filter_message()
-            .enter_dialogue::<Message, InMemStorage<DialogueState>, DialogueState>()
-            .enter_dialogue::<Message, InMemStorage<BotContext>, BotContext>()
+            .enter_dialogue::<Message, ChatStorage<DialogueState>, DialogueState>()
+            .enter_dialogue::<Message, ChatStorage<BotContext>, BotContext>()
             .branch(dptree::case![DialogueState::Start].endpoint(handle_start_state))
             .branch(dptree::case![DialogueState::ReceiveBotName].endpoint(receive_bot_name))
             .branch(

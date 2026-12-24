@@ -1,5 +1,5 @@
 // Rust
-use teloxide::dispatching::dialogue::{Dialogue, InMemStorage};
+use teloxide::dispatching::dialogue::Dialogue;
 use teloxide::prelude::*;
 use teloxide::utils::command::BotCommands;
 
@@ -7,12 +7,13 @@ use super::{
     Deps, keyboards,
     redaction::redact,
     states::{BotContext, DialogueState},
+    storage::ChatStorage,
 };
 use crate::domain::engine::Runtime;
 use crate::usecase::{SetPublicUrlOutcome, SetRuntimeOutcome, TelegramSender};
 
-type MyDialogue = Dialogue<DialogueState, InMemStorage<DialogueState>>;
-type MyBotContext = Dialogue<BotContext, InMemStorage<BotContext>>;
+type MyDialogue = Dialogue<DialogueState, ChatStorage<DialogueState>>;
+type MyBotContext = Dialogue<BotContext, ChatStorage<BotContext>>;
 
 #[derive(BotCommands, Clone)]
 #[command(description = "Available commands", rename_rule = "lowercase")]
@@ -45,8 +46,8 @@ pub fn routes() -> teloxide::dispatching::UpdateHandler<DependencyMap> {
     dptree::entry().branch(
         Update::filter_message()
             .filter_command::<Command>()
-            .enter_dialogue::<Message, InMemStorage<DialogueState>, DialogueState>()
-            .enter_dialogue::<Message, InMemStorage<BotContext>, BotContext>()
+            .enter_dialogue::<Message, ChatStorage<DialogueState>, DialogueState>()
+            .enter_dialogue::<Message, ChatStorage<BotContext>, BotContext>()
             .endpoint(dispatch_command),
     )
 }

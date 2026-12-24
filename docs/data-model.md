@@ -103,6 +103,26 @@ holds no data — and is tolerated rather than cleaned up.
 Operator commands for these rows: `python scripts/ops/pbtb_ops.py user-show |
 user-create | set-vip | set-role | user-status`; for a bot row's showcase link, `set-public-url`.
 
+### Telegram chat rows
+
+What the Telegram bot remembers between messages. The partition is the chat,
+not a tenant: the sender is resolved to an account again on every update.
+
+```
+Chat state    pk = "telegram_chat#<chat_id>",     sk = "dialogue" | "context"
+              Attributes: state (JSON), expires_at
+Update claim  pk = "telegram_update#<update_id>", sk = "claim"
+              Attributes: expires_at
+```
+
+`dialogue` is the step of a multi-message flow; during the add-bot flow it
+holds the exchange credentials entered so far, in the same table as the bot
+row they end up on. It is deleted when the flow ends and expires an hour after
+its last change. `context` is the selected bot (30 days). The update claim is
+written by the webhook function before it carries an update out, so a repeated
+delivery is dropped (48 hours). `expires_at` is the table's TTL attribute;
+deletion can lag, so chat state is checked against it on read.
+
 ### Row shapes and the readers
 
 Two readers walk rows without a sort-key condition: `find_by_user_id` queries

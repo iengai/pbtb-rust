@@ -156,7 +156,8 @@ rebuild):
      -target=module.network.aws_instance.nat \
      -target=aws_ssm_parameter.telebot_base_env \
      -target=module.lambda_task_state_change_handler \
-     -target=module.lambda_mcp_http
+     -target=module.lambda_mcp_http \
+     -target=module.lambda_telebot_webhook
    ```
    This recreates the NAT and (re)publishes `base-env`
    (`/scalable-cluster/dev/telebot/base-env`). If the same change also alters the

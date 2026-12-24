@@ -12,7 +12,7 @@ name: lambda-deploy
 # ubuntu-24.04 runner links against glibc 2.39 and could fail on the Lambda host.
 #
 # Manual only, so deploys are deliberate (mirrors telebot-deploy): the restart
-# lambda and mcp-http can act on live bots.
+# lambda, mcp-http and telebot-webhook can act on live bots.
 
 on:
   workflow_dispatch:
@@ -24,6 +24,7 @@ on:
         options:
           - task-state-change-handler
           - mcp-http
+          - telebot-webhook
           - hl-candle-collector
       publish:
         description: 'Publish an immutable Lambda version for rollback'
@@ -55,6 +56,10 @@ jobs:
             mcp-http)
               echo "FUNCTION_NAME=scalable-cluster-dev-mcp-http" >> "$GITHUB_ENV"
               echo "BIN_NAME=mcp_http" >> "$GITHUB_ENV"
+              ;;
+            telebot-webhook)
+              echo "FUNCTION_NAME=scalable-cluster-dev-telebot-webhook" >> "$GITHUB_ENV"
+              echo "BIN_NAME=telebot_webhook" >> "$GITHUB_ENV"
               ;;
             hl-candle-collector)
               echo "FUNCTION_NAME=scalable-cluster-dev-hl-candle-collector" >> "$GITHUB_ENV"
@@ -157,12 +162,14 @@ jobs:
       # event_handler.rs and returns before any ECS or DynamoDB call — NEVER
       # smoke-test that function with a real STOPPED event. The candle
       # collector takes the same event and returns before any S3 or
-      # Hyperliquid call. The MCP payload
-      # carries no bearer, so it is refused at the edge; a 401 is the pass.
+      # Hyperliquid call. The payload for the two Function URL handlers
+      # carries no credential, so it is refused at the edge; a 401 is the pass.
       - name: Smoke invoke
         run: |
           set -euo pipefail
-          if [ "${{ github.event.inputs.target }}" = "mcp-http" ]; then
+          HTTP=0
+          case "${{ github.event.inputs.target }}" in mcp-http|telebot-webhook) HTTP=1 ;; esac
+          if [ "$HTTP" = 1 ]; then
             PAYLOAD='{"version":"2.0","rawPath":"/","requestContext":{"http":{"method":"POST","path":"/"}},"headers":{"content-type":"application/json"},"body":"{}","isBase64Encoded":false}'
           else
             PAYLOAD='{"version":"0","source":"pbtb.smoke-test","detail-type":"SmokeTest","detail":{}}'
@@ -182,7 +189,7 @@ jobs:
           FERR=$(echo "$RESP" | jq -r '.FunctionError // "None"')
           [ "$STATUS" = "200" ] || { echo "unexpected StatusCode=$STATUS"; exit 1; }
           [ "$FERR" = "None" ] || { echo "FunctionError: $FERR"; cat response.json; exit 1; }
-          if [ "${{ github.event.inputs.target }}" = "mcp-http" ]; then
+          if [ "$HTTP" = 1 ]; then
             CODE=$(jq -r '.statusCode' response.json)
             [ "$CODE" = "401" ] || { echo "an unauthenticated request returned $CODE, not 401"; exit 1; }
           fi
