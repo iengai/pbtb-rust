@@ -42,4 +42,34 @@ describe("selectWindow", () => {
     const win = selectWindow({ points: days(0, 400) }, 1);
     expect(win.kind === "ok" && win.since).toBeNull();
   });
+
+  const traded = (day: number, return_pct: number, realized_usdt: number) => ({
+    ts: day * DAY,
+    index: 100 + return_pct,
+    return_pct,
+    realized_usdt,
+  });
+
+  it("draws a history of one day from the account's opening", () => {
+    for (const end of [undefined, 100 * DAY]) {
+      const win = selectWindow({ points: [traded(100, 2, 9)] }, 1, end);
+      if (win.kind !== "ok") throw new Error(win.reason);
+      expect(win.view.map((p) => [p.ts / DAY, Math.round(p.return_pct)])).toEqual([
+        [99, 0],
+        [100, 2],
+      ]);
+      expect([win.stats.days, win.stats.pnl, win.since! / DAY]).toEqual([1, 9, 100]);
+    }
+  });
+
+  it("leaves the opening out of a window that starts after it", () => {
+    const points = Array.from({ length: 100 }, (_, i) => traded(i + 1, i + 1, 1));
+    const win = selectWindow({ points }, 0);
+    expect(win.kind === "ok" && [win.view[0]!.ts / DAY, win.stats.days, win.since]).toEqual([70, 31, null]);
+  });
+
+  it("does not measure a re-funded first day from the money it replaced", () => {
+    const points = [traded(100, 0, 5)];
+    expect(selectWindow({ points, capital_resets: [100 * DAY] }, 1)).toMatchObject({ reason: "resetAfterWindow" });
+  });
 });

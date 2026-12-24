@@ -127,6 +127,11 @@ describe("monthlyReturns", () => {
     expect(monthlyReturns(series([100, 110, 121], start), 1).map((m) => m.month)).toEqual([1]);
   });
 
+  it("counts the first day of a series, also on the first of a month", () => {
+    const first = Date.UTC(2026, 1, 1) / 1000;
+    expect(monthlyReturns(series([105], first), 6).map((m) => [m.month, Math.round(m.ret)])).toEqual([[1, 5]]);
+  });
+
   it("starts afresh at a re-funding, inside a month or between two", () => {
     const wiped = [100, 1, 100, 120];
     expect(monthlyReturns(series(wiped, start, [start + 2 * DAY]), 6).map((m) => Math.round(m.ret))).toEqual([-99, 20]);

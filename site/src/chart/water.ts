@@ -3,7 +3,7 @@
 // components/Sea.tsx and the pages. X runs from 0 to 1000 (`VIEW_W`) whatever
 // the drawn width, because the pictures stretch sideways; y is in CSS pixels.
 
-import type { BotReturnSeries, ChartWindow, Period, ViewPoint } from "./returnCurve";
+import { type BotReturnSeries, type ChartWindow, type Period, type ViewPoint, withOpening } from "./returnCurve";
 
 const DAY = 86400;
 export const VIEW_W = 1000;
@@ -153,13 +153,16 @@ export function spread(labels: Label[], bottom: number): number[] {
 export type Month = { year: number; month: number; ret: number };
 
 /** The return of each calendar month (UTC), oldest first, at most `count` of them. A month's base is
- *  the last close before it, or its own first point when the series or a re-funded account starts
- *  inside it: nothing is measured across a re-funding, which replaced the capital. */
+ *  the last close before it, the account's opening when the series starts inside it, or the re-funding
+ *  day's own point when one falls inside it: nothing is measured across a re-funding, which replaced
+ *  the capital. */
 export function monthlyReturns(series: BotReturnSeries, count: number): Month[] {
-  const points = (series.points ?? []).slice().sort((a, b) => a.ts - b.ts);
+  const points = withOpening(series.points);
   const resets = series.capital_resets ?? [];
   const months: (Month & { base: number })[] = [];
   points.forEach((p, i) => {
+    // The opening is the first day's base; its own date may fall in the month before.
+    if (i === 0 && points.length > (series.points ?? []).length) return;
     const d = new Date(p.ts * 1000);
     const year = d.getUTCFullYear(),
       month = d.getUTCMonth();
