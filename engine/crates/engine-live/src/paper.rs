@@ -12,9 +12,10 @@ use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
+use engine_core::domain::spike::{SpikeWatch, SymbolFacts, Ticker, Trigger, eligible};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
-use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger};
+use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
 use engine_core::usecase::matching::{Liquidity, match_bar};
 
 use crate::envelope::PaperParams;
@@ -145,6 +146,14 @@ pub struct PaperTrader {
     pub prices: BTreeMap<String, f64>,
     /// Open time of the last 1h bar fed per symbol.
     pub last_bar: BTreeMap<String, Ms>,
+    /// `entry.spike`: the whole-market watch, the jumps waiting for their
+    /// delay, and the bot's symbol table.
+    pub spike: SpikeWatch,
+    pub pending: Vec<Trigger>,
+    pub facts: BTreeMap<String, SymbolFacts>,
+    /// The symbols held when the caller last said, for which 1h bars it
+    /// fetches under `entry.spike`.
+    pub held: BTreeSet<String>,
 }
 
 impl PaperTrader {
@@ -158,7 +167,93 @@ impl PaperTrader {
             min_qty: BTreeMap::new(),
             prices: BTreeMap::new(),
             last_bar: BTreeMap::new(),
+            spike: SpikeWatch::default(),
+            pending: Vec::new(),
+            facts: BTreeMap::new(),
+            held: BTreeSet::new(),
         }
+    }
+
+    /// `entry.spike`, at one whole-market snapshot taken at `now`: the watch
+    /// sees every listed USDT perpetual; a jump on an eligible flat symbol
+    /// waits for its delay, and those due open at this snapshot's prices as
+    /// taker, each position taking its resting orders at once while every
+    /// other symbol keeps its own. Held symbols take the snapshot's price.
+    pub fn on_tickers(
+        &mut self,
+        state: &mut PaperState,
+        tickers: &BTreeMap<String, Ticker>,
+        now: Ms,
+    ) -> Vec<Fill> {
+        let Some(spec) = self.cfg.entry.spike.clone() else {
+            return Vec::new();
+        };
+        let listed: BTreeMap<String, Ticker> = tickers
+            .iter()
+            .filter(|(s, _)| self.min_qty.contains_key(s.as_str()))
+            .map(|(s, t)| (s.clone(), *t))
+            .collect();
+        for (s, t) in &listed {
+            if state.account.positions.contains_key(s) {
+                self.prices.insert(s.clone(), t.price);
+            }
+        }
+        for t in self.spike.observe(&spec, now, &listed) {
+            let ok = !state.account.positions.contains_key(&t.symbol)
+                && eligible(&spec, &listed[&t.symbol], self.facts.get(&t.symbol));
+            tracing::info!(symbol = %t.symbol, price = listed[&t.symbol].price, eligible = ok, "[spike]");
+            if ok && !self.pending.iter().any(|p| p.symbol == t.symbol) {
+                self.pending.push(t);
+            }
+        }
+        let (due, wait): (Vec<Trigger>, Vec<Trigger>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|t| t.due <= now);
+        self.pending = wait;
+        let due: Vec<String> = due
+            .into_iter()
+            .map(|t| t.symbol)
+            .filter(|s| listed.contains_key(s))
+            .collect();
+        if due.is_empty() {
+            return Vec::new();
+        }
+        let mut prices = self.prices.clone();
+        for s in &due {
+            prices.insert(s.clone(), listed[s].price);
+        }
+        let market = spike_entries(
+            &self.cfg,
+            &DecisionInput {
+                now,
+                instruments: &self.instruments,
+                prices: &prices,
+                features: &self.features,
+                account: &state.account,
+            },
+            &due,
+        );
+        if market.is_empty() {
+            return Vec::new();
+        }
+        let plan = Plan {
+            market,
+            resting: state.resting.clone(),
+        };
+        let since = state.resting_since_ms;
+        let placed_at = state.placed_at.clone();
+        let mut fills = self.submit_plan(state, &plan, now, &prices);
+        state.resting_since_ms = since;
+        state.placed_at = placed_at;
+        let opened: BTreeSet<String> = fills.iter().map(|f| f.symbol.clone()).collect();
+        for s in &opened {
+            self.prices.insert(s.clone(), prices[s]);
+        }
+        if !opened.is_empty() {
+            fills.extend(self.replan_symbols(state, now, &prices, &BTreeSet::new(), &opened));
+            state.resting_since_ms = since;
+        }
+        fills
     }
 
     pub fn instruments(&self) -> &[Instrument] {
@@ -514,7 +609,9 @@ impl PaperTrader {
                     continue;
                 };
                 let settled = live || settled_by(&state.account, symbol, minute);
-                let placed_at = live.then(|| state.placed_at.remove(symbol)).flatten();
+                let placed_at = (live && settled)
+                    .then(|| state.placed_at.remove(symbol))
+                    .flatten();
                 // Resting orders only manage an open position.
                 if settled && state.account.positions.contains_key(symbol) {
                     checked.insert(symbol.clone());
@@ -1294,5 +1391,92 @@ mod tests {
             (fills[0].price, fills[0].reason),
             (99.5, Reason::TakeProfit)
         );
+    }
+
+    fn spike_trader() -> PaperTrader {
+        let v = serde_json::json!({
+            "version": 1, "name": "t", "side": "short",
+            "features": {}, "universe": {}, "score": { "terms": [] },
+            "entry": { "top_n": 1, "spike": {
+                "rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6,
+                "min_circulating_ratio": 0.6 } },
+            "ladder": { "initial": { "balance_fraction": 0.12 }, "max_legs": 1 },
+            "exit": { "scale_out": { "step": 0.03, "parts": 3, "readd": 0.02 } },
+            "risk": { "max_positions": 8 }
+        });
+        let cfg = StrategyConfig::from_json(&v.to_string()).unwrap();
+        let mut t = PaperTrader::new(cfg, PaperParams::default());
+        t.set_instruments(
+            ["A", "B"]
+                .iter()
+                .map(|s| Instrument {
+                    symbol: s.to_string(),
+                    listed_ms: 0,
+                    min_qty: 0.0,
+                    qty_step: 0.0,
+                    margin_tiers: Vec::new(),
+                })
+                .collect(),
+        );
+        let facts = SymbolFacts {
+            circulating_ratio: Some(0.9),
+            ..SymbolFacts::default()
+        };
+        t.facts = BTreeMap::from([("A".to_string(), facts)]);
+        t
+    }
+
+    fn snapshot(a: f64, b: f64) -> BTreeMap<String, Ticker> {
+        let t = |price| Ticker {
+            price,
+            change_24h: 0.0,
+        };
+        BTreeMap::from([
+            ("A".to_string(), t(a)),
+            ("B".to_string(), t(b)),
+            ("UNLISTED".to_string(), t(1.0)),
+        ])
+    }
+
+    #[test]
+    fn a_spike_opens_after_its_delay_at_that_snapshot_and_rests_the_first_part() {
+        let mut t = spike_trader();
+        let mut state = PaperState::new(100.0, 0);
+        let mut now = 0;
+        while now <= 600_000 {
+            assert!(
+                t.on_tickers(&mut state, &snapshot(1.0, 1.0), now)
+                    .is_empty()
+            );
+            now += 3_000;
+        }
+        // Both jump; B has no facts and is skipped.
+        assert!(
+            t.on_tickers(&mut state, &snapshot(1.2, 1.2), now)
+                .is_empty()
+        );
+        assert!(
+            t.on_tickers(&mut state, &snapshot(1.25, 1.25), now + 3_000)
+                .is_empty()
+        );
+        let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000);
+        assert_eq!(fills.len(), 1);
+        let f = &fills[0];
+        assert_eq!((f.symbol.as_str(), f.ts), ("A", now + 6_000));
+        assert!(
+            (f.qty * 1.3 - 12.0).abs() < 1e-9,
+            "12% of the balance at 1.3"
+        );
+        assert_eq!(state.resting.len(), 1);
+        let tp = &state.resting[0];
+        assert!(tp.reduce_only && (tp.qty * 3.0 - f.qty).abs() < 1e-9);
+        assert!(
+            matches!(tp.kind, OrderKind::Limit { price } if (price - f.price * 0.97).abs() < 1e-9)
+        );
+        assert!(!settled_by(
+            &state.account,
+            "A",
+            (now + 6_000).div_euclid(MINUTE_MS) * MINUTE_MS
+        ));
     }
 }

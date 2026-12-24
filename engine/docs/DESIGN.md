@@ -81,11 +81,29 @@ alike symbols with a band, a cadence or entry signals open only in the minute
 step.
 
 `symbols.<SYM>.initial` replaces `ladder.initial` for that symbol, in the
-same form; its adds scale from that first fill.
+same form; its adds scale from that first fill. `balance_fraction` sizes a
+first fill from the realised balance, without open profit or loss.
+
+`entry.spike` (paper only) opens no position at a scan. Paper takes a
+snapshot of every listed USDT perpetual's last price every `check_seconds`
+(`SpikeWatch`, `domain/spike.rs`); a symbol whose price stands `rise` above
+its lowest snapshot of the last `window_seconds` jumps, once until a
+snapshot below that level. A jump on a flat symbol that passes the spike's
+rules (24h change from the ticker, distance below the all-time high and
+circulating ratio from the bot's `symbol_table.json`; a missing fact fails)
+opens at the market at the first snapshot `delay_seconds` later, at that
+snapshot's price as taker (`spike_entries`, within the position and exposure
+limits), and its resting orders are placed at once.
+
+`exit.scale_out` closes a position in `parts` equal limits at `step`,
+`2 x step`, ... in favour of the average, each for its share of what is held
+then, the last for the rest; with `readd`, a limit at `readd` against the
+average re-opens everything those parts closed, and that add restarts the
+parts from the new average (`Position.reductions`, `Position.reduced_qty`).
 
 For each held position it either forces an exit (max
-hold, per-symbol loss cap, trailing retrace, signal exit) or emits the resting take-profit,
-stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
+hold, per-symbol loss cap, trailing retrace, signal exit) or emits the resting take-profit
+(or the next scale-out part and its re-add), stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
 of cross-sectional percentiles of the score features (with no score terms, in
 the order of `universe.include`), takes the top N, keeps
 those passing every entry condition, and opens them (by market order, or at the
@@ -245,5 +263,15 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   add at its own distance) rest every add at once. Any other ladder rests one
   add at a time: a leg reached after another in the same candle waits for the
   next candle.
+- `entry.spike` reads the window's low from 3-second snapshots of the last
+  price, not from every trade, so a dip between snapshots is not its low and
+  a jump can trigger later or not at all. Snapshots pause while paper
+  matches a minute (a few seconds), and the watch starts empty after a
+  restart, so nothing triggers in its first window. The backtest has no
+  snapshots and cannot run it.
+- `exit.scale_out` places one part at a time, so a minute that runs through
+  two levels fills one and the next from the next minute; a re-add and a
+  part reached in one minute fill the add first (adverse first). A spike
+  entry's orders match from the minute after its fill.
 - Bybit's 5 USDT minimum notional is not applied to our broker-tagged orders
   (seen live), so `min_notional` defaults to 0.

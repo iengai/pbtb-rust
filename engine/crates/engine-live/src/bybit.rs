@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use engine_core::domain::market::{Candle, Instrument, Ms};
+use engine_core::domain::spike::Ticker;
 use engine_core::ports::PortError;
 use serde::Deserialize;
 use serde_json::Value;
@@ -244,6 +245,14 @@ impl BybitPublic {
             .await?;
         Ok(parse_tickers(&result))
     }
+
+    /// Last traded price and 24h change of every linear contract.
+    pub async fn tickers(&self) -> Result<BTreeMap<String, Ticker>, PortError> {
+        let result = self
+            .get("/v5/market/tickers", &[("category", "linear".to_string())])
+            .await?;
+        Ok(parse_full_tickers(&result))
+    }
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -314,6 +323,21 @@ fn parse_tickers(result: &Value) -> BTreeMap<String, f64> {
         .flatten()
         .filter_map(|t| Some((t["symbol"].as_str()?.to_string(), num(&t["lastPrice"])?)))
         .filter(|(_, p)| *p > 0.0)
+        .collect()
+}
+
+fn parse_full_tickers(result: &Value) -> BTreeMap<String, Ticker> {
+    result["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let ticker = Ticker {
+                price: num(&t["lastPrice"]).filter(|p| *p > 0.0)?,
+                change_24h: num(&t["price24hPcnt"])?,
+            };
+            Some((t["symbol"].as_str()?.to_string(), ticker))
+        })
         .collect()
 }
 
@@ -404,5 +428,18 @@ mod tests {
         let got = parse_tickers(&r);
         assert_eq!(got.len(), 1);
         assert_eq!(got["A"], 1.5);
+    }
+
+    #[test]
+    fn full_tickers_carry_the_24h_change_and_drop_the_incomplete() {
+        let r = json!({"list": [
+            {"symbol": "A", "lastPrice": "1.5", "price24hPcnt": "-0.052"},
+            {"symbol": "B", "lastPrice": "2"},
+            {"symbol": "C", "lastPrice": "0", "price24hPcnt": "0.1"}
+        ]});
+        let got = parse_full_tickers(&r);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got["A"].price, 1.5);
+        assert_eq!(got["A"].change_24h, -0.052);
     }
 }

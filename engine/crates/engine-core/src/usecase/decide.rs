@@ -8,7 +8,7 @@ use crate::domain::market::{Candle, DAY_MS, HOUR_MS, Instrument, MINUTE_MS, Ms, 
 use crate::domain::order::{Order, OrderKind, Plan, Reason};
 use crate::domain::signals::BarCondition;
 use crate::domain::strategy::{
-    AddMode, ExitTarget, LegAnchor, MaLevel, MarketGate, StrategyConfig, in_bounds,
+    AddMode, ExitTarget, LegAnchor, MaLevel, MarketGate, ScaleOut, StrategyConfig, in_bounds,
 };
 
 pub struct DecisionInput<'a> {
@@ -50,6 +50,28 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
             continue;
         }
         kept += 1;
+        if let Some(so) = &cfg.exit.scale_out {
+            scale_out(
+                cfg,
+                input,
+                so,
+                symbol,
+                pos,
+                equity,
+                total_notional,
+                &mut plan,
+            );
+            if let Some(sl) = cfg.exit.stop_loss {
+                let trigger = pos.side.adverse(pos.avg_price, sl);
+                plan.resting.push(close_order(
+                    symbol,
+                    pos,
+                    OrderKind::Stop { trigger },
+                    Reason::StopLoss,
+                ));
+            }
+            continue;
+        }
         if let Some(px) = closing_limit(cfg, acct, symbol, pos, input.now) {
             plan.resting.push(close_order(
                 symbol,
@@ -114,10 +136,127 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
         }
     }
 
-    if scanning && entry_due(cfg, input.now) && market_open(cfg, input) {
+    if cfg.entry.spike.is_none() && scanning && entry_due(cfg, input.now) && market_open(cfg, input)
+    {
         plan_entries(cfg, input, equity, total_notional, kept, &mut plan);
     }
     plan
+}
+
+/// `exit.scale_out`: the next partial close, and the re-add of what the
+/// partial closes took since the last opening or add fill.
+#[allow(clippy::too_many_arguments)]
+fn scale_out(
+    cfg: &StrategyConfig,
+    input: &DecisionInput,
+    so: &ScaleOut,
+    symbol: &str,
+    pos: &Position,
+    equity: f64,
+    total_notional: f64,
+    plan: &mut Plan,
+) {
+    let step = lot(input, symbol).1;
+    let n = pos.reductions.min(so.parts.saturating_sub(1));
+    let price = pos
+        .side
+        .favourable(pos.avg_price, so.step * f64::from(n + 1));
+    let left = so.parts - n;
+    let part = round_to_step(pos.qty / f64::from(left), step);
+    let mut close = close_order(symbol, pos, OrderKind::Limit { price }, Reason::TakeProfit);
+    if left > 1 && part > 0.0 && part < pos.qty {
+        close.qty = part;
+    }
+    plan.resting.push(close);
+    let Some(readd) = so.readd else {
+        return;
+    };
+    let qty = round_to_step(pos.reduced_qty, step);
+    let trigger = pos.side.adverse(pos.avg_price, readd);
+    if qty <= 0.0 || trigger <= 0.0 {
+        return;
+    }
+    if let Some(cap) = cfg.risk.max_total_exposure
+        && total_notional + qty * trigger > cap * equity
+    {
+        return;
+    }
+    plan.resting.push(Order {
+        symbol: symbol.to_string(),
+        side: pos.side,
+        order_side: pos.side.opening(),
+        qty,
+        kind: OrderKind::Limit { price: trigger },
+        reduce_only: false,
+        reason: Reason::Add,
+    });
+}
+
+/// `entry.spike`: market entries for the `due` symbols, in order, that are
+/// flat and priced, within the position, exposure and sizing limits that
+/// scan entries meet. Which symbols jumped and passed the spike's rules is
+/// the caller's to say.
+pub fn spike_entries(cfg: &StrategyConfig, input: &DecisionInput, due: &[String]) -> Vec<Order> {
+    let acct = input.account;
+    let equity = acct.equity(|s| input.price(s));
+    let mut out = Vec::new();
+    if equity <= 0.0 || !market_open(cfg, input) {
+        return out;
+    }
+    let mut total_notional = acct.total_notional(|s| input.price(s));
+    let mut slots = cfg.risk.max_positions.saturating_sub(acct.positions.len());
+    let excluded = |s: &str| {
+        cfg.universe.exclude.iter().any(|x| x == s)
+            || cfg
+                .universe
+                .include
+                .as_ref()
+                .is_some_and(|inc| !inc.iter().any(|x| x == s))
+    };
+    for symbol in due {
+        if slots == 0 {
+            break;
+        }
+        if acct.positions.contains_key(symbol) || excluded(symbol) {
+            continue;
+        }
+        let Some(price) = input.price(symbol) else {
+            continue;
+        };
+        let notional = cfg.initial(symbol).notional(equity, acct.balance);
+        let (min_qty, step) = lot(input, symbol);
+        let mut qty = round_to_step(notional / price, step);
+        if cfg.ladder.round_up_to_min_qty && qty < min_qty {
+            qty = min_qty;
+        }
+        if qty <= 0.0 {
+            continue;
+        }
+        let notional = qty * price;
+        if cfg
+            .risk
+            .max_total_exposure
+            .is_some_and(|cap| total_notional + notional > cap * equity)
+            || cfg
+                .risk
+                .max_symbol_exposure
+                .is_some_and(|cap| notional > cap * equity)
+        {
+            continue;
+        }
+        total_notional += notional;
+        slots -= 1;
+        out.push(Order {
+            symbol: symbol.clone(),
+            side: cfg.side,
+            order_side: cfg.side.opening(),
+            qty,
+            kind: OrderKind::Market,
+            reduce_only: false,
+            reason: Reason::Entry,
+        });
+    }
+    out
 }
 
 /// Where the position's closing limit rests at `now`: the timed exit in
@@ -498,7 +637,7 @@ fn plan_entries(
             Some(Some(level)) if cfg.side.sign() * (price - level) < 0.0 => OrderKind::Market,
             Some(_) => continue,
         };
-        let notional = cfg.initial(symbol).notional(equity);
+        let notional = cfg.initial(symbol).notional(equity, input.account.balance);
         let (min_qty, step) = lot(input, symbol);
         let mut qty = round_to_step(notional / price, step);
         if cfg.ladder.round_up_to_min_qty && qty < min_qty {
@@ -1998,5 +2137,105 @@ mod tests {
         c.entry.market_gates.clear();
         c.universe.include = None;
         assert_eq!(c.symbol_scope(), None);
+    }
+
+    fn spike_cfg(patch: &dyn Fn(&mut serde_json::Value)) -> Result<StrategyConfig, String> {
+        let mut v = serde_json::json!({
+            "version": 1, "name": "t", "side": "short",
+            "features": {},
+            "universe": {},
+            "score": { "terms": [] },
+            "entry": { "top_n": 1, "spike": { "rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6 } },
+            "ladder": { "initial": { "balance_fraction": 0.12 }, "max_legs": 1 },
+            "exit": { "scale_out": { "step": 0.03, "parts": 3, "readd": 0.02 } },
+            "risk": { "max_positions": 2 }
+        });
+        patch(&mut v);
+        StrategyConfig::from_json(&v.to_string()).map_err(|e| e.0)
+    }
+
+    #[test]
+    fn spike_entries_size_from_the_balance_and_fill_free_slots() {
+        let c = spike_cfg(&|_| {}).unwrap();
+        let (inst, prices, store) = world(4, &c);
+        let mut acct = Account::new(100.0);
+        acct.apply_fill("S3", &x(Side::Short, OrderSide::Sell, 0.1, 130.0, 0.0, 0));
+        // An open loss does not shrink the size: it reads the balance.
+        let input = DecisionInput {
+            now: HOUR_MS,
+            instruments: &inst,
+            prices: &prices,
+            features: &store,
+            account: &acct,
+        };
+        let due: Vec<String> = ["S3", "S0", "S1"].iter().map(|s| s.to_string()).collect();
+        let got = spike_entries(&c, &input, &due);
+        assert_eq!(got.len(), 1, "S3 is held and one slot is left");
+        assert_eq!(got[0].symbol, "S0");
+        assert!((got[0].qty * 100.0 - 12.0).abs() < 1e-9);
+        assert_eq!(got[0].order_side, OrderSide::Sell);
+        // Scan steps never open a spike strategy.
+        assert!(entries(&decide(&c, &input)).is_empty());
+    }
+
+    #[test]
+    fn scale_out_closes_in_thirds_and_re_adds_what_it_closed() {
+        let c = spike_cfg(&|_| {}).unwrap();
+        let (inst, mut prices, store) = world(1, &c);
+        prices.insert("S0".into(), 100.0);
+        let mut acct = Account::new(1000.0);
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Sell, 3.0, 100.0, 0.0, 0));
+        let resting = |acct: &Account| {
+            let input = DecisionInput {
+                now: HOUR_MS,
+                instruments: &inst,
+                prices: &prices,
+                features: &store,
+                account: acct,
+            };
+            let mut r: Vec<(Reason, f64, f64)> = decide(&c, &input)
+                .resting
+                .iter()
+                .map(|o| match o.kind {
+                    OrderKind::Limit { price } => (o.reason, o.qty, (price * 1e6).round() / 1e6),
+                    _ => unreachable!(),
+                })
+                .collect();
+            r.sort_by(|a, b| a.2.total_cmp(&b.2));
+            r
+        };
+        assert_eq!(resting(&acct), vec![(Reason::TakeProfit, 1.0, 97.0)]);
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Buy, 1.0, 97.0, 0.0, 1));
+        assert_eq!(
+            resting(&acct),
+            vec![(Reason::TakeProfit, 1.0, 94.0), (Reason::Add, 1.0, 102.0)]
+        );
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Buy, 1.0, 94.0, 0.0, 2));
+        assert_eq!(
+            resting(&acct),
+            vec![(Reason::TakeProfit, 1.0, 91.0), (Reason::Add, 2.0, 102.0)]
+        );
+        // The re-add restarts the parts from the new average.
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Sell, 2.0, 102.0, 0.0, 3));
+        let avg = (100.0 + 2.0 * 102.0) / 3.0;
+        let tp = ((avg * 0.97) * 1e6_f64).round() / 1e6;
+        assert_eq!(resting(&acct), vec![(Reason::TakeProfit, 1.0, tp)]);
+    }
+
+    #[test]
+    fn spike_and_scale_out_need_their_prerequisites() {
+        assert!(spike_cfg(&|_| {}).is_ok());
+        assert!(spike_cfg(&|v| v["entry"]["spike"]["rise"] = serde_json::json!(0)).is_err());
+        assert!(spike_cfg(&|v| v["entry"]["every_minute"] = serde_json::json!(true)).is_err());
+        assert!(spike_cfg(&|v| v["exit"]["take_profit"] = serde_json::json!(0.03)).is_err());
+        assert!(spike_cfg(&|v| v["exit"]["scale_out"]["parts"] = serde_json::json!(0)).is_err());
+        assert!(
+            spike_cfg(&|v| v["ladder"] = serde_json::json!({
+                "initial": { "quote": 1.0 }, "max_legs": 3,
+                "legs": [ { "distance": 0.1, "from": "avg_price", "qty_mult": 1.0 } ]
+            }))
+            .is_err()
+        );
+        assert_eq!(spike_cfg(&|_| {}).unwrap().symbol_scope(), Some(Vec::new()));
     }
 }

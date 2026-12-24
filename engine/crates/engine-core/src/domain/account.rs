@@ -39,6 +39,12 @@ pub struct Position {
     /// before the first and in state saved before it was recorded.
     #[serde(default)]
     pub best_close: f64,
+    /// Partial closes since the last opening or add fill.
+    #[serde(default)]
+    pub reductions: u32,
+    /// Quantity those partial closes took off.
+    #[serde(default)]
+    pub reduced_qty: f64,
 }
 
 impl Position {
@@ -350,6 +356,8 @@ impl Account {
                     // the best price restarts at the add.
                     p.best_price = price;
                     p.best_close = 0.0;
+                    p.reductions = 0;
+                    p.reduced_qty = 0.0;
                 }
                 None => {
                     self.positions.insert(
@@ -367,6 +375,8 @@ impl Account {
                             last_fill_ms: ts,
                             best_price: price,
                             best_close: 0.0,
+                            reductions: 0,
+                            reduced_qty: 0.0,
                         },
                     );
                     self.flat_range.remove(symbol);
@@ -394,6 +404,9 @@ impl Account {
             self.last_exit_ms.insert(symbol.to_string(), ts);
             self.flat_range.insert(symbol.to_string(), (price, price));
             effect.closed = true;
+        } else {
+            p.reductions += 1;
+            p.reduced_qty += q;
         }
         effect
     }

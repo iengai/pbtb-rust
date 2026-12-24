@@ -6,10 +6,12 @@
 //! - `strategy`: the config schema (universe, score, entry, ladder, exit, risk).
 //! - `account`: positions and how fills change them.
 //! - `order`: orders and the `Plan` a decision returns.
+//! - `spike`: the whole-market watch behind `entry.spike`.
 
 pub mod account;
 pub mod features;
 pub mod market;
 pub mod order;
 pub mod signals;
+pub mod spike;
 pub mod strategy;

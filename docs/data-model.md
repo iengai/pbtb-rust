@@ -168,6 +168,7 @@ Bucket: {project}-{env}-bot-configs
         ├── engine_live_state.json # The same bot's memory when it trades a real key
         ├── engine_live_fills/  # Its fills on the real account, one object per UTC day
         ├── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
+        ├── symbol_table.json   # Per-coin facts an engine bot's spike entries read
         └── closed_accounts/{name}/ # engine_state.json + engine_fills/ of a paper account started over
 ```
 
@@ -242,6 +243,12 @@ Bucket: {project}-{env}-bot-configs
   behind. To start the account over, stop the bot and move this file and
   `engine_fills/` together to `closed_accounts/<YYYYMMDD>/`: the collector draws
   each account kept there as an earlier curve ahead of the reset.
+- `{user_id}/{bot_id}/symbol_table.json` — facts per contract that a
+  self-built engine bot with `entry.spike` reads at its start and every hour
+  and never writes: `{"symbols": {"<SYMBOL>": {"circulating_ratio",
+  "ath", "copy_trading"}}}`, each optional. Whoever keeps the facts writes
+  it; without it, or for a contract it leaves out, every rule that needs a
+  fact fails.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`
   shape (`ts, symbol, side, order_side, qty, price, fee, reason`), for
