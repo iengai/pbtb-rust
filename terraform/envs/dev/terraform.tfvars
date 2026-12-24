@@ -100,17 +100,19 @@ passivbot_engines = {
   # build also keeps an immutable `v810-<git sha>` tag to roll back to (RUNBOOK
   # "pb-runner runtime").
   #
-  # 64 MB measured, not guessed: both rs bots sit at 16 MB RSS against the
-  # 96 MB placeholder this line launched with, so 64 keeps 4x headroom.
-  "8rs" = { image_tag = "v810", memory = 64, family_suffix = "-v8-rs", image_repo = "pb_runner", command = ["--live"] }
+  # 64 MiB measured, not guessed: the live bots peak at 29-37 MiB RSS, so it
+  # keeps at least 1.7x. cpu 32: CPU, not memory, is what fills a host (see
+  # `pbtb1`). A live bot averages an estimated 15-20 units and starts at 50-60
+  # (host CPU around starts, 2026-12-24); below 128 the value is reserved for
+  # placement without capping the start.
+  "8rs" = { image_tag = "v810", memory = 64, cpu = 32, family_suffix = "-v8-rs", image_repo = "pb_runner", command = ["--live"] }
   # pb-runner image for line 8's paper bots (API key `paper`), which launch
   # only from here (`EngineLine::keeps_paper_apart`). An immutable tag, so a
   # build made for paper bots never moves `v810`; a new build is a new tag here
   # and in `pb_runner.protected_tags` (main.tf). No `--live`: a paper bot
   # trades its simulated account regardless (runner D45), and a real key could
-  # only plan. 128 MiB is a placeholder: twice the `8rs` limit, to be measured
-  # on the first bot.
-  "8rs-paper" = { image_tag = "v810-c0759a6c21af825747427b84c6cbbf35c35cb416", memory = 128, family_suffix = "-v8-rs-paper", image_repo = "pb_runner" }
+  # only plan. Sized as `8rs`: hyperionx-paper peaks at 19 MiB (2026-12-24).
+  "8rs-paper" = { image_tag = "v810-c0759a6c21af825747427b84c6cbbf35c35cb416", memory = 64, cpu = 32, family_suffix = "-v8-rs-paper", image_repo = "pb_runner" }
   # pb-runner image of line 9 (`v900`, moving like `v810`). No `--live`: a
   # bot with a real key only plans and logs here until the line-9 shadow
   # has run, while a paper bot (API key `paper`) trades its simulated
