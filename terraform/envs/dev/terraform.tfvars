@@ -120,7 +120,7 @@ passivbot_engines = {
   # the refusal in `EngineLine::ensure_trades_real_money`. 384 MiB from paper
   # runs with 17 coins: 160-235 MB RSS over a day, with steps after native HSL
   # replays (D42).
-  "9rs" = { image_tag = "v900", memory = 384, family_suffix = "-v9-rs", image_repo = "pb_runner" }
+  "9rs" = { image_tag = "v900", memory = 384, shared_closes = true, family_suffix = "-v9-rs", image_repo = "pb_runner" }
   # The self-built engine's line 1 (engine/crates/engine-live, built by the
   # engine-image workflow into the pb-runner repo under the moving tag
   # `pbtb1`). Launched for a config with `engine: {name: "pbtb", major: 1}`,

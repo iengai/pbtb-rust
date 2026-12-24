@@ -48,6 +48,7 @@
 //!   makes the symbol's open pairs unavailable instead of forward-filling.
 
 use super::bot_params::{ConfigV9, PSIDES};
+use super::closes::SharedCloses;
 use super::emas::Candle;
 use super::entry_confirm::EntryConfirmations;
 use super::hsl::{self, CaptureInput, HslState, LedgerFill, Quote, Wave};
@@ -98,6 +99,9 @@ const CANDLE_MARGIN_ROWS: u64 = 120;
 /// candle phase normally keeps the tail current, and a longer gap is a cold
 /// window filled oldest-first.
 const HSL_STALE_TAIL_MS: u64 = 60 * ONE_MIN_MS;
+/// Newest shared closes compared with the exchange's before a start uses the
+/// file; they and a short downtime fit one 1000-row page.
+const SHARED_OVERLAP_MS: u64 = 60 * ONE_MIN_MS;
 /// Ticker fetches per cycle when a response lacks a symbol with exposure.
 const QUOTE_ATTEMPTS: u32 = 2;
 /// An unchanged forager selection is logged again after this long, as
@@ -185,6 +189,8 @@ pub struct LiveRunner9 {
     /// for each still end within `HSL_STALE_TAIL_MS` of the last finalized
     /// minute.
     hsl_failed: BTreeMap<String, bool>,
+    /// The HSL closes the line-9 bots of this host share (D54).
+    shared_closes: SharedCloses,
     /// Where the next candle refresh starts among the symbols without
     /// exposure.
     candle_cursor: usize,
@@ -272,6 +278,7 @@ impl LiveRunner9 {
             hsl: HslState::default(),
             hsl_m1: BTreeMap::new(),
             hsl_failed: BTreeMap::new(),
+            shared_closes: SharedCloses::default(),
             candle_feed: None,
             paper_tap: None,
             forager_log: [None, None],
@@ -285,6 +292,11 @@ impl LiveRunner9 {
             mono: Arc::new(move || start.elapsed().as_secs_f64()),
             cycles: 0,
         })
+    }
+
+    /// Read and write the HSL closes in the host's shared files.
+    pub fn share_closes(&mut self, dir: std::path::PathBuf) {
+        self.shared_closes = SharedCloses::new(dir);
     }
 
     /// Hedge mode on the account before the first write
@@ -1621,7 +1633,8 @@ impl LiveRunner9 {
     /// the symbol's source is the rows held so far, including the pages that
     /// arrived before the failure, as passivbot falls back to its candle
     /// cache (`hsl_candles.acquire`); a cold window (~130 requests) fills
-    /// across cycles. The failed read's tail is taken from the 1m candle
+    /// across cycles. A source without rows starts from the host's shared
+    /// closes once their newest hour matches the exchange's. The failed read's tail is taken from the 1m candle
     /// buffer when it reaches back to the held rows, as passivbot's cache
     /// holds the candle phase's rows. Held rows that still end more than
     /// `HSL_STALE_TAIL_MS` before the last finalized minute make the
@@ -1642,30 +1655,54 @@ impl LiveRunner9 {
         self.hsl_failed.clear();
         let keep = ((end.saturating_sub(floor)) / ONE_MIN_MS + 1) as usize;
         for symbol in symbols {
+            let mut shared = Vec::new();
             let since = match self.hsl_m1.get(&symbol).and_then(|r| r.last()) {
                 Some(c) if c.ts >= end => continue,
                 Some(c) => c.ts + ONE_MIN_MS,
-                None => floor,
+                None => {
+                    shared = self.shared_closes.read(&symbol, floor, end);
+                    shared.last().map_or(floor, |c| {
+                        (c.ts + ONE_MIN_MS)
+                            .saturating_sub(SHARED_OVERLAP_MS)
+                            .max(floor)
+                    })
+                }
             };
             let m1 = self.candles.get(&symbol).map_or(&[][..], |b| &b.m1[..]);
-            let local = minutes_from(m1, since, end);
-            let since = local.last().map_or(since, |c| c.ts + ONE_MIN_MS);
-            let buf = self.hsl_m1.entry(symbol.clone()).or_default();
-            merge_rows(buf, local, |c| c.ts, keep);
-            buf.retain(|c| c.ts >= floor);
-            if since > end {
-                continue;
+            let mut fresh = minutes_from(m1, since, end);
+            let missing = fresh.last().map_or(since, |c| c.ts + ONE_MIN_MS);
+            let mut fetched = Ok(());
+            if missing <= end {
+                let deadline = Instant::now() + ohlcv_retry::HSL_SOURCE_BUDGET;
+                let mut rows = Vec::new();
+                fetched = self
+                    .fetch_range_into(&mut rows, &symbol, "1m", missing, end, ONE_MIN_MS, deadline)
+                    .await;
+                fresh.extend(finalized(rows, end).iter().map(hsl::MinuteClose::from));
             }
-            let deadline = Instant::now() + ohlcv_retry::HSL_SOURCE_BUDGET;
-            let mut rows = Vec::new();
-            let fetched = self
-                .fetch_range_into(&mut rows, &symbol, "1m", since, end, ONE_MIN_MS, deadline)
-                .await;
             let buf = self.hsl_m1.entry(symbol.clone()).or_default();
-            let fresh = finalized(rows, end)
-                .iter()
-                .map(hsl::MinuteClose::from)
-                .collect();
+            if !shared.is_empty() {
+                // A complete read without a minute the file has contradicts it.
+                match confirms(&fresh, &shared, since).or(fetched.is_ok().then_some(false)) {
+                    Some(true) => {
+                        tracing::info!(%symbol, rows = shared.len(), "[closes] history read from the shared file");
+                        merge_rows(buf, shared, |c| c.ts, keep);
+                    }
+                    Some(false) => {
+                        tracing::warn!(%symbol, "[closes] shared file differs from the exchange; downloading");
+                        self.shared_closes.discard(&symbol);
+                        self.hsl_failed.insert(symbol, false);
+                        continue;
+                    }
+                    // The overlap was not read; the next cycle tries again.
+                    None => {
+                        tracing::warn!(%symbol, error = ?fetched.err(), "[hsl] 1m source read failed");
+                        self.hsl_failed.insert(symbol, false);
+                        continue;
+                    }
+                }
+            }
+            self.shared_closes.write(&symbol, &fresh);
             merge_rows(buf, fresh, |c| c.ts, keep);
             buf.retain(|c| c.ts >= floor);
             if let Err(e) = fetched {
@@ -1686,6 +1723,15 @@ impl LiveRunner9 {
         }
         Ok(())
     }
+}
+
+/// Whether `fresh` has the closes that `shared` ends with, from `since` on;
+/// `None` when it does not hold all of those minutes.
+fn confirms(fresh: &[hsl::MinuteClose], shared: &[hsl::MinuteClose], since: u64) -> Option<bool> {
+    let tail = &shared[shared.partition_point(|c| c.ts < since)..];
+    let same_minutes =
+        fresh.len() >= tail.len() && fresh.iter().zip(tail).all(|(a, b)| a.ts == b.ts);
+    same_minutes.then(|| fresh.iter().zip(tail).all(|(a, b)| a.close == b.close))
 }
 
 /// The 1m candle rows that continue an HSL source one minute at a time from
@@ -2973,5 +3019,165 @@ mod tests {
         assert!(close_first(&mut plan, &is_close, false).is_empty());
         assert_eq!(plan.creates.len(), 2);
         assert_eq!(plan.cancels.len(), 1);
+    }
+
+    /// Public 1m candles of one market, whose close is a function of the
+    /// minute; counts the rows served and can fail every read.
+    struct Klines {
+        shift: f64,
+        end_ms: std::sync::atomic::AtomicU64,
+        served: std::sync::atomic::AtomicUsize,
+        down: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl ExchangeClient for Klines {
+        async fn load_markets(
+            &self,
+        ) -> Result<Vec<pb_exchange_bybit::MarketSpec>, pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+        async fn fetch_balance(
+            &self,
+        ) -> Result<pb_exchange_bybit::Balance, pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+        async fn fetch_positions(&self) -> Result<Vec<Position>, pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+        async fn fetch_open_orders(
+            &self,
+        ) -> Result<Vec<pb_exchange_bybit::OpenOrder>, pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+        async fn fetch_tickers(
+            &self,
+        ) -> Result<Vec<pb_exchange_bybit::Ticker>, pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+        async fn fetch_ohlcv(
+            &self,
+            _symbol: &str,
+            _timeframe: &str,
+            since_ms: Option<u64>,
+            limit: usize,
+        ) -> Result<Vec<pb_exchange_bybit::Candle>, pb_exchange_bybit::ExchangeError> {
+            use std::sync::atomic::Ordering::Relaxed;
+            if self.down.load(Relaxed) {
+                return Err(pb_exchange_bybit::ExchangeError::Rejected {
+                    code: "down".into(),
+                    msg: String::new(),
+                });
+            }
+            let first = since_ms.unwrap() / ONE_MIN_MS;
+            // Five pages a call, as the Bybit client serves them.
+            let last = (first + 5 * limit as u64).min(self.end_ms.load(Relaxed) / ONE_MIN_MS);
+            self.served.fetch_add((last - first) as usize, Relaxed);
+            Ok((first..last)
+                .map(|m| {
+                    let c = 100.0 + self.shift + (m % 977) as f64 / 7.0;
+                    [(m * ONE_MIN_MS) as f64, c, c, c, c, 1.0]
+                })
+                .collect())
+        }
+        async fn fetch_fills(
+            &self,
+            _: Option<&str>,
+            _: Option<u64>,
+            _: Option<u64>,
+        ) -> Result<Vec<Fill>, pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+        async fn fetch_closed_pnl(
+            &self,
+            _: Option<u64>,
+            _: Option<u64>,
+        ) -> Result<Vec<ClosedPnl>, pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+        async fn create_orders(
+            &self,
+            _: &[pb_exchange_bybit::NewOrder],
+        ) -> Vec<pb_exchange_bybit::OrderResult<pb_exchange_bybit::OpenOrder>> {
+            unreachable!()
+        }
+        async fn cancel_orders(
+            &self,
+            _: &[(String, String)],
+        ) -> Vec<pb_exchange_bybit::OrderResult<pb_exchange_bybit::CancelAck>> {
+            unreachable!()
+        }
+        async fn set_hedge_mode(&self) -> Result<(), pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+        async fn configure_symbol(
+            &self,
+            _: &str,
+            _: f64,
+            _: pb_exchange_bybit::MarginMode,
+        ) -> Result<(), pb_exchange_bybit::ExchangeError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_reads_the_hsl_history_from_the_shared_closes() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let raw = include_str!("../../../../tests/fixtures/configs/fake_v9/tm_hslcoin.json");
+        let cfg = ConfigV9::new(serde_json::from_str(raw).unwrap()).unwrap();
+        let dir = std::env::temp_dir().join(format!("shared-closes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = 1_798_000_000_000;
+        let later = now + 20 * ONE_MIN_MS;
+        let start = |shift: f64| {
+            let client = Arc::new(Klines {
+                shift,
+                end_ms: later.into(),
+                served: 0.into(),
+                down: false.into(),
+            });
+            let mut runner =
+                LiveRunner9::new(cfg.clone(), client.clone(), Arc::new(|| 0), true).unwrap();
+            runner.share_closes(dir.clone());
+            (client, runner)
+        };
+        let symbol = "A/USDT:USDT";
+        let positions = [Position {
+            symbol: symbol.into(),
+            ..held(PositionSide::Long)
+        }];
+        let (client, mut first) = start(0.0);
+        first.refresh_hsl_sources(now, &positions).await.unwrap();
+        let whole = first.hsl_m1[symbol].len();
+        assert!(client.served.load(Relaxed) >= whole && whole > 2000);
+
+        // A later start gets the same rows after reading the newest hour and
+        // the 20 minutes since.
+        first.refresh_hsl_sources(later, &positions).await.unwrap();
+        let (client, mut second) = start(0.0);
+        second.refresh_hsl_sources(later, &positions).await.unwrap();
+        assert_eq!(second.hsl_m1, first.hsl_m1);
+        assert!(second.hsl_failed.is_empty());
+        assert!(client.served.load(Relaxed) <= 80);
+
+        // Unconfirmed rows are not used, and confirmed once the read works.
+        let (client, mut third) = start(0.0);
+        client.down.store(true, Relaxed);
+        third.refresh_hsl_sources(later, &positions).await.unwrap();
+        assert!(third.hsl_m1[symbol].is_empty());
+        assert!(!third.hsl_failed[symbol]);
+        client.down.store(false, Relaxed);
+        third.refresh_hsl_sources(later, &positions).await.unwrap();
+        assert_eq!(third.hsl_m1, first.hsl_m1);
+
+        // Closes the exchange does not confirm are dropped and downloaded.
+        let (client, mut fourth) = start(1.0);
+        fourth.refresh_hsl_sources(later, &positions).await.unwrap();
+        assert!(fourth.hsl_m1[symbol].is_empty());
+        fourth.refresh_hsl_sources(later, &positions).await.unwrap();
+        assert_eq!(fourth.hsl_m1[symbol].len(), first.hsl_m1[symbol].len());
+        assert!(client.served.load(Relaxed) > whole);
+        assert_ne!(fourth.hsl_m1, first.hsl_m1);
     }
 }

@@ -2,6 +2,18 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-24 -- a line-9 start reads its HSL history from shared files
+
+**Changed.** Line-9 bots keep their 1m closes in a volume of the host and a
+start reads them there, confirmed by one page per symbol (D54).
+
+**Verified.** Unit tests and a runner test over a simulated exchange. No
+container has mounted the volume yet.
+
+**Next.** Scoped apply of the `9rs` task definition, v900 rebuild, then two
+starts of the paper bot: the first fills the files, the second should log
+`[closes] history read` and have its hard stop within half a minute.
+
 ## 2026-12-24 -- a held short is planned with a negative size
 
 **Changed.** Both lines hand the engine a held position with the sign of its
