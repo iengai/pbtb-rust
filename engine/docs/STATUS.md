@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- spike entries and scale-out exits
+
+**Changed.** Workspace 0.2.9, new optional fields (no existing config changes): `entry.spike`, `exit.scale_out`, the sizing `balance_fraction` (`docs/DESIGN.md`, Decision step), and a bot's `symbol_table.json`. `Position.reductions` and `Position.reduced_qty` are new in the saved account and default to 0. `entry.spike` and `exit.scale_out` run on paper only, and `pbtb-bt` and `pbtb-bc` refuse `entry.spike`; a real account refuses them. Why: Mark S. (short-only) shorts any perpetual that jumps 10% over its 10-minute low within seconds, and closes in thirds with a re-add; the hourly engine could not express that.
+
+**Verified.** Unit tests for the watch, the rules, sizing, the parts and the re-add, and a paper test from snapshots to the fill and its first part.
+
+**Next.** Build the engine image, measure the paper bot's CPU and memory with the whole-market snapshots, start a Mark S. paper bot, compare its fills with the reference replay of the same days.
+
 ## 2026-12-23 -- trailing exit on closes and a recent high
 
 **Changed.** Workspace 0.2.8, `exit.trailing.threshold_on_close` and `exit.trailing.recent_high` (`docs/DESIGN.md`, Decision step); no existing config changes. `Position.best_close` is new in the saved account and defaults to 0, so a position held across the update counts closes from then on. Why: Iron Edge closes at the market only on such a run; the rule without them closed 23 of 166 real cycles early.

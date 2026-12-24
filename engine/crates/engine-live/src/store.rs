@@ -1,5 +1,5 @@
 //! Where a bot keeps what must outlive its task: the account, a paper bot's
-//! resting orders and the fill log.
+//! resting orders and the fill log; and what a bot reads that others keep.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use engine_core::domain::account::Account;
 use engine_core::domain::market::Ms;
 use engine_core::domain::order::Order;
+use engine_core::domain::spike::SymbolFacts;
 use serde::{Deserialize, Serialize};
 
 /// The paper account between tasks.
@@ -243,6 +244,21 @@ pub async fn load_state(store: &dyn ObjectStore) -> anyhow::Result<Option<PaperS
 
 pub async fn save_state(store: &dyn ObjectStore, state: &PaperState) -> anyhow::Result<()> {
     store.put(STATE_OBJECT, serde_json::to_string(state)?).await
+}
+
+/// `entry.spike`'s facts per contract, written by whoever keeps them (the
+/// bot only reads it): `{"symbols": {"<SYMBOL>": {"circulating_ratio": ..,
+/// "ath": .., "copy_trading": ..}}}`. Re-read every hour.
+pub const SYMBOL_TABLE_OBJECT: &str = "symbol_table.json";
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct SymbolTable {
+    #[serde(default)]
+    pub symbols: BTreeMap<String, SymbolFacts>,
+}
+
+pub async fn load_symbol_table(store: &dyn ObjectStore) -> anyhow::Result<Option<SymbolTable>> {
+    load(store, SYMBOL_TABLE_OBJECT).await
 }
 
 pub async fn load_live_state(store: &dyn ObjectStore) -> anyhow::Result<Option<LiveState>> {

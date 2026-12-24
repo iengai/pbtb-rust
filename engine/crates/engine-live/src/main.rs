@@ -147,6 +147,11 @@ where
 /// strategy that names its symbols never needs the whole market's bars,
 /// which keep the hourly step from deciding minutes late.
 fn scoped(trader: &PaperTrader, state: &PaperState, list: Vec<Instrument>) -> Vec<Instrument> {
+    // Spike entries are not limited to the symbols whose bars are read;
+    // only the bars are scoped.
+    if trader.cfg.entry.spike.is_some() {
+        return list;
+    }
     let Some(scope) = trader.cfg.symbol_scope() else {
         return list;
     };
@@ -157,6 +162,7 @@ fn scoped(trader: &PaperTrader, state: &PaperState, list: Vec<Instrument>) -> Ve
 
 /// Who the 1h bars go to.
 trait HourSink {
+    /// The symbols whose 1h bars it reads.
     fn symbols(&self) -> Vec<String>;
     /// Open time of the last 1h bar fed.
     fn last_bar(&self, symbol: &str) -> Option<Ms>;
@@ -164,9 +170,16 @@ trait HourSink {
 }
 
 impl HourSink for PaperTrader {
+    /// Every instrument; under `entry.spike` only the scope and the symbols
+    /// held, the ones whose exits and stale closes read bars.
     fn symbols(&self) -> Vec<String> {
-        let list = self.instruments().iter();
-        list.map(|i| i.symbol.clone()).collect()
+        let list = self.instruments().iter().map(|i| i.symbol.clone());
+        match (&self.cfg.entry.spike, self.cfg.symbol_scope()) {
+            (Some(_), Some(scope)) => list
+                .filter(|s| scope.contains(s) || self.held.contains(s))
+                .collect(),
+            _ => list.collect(),
+        }
     }
     fn last_bar(&self, symbol: &str) -> Option<Ms> {
         self.last_bar.get(symbol).copied()
@@ -282,6 +295,62 @@ async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut Pap
     state.funding_through.retain(|s, _| held.contains_key(s));
 }
 
+/// Reloads `entry.spike`'s symbol table; a missing or unreadable one keeps
+/// the last loaded.
+async fn load_facts(store: &dyn ObjectStore, trader: &mut PaperTrader) {
+    if trader.cfg.entry.spike.is_none() {
+        return;
+    }
+    match store::load_symbol_table(store).await {
+        Ok(Some(t)) => {
+            tracing::info!(symbols = t.symbols.len(), "symbol table");
+            trader.facts = t.symbols;
+        }
+        Ok(None) => tracing::warn!("no symbol table: spikes on symbols without facts are skipped"),
+        Err(e) => tracing::error!("symbol table: {e}; keeping the last one"),
+    }
+}
+
+/// `entry.spike`: whole-market snapshots every `check_seconds`, on the
+/// clock's multiples, until `until`.
+async fn watch_spikes(
+    market: &BybitPublic,
+    store: &dyn ObjectStore,
+    trader: &mut PaperTrader,
+    state: &mut PaperState,
+    until: Ms,
+) {
+    let Some(every) = trader
+        .cfg
+        .entry
+        .spike
+        .as_ref()
+        .map(|s| Ms::from(s.check_seconds) * 1000)
+    else {
+        sleep_until(until).await;
+        return;
+    };
+    loop {
+        let tick = (now_ms().div_euclid(every) + 1) * every;
+        if tick >= until {
+            sleep_until(until).await;
+            return;
+        }
+        sleep_until(tick).await;
+        match market.tickers().await {
+            Ok(t) => {
+                trader.held = state.account.positions.keys().cloned().collect();
+                let fills = trader.on_tickers(state, &t, now_ms());
+                if !fills.is_empty() {
+                    record(store, store::FILLS_LOG, &fills).await;
+                    save(store, state).await;
+                }
+            }
+            Err(e) => tracing::warn!("tickers: {e}"),
+        }
+    }
+}
+
 async fn save(store: &dyn ObjectStore, state: &PaperState) {
     if let Err(e) = store::save_state(store, state).await {
         tracing::error!("saving the paper account: {e}");
@@ -351,6 +420,8 @@ async fn main() {
     let market = BybitPublic::new(BASE_URL).unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
     let warmup = i64::from(cfg.paper.warmup_hours) * HOUR_MS;
     let mut trader = PaperTrader::new(cfg.strategy, cfg.paper);
+    trader.held = state.account.positions.keys().cloned().collect();
+    load_facts(store, &mut trader).await;
 
     // Warm up on every 1h bar closed by the current hour.
     let mut hour = now_ms().div_euclid(HOUR_MS) * HOUR_MS;
@@ -416,6 +487,8 @@ async fn main() {
                 let list = scoped(&trader, &state, list);
                 trader.set_instruments(list);
             }
+            load_facts(store, &mut trader).await;
+            trader.held = state.account.positions.keys().cloned().collect();
             feed_hours(&market, &mut trader, hour - warmup, hour).await;
             let tickers = retry("tickers", || market.prices())
                 .await
@@ -455,7 +528,8 @@ async fn main() {
         }
 
         let next_minute = (now_ms().div_euclid(MINUTE_MS) + 1) * MINUTE_MS + SETTLE_MS;
-        sleep_until(next_minute.min(hour + SETTLE_MS)).await;
+        let until = next_minute.min(hour + SETTLE_MS);
+        watch_spikes(&market, store, &mut trader, &mut state, until).await;
     }
 }
 

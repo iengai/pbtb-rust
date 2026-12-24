@@ -185,6 +185,8 @@ mod tests {
             last_fill_ms: 0,
             best_price: avg,
             best_close: 0.0,
+            reductions: 0,
+            reduced_qty: 0.0,
         }
     }
 

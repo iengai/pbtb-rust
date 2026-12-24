@@ -211,6 +211,9 @@ impl<'a> Scorer<'a> {
             set_pointer(&mut cfg_json, ptr, v.clone())?;
         }
         let mut cfg = StrategyConfig::from_json(&cfg_json.to_string())?;
+        if cfg.entry.spike.is_some() {
+            anyhow::bail!("entry.spike runs on paper only: the backtest has no ticker snapshots");
+        }
         if let (Some(k), Some(s)) = (t.seed, cfg.entry.sessions.as_mut()) {
             s.seed = k;
         }
