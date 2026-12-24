@@ -1,7 +1,7 @@
 // The per-bot return series written by the daily_pnl_snapshot Lambda, and the
 // windowing and re-basing that turn it into the curve a page draws.
 // A series (a BotReturnSeries) reaches the page through `GET
-// /api/v1/bots/{id}/returns`, for the bot's owner, or as the showcase's
+// /api/v1/bots/{id}/returns` or `/overview`, for the bot's owner, or as the showcase's
 // public `bots/{id}.json`. It carries a time-weighted return
 // index (cumulative return %, deposit-neutral) and, for the owner, the
 // realized PnL per day in the exchange's settlement coin (the `usdt` fields

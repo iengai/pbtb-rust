@@ -1,6 +1,8 @@
 // Response shapes of `/api/v1` (docs/web-api.md). No route ever carries a
 // strategy's parameters or exchange keys, so none of these do.
 
+import type { BotReturnSeries } from "../chart/returnCurve";
+
 export type Phase = "starting" | "running" | "stopping" | "stopped";
 export type Runtime = "py" | "rs";
 
@@ -44,6 +46,13 @@ export type BotDetail = BotSummary & {
   config: ConfigDescription | null;
   /** What the current task runs; null when the bot has no live task or ECS could not say. */
   image?: TaskImage | null;
+};
+
+export type BotOverview = BotSummary & {
+  /** Null on a bot with no config, or whose config could not be read. */
+  config: ConfigDescription | null;
+  /** Null until the daily collector has written a series, or when it could not be read. */
+  returns: BotReturnSeries | null;
 };
 
 export type TaskImage = {
