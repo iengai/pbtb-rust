@@ -2,6 +2,24 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-24 -- a held short is planned with a negative size
+
+**Changed.** Both lines hand the engine a held position with the sign of its
+side (`Position::signed_size`), as passivbot does, and line 9's HSL capture
+gets the same. Bybit and the paper account report sizes unsigned: the engine
+planned no close for a short that came in positive, and line 9's HSL called
+its scope unavailable, so the hard stop could not act.
+
+**Verified.** `line_8_closes_and_adds_to_a_short` and
+`line_9_closes_a_short_and_its_hsl_reads_it`, the runners on a paper account;
+both fail without the sign. Every non-zero short in the recordings is
+negative, so they could not show this.
+
+**Next.** `8rs-paper` image, then the ENA short paper bot from a fresh
+account: close, adds, and the re-entry after the first close. No line-8 short
+on a real key before that, and none on line 9 before a line-9 paper short has
+been checked the same way.
+
 ## 2026-12-24 -- line 9 resumes an interrupted anchor backfill
 
 **Changed.** A trailing backfill cut short keeps its 1000-row pages and the

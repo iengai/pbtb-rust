@@ -1113,7 +1113,7 @@ impl LiveRunner {
                 let pos = positions
                     .iter()
                     .find(|p| p.symbol == *symbol && p.pside == pside);
-                let size = pos.map_or(0.0, |p| p.size);
+                let size = pos.map_or(0.0, |p| p.signed_size());
                 let price = pos.map_or(0.0, |p| p.entry_price);
                 let side_orders: Vec<&OpenOrder> = orders
                     .iter()

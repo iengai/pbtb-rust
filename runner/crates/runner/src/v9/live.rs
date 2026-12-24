@@ -1119,7 +1119,7 @@ impl LiveRunner9 {
                 let pos = positions
                     .iter()
                     .find(|p| p.symbol == *s && p.pside == pside);
-                let size = pos.map_or(0.0, |p| p.size);
+                let size = pos.map_or(0.0, |p| p.signed_size());
                 let resting_entry = size == 0.0
                     && open_orders.iter().any(|o| {
                         o.symbol == *s
@@ -1254,7 +1254,7 @@ impl LiveRunner9 {
             let size = positions
                 .iter()
                 .find(|p| p.symbol == symbol && p.pside == pside)
-                .map(signed_size);
+                .map(Position::signed_size);
             close_unavailable.sides.insert((symbol, pside), size);
         }
         let stop = PbMode::parse(
@@ -1476,7 +1476,7 @@ impl LiveRunner9 {
             .map(|p| {
                 (
                     (p.symbol.clone(), pside_name(p.pside)),
-                    (p.size, p.entry_price),
+                    (p.signed_size(), p.entry_price),
                 )
             })
             .collect();
@@ -1990,15 +1990,6 @@ fn pside_of<T: serde::Serialize>(p: &T) -> Result<PositionSide> {
         Some("long") => Ok(PositionSide::Long),
         Some("short") => Ok(PositionSide::Short),
         other => bail!("unknown position side {other:?}"),
-    }
-}
-
-/// A position's size with the sign of its side.
-fn signed_size(p: &Position) -> f64 {
-    if p.pside == PositionSide::Short {
-        -p.size.abs()
-    } else {
-        p.size.abs()
     }
 }
 
