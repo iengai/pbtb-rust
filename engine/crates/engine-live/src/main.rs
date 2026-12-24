@@ -399,8 +399,8 @@ async fn watch_spikes(
                             )
                         })
                         .collect();
-                    // The reads must end inside one check; the rest wait for
-                    // the next snapshot, the nearest to `rise` first.
+                    // The reads must end inside one check: the highest above their
+                    // low go first, the rest wait for the next snapshot.
                     want.sort_by(|a, b| b.0.total_cmp(&a.0));
                     let fit = (every / REQUEST_GAP.as_millis() as Ms)
                         .saturating_sub(2)
@@ -423,7 +423,7 @@ async fn watch_spikes(
 }
 
 /// Gives the spike watch the completed one-minute bars of its window for
-/// `symbols`; a symbol whose fetch fails keeps its snapshots only.
+/// `symbols`; a symbol whose fetch fails keeps what the watch already holds.
 async fn add_minute_lows(
     market: &BybitPublic,
     trader: &mut PaperTrader,

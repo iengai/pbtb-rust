@@ -228,10 +228,10 @@ pub struct SpikeEntry {
     #[serde(default)]
     pub loss_cooldown_hours: Option<f64>,
     /// With a value, the window's low also takes the lows of the completed
-    /// one-minute bars inside it, for every symbol at least this fraction
-    /// above its low (a price between two snapshots may have gone lower), and
-    /// a start reads the last window of bars of every symbol first, so it
-    /// watches at once.
+    /// one-minute bars inside it, for symbols at least this fraction above
+    /// their low (a price between two snapshots may have gone lower), as
+    /// many per check as the request pace allows, and a start reads the last
+    /// window of bars of every symbol first, so it watches at once.
     pub minute_lows_above: Option<f64>,
 }
 

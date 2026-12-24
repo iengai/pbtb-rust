@@ -75,8 +75,8 @@ pub struct SpikeWatch {
 const MINUTE: Ms = 60_000;
 
 impl SpikeWatch {
-    /// Adds completed one-minute bars `(open, low)` of a symbol; bars it
-    /// already has are skipped.
+    /// Adds completed one-minute bars `(open, low)` of a symbol; only bars newer
+    /// than the newest one held are kept.
     pub fn add_bars(&mut self, symbol: &str, bars: &[(Ms, f64)]) {
         let q = self.bars.entry(symbol.to_string()).or_default();
         for &(ts, low) in bars {
@@ -121,8 +121,8 @@ impl SpikeWatch {
     /// Takes one snapshot at `now` and returns the symbols that rose to the
     /// trigger level in it: a symbol counts again only after one snapshot
     /// below the level. Nothing triggers until the watch has seen a whole
-    /// window, or holds one of bars (`seed`), so its low is never read on a
-    /// partial one, and the first snapshot never triggers.
+    /// window of snapshots or is seeded (`seed`), and the first snapshot
+    /// never triggers.
     pub fn observe(
         &mut self,
         spec: &SpikeEntry,
