@@ -68,9 +68,10 @@ COMPLETE = {"missing_minutes": 0, "missing_funding": []}
 
 
 class Refining(unittest.TestCase):
-    def refine(self, engine: FakeEngine, a_job: bet.Job, fill_stores: bool = True, launched: int = 0):
+    def refine(self, engine: FakeEngine, a_job: bet.Job, fill_stores: bool = True, launched: int = 0, store: str = "h1"):
         with tempfile.TemporaryDirectory() as out:
             runner = backtester(engine, fill_stores)
+            runner.args.store = store
             runner.args.instruments = Path(out) / "instruments.json"
             runner.args.instruments.write_text(
                 json.dumps([{"symbol": "AUSDT", "launchTime": str(launched)}]), encoding="utf-8")
@@ -79,6 +80,13 @@ class Refining(unittest.TestCase):
     def test_a_listing_hour_is_let_through_after_one_download(self):
         engine = FakeEngine([COMPLETE | {"missing_minutes": n} for n in (3, 1)], [fill(0, "buy", 1, 1)])
         self.refine(engine, job(), launched=START_MS - 14 * 60_000)
+        self.assertEqual((len(engine.named("backtest")), len(engine.named("fill-1m"))), (2, 1))
+
+    def test_a_delisting_hour_is_let_through_after_one_download(self):
+        engine = FakeEngine([COMPLETE | {"missing_minutes": 1}] * 2, [fill(0, "buy", 1, 1)])
+        with tempfile.TemporaryDirectory() as store:
+            (Path(store) / "AUSDT.npy").write_bytes(b"header" + bet.BAR.pack(START_MS, 1, 1, 1, 1, 0, 0))
+            self.refine(engine, job(), store=store)
         self.assertEqual((len(engine.named("backtest")), len(engine.named("fill-1m"))), (2, 1))
 
     def test_only_the_first_hour_after_a_listing_is_let_through(self):

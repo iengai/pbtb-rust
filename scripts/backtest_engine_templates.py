@@ -18,8 +18,8 @@ The stores are ``pbtb-bt``'s own (``engine/AGENTS.md`` has the commands). The
 script tops them up from Bybit as each template needs, ``--passivbot-root``
 backing the 1h and 1m ones, and repeats a run until every hour it matched was on
 1m candles and every coin it traded had its funding fetched for the window. The
-hour a coin was listed or delisted in never has all 60 candles and runs on its
-1h bar. A template that does not get there fails and keeps the artifact it had.
+hour a coin was listed in, or delisted in without a trade, never has all 60
+candles and runs on its 1h bar. A template that does not get there fails and keeps the artifact it had.
 ``--no-fill`` runs on what the stores hold.
 
 A template runs from ``--start-date`` (its own ``backtest.start_date`` without
