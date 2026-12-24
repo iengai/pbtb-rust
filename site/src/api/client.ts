@@ -123,6 +123,9 @@ export const api = {
   getBot: (id: string) => request<BotDetail>("GET", `/bots/${encodeURIComponent(id)}`),
   addBot: (body: { name: string; exchange: string; api_key: string; secret_key: string; overwrite?: boolean }) =>
     request<{ status: "added" | "overwritten"; bot: BotSummary }>("POST", "/bots", body),
+  /** Create a live bot, switched off, that runs a paper bot's config on a real key; 409 `already_exists` for a taken name. */
+  goLive: (id: string, body: { name: string; api_key: string; secret_key: string; leverage?: number }) =>
+    request<{ status: "created"; bot: BotSummary }>("POST", `/bots/${encodeURIComponent(id)}/go-live`, body),
   deleteBot: (id: string) =>
     request<{ status: "deleted" }>("DELETE", `/bots/${encodeURIComponent(id)}`, { confirm: id }),
   startBot: (id: string) =>

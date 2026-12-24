@@ -95,6 +95,20 @@ export const bots: typeof en = {
     deleteHint: "删除时需要输入机器人 ID，这会移除已存储的 API Key 和配置，但不会改动交易所账户。",
   },
 
+  // --- BotDetail：虚拟盘搬到实盘 ---
+  goLive: {
+    open: "搬到实盘",
+    title: (name) => `把 ${name} 搬到实盘`,
+    body: "会用这个机器人当前的配置新建一个实盘机器人。新机器人建好后是停着的，你点启动才会开始交易。原来的虚拟盘不受影响，方便两边对照。",
+    nameLabel: "实盘机器人名称",
+    taken: (name) => `已经有叫 ${name} 的机器人了，换一个名称。`,
+    accountHint: "请用没有持仓、也没有别的机器人在用的子账户。",
+    leverageHint: "决定挂单占用多少保证金，不决定仓位大小。设得太低，最后几笔加仓会被拒。",
+    engineLimits: "策略里如果有硬止损、扫描式加仓、入场区间或回撤入场，或者没有写死币种，自研引擎在实盘上会拒绝启动。",
+    submit: "创建实盘机器人",
+    created: (name) => `${name} 已建好，现在是停着的。点启动后开始用真钱交易。`,
+  },
+
   // --- BotDetail：虚拟盘成交记录 ---
   paperFills: {
     title: "交易记录",

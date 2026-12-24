@@ -18,8 +18,8 @@ use crate::domain::user::Role;
 use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, PaperFillsOutcome, RestartOutcome, SetAudienceOutcome,
-    SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome, StopOutcome,
+    AddOutcome, DeleteOutcome, LiveBotRequest, PaperFillsOutcome, PromoteOutcome, RestartOutcome,
+    SetAudienceOutcome, SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome, StopOutcome,
 };
 
 pub(super) struct Handlers<'a> {
@@ -41,6 +41,18 @@ pub(super) struct AddBotBody {
     /// a re-add never silently rotates keys; the caller sees a 409 first.
     #[serde(default)]
     pub overwrite: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GoLiveBody {
+    /// The live bot's name; the paper bot keeps its own.
+    pub name: String,
+    pub api_key: String,
+    pub secret_key: String,
+    /// Required on the self-built engine, refused on a passivbot config, which
+    /// carries its own.
+    #[serde(default)]
+    pub leverage: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -266,9 +278,9 @@ impl Handlers<'_> {
         Self::ok(body)
     }
 
-    /// Store a bot and its exchange keys. The one route on any surface that
-    /// accepts a secret; the body is handed to the use case and nothing of it is
-    /// logged or echoed.
+    /// Store a bot and its exchange keys. This and `go_live` are the only routes
+    /// on any surface that accept a secret; the body is handed to the use case
+    /// and nothing of it is logged or echoed.
     pub async fn add_bot(&self, body: AddBotBody) -> ApiResult {
         require(self.principal, WRITE)?;
         let name = body.name.trim().to_string();
@@ -326,6 +338,57 @@ impl Handlers<'_> {
                     "status": "already_exists",
                     "bot": describe::bot(&existing, None),
                 })))
+            }
+        }
+    }
+
+    /// Create a live bot that runs a paper bot's config on a real key. The new
+    /// bot is off: starting it is a separate request.
+    pub async fn go_live(&self, bot_id: &str, body: GoLiveBody) -> ApiResult {
+        require(self.principal, WRITE)?;
+        let outcome = self
+            .deps
+            .promote_paper_bot_usecase
+            .execute(
+                self.user_id(),
+                bot_id,
+                LiveBotRequest {
+                    name: body.name.trim().to_string(),
+                    api_key: body.api_key,
+                    secret_key: body.secret_key,
+                    leverage: body.leverage,
+                },
+            )
+            .await
+            .map_err(|e| {
+                self.audit("go_live", bot_id, "error");
+                ApiError::from_domain("moving the bot to a real account", e)
+            })?;
+        match outcome {
+            PromoteOutcome::Created(bot) => {
+                self.audit("go_live", bot_id, "created");
+                Ok(respond(
+                    StatusCode::CREATED,
+                    json!({ "status": "created", "bot": describe::bot(&bot, None) }),
+                ))
+            }
+            PromoteOutcome::NameTaken(existing) => {
+                self.audit("go_live", bot_id, "already_exists");
+                Err(ApiError::Conflict(json!({
+                    "status": "already_exists",
+                    "bot": describe::bot(&existing, None),
+                })))
+            }
+            PromoteOutcome::NotPaper => {
+                self.audit("go_live", bot_id, "not_paper");
+                Err(ApiError::Conflict(json!({
+                    "error": "not_paper",
+                    "message": "this bot already trades a real exchange account",
+                })))
+            }
+            PromoteOutcome::NotFound => {
+                self.audit("go_live", bot_id, "bot_not_found");
+                Err(ApiError::NotFound)
             }
         }
     }

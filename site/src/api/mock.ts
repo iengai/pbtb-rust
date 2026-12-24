@@ -254,6 +254,28 @@ export function installMock(): void {
       bots.push(b);
       return delay({ status: "added", bot: summary(b) });
     },
+    goLive: (id: string, body: { name: string; api_key: string; secret_key: string; leverage?: number }) => {
+      const paper = find(id);
+      const taken = bots.find((b) => b.name === body.name);
+      if (taken) return Promise.reject(new ApiError(409, { status: "already_exists", bot: summary(taken) }, ""));
+      const b: BotDetail = {
+        ...paper,
+        bot_id: `b-${body.name.toLowerCase().replace(/\W+/g, "-")}`,
+        name: body.name,
+        enabled: false,
+        paper: false,
+        phase: null,
+        created_at: now(),
+        updated_at: now(),
+        task_id: null,
+        observed_at: null,
+        restarts: null,
+        image: null,
+        config: paper.config && { ...paper.config, updated_at: now() },
+      };
+      bots.push(b);
+      return delay({ status: "created", bot: summary(b) });
+    },
     deleteBot: (id: string) => {
       find(id);
       bots = bots.filter((b) => b.bot_id !== id);

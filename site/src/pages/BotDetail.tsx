@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, isRetryConflict } from "../api/client";
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { api, ApiError, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
-import type { BotDetail as Detail, TemplateListing } from "../api/types";
+import type { BotDetail as Detail, BotSummary, TemplateListing } from "../api/types";
 import { ChartCaption, ConfigStrip, CurveSea, useRangeLabel } from "../chart/ReturnSea";
 import {
   type BotReturnSeries,
@@ -40,10 +40,17 @@ import { statusOf } from "../data/status";
 
 const POLL_MS = 15_000;
 
-type Dialog = "stop" | "restart" | "delete" | "template" | "sides" | "runtime" | null;
+type Dialog = "stop" | "restart" | "goLive" | "delete" | "template" | "sides" | "runtime" | null;
 
+// One page instance per bot: moving to another bot drops what was loaded for
+// the last one, so its name and account never stand over the new bot's buttons.
 export function BotDetail() {
   const { id = "" } = useParams();
+  return <BotPage key={id} id={id} />;
+}
+
+function BotPage({ id }: { id: string }) {
+  const { state } = useLocation() as { state: { notice?: string } | null };
   const navigate = useNavigate();
   const bot = useLoad(() => api.getBot(id), `bot:${id}`, POLL_MS);
   // The published backtests' index: the bot's template links to its page when
@@ -57,7 +64,7 @@ export function BotDetail() {
   const { lang } = useLang();
   const t = useT();
   const rangeLabel = useRangeLabel();
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(state?.notice ?? null);
 
   // A strategy carries its side as the API's raw enum value.
   const sideLabel = (side: string) =>
@@ -167,6 +174,11 @@ export function BotDetail() {
                 ]}
               />
               <div className="btn-row">
+                {d.paper && (
+                  <button type="button" className="btn" onClick={() => setDialog("goLive")} disabled={!config || action.busy}>
+                    {t.bots.goLive.open}
+                  </button>
+                )}
                 <button type="button" className="btn danger" onClick={() => setDialog("stop")} disabled={action.busy}>
                   <Stop />
                   {t.bots.detail.stopBot}
@@ -337,6 +349,17 @@ export function BotDetail() {
                 </div>
               </Modal>
             )}
+            {dialog === "goLive" && (
+              <GoLiveDialog
+                bot={d}
+                onClose={close}
+                onCreated={(live) =>
+                  navigate(`/bots/${encodeURIComponent(live.bot_id)}`, {
+                    state: { notice: t.bots.goLive.created(live.name) },
+                  })
+                }
+              />
+            )}
             {dialog === "delete" && <DeleteDialog bot={d} onClose={close} onDeleted={() => navigate("/bots")} />}
             {dialog === "template" && <TemplateDialog bot={d} onClose={close} onDone={done} />}
             {dialog === "sides" && <SidesDialog bot={d} onClose={close} onDone={done} />}
@@ -387,6 +410,132 @@ function Months({ series }: { series: BotReturnSeries }) {
         {t.bots.detail.monthlyNote}
       </div>
     </section>
+  );
+}
+
+// A paper bot's strategy onto a real account: a new bot with this one's config
+// and the key typed here, created switched off. The paper bot goes on.
+function GoLiveDialog({
+  bot,
+  onClose,
+  onCreated,
+}: {
+  bot: Detail;
+  onClose: () => void;
+  onCreated: (live: BotSummary) => void;
+}) {
+  const t = useT();
+  const [name, setName] = useState(() => `${bot.name.replace(/[-_ ]?paper$/i, "") || bot.name}-live`);
+  const [apiKey, setApiKey] = useState("");
+  const [secret, setSecret] = useState("");
+  const [leverage, setLeverage] = useState("");
+  const [taken, setTaken] = useState<string | null>(null);
+  const action = useAction();
+  const egress = import.meta.env.VITE_EGRESS_IP as string | undefined;
+  const creds = t.bots.add.creds.bybit;
+  // A passivbot config carries its own leverage; the self-built engine's does not.
+  const asksLeverage = isPbtbEngine(bot.config?.engine);
+  const lev = Number(leverage);
+  const levOk = !asksLeverage || (Number.isInteger(lev) && lev >= 1 && lev <= 125);
+  const ready = name.trim() && apiKey.trim() && secret.trim() && levOk;
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void action.run(async () => {
+      try {
+        const r = await api.goLive(bot.bot_id, {
+          name: name.trim(),
+          api_key: apiKey.trim(),
+          secret_key: secret.trim(),
+          ...(asksLeverage ? { leverage: lev } : {}),
+        });
+        onCreated(r.bot);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409 && err.body.status === "already_exists") {
+          setTaken(name.trim());
+          return;
+        }
+        throw err;
+      }
+    });
+  };
+
+  return (
+    <Modal title={t.bots.goLive.title(bot.name)} onClose={onClose}>
+      <form className="form" onSubmit={submit}>
+        <div style={{ fontSize: 14 }}>{t.bots.goLive.body}</div>
+        <div className="field">
+          <label htmlFor="live-name">{t.bots.goLive.nameLabel}</label>
+          <input
+            id="live-name"
+            className="input"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              setTaken(null);
+            }}
+            autoComplete="off"
+          />
+          {taken && <div className="hint" style={{ color: "var(--down)" }}>{t.bots.goLive.taken(taken)}</div>}
+        </div>
+        <div className="field">
+          <label htmlFor="live-key">{creds.keyLabel}</label>
+          <input
+            id="live-key"
+            className="input mono"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={creds.keyPlaceholder}
+            autoFocus
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <div className="hint">
+            {creds.keyHint(egress ? <span className="mono">{egress}</span> : t.bots.add.egressFallback)}{" "}
+            {t.bots.goLive.accountHint}
+          </div>
+        </div>
+        <div className="field">
+          <label htmlFor="live-secret">{creds.secretLabel}</label>
+          <input
+            id="live-secret"
+            className="input mono"
+            type="password"
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+            placeholder={creds.secretPlaceholder}
+            autoComplete="off"
+          />
+          <div className="hint">{creds.secretHint}</div>
+        </div>
+        {asksLeverage && (
+          <div className="field">
+            <label htmlFor="live-leverage">{t.bots.detail.leverage}</label>
+            <input
+              id="live-leverage"
+              className="input"
+              inputMode="numeric"
+              value={leverage}
+              onChange={(e) => setLeverage(e.target.value)}
+              placeholder="1–125"
+              autoComplete="off"
+            />
+            <div className="hint">
+              {t.bots.goLive.leverageHint} {t.bots.goLive.engineLimits}
+            </div>
+          </div>
+        )}
+        <ErrorBanner error={action.error} onDismiss={action.clear} />
+        <div className="actions">
+          <button type="button" className="btn ghost" onClick={onClose}>
+            {t.common.cancel}
+          </button>
+          <button type="submit" className="btn primary" disabled={!ready || action.busy}>
+            {t.bots.goLive.submit}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

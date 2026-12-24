@@ -36,7 +36,7 @@ this function, this bearer check and these use cases, and the two cover the same
 ground: `describe_bot`, `describe_template`, `whoami`, `get_bot_returns`, `get_paper_fills` and the
 Telegram binding tools answer with the field names their routes do, from the
 same renderers (`src/interface/describe.rs`). What the web has and this does not
-is key entry and signup; what this has and the web does not is `get_bot_config`.
+is key entry (`POST /bots`, `POST /bots/{id}/go-live`) and signup; what this has and the web does not is `get_bot_config`.
 
 ## Tools
 

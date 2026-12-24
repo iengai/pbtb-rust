@@ -9,9 +9,9 @@
 //!
 //! 1. **It accepts exchange credentials.** Adding a bot means entering keys, which
 //!    the MCP surface refuses because a tool argument lands in a model's context.
-//!    A browser posting over TLS has no such audience, so `POST /bots` lives
-//!    here and only here. The body is parsed and handed to the use case; it is
-//!    never logged.
+//!    A browser posting over TLS has no such audience, so `POST /bots` and
+//!    `POST /bots/{id}/go-live` live here and only here. The body is parsed and
+//!    handed to the use case; it is never logged.
 //! 2. **It never returns a strategy's parameters.** A template's config is what
 //!    makes a bot worth running, and a caller who can read it can run it
 //!    elsewhere. Templates and bots are described — name, sides, coins, risk,
@@ -37,20 +37,23 @@ use super::mcp::http::{Metadata, bearer, insufficient_scope, refuse};
 use super::redaction::redact;
 use crate::domain::error::{DomainError, Retryability};
 use crate::usecase::{
-    AddBotUseCase, BotShowcaseUseCase, SetTemplateAudienceUseCase, SignupOutcome, SignupUseCase,
+    AddBotUseCase, BotShowcaseUseCase, PromotePaperBotUseCase, SetTemplateAudienceUseCase,
+    SignupOutcome, SignupUseCase,
 };
 
 /// Every route lives under this prefix, so the MCP protocol keeps `/` and the
 /// link flow keeps `/link` on the shared host.
 pub const PREFIX: &str = "/api/v1";
 
-/// The use cases the routes drive: everything the MCP tools have, plus the two
-/// a tool must not offer — key entry, and creating the account itself — and
+/// The use cases the routes drive: everything the MCP tools have, plus what a
+/// tool must not offer — key entry (adding a bot, moving a paper bot to a real
+/// account) and creating the account itself — and
 /// the operator's switches for the catalogue and the showcase page.
 #[derive(Clone)]
 pub struct Deps {
     pub mcp: mcp::Deps,
     pub add_bot_usecase: Arc<AddBotUseCase>,
+    pub promote_paper_bot_usecase: Arc<PromotePaperBotUseCase>,
     pub signup_usecase: Arc<SignupUseCase>,
     pub showcase_usecase: Arc<BotShowcaseUseCase>,
     pub set_template_audience_usecase: Arc<SetTemplateAudienceUseCase>,
@@ -93,6 +96,7 @@ impl ApiError {
             | DomainError::MissingConfigPath(_)
             | DomainError::InvalidConfig(_)
             | DomainError::InvalidPublicUrl { .. }
+            | DomainError::InvalidBotName(_)
             | DomainError::InvalidCredentials(_)
             | DomainError::InvalidPaperBalance { .. } => Self::BadRequest(err.to_string()),
             DomainError::OperatorOnly => Self::Forbidden(json!({
@@ -231,6 +235,7 @@ impl WebApi {
             (&Method::POST, ["bots", id, "start"]) => h.start_bot(id).await,
             (&Method::POST, ["bots", id, "stop"]) => h.stop_bot(id).await,
             (&Method::POST, ["bots", id, "restart"]) => h.restart_bot(id).await,
+            (&Method::POST, ["bots", id, "go-live"]) => h.go_live(id, parse(body)?).await,
             (&Method::PUT, ["bots", id, "sides"]) => h.set_side(id, parse(body)?).await,
             (&Method::PUT, ["bots", id, "runtime"]) => h.set_runtime(id, parse(body)?).await,
             (&Method::POST, ["bots", id, "template"]) => h.apply_template(id, parse(body)?).await,

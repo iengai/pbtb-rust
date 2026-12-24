@@ -106,6 +106,26 @@ export const bots = {
       "the exchange account.",
   },
 
+  // --- BotDetail: a paper bot's strategy onto a real account ---
+  goLive: {
+    open: "Move to live",
+    title: (name: string) => `Move ${name} to a real account`,
+    body:
+      "Creates a new live bot with this bot's current config. It is created switched off and trades nothing until " +
+      "you run it. This paper bot is left as it is, so the two can be compared.",
+    nameLabel: "Live bot name",
+    taken: (name: string) => `A bot called ${name} already exists. Pick another name.`,
+    accountHint: "Use a sub-account with no open positions and no other bot on it.",
+    leverageHint:
+      "Decides how much margin the resting orders lock up, not how large the position gets. Too low and the last " +
+      "adds are refused.",
+    engineLimits:
+      "On a real account the engine refuses to start a strategy with a hard stop loss, scanned adds, an entry band " +
+      "or pullback, or no fixed coin list.",
+    submit: "Create live bot",
+    created: (name: string) => `${name} is created and switched off. Run it to start trading real money.`,
+  },
+
   // --- BotDetail: a paper bot's simulated trades ---
   paperFills: {
     title: "Trade history",

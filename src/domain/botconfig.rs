@@ -293,6 +293,59 @@ impl BotConfig {
         Ok(config)
     }
 
+    /// This config as another bot of the same account runs it: every edit made
+    /// on this bot is kept, and the config's live user (`live.user`, or
+    /// `live.account.user` on v9) is the other bot.
+    pub fn copy_for(&self, bot_id: &str, now: i64) -> Result<Self, DomainError> {
+        let mut copy = Self {
+            bot_id: bot_id.to_string(),
+            created_at: now,
+            updated_at: now,
+            ..self.clone()
+        };
+        copy.set_live_user(bot_id)?;
+        Ok(copy)
+    }
+
+    /// Settle the leverage this config trades a real key at. A self-built
+    /// engine config needs one: it is written as `live.real_money`, without
+    /// which the engine refuses a real key. A passivbot config carries its own,
+    /// so one given for it is refused rather than dropped.
+    pub fn consent_to_real_money(&mut self, leverage: Option<u32>) -> Result<(), DomainError> {
+        let line = self.engine_line()?;
+        match (line, leverage) {
+            (EngineLine::Passivbot(_), None) => Ok(()),
+            (EngineLine::Passivbot(_), Some(_)) => Err(DomainError::InvalidConfig(format!(
+                "a config on engine {line} carries its own leverage"
+            ))),
+            (EngineLine::Pbtb(_), None) => Err(DomainError::InvalidConfig(format!(
+                "engine {line} needs a leverage to trade a real account"
+            ))),
+            (EngineLine::Pbtb(_), Some(leverage)) => {
+                Leverage::uniform(f64::from(leverage))?;
+                object_at(&mut self.config_data, &["live"])?.insert(
+                    "real_money".to_string(),
+                    serde_json::json!({ "leverage": leverage }),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Refuse a self-built engine config without `live.real_money` for a bot
+    /// on a real key: the engine would exit at every start.
+    pub fn ensure_real_money_consent(&self) -> Result<(), DomainError> {
+        let line = self.engine_line()?;
+        let consent = at(&self.config_data, &["live", "real_money"]).filter(|v| !v.is_null());
+        if line.has_runtimes() || consent.is_some() {
+            return Ok(());
+        }
+        Err(DomainError::InvalidConfig(format!(
+            "this config is set up for paper trading on engine {line}; run it on a paper bot \
+             and move that bot to live"
+        )))
+    }
+
     /// Update config data while preserving template reference
     pub fn update_config_data(&mut self, new_data: Value, timestamp: i64) {
         self.config_data = new_data;
@@ -1300,6 +1353,42 @@ mod tests {
             Err(DomainError::MissingConfigPath("bot.long.universe.approved_coins")) => {}
             other => panic!("expected MissingConfigPath, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_copy_keeps_the_config_and_names_the_other_bot() {
+        let source = v9_config();
+        let copy = source.copy_for("other", 9).unwrap();
+        assert_eq!(copy.bot_id, "other");
+        assert_eq!((copy.created_at, copy.updated_at), (9, 9));
+        let mut expected = source.config_data.clone();
+        expected["live"]["account"]["user"] = json!("other");
+        assert_eq!(copy.config_data, expected);
+    }
+
+    #[test]
+    fn real_money_is_a_self_built_engine_field_with_a_checked_leverage() {
+        let mut config = v9_config();
+        assert!(config.consent_to_real_money(Some(5)).is_err());
+        config.consent_to_real_money(None).unwrap();
+        config.ensure_real_money_consent().unwrap();
+
+        config.config_data = json!({
+            "engine": { "name": "pbtb", "major": 1 },
+            "live": { "user": "b" },
+            "strategy": { "side": "long" }
+        });
+        assert!(config.consent_to_real_money(Some(0)).is_err());
+        assert!(config.consent_to_real_money(Some(126)).is_err());
+        assert!(config.config_data["live"].get("real_money").is_none());
+        assert!(config.consent_to_real_money(None).is_err());
+        assert!(config.ensure_real_money_consent().is_err());
+        config.consent_to_real_money(Some(20)).unwrap();
+        config.ensure_real_money_consent().unwrap();
+        assert_eq!(
+            config.config_data["live"],
+            json!({ "user": "b", "real_money": { "leverage": 20 } })
+        );
     }
 
     #[test]

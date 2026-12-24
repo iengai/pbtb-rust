@@ -37,6 +37,8 @@ pub const CLUSTER_ARN: &str = "arn:aws:ecs:us-east-1:000000000000:cluster/test";
 pub const CONTAINER_NAME: &str = "passivbot-container";
 pub const TD_V7: &str = "arn:aws:ecs:us-east-1:000000000000:task-definition/pb-v7:1";
 pub const TD_V8: &str = "arn:aws:ecs:us-east-1:000000000000:task-definition/pb-v8:1";
+pub const TD_V9_RS: &str = "arn:aws:ecs:us-east-1:000000000000:task-definition/pb-v9-rs:1";
+pub const TD_PBTB1: &str = "arn:aws:ecs:us-east-1:000000000000:task-definition/pb-pbtb1:1";
 /// The instant `FixedClock` reports, so timestamp assertions are exact.
 pub const NOW: i64 = 1_700_000_000;
 /// The URL the HTTP edge answers as. Only its shape matters here — it is what a
@@ -213,7 +215,10 @@ impl Harness {
 
 /// The engine line -> task definition table the launch path routes against.
 fn engines() -> EngineTaskDefinitions {
-    EngineTaskDefinitions::parse(&format!("7={TD_V7},8={TD_V8}")).expect("engine table")
+    EngineTaskDefinitions::parse(&format!(
+        "7={TD_V7},8={TD_V8},9rs={TD_V9_RS},pbtb1={TD_PBTB1}"
+    ))
+    .expect("engine table")
 }
 
 impl Harness {
@@ -270,6 +275,14 @@ impl Harness {
                 bots_dyn.clone(),
                 self.api_keys.clone(),
                 clock.clone(),
+            )),
+            promote_paper_bot_usecase: Arc::new(PromotePaperBotUseCase::new(
+                bots_dyn.clone(),
+                self.api_keys.clone(),
+                self.configs.clone(),
+                self.bots.clone(),
+                clock.clone(),
+                engines(),
             )),
             signup_usecase: Arc::new(SignupUseCase::new(identities, users, clock.clone())),
             showcase_usecase: Arc::new(BotShowcaseUseCase::new(
