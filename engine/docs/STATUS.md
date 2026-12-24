@@ -4,7 +4,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-24 -- spike entries and scale-out exits
 
-**Changed.** Workspace 0.2.9, new optional fields (no existing config changes): `entry.spike`, `exit.scale_out`, the sizing `balance_fraction` (`docs/DESIGN.md`, Decision step), and a bot's `symbol_table.json`. `Position.reductions` and `Position.reduced_qty` are new in the saved account and default to 0. Both run on paper only; a real account refuses them. Why: Mark S. (short-only) shorts any perpetual that jumps 10% over its 10-minute low within seconds, and closes in thirds with a re-add; the hourly engine could not express that.
+**Changed.** Workspace 0.2.9, new optional fields (no existing config changes): `entry.spike`, `exit.scale_out`, the sizing `balance_fraction` (`docs/DESIGN.md`, Decision step), and a bot's `symbol_table.json`. `Position.reductions` and `Position.reduced_qty` are new in the saved account and default to 0. `entry.spike` and `exit.scale_out` run on paper only, and `pbtb-bt` and `pbtb-bc` refuse `entry.spike`; a real account refuses them. Why: Mark S. (short-only) shorts any perpetual that jumps 10% over its 10-minute low within seconds, and closes in thirds with a re-add; the hourly engine could not express that.
 
 **Verified.** Unit tests for the watch, the rules, sizing, the parts and the re-add, and a paper test from snapshots to the fill and its first part.
 

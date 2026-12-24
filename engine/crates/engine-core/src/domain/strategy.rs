@@ -180,7 +180,10 @@ pub struct EntrySpec {
     #[serde(default)]
     pub sell_off_pause: Option<SellOffPause>,
     /// Positions open only on a price jump seen in whole-market snapshots,
-    /// never at a scan. Not with `every_minute`.
+    /// never at a scan. Not with `every_minute`, `band`, `pullback`,
+    /// `signals` or the scan's limits (`max_per_day`, `min_gap_minutes`,
+    /// `reentry_cooldown_hours`, `conditions`, `hours_utc`, `sessions`,
+    /// `sell_off_pause`, `universe.min_age_days`).
     #[serde(default)]
     pub spike: Option<SpikeEntry>,
 }
@@ -456,8 +459,8 @@ pub struct ExitSpec {
     /// Market close at the close of an `intraday` bar on which it applies.
     pub signal: Option<SignalExit>,
     /// The position closes in equal parts at evenly spaced limits from the
-    /// average, and may re-open what it closed. Not with `take_profit`,
-    /// `timed` or `trailing`.
+    /// average, and may re-open what it closed. Not with `take_profit` (also
+    /// per symbol), `timed`, `trailing` or ladder legs.
     pub scale_out: Option<ScaleOut>,
 }
 
@@ -768,6 +771,21 @@ impl StrategyConfig {
             if e.every_minute || e.band.is_some() || e.pullback.is_some() || !e.signals.is_empty() {
                 return err("entry.spike is not with every_minute, band, pullback or signals");
             }
+            // Spike entries do not read the scan's limits; refuse them rather
+            // than ignore them.
+            if e.max_per_day.is_some()
+                || e.min_gap_minutes.is_some()
+                || e.reentry_cooldown_hours != 0.0
+                || !e.conditions.is_empty()
+                || !e.hours_utc.is_empty()
+                || e.sessions.is_some()
+                || e.sell_off_pause.is_some()
+                || self.universe.min_age_days != 0.0
+            {
+                return err(
+                    "entry.spike is not with the scan's limits (max_per_day,                      min_gap_minutes, reentry_cooldown_hours, conditions, hours_utc, sessions,                      sell_off_pause, universe.min_age_days)",
+                );
+            }
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
                 return err("entry.spike.min_below_ath must be 0-1");
             }
@@ -1042,9 +1060,10 @@ impl StrategyConfig {
             .any(|&m| now.rem_euclid(i64::from(m) * MINUTE_MS) == 0)
     }
 
-    /// The only symbols this strategy can read or trade, when it names them
-    /// all: `universe.include` plus symbol-gate references. `None` when it
-    /// ranks or gates on the whole market (no include list, or a breadth gate).
+    /// The symbols whose bars the strategy reads, when it names them all:
+    /// `universe.include` plus symbol-gate references. `None` when it needs
+    /// the whole market's bars (a breadth gate, or no include list without
+    /// `entry.spike`). Under `entry.spike` this does not bound what it trades.
     pub fn symbol_scope(&self) -> Option<Vec<String>> {
         // Spike entries read tickers, not bars: only the gates need bars.
         let mut out = match (&self.universe.include, &self.entry.spike) {

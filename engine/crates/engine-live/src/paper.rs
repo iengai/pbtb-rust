@@ -151,8 +151,8 @@ pub struct PaperTrader {
     pub spike: SpikeWatch,
     pub pending: Vec<Trigger>,
     pub facts: BTreeMap<String, SymbolFacts>,
-    /// The symbols held when the caller last said, for which 1h bars it
-    /// fetches under `entry.spike`.
+    /// Held symbols, set by the caller; under `entry.spike` their 1h bars
+    /// are fetched besides the scope's.
     pub held: BTreeSet<String>,
 }
 
@@ -608,7 +608,10 @@ impl PaperTrader {
                 let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
                     continue;
                 };
-                let settled = live || settled_by(&state.account, symbol, minute);
+                // A position opened inside this minute (a spike entry) never
+                // meets prices from before its fill.
+                let held = state.account.positions.contains_key(symbol);
+                let settled = settled_by(&state.account, symbol, minute) || (live && !held);
                 let placed_at = (live && settled)
                     .then(|| state.placed_at.remove(symbol))
                     .flatten();
@@ -1478,5 +1481,17 @@ mod tests {
             "A",
             (now + 6_000).div_euclid(MINUTE_MS) * MINUTE_MS
         ));
+        // The bar of the entry's own minute holds the pre-jump prices: its
+        // low is under the first part but does not fill it; the next does.
+        let price = f.price;
+        let minute = (now + 6_000).div_euclid(MINUTE_MS) * MINUTE_MS;
+        let bars = BTreeMap::from([("A".to_string(), vec![bar(minute, 1.3, 1.0)])]);
+        assert!(t.on_minute_bars(&mut state, &bars).is_empty());
+        let next = minute + MINUTE_MS;
+        let bars = BTreeMap::from([("A".to_string(), vec![bar(next, 1.3, 1.0)])]);
+        let fills = t.on_minute_bars(&mut state, &bars);
+        assert_eq!(fills.len(), 1);
+        assert!((fills[0].price - price * 0.97).abs() < 1e-9);
+        assert_eq!(fills[0].ts, next);
     }
 }

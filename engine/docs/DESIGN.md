@@ -90,7 +90,8 @@ snapshot of every listed USDT perpetual's last price every `check_seconds`
 its lowest snapshot of the last `window_seconds` jumps, once until a
 snapshot below that level. A jump on a flat symbol that passes the spike's
 rules (24h change from the ticker, distance below the all-time high and
-circulating ratio from the bot's `symbol_table.json`; a missing fact fails)
+circulating ratio from the bot's `symbol_table.json`, and with
+`copy_trading_only` its `copy_trading` flag; a missing fact fails)
 opens at the market at the first snapshot `delay_seconds` later, at that
 snapshot's price as taker (`spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once.
@@ -263,8 +264,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   add at its own distance) rest every add at once. Any other ladder rests one
   add at a time: a leg reached after another in the same candle waits for the
   next candle.
-- `entry.spike` reads the window's low from 3-second snapshots of the last
-  price, not from every trade, so a dip between snapshots is not its low and
+- `entry.spike` reads the window's low from snapshots of the last price
+  taken every `check_seconds`, not from every trade, so a dip between snapshots is not its low and
   a jump can trigger later or not at all. Snapshots pause while paper
   matches a minute (a few seconds), and the watch starts empty after a
   restart, so nothing triggers in its first window. The backtest has no

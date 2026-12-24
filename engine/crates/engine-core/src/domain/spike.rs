@@ -98,7 +98,7 @@ impl SpikeWatch {
         out
     }
 
-    /// Symbols tracked, for the memory heartbeat.
+    /// Symbols tracked in the window.
     pub fn len(&self) -> usize {
         self.window.len()
     }
@@ -108,7 +108,7 @@ impl SpikeWatch {
     }
 }
 
-/// Whether `symbol` may be shorted on a jump: its 24h change, its distance
+/// Whether a symbol may be opened on a jump: its 24h change, its distance
 /// below the all-time high and its facts pass every rule the spec sets.
 pub fn eligible(spec: &SpikeEntry, t: &Ticker, facts: Option<&SymbolFacts>) -> bool {
     if spec.min_change_24h.is_some_and(|m| t.change_24h < m) {

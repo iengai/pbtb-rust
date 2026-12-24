@@ -193,8 +193,8 @@ fn scale_out(
 }
 
 /// `entry.spike`: market entries for the `due` symbols, in order, that are
-/// flat and priced, within the position, exposure and sizing limits that
-/// scan entries meet. Which symbols jumped and passed the spike's rules is
+/// flat and priced, within `risk.max_positions`, the exposure caps, the
+/// universe's include and exclude lists and the market gates. Which symbols jumped and passed the spike's rules is
 /// the caller's to say.
 pub fn spike_entries(cfg: &StrategyConfig, input: &DecisionInput, due: &[String]) -> Vec<Order> {
     let acct = input.account;
@@ -2227,6 +2227,10 @@ mod tests {
         assert!(spike_cfg(&|_| {}).is_ok());
         assert!(spike_cfg(&|v| v["entry"]["spike"]["rise"] = serde_json::json!(0)).is_err());
         assert!(spike_cfg(&|v| v["entry"]["every_minute"] = serde_json::json!(true)).is_err());
+        assert!(spike_cfg(&|v| v["entry"]["max_per_day"] = serde_json::json!(3)).is_err());
+        assert!(
+            spike_cfg(&|v| v["entry"]["reentry_cooldown_hours"] = serde_json::json!(1)).is_err()
+        );
         assert!(spike_cfg(&|v| v["exit"]["take_profit"] = serde_json::json!(0.03)).is_err());
         assert!(spike_cfg(&|v| v["exit"]["scale_out"]["parts"] = serde_json::json!(0)).is_err());
         assert!(

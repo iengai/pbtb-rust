@@ -248,7 +248,8 @@ Bucket: {project}-{env}-bot-configs
   and never writes: `{"symbols": {"<SYMBOL>": {"circulating_ratio",
   "ath", "copy_trading"}}}`, each optional. Whoever keeps the facts writes
   it; without it, or for a contract it leaves out, every rule that needs a
-  fact fails.
+  fact fails; one that goes missing or unreadable later leaves the last
+  table loaded in force.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`
   shape (`ts, symbol, side, order_side, qty, price, fee, reason`), for

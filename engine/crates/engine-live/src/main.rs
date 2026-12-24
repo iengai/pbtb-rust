@@ -147,7 +147,8 @@ where
 /// strategy that names its symbols never needs the whole market's bars,
 /// which keep the hourly step from deciding minutes late.
 fn scoped(trader: &PaperTrader, state: &PaperState, list: Vec<Instrument>) -> Vec<Instrument> {
-    // Spike entries may open on any contract; only the bars are scoped.
+    // Spike entries are not limited to the symbols whose bars are read;
+    // only the bars are scoped.
     if trader.cfg.entry.spike.is_some() {
         return list;
     }
