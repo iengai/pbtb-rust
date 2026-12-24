@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::market::Ms;
+use crate::domain::market::{HOUR_MS as HOUR, Ms};
 use crate::domain::strategy::{CirculatingRatio, SpikeEntry};
 
 /// One symbol's last price and its change over the last 24 hours (a
@@ -190,12 +190,92 @@ impl SpikeWatch {
     }
 }
 
+/// Each symbol's lows for `max_runup`: one per hour for the hours before
+/// the current one, one per minute inside it.
+#[derive(Debug, Default)]
+pub struct RunupLows {
+    hours: BTreeMap<String, VecDeque<(Ms, f64)>>,
+    minutes: BTreeMap<String, BTreeMap<Ms, f64>>,
+    rolled: Ms,
+}
+
+impl RunupLows {
+    /// A low seen in the minute opening at `open` (a snapshot's price, a
+    /// minute bar's low), or the low so far of an hour bar still in
+    /// progress, at its hour's open.
+    pub fn add(&mut self, symbol: &str, open: Ms, low: f64) {
+        if low.is_finite() && low > 0.0 {
+            let m = self.minutes.entry(symbol.to_string()).or_default();
+            let e = m.entry(open).or_insert(low);
+            *e = e.min(low);
+        }
+    }
+
+    /// The low of a completed hour bar.
+    pub fn add_hour(&mut self, symbol: &str, open: Ms, low: f64) {
+        if low.is_finite() && low > 0.0 {
+            merge(self.hours.entry(symbol.to_string()).or_default(), open, low);
+        }
+    }
+
+    /// Once per hour: folds the minutes of past hours into their hours and
+    /// drops the hours more than `span` before `now`'s.
+    pub fn roll(&mut self, now: Ms, span: Ms) {
+        let hour = now.div_euclid(HOUR) * HOUR;
+        if hour == self.rolled {
+            return;
+        }
+        self.rolled = hour;
+        for (s, m) in &mut self.minutes {
+            let current = m.split_off(&hour);
+            let q = self.hours.entry(s.clone()).or_default();
+            for (open, low) in std::mem::replace(m, current) {
+                merge(q, open.div_euclid(HOUR) * HOUR, low);
+            }
+        }
+        for q in self.hours.values_mut() {
+            while q
+                .front()
+                .is_some_and(|&(open, _)| open < hour - span - HOUR)
+            {
+                q.pop_front();
+            }
+        }
+        self.hours.retain(|_, q| !q.is_empty());
+        self.minutes.retain(|_, m| !m.is_empty());
+    }
+
+    /// The lowest price of a symbol over the `span` before the minute
+    /// opening at `minute`, from what is held of it.
+    pub fn low_before(&self, symbol: &str, minute: Ms, span: Ms) -> Option<f64> {
+        let since = minute - span;
+        let hours = self.hours.get(symbol).into_iter().flatten();
+        let hours = hours
+            .filter(|&&(open, _)| open >= since && open + HOUR <= minute)
+            .map(|&(_, l)| l);
+        let minutes = self.minutes.get(symbol).into_iter().flatten();
+        let minutes = minutes
+            .filter(|&(&open, _)| open >= since && open < minute)
+            .map(|(_, &l)| l);
+        hours.chain(minutes).reduce(f64::min)
+    }
+}
+
+fn merge(q: &mut VecDeque<(Ms, f64)>, open: Ms, low: f64) {
+    match q.binary_search_by_key(&open, |&(t, _)| t) {
+        Ok(i) => q[i].1 = q[i].1.min(low),
+        Err(i) => q.insert(i, (open, low)),
+    }
+}
+
 /// Why a jump on a symbol is not taken: the first rule of the spec it
-/// fails, in the order the spec lists them.
+/// fails, in the order the spec lists them. `runup_low` is the symbol's
+/// low over `max_runup`'s span; without one the rule passes.
 pub fn refusal(
     spec: &SpikeEntry,
     t: &Ticker,
     seen_high: f64,
+    runup_low: Option<f64>,
     facts: Option<&SymbolFacts>,
 ) -> Option<&'static str> {
     if spec.min_change_24h.is_some_and(|m| t.change_24h < m) {
@@ -207,6 +287,11 @@ pub fn refusal(
         if !(ath > 0.0 && 1.0 - t.price / ath >= m) {
             return Some("below_ath");
         }
+    }
+    if let (Some(r), Some(low)) = (spec.max_runup, runup_low)
+        && t.price / low - 1.0 >= r.limit
+    {
+        return Some("runup");
     }
     static_refusal(spec, Some(&f))
 }
@@ -236,6 +321,7 @@ pub fn static_refusal(spec: &SpikeEntry, facts: Option<&SymbolFacts>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::strategy::MaxRunup;
 
     fn spec() -> SpikeEntry {
         SpikeEntry {
@@ -251,6 +337,7 @@ mod tests {
             crypto_only: false,
             loss_cooldown_hours: None,
             minute_lows_above: None,
+            max_runup: None,
         }
     }
 
@@ -387,6 +474,45 @@ mod tests {
     }
 
     #[test]
+    fn runup_lows_take_past_hours_and_minutes_before_the_trigger_minute() {
+        let h = HOUR;
+        let span = 14 * 24 * h;
+        let mut r = RunupLows::default();
+        let now = 20 * 24 * h + 30 * MINUTE;
+        // An hour too old, one whole inside the span, the start's partial hour.
+        r.add_hour("A", now - span - 2 * h, 0.1);
+        r.add_hour("A", now - span + h, 0.8);
+        r.add("A", 20 * 24 * h, 0.9);
+        r.roll(now, span);
+        r.add("A", now - MINUTE, 0.85);
+        r.add("A", now, 0.5);
+        let minute = now;
+        assert_eq!(r.low_before("A", minute, span), Some(0.8));
+        // The next hour folds the minutes into their hour and keeps them.
+        let later = now + h;
+        r.roll(later, span);
+        assert_eq!(r.low_before("A", later, span), Some(0.5));
+        assert_eq!(r.low_before("B", later, span), None);
+        let mut s = spec();
+        s.max_runup = Some(MaxRunup {
+            days: 14.0,
+            limit: 0.6,
+        });
+        let facts = SymbolFacts {
+            circ_ratio: Some(0.7),
+            ath: Some(100.0),
+            ..SymbolFacts::default()
+        };
+        let t = Ticker {
+            price: 1.6,
+            ..Ticker::default()
+        };
+        assert_eq!(refusal(&s, &t, 1.6, Some(1.0), Some(&facts)), Some("runup"));
+        assert_eq!(refusal(&s, &t, 1.6, Some(1.01), Some(&facts)), None);
+        assert_eq!(refusal(&s, &t, 1.6, None, Some(&facts)), None);
+    }
+
+    #[test]
     fn refusal_names_the_first_rule_that_fails() {
         let mut s = spec();
         let facts = SymbolFacts {
@@ -401,21 +527,24 @@ mod tests {
             change_24h,
             ..Ticker::default()
         };
-        assert_eq!(refusal(&s, &t(2.0, 0.0), 2.0, Some(&facts)), None);
+        assert_eq!(refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&facts)), None);
         assert_eq!(
-            refusal(&s, &t(2.0, -0.2), 2.0, Some(&facts)),
+            refusal(&s, &t(2.0, -0.2), 2.0, None, Some(&facts)),
             Some("change_24h")
         );
         assert_eq!(
-            refusal(&s, &t(3.0, 0.0), 3.0, Some(&facts)),
+            refusal(&s, &t(3.0, 0.0), 3.0, None, Some(&facts)),
             Some("below_ath")
         );
         // A higher price seen live raises the all-time high.
-        assert_eq!(refusal(&s, &t(2.5, 0.0), 20.0, Some(&facts)), None);
-        assert_eq!(refusal(&s, &t(2.0, 0.0), 2.0, None), Some("below_ath"));
+        assert_eq!(refusal(&s, &t(2.5, 0.0), 20.0, None, Some(&facts)), None);
+        assert_eq!(
+            refusal(&s, &t(2.0, 0.0), 2.0, None, None),
+            Some("below_ath")
+        );
         s.circulating = CirculatingRatio::CircFd;
         assert_eq!(
-            refusal(&s, &t(2.0, 0.0), 2.0, Some(&facts)),
+            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&facts)),
             Some("circulating")
         );
         s.circulating = CirculatingRatio::CircRatio;
@@ -426,7 +555,7 @@ mod tests {
             ..facts.clone()
         };
         assert_eq!(
-            refusal(&s, &t(2.0, 0.0), 2.0, Some(&one_way)),
+            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&one_way)),
             Some("copy_trading")
         );
         let not_crypto = SymbolFacts {
@@ -434,7 +563,7 @@ mod tests {
             ..facts
         };
         assert_eq!(
-            refusal(&s, &t(2.0, 0.0), 2.0, Some(&not_crypto)),
+            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&not_crypto)),
             Some("crypto")
         );
     }

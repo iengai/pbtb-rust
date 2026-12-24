@@ -234,6 +234,27 @@ pub struct SpikeEntry {
     /// first), and a start reads the last window of bars of every symbol
     /// held or passing the symbol table's rules first, so it watches at once.
     pub minute_lows_above: Option<f64>,
+    #[serde(default)]
+    pub max_runup: Option<MaxRunup>,
+}
+
+/// Skips a jump whose price stands `limit` (a fraction) or more above the
+/// symbol's lowest price over the `days` before the trigger's minute, or
+/// over as much of them as the bot holds: a start reads that many days of
+/// hour bars of every symbol held or passing the symbol table's rules, and
+/// the snapshots and minute bars extend them. The oldest hour of the span
+/// counts only once it lies wholly inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaxRunup {
+    pub days: f64,
+    pub limit: f64,
+}
+
+impl MaxRunup {
+    pub fn span(&self) -> Ms {
+        (self.days * 86_400_000.0) as Ms
+    }
 }
 
 /// Which circulating ratio of the symbol table `min_circulating_ratio`
@@ -826,6 +847,11 @@ impl StrategyConfig {
                 .is_some_and(|m| !(m.is_finite() && m > 0.0 && m <= s.rise))
             {
                 return err("entry.spike.minute_lows_above must be above 0 and at most rise");
+            }
+            if s.max_runup
+                .is_some_and(|r| !(positive(r.days) && positive(r.limit)))
+            {
+                return err("entry.spike.max_runup needs days > 0 and limit > 0");
             }
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
                 return err("entry.spike.min_below_ath must be 0-1");

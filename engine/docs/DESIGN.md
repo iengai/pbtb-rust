@@ -94,7 +94,10 @@ rules (24h change from the ticker; distance below the all-time high, the
 higher of the bot's `symbol_table.json` and the highest snapshot seen; the
 table's circulating ratio, `circ_ratio` or `circ_fd` by `circulating`; with
 `copy_trading_only` copy trading open both ways, with `crypto_only` a crypto
-asset; any other missing fact fails) and is not within `loss_cooldown_hours` of a
+asset; with `max_runup` a price under `limit` above the symbol's low over
+the `days` before the trigger's minute, from hour bars read at the start
+plus the snapshots and minute bars since (`RunupLows`); any other missing
+fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` later, at that
 snapshot's price as taker (`spike_entries`, within the position and exposure
@@ -297,7 +300,10 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   symbol held or passing the table's rules (`static_refusal`), at least 250 ms
   apart because Bybit's limit is per IP and every bot shares the NAT's;
   a jump standing at the start never triggers, and a symbol the table
-  refuses watches from snapshots only. The highest
+  refuses watches from snapshots only. `max_runup` likewise reads its span
+  of hour bars at the start for the same symbols, so a start under it
+  takes about a quarter second per symbol before it watches; the oldest
+  hour of the span counts once wholly inside it. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots and cannot run it.
 - `exit.scale_out` places one part at a time, so a minute that runs through

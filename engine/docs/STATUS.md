@@ -2,6 +2,12 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- spike entry can skip coins that already ran up
+
+**Changed.** Workspace 0.2.16. `entry.spike.max_runup` {days, limit} (default off): a jump is refused (`runup`) when the trigger price stands `limit` or more above the symbol's low over the `days` before the trigger's minute. A start reads that span of hour bars (one request each, 250 ms apart) for symbols held or passing the table; snapshots and minute bars extend it, folded per hour. Trigger lines carry `runup_low`. Why: the extraction thread's bear-start test of the stop variant (`days` 14, `limit` 0.6) cut 90-day liquidations from 12% to 2%; the threshold was found on the same history, so the paper twin tests it forward.
+
+**Verified.** Unit tests for the lows (hour/minute fold, span, trigger minute excluded) and a refused jump in paper.
+
 ## 2026-12-24 -- spike log records stop touches and time limits
 
 **Changed.** Workspace 0.2.15. A spike paper bot also writes to `engine_spikes/`, once per position per run, the first snapshot at which a held symbol reached its resting stop (`kind` `stop`, the trigger in `stop`) or its `max_hold_hours` (`time_limit`), with the best bid and ask. Why: paper fills these on 1m bars; whether the stop variant can take real money depends on what a real close would have met (extraction thread).

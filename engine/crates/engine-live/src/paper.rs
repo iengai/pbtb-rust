@@ -12,7 +12,9 @@ use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
-use engine_core::domain::spike::{SpikeWatch, SymbolFacts, Ticker, Trigger, refusal};
+use engine_core::domain::spike::{
+    RunupLows, SpikeWatch, SymbolFacts, Ticker, Trigger, refusal, static_refusal,
+};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
@@ -167,6 +169,9 @@ pub struct SpikeEvent {
     /// `stop`: the resting stop's trigger the snapshot reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<f64>,
+    /// `trigger` under `max_runup`: the symbol's low over its span.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runup_low: Option<f64>,
 }
 
 /// Drives the strategy on the paper account.
@@ -183,6 +188,8 @@ pub struct PaperTrader {
     /// `entry.spike`: the whole-market watch, the jumps waiting for their
     /// delay, and the bot's symbol table.
     pub spike: SpikeWatch,
+    /// `entry.spike.max_runup`'s lows.
+    pub runup: RunupLows,
     pub pending: Vec<Trigger>,
     pub facts: BTreeMap<String, SymbolFacts>,
     /// What the spike watch saw and did, for the caller to keep and clear.
@@ -263,6 +270,7 @@ impl PaperTrader {
             prices: BTreeMap::new(),
             last_bar: BTreeMap::new(),
             spike: SpikeWatch::default(),
+            runup: RunupLows::default(),
             pending: Vec::new(),
             facts: BTreeMap::new(),
             held: BTreeSet::new(),
@@ -296,14 +304,28 @@ impl PaperTrader {
             }
         }
         self.log_exit_quotes(state, &listed, now);
+        let minute = now.div_euclid(MINUTE_MS) * MINUTE_MS;
+        if let Some(r) = spec.max_runup {
+            self.runup.roll(now, r.span());
+            for (s, t) in &listed {
+                if state.account.positions.contains_key(s)
+                    || static_refusal(&spec, self.facts.get(s)).is_none()
+                {
+                    self.runup.add(s, minute, t.price);
+                }
+            }
+        }
         for t in self.spike.observe(&spec, now, &listed) {
             let tk = listed[&t.symbol];
+            let runup_low = spec
+                .max_runup
+                .and_then(|r| self.runup.low_before(&t.symbol, minute, r.span()));
             let refused = if state.account.positions.contains_key(&t.symbol) {
                 Some("held")
             } else if self.pending.iter().any(|p| p.symbol == t.symbol) {
                 Some("pending")
             } else {
-                refusal(&spec, &tk, t.high, self.facts.get(&t.symbol))
+                refusal(&spec, &tk, t.high, runup_low, self.facts.get(&t.symbol))
             };
             let f = self.facts.get(&t.symbol);
             self.spike_log.push(SpikeEvent {
@@ -322,6 +344,7 @@ impl PaperTrader {
                 refused,
                 opened: None,
                 stop: None,
+                runup_low,
             });
             if refused.is_none() {
                 self.pending.push(t);
@@ -1592,6 +1615,27 @@ mod tests {
             ("B".to_string(), t(b)),
             ("UNLISTED".to_string(), t(1.0)),
         ])
+    }
+
+    #[test]
+    fn a_jump_far_above_the_run_up_low_is_refused() {
+        let mut t = spike_trader();
+        if let Some(s) = t.cfg.entry.spike.as_mut() {
+            s.max_runup = Some(engine_core::domain::strategy::MaxRunup {
+                days: 14.0,
+                limit: 0.6,
+            });
+        }
+        t.runup.add_hour("A", -HOUR_MS, 0.5);
+        let mut state = PaperState::new(100.0, 0);
+        let mut now = 0;
+        while now <= 600_000 {
+            t.on_tickers(&mut state, &snapshot(1.0, 1.0), now);
+            now += 3_000;
+        }
+        t.on_tickers(&mut state, &snapshot(1.2, 1.2), now);
+        let a = t.spike_log.iter().find(|e| e.symbol == "A").unwrap();
+        assert_eq!((a.refused, a.runup_low), (Some("runup"), Some(0.5)));
     }
 
     #[test]
