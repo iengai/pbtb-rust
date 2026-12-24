@@ -37,6 +37,11 @@ export type ConfigDescription = {
   updated_at: number;
 };
 
+/** Where a paper bot's strategy goes: an existing bot by its id, or a new one with its key. */
+export type GoLiveBody = ({ bot_id: string } | { name: string; api_key: string; secret_key: string }) & {
+  leverage?: number;
+};
+
 export type BotDetail = BotSummary & {
   task_id: string | null;
   observed_at: number | null;

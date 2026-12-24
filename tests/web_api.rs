@@ -25,6 +25,7 @@ use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
 use pbtb_rust::domain::paperfill::PaperFill;
+use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
 use pbtb_rust::domain::user::Role;
 use pbtb_rust::interface::mcp::{AuthError, Principal, TokenVerifier};
 use pbtb_rust::usecase::{BindOutcome, BindTelegramUseCase};
@@ -649,14 +650,16 @@ fn a_paper_bot(user_id: &str, name: &str) -> Bot {
     )
 }
 
+/// `given` on a new live bot, unless it names an existing one.
 fn go_live(bot_id: &str, given: Value) -> Request<Bytes> {
     let mut given = given;
+    let existing = given.get("bot_id").is_some();
     for (field, value) in [
         ("name", "live"),
         ("api_key", "AKIA-live"),
         ("secret_key", "live-secret"),
     ] {
-        if given.get(field).is_none() {
+        if !existing && given.get(field).is_none() {
             given[field] = json!(value);
         }
     }
@@ -765,6 +768,124 @@ async fn going_live_is_refused_before_anything_is_written() {
     let read_only = h.http_api_with(read_only(USER));
     let refused = read_only.handle(go_live("pp", json!({}))).await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+}
+
+async fn seen(h: &Harness, runtime: &BotRuntime) {
+    use pbtb_rust::domain::runtime::BotRuntimeRepository;
+    h.bots.record(runtime).await.expect("seed the runtime");
+}
+
+#[tokio::test]
+async fn going_live_on_an_existing_bot_keeps_its_key_and_leaves_it_off() {
+    let h = harness!();
+    let paper = a_paper_bot(USER, "pp");
+    h.given_bot(paper.clone()).await;
+    let mut old = a_bot(USER, "old");
+    old.enabled = true;
+    old.runtime = Runtime::Rs;
+    h.given_bot(old.clone()).await;
+    let wanted = a_template("tpl").config_data;
+    put_config(&h, &paper, wanted.clone());
+    put_config(&h, &old, json!({ "config_version": "v8.1.0", "live": {} }));
+    let stopped = BotRuntime::stopped(USER.into(), "old".into(), 3, NOW);
+    seen(&h, &stopped).await;
+
+    let api = h.http_api(TOKEN);
+    let moved = api.handle(go_live("pp", json!({ "bot_id": "old" }))).await;
+    assert_eq!(moved.status(), StatusCode::OK);
+    let text = String::from_utf8_lossy(moved.body()).to_string();
+    assert!(!text.contains("key-of-the-bot"), "{text}");
+    assert_eq!(body(&moved)["status"], json!("replaced"));
+    assert_eq!(body(&moved)["bot"]["enabled"], json!(false));
+
+    let live = BotRepository::find(h.bots.as_ref(), USER, "old")
+        .await
+        .expect("read")
+        .expect("the same bot");
+    assert_eq!(live.api_key, old.api_key);
+    assert_eq!(live.secret_key, old.secret_key);
+    assert_eq!(live.runtime, Runtime::Py, "the paper bot's runtime");
+    assert!(!live.enabled, "a bot whose task died is still switched on");
+    let config = h.configs.get(USER, "old").await.expect("a config");
+    let mut expected = wanted;
+    expected["live"]["user"] = json!("old");
+    assert_eq!(config.config_data, expected);
+    assert!(h.ecs.launches().is_empty(), "real money starts with a Run");
+
+    let run = request("POST", "/bots/old/start", Some(TOKEN), None);
+    assert_eq!(api.handle(run).await.status(), StatusCode::OK);
+    assert_eq!(h.ecs.launches().len(), 1, "the start lock is released");
+}
+
+#[tokio::test]
+async fn going_live_on_an_existing_bot_is_refused_before_anything_is_written() {
+    let h = harness!();
+    let paper = a_paper_bot(USER, "pp");
+    h.given_bot(paper.clone()).await;
+    h.given_bot(a_paper_bot(USER, "other-paper")).await;
+    put_config(&h, &paper, a_template("tpl").config_data);
+    let before = json!({ "config_version": "v8.1.0", "live": { "user": "" } });
+    let seed = async |user: &str, name: &str, key: &str| {
+        let mut bot = a_bot(user, name);
+        bot.enabled = true;
+        bot.api_key = key.to_string();
+        h.given_bot(bot.clone()).await;
+        put_config(&h, &bot, before.clone());
+    };
+    for name in ["running", "starting", "stopping"] {
+        seed(USER, name, name).await;
+        let mut row = BotRuntime::running(USER.into(), name.into(), "task".into(), 1, NOW);
+        if name == "stopping" {
+            // Only a running task's row can be marked as stopping.
+            seen(&h, &row).await;
+        }
+        row.phase = RuntimePhase::from_str(name).expect("a phase");
+        seen(&h, &row).await;
+    }
+    seed(USER, "twin-a", "shared").await;
+    seed(USER, "twin-b", "shared").await;
+    seed(USER, "idle", "idle").await;
+    seed(SOMEONE_ELSE, "theirs", "theirs").await;
+
+    let api = h.http_api(TOKEN);
+    for (given, status) in [
+        (json!({ "bot_id": "running" }), StatusCode::CONFLICT),
+        (json!({ "bot_id": "starting" }), StatusCode::CONFLICT),
+        (json!({ "bot_id": "stopping" }), StatusCode::CONFLICT),
+        (json!({ "bot_id": "twin-a" }), StatusCode::BAD_REQUEST),
+        (json!({ "bot_id": "pp" }), StatusCode::BAD_REQUEST),
+        (json!({ "bot_id": "other-paper" }), StatusCode::BAD_REQUEST),
+        (json!({ "bot_id": "theirs" }), StatusCode::NOT_FOUND),
+        (json!({ "bot_id": "none" }), StatusCode::NOT_FOUND),
+        (
+            json!({ "bot_id": "idle", "api_key": "k" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "bot_id": "idle", "leverage": 5 }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let label = given.to_string();
+        let refused = api.handle(go_live("pp", given)).await;
+        assert_eq!(refused.status(), status, "{label}");
+    }
+    let run = request("POST", "/bots/idle/start", Some(TOKEN), None);
+    assert_eq!(api.handle(run).await.status(), StatusCode::OK);
+    assert_eq!(
+        h.ecs.launches().len(),
+        1,
+        "a refusal releases the start lock"
+    );
+    for name in ["running", "starting", "stopping", "twin-a", "idle"] {
+        let config = h.configs.get(USER, name).await.expect("its config");
+        assert_eq!(config.config_data["config_version"], json!("v8.1.0"));
+        let bot = BotRepository::find(h.bots.as_ref(), USER, name)
+            .await
+            .expect("read")
+            .expect("the bot");
+        assert!(bot.enabled, "{name}");
+    }
 }
 
 #[tokio::test]

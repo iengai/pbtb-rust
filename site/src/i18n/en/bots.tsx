@@ -111,8 +111,23 @@ export const bots = {
     open: "Move to live",
     title: (name: string) => `Move ${name} to a real account`,
     body:
-      "Creates a new live bot with this bot's current config. It is created switched off and trades nothing until " +
-      "you run it. This paper bot is left as it is, so the two can be compared.",
+      "Puts this bot's current config on a live bot. That bot stays switched off and trades nothing until you run " +
+      "it. This paper bot is left as it is, so the two can be compared.",
+    targetLabel: "Which live bot",
+    newBot: "Create a new live bot",
+    busyHint: "A bot that is running has to be stopped on its own page before it can be picked.",
+    loading: "live bots",
+    loadingConfig: "its current config",
+    replaces: (name: string, config: string) =>
+      `${name} now has the config “${config}”. It is replaced, with any changes made to it, and the console cannot ` +
+      "undo that. The name, API key and return history stay.",
+    replacesNothing: (name: string) => `${name} has no config yet. Its name and API key stay.`,
+    leftovers:
+      "Check on the exchange that the account has no open positions or orders. The new strategy may take over what " +
+      "is left there, or refuse to start.",
+    replace: (name: string) => `Replace ${name}'s config`,
+    replaced: (name: string) =>
+      `${name} has the paper bot's config and is switched off. Run it to start trading real money.`,
     nameLabel: "Live bot name",
     taken: (name: string) => `A bot called ${name} already exists. Pick another name.`,
     accountHint: "Use a sub-account with no open positions and no other bot on it.",

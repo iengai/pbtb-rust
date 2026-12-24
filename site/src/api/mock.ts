@@ -4,7 +4,7 @@
 
 import { saveSession } from "../auth/oauth";
 import { api, ApiError } from "./client";
-import type { BotDetail, BotSummary, ConfigDescription, Me, PaperFill, Phase, TemplateListing } from "./types";
+import type { BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -267,8 +267,20 @@ export function installMock(): void {
       bots.push(b);
       return delay({ status: "added", bot: summary(b) });
     },
-    goLive: (id: string, body: { name: string; api_key: string; secret_key: string; leverage?: number }) => {
+    goLive: (id: string, body: GoLiveBody) => {
       const paper = find(id);
+      if ("bot_id" in body) {
+        const live = find(body.bot_id);
+        if (live.phase !== null && live.phase !== "stopped") {
+          const message = `bot "${live.name}" is not stopped; stop it first`;
+          return Promise.reject(new ApiError(409, { error: "target_not_stopped", message }, message));
+        }
+        live.enabled = false;
+        live.runtime = paper.runtime;
+        live.updated_at = now();
+        live.config = paper.config && { ...paper.config, updated_at: now() };
+        return delay({ status: "replaced", bot: summary(live) });
+      }
       const taken = bots.find((b) => b.name === body.name);
       if (taken) return Promise.reject(new ApiError(409, { status: "already_exists", bot: summary(taken) }, ""));
       const b: BotDetail = {
