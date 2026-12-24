@@ -2019,17 +2019,25 @@ fill-confirmation state D32 lists is still not ported.
   D34 ("ships without `--live`") and D35's "a real key on it only plans".
   Paper accounts and shadows do not change: a paper account always sends to
   its simulation, and a shadow's task definition has no command.
-- The two gaps D34 held it back for are still there and are accepted. Fills
-  are fetched within the cycle that plans on them, so there is no pending
-  fill to wait for, only one passivbot saw on its order stream that the
-  runner reads a cycle later. A symbol whose candles are late has missing
-  inputs and gets no new entry, instead of a fallback value.
+- The two gaps D34 held it back for are still there and are accepted:
+  - Fill confirmation: fills are read after the position in every cycle, so
+    there is no order-stream pending state. A fill the reads do not show yet
+    is covered by two waits: the trailing anchor's 15 s (D39) and the missing
+    entry's 5 min (D49). passivbot also holds every symbol to `tp_only`
+    meanwhile; the runner does not.
+  - EMA fallbacks: close EMAs are carried for the fallback age (D38), other
+    missing inputs are not. A flat forager symbol then gets no entry, and a
+    held one can also go without a new close when its close threshold needs
+    the missing EMA.
 - The evidence is the L9.5 shadow of a live Python v9 bot: it plans from the
-  same account, and the live fills are matched to its plan by symbol, side,
-  quantity and price (STATUS has the count). It peaked at 174 MB with 17
-  coins, past one HSL replay rebuild (2026-12-24, build db65937).
-- After a start the HSL reads 90 days of 1m candles, about 100 s for seven
-  coins and several minutes when Bybit refuses pages. Until then there is no
-  drawdown stop and entries are withdrawn; orders already resting stay.
+  same account, and live fills are compared with its plan by symbol, side
+  and quantity, with the price within a tick. At the time of this entry that
+  is one take-profit and no entry or add. It peaked at 174 MB with 17 coins,
+  past one HSL replay rebuild (2026-12-24, build db65937).
+- After a start the first cycle reads 90 days of 1m candles for the HSL
+  before it plans, up to 15 s per symbol (about 100 s for seven coins).
+  Nothing is sent meanwhile and resting orders stay. A held pair whose read
+  still ends over an hour short has no drawdown stop: its entries are
+  cancelled and its closes go on, until a later cycle completes the read.
 - No line-9 bot with a short side on a real key before an image with the
   signed short size runs and a line-9 paper short has been checked.
