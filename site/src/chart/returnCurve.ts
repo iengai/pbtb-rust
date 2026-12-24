@@ -127,13 +127,24 @@ export function maxDrawdownOf(view: ViewPoint[]): number {
   return worst;
 }
 
+// A series' daily points, oldest first, led by the account's opening: a point is
+// its day's close, so the balance the first day started from stands a day
+// before it. With it a history of one day has a curve, and the first day's
+// return and money count. An index without its return has no opening to derive.
+export function withOpening(points: DailyPoint[] | undefined): DailyPoint[] {
+  const days = (points ?? []).slice().sort((a, b) => a.ts - b.ts);
+  const first = days[0];
+  if (first?.return_pct == null) return days;
+  return [{ ts: first.ts - 86400, index: first.index - first.return_pct, return_pct: 0 }, ...days];
+}
+
 // The selected look-back window of a series, re-based to its first point (0%
 // at the window start), so every preset reads as "return over this period" —
 // the way a stock chart shows 1M / 3M / 1Y. The window ends at the series' last
 // point, or at `end` for curves drawn against one another, where a series with
 // fewer than two points inside the window has nothing to show.
 export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): ChartWindow {
-  const all = (s.points || []).slice().sort((a, b) => a.ts - b.ts);
+  const all = withOpening(s.points);
 
   if (all.length < 2) {
     return { kind: "empty", reason: "noData" };
@@ -185,6 +196,9 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   }));
 
   const last = view[view.length - 1]!;
+  // The opening is a base, not a day of data.
+  const opened = win[0] === all[0] && all.length > (s.points ?? []).length;
+  const days = opened ? view.length - 1 : view.length;
   const earned = view.slice(1);
   const pnl = earned.every((p) => p.realized_usdt != null)
     ? earned.reduce((sum, p) => sum + p.realized_usdt!, 0)
@@ -198,7 +212,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   const caption: WindowCaption | null = s.generated_at
     ? {
         exchange: s.exchange || "bybit",
-        days: view.length,
+        days,
         resetAt: reset ?? null,
         updatedAt: s.generated_at,
       }
@@ -233,8 +247,8 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     reset: reset ?? null,
     axis,
     // Daily points do not fall on the window's edge: a day and a half is no gap.
-    since: first - axis.from > 1.5 * 86400 ? first : null,
-    stats: { label, ret: last.return_pct, peak, maxDrawdown, days: view.length, pnl, totalPnl },
+    since: first - axis.from > 1.5 * 86400 ? view[opened ? 1 : 0]!.ts : null,
+    stats: { label, ret: last.return_pct, peak, maxDrawdown, days, pnl, totalPnl },
     caption,
     quote: quoteOf(s.exchange),
   };
