@@ -2,6 +2,18 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-24 -- line 9 can trade a real key
+
+**Changed.** The `9rs` task definition runs with `--live` (D53), and a line-9
+paper bot on this runner may go live from the console.
+
+**Verified.** The shadow of a live Python v9 bot on build db65937: one
+take-profit fill matched (symbol, side, quantity; price one tick apart), no
+ERROR in seven hours.
+
+**Next.** One entry or add matched the same way, then the apply and the first
+bot. Then `v900` with the signed short size.
+
 ## 2026-12-24 -- a held short is planned with a negative size
 
 **Changed.** Both lines hand the engine a held position with the sign of its

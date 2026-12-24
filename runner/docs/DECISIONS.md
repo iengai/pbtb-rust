@@ -2012,3 +2012,24 @@ fill-confirmation state D32 lists is still not ported.
   symbol trails or the buffer covers the anchor. Passivbot keeps such pages
   in its disk cache.
 - Replaces the last item of D50.
+
+## D53 (2026-12-24) Line 9 sends orders on a real key
+
+- The `9rs` task definition runs with `--live`. Supersedes the last item of
+  D34 ("ships without `--live`") and D35's "a real key on it only plans".
+  Paper accounts and shadows do not change: a paper account always sends to
+  its simulation, and a shadow's task definition has no command.
+- The two gaps D34 held it back for are still there and are accepted. Fills
+  are fetched within the cycle that plans on them, so there is no pending
+  fill to wait for, only one passivbot saw on its order stream that the
+  runner reads a cycle later. A symbol whose candles are late has missing
+  inputs and gets no new entry, instead of a fallback value.
+- The evidence is the L9.5 shadow of a live Python v9 bot: it plans from the
+  same account, and the live fills are matched to its plan by symbol, side,
+  quantity and price (STATUS has the count). It peaked at 174 MB with 17
+  coins, past one HSL replay rebuild (2026-12-24, build db65937).
+- After a start the HSL reads 90 days of 1m candles, about 100 s for seven
+  coins and several minutes when Bybit refuses pages. Until then there is no
+  drawdown stop and entries are withdrawn; orders already resting stay.
+- No line-9 bot with a short side on a real key before an image with the
+  signed short size runs and a line-9 paper short has been checked.
