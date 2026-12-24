@@ -167,9 +167,15 @@ pub struct SpikeEvent {
     /// `stop`: the resting stop's trigger the snapshot reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<f64>,
-    /// `trigger` under `max_runup`: the symbol's low over its span.
+    /// Under `max_runup`, at `trigger` and `due`: the symbol's low over its
+    /// span before the trigger's minute.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_low: Option<f64>,
+    /// `trigger` under `max_runup`: whether that low took the symbol's hour
+    /// bars (`false`: only the snapshots since the start; the hour bars are
+    /// read before the trigger comes due, and `due` judges it again).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runup_hours: Option<bool>,
 }
 
 /// Drives the strategy on the paper account.
@@ -339,6 +345,7 @@ impl PaperTrader {
                 opened: None,
                 stop: None,
                 runup_low,
+                runup_hours: spec.max_runup.map(|_| self.runup.has_hours(&t.symbol)),
             });
             if refused.is_none() {
                 self.pending.push(t);
@@ -348,6 +355,17 @@ impl PaperTrader {
             .into_iter()
             .partition(|t| t.due <= now);
         self.pending = wait;
+        // `max_runup` again, with what arrived since the trigger (the hour
+        // bars of a symbol that had none).
+        let mut runup: BTreeMap<String, (Option<f64>, bool)> = BTreeMap::new();
+        if let Some(r) = spec.max_runup {
+            for t in &due {
+                let minute = t.ts.div_euclid(MINUTE_MS) * MINUTE_MS;
+                let low = self.runup.low_before(&t.symbol, minute, r.span());
+                let refused = low.is_some_and(|l| t.price / l - 1.0 >= r.limit);
+                runup.insert(t.symbol.clone(), (low, refused));
+            }
+        }
         let due: Vec<String> = due
             .into_iter()
             .map(|t| t.symbol)
@@ -356,9 +374,15 @@ impl PaperTrader {
         if due.is_empty() {
             return Vec::new();
         }
-        let fills = self.open_due(state, &listed, &due, now);
+        let open: Vec<String> = due
+            .iter()
+            .filter(|s| !runup.get(*s).is_some_and(|r| r.1))
+            .cloned()
+            .collect();
+        let fills = self.open_due(state, &listed, &open, now);
         for s in &due {
             let tk = listed[s];
+            let (runup_low, refused) = runup.get(s).copied().unwrap_or((None, false));
             self.spike_log.push(SpikeEvent {
                 ts: now,
                 symbol: s.clone(),
@@ -366,11 +390,13 @@ impl PaperTrader {
                 price: tk.price,
                 bid: tk.bid,
                 ask: tk.ask,
+                refused: refused.then_some("runup"),
                 opened: Some(
                     fills
                         .iter()
                         .any(|f| &f.symbol == s && f.reason == Reason::Entry),
                 ),
+                runup_low,
                 ..SpikeEvent::default()
             });
         }
@@ -1630,6 +1656,39 @@ mod tests {
         t.on_tickers(&mut state, &snapshot(1.2, 1.2), now);
         let a = t.spike_log.iter().find(|e| e.symbol == "A").unwrap();
         assert_eq!((a.refused, a.runup_low), (Some("runup"), Some(0.5)));
+    }
+
+    #[test]
+    fn hour_bars_read_after_a_trigger_refuse_it_when_due() {
+        let mut t = spike_trader();
+        if let Some(s) = t.cfg.entry.spike.as_mut() {
+            s.max_runup = Some(engine_core::domain::strategy::MaxRunup {
+                days: 14.0,
+                limit: 0.6,
+            });
+        }
+        let mut state = PaperState::new(100.0, 0);
+        let mut now = 0;
+        while now <= 600_000 {
+            t.on_tickers(&mut state, &snapshot(1.0, 1.0), now);
+            now += 3_000;
+        }
+        t.on_tickers(&mut state, &snapshot(1.2, 1.2), now);
+        let a = t.spike_log.iter().find(|e| e.symbol == "A").unwrap();
+        assert_eq!(
+            (a.refused, a.runup_low, a.runup_hours),
+            (None, Some(1.0), Some(false))
+        );
+        t.runup.add_hour("A", -HOUR_MS, 0.5);
+        t.runup.mark_hours("A");
+        t.on_tickers(&mut state, &snapshot(1.25, 1.25), now + 3_000);
+        let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000);
+        assert!(fills.is_empty());
+        let due = t.spike_log.iter().find(|e| e.kind == "due").unwrap();
+        assert_eq!(
+            (due.refused, due.runup_low, due.opened),
+            (Some("runup"), Some(0.5), Some(false))
+        );
     }
 
     #[test]

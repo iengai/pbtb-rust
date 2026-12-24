@@ -304,8 +304,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   of hour bars at the start for the same symbols, so a start under it
   takes about a quarter second per symbol before it watches; the oldest
   hour of the span counts once wholly inside it. A symbol that starts
-  passing the table after the start (it is reloaded hourly) has no hour
-  bars, only the snapshots since the start. The highest
+  passing the table after the start (it is reloaded hourly) has only the
+  snapshots since the start until it triggers: its hour bars are read
+  then, and the trigger is judged again when it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots and cannot run it.
 - `exit.scale_out` places one part at a time, so a minute that runs through

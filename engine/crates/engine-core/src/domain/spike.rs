@@ -43,14 +43,15 @@ pub struct SymbolFacts {
     pub crypto: Option<bool>,
 }
 
-/// A symbol whose price jumped at `ts` over the window's `low`: it opens at
-/// the first snapshot at or after `due`. `high` is the highest snapshot of
-/// the symbol the watch has seen.
+/// A symbol whose price jumped at `ts` to `price` over the window's `low`:
+/// it opens at the first snapshot at or after `due`. `high` is the highest
+/// snapshot of the symbol the watch has seen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trigger {
     pub symbol: String,
     pub ts: Ms,
     pub due: Ms,
+    pub price: f64,
     pub low: f64,
     pub high: f64,
 }
@@ -166,6 +167,7 @@ impl SpikeWatch {
                     symbol: symbol.clone(),
                     ts: now,
                     due: now + Ms::from(spec.delay_seconds) * 1000,
+                    price: t.price,
                     low,
                     high,
                 });
@@ -198,6 +200,8 @@ pub struct RunupLows {
     minutes: BTreeMap<String, BTreeMap<Ms, f64>>,
     rolled: Ms,
     read: bool,
+    /// Symbols whose hour bars were read.
+    with_hours: BTreeSet<String>,
 }
 
 impl RunupLows {
@@ -208,6 +212,17 @@ impl RunupLows {
 
     pub fn is_read(&self) -> bool {
         self.read
+    }
+
+    /// Marks a symbol's hour bars over the span as read.
+    pub fn mark_hours(&mut self, symbol: &str) {
+        self.with_hours.insert(symbol.to_string());
+    }
+
+    /// Whether a symbol's low reaches back over the span through hour bars,
+    /// not only through the snapshots since the start.
+    pub fn has_hours(&self, symbol: &str) -> bool {
+        self.with_hours.contains(symbol)
     }
 
     /// A low seen in the minute opening at `open` (a snapshot's price, a
@@ -253,6 +268,9 @@ impl RunupLows {
         }
         self.hours.retain(|_, q| !q.is_empty());
         self.minutes.retain(|_, m| !m.is_empty());
+        let (hours, minutes) = (&self.hours, &self.minutes);
+        self.with_hours
+            .retain(|s| hours.contains_key(s) || minutes.contains_key(s));
     }
 
     /// The lowest price of a symbol over the `span` before the minute
