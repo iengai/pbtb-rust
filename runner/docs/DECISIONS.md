@@ -2022,6 +2022,8 @@ fill-confirmation state D32 lists is still not ported.
 - `022ecde`, one commit on `5091ff6`, keeps what the forward part needs from
   the bootstrap under a SHA-256 of those facts. A changed fact, policy, an
   unavailable cycle or a compaction boundary takes the full derivation.
+- Supersedes D51's "each call derives the whole tape again": only the forward
+  part is derived while the digest matches. D51's storage stays.
 - Outputs are bit-identical, so it falls under the rule D51 set for the
   fork. It is temporary: upstream issue 2553 covers it, and a release that
   fixes it replaces the patch.
