@@ -1325,6 +1325,54 @@ async fn the_operator_retires_and_publishes_a_template() {
 }
 
 #[tokio::test]
+async fn an_operator_only_templates_backtest_reaches_the_operator_alone() {
+    let h = harness!();
+    let mut internal = a_template("internal");
+    internal.config_data["pbtb"]["audience"] = json!("operator");
+    h.templates.add(internal);
+    h.templates.add(a_template("open"));
+    h.templates.add(a_template("bare"));
+    for name in ["internal", "open", "archived"] {
+        h.backtests
+            .put(name, json!({ "name": name, "points": [{ "ts": 1 }] }));
+    }
+    let names = |r: &http::Response<bytes::Bytes>| -> Vec<Value> {
+        body(r)["backtests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["name"].clone())
+            .collect()
+    };
+
+    let member = h.http_api_with(at_level(USER, 9));
+    assert_eq!(
+        names(&member.handle(get("/backtests")).await),
+        vec![json!("open")]
+    );
+    let hidden = member.handle(get("/backtests/internal")).await;
+    let none = member.handle(get("/backtests/bare")).await;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        body(&hidden),
+        body(&none),
+        "a member cannot tell a hidden backtest from one that does not exist"
+    );
+
+    let operator = h.http_api(TOKEN);
+    assert_eq!(
+        names(&operator.handle(get("/backtests")).await),
+        vec![json!("internal"), json!("open")],
+        "a template no longer in the catalogue is left out"
+    );
+    let read = operator.handle(get("/backtests/internal")).await;
+    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(body(&read)["points"], json!([{ "ts": 1 }]));
+    let archived = operator.handle(get("/backtests/archived")).await;
+    assert_eq!(archived.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn the_template_audience_switch_publishes_what_a_member_is_listed() {
     use pbtb_rust::domain::configtemplate::ConfigTemplateRepository;
     use pbtb_rust::domain::error::Retryability;

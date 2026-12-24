@@ -11,6 +11,7 @@ pub mod returncurverepository;
 pub mod showcasestore;
 pub mod telegrammessenger;
 pub mod templateaudiencestore;
+pub mod templatebacktestrepository;
 
 pub use apikeyrepository::S3ApiKeyRepository;
 pub use botconfigrepository::S3BotConfigRepository;
@@ -21,3 +22,4 @@ pub use returncurverepository::S3ReturnCurveRepository;
 pub use showcasestore::S3ShowcaseStore;
 pub use telegrammessenger::TelegramMessenger;
 pub use templateaudiencestore::S3TemplateAudienceStore;
+pub use templatebacktestrepository::S3TemplateBacktestRepository;

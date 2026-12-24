@@ -236,7 +236,8 @@ into `dist/` after `vite build`. The build also copies `index.html` to
   from the overlay's `templates` (the operator's, from `GET /api/v1/templates`)
   as a row without numbers, marked "no backtest yet", and its page shows the
   same head with the switch and the apply. The list filters by engine line
-  (`v7`, `v8`, `v9`, the major of a backtest's `engine` or the overlay's) once
+  (`v7`, `v8`, `v9`, the major of a backtest's `engine` or the overlay's, and
+  `pbtb1` for the self-built engine) once
   it holds more than one. How the overlay is kept is in docs/data-model.md. `templates/<name>.json` — the same
   (without `capital_drawdown`) plus `capital_profile` (`{key, rows[{balance, gain,
   drawdown_worst, coins[{coin, share}]}]}`: the same parameters and window started
@@ -271,6 +272,13 @@ into `dist/` after `vite build`. The build also copies `index.html` to
   and exposure caps, so the description is
   deliberately absent here and reaches a signed-in tenant only through
   `GET /api/v1/templates/{name}`.
+
+The self-built engine's templates are not in the snapshot: their backtests stay
+off the public site, and a signed-in account reads those of the templates it is
+offered from `GET /api/v1/backtests` and `/backtests/{name}`, in the same shape
+without the capital profile. The Configs list merges them in and the template's
+page falls back to them, so a visitor sees neither.
+`scripts/backtest_engine_templates.py` writes them.
 
 `templates/` is generated, committed output of `scripts/backtest_templates.py`
 (its docstring has the flags). The script syncs the `predefined/` templates

@@ -19,6 +19,7 @@ import type {
   TemplateListing,
 } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
+import type { TemplateBacktest, TemplateSummary } from "../data/static";
 
 export class ApiError extends Error {
   status: number;
@@ -165,6 +166,19 @@ export const api = {
       `/bots/${encodeURIComponent(id)}/showcase`,
       { public: shown },
     ),
+
+  /** The backtests kept off the public site (the self-built engine's templates), of the templates
+   *  this account is listed; without their curves. */
+  listBacktests: () => request<{ backtests: TemplateSummary[] }>("GET", "/backtests"),
+  /** One of them with its curve; null for a template with none. */
+  backtest: async (name: string): Promise<TemplateBacktest | null> => {
+    try {
+      return await request<TemplateBacktest>("GET", `/backtests/${encodeURIComponent(name)}`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  },
 
   listTemplates: () => request<{ templates: TemplateListing[] }>("GET", "/templates"),
   getTemplate: (name: string) =>

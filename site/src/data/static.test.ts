@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exchangeLink } from "./exchange";
-import { engineLine, isRetired, parseOverlay, parsePublished, staticData } from "./static";
+import { compareEngineLines, engineLine, isRetired, parseOverlay, parsePublished, staticData } from "./static";
 
 describe("exchangeLink", () => {
   const bybitLink = (url: string | null | undefined) => exchangeLink(url, "bybit");
@@ -95,6 +95,11 @@ describe("engineLine", () => {
     expect(engineLine("7.12.0")).toBe("v7");
     expect(engineLine("v9")).toBe("v9");
     expect(engineLine(" V10.0.1 ")).toBe("v10");
+  });
+
+  it("reads the self-built engine's line and lists it after passivbot's", () => {
+    expect(engineLine("pbtb1")).toBe("pbtb1");
+    expect(["pbtb1", "v10", "v9"].sort(compareEngineLines)).toEqual(["v9", "v10", "pbtb1"]);
   });
 
   it("gives null with nothing to read", () => {

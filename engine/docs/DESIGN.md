@@ -14,7 +14,7 @@ The platform's layers: domain, usecase and ports (the interfaces) inside
 | `engine-core` | `domain/` (market types; streaming indicators behind `Indicator`; `StrategyConfig`: universe, score, entry, ladder, exit, risk; `Account`; orders and `Plan`), `usecase/` (`decide()`; `match_bar()`, the one matching model for every candle size), `ports` (`MarketData`, `Broker`, `HourlySource`, `MinuteSource`, `IntrabarSource`, `PortError`) | serde, serde_json, thiserror |
 | `engine-backtest` | hour-by-hour simulator (a `Broker` in all but name), report; with an `IntrabarSource`, held symbols are matched minute by minute | `engine-core` |
 | `engine-data` | historical bars behind `HourlySource`/`MinuteSource`: the engine's own 1h store (`NpyDir`), passivbot's 1m caches (`PassivbotCache`, v9 and v8 layouts, mapped from the exchange's instrument list), `Layered` (first source per hour wins), `fill_missing` (downloads only hours no source has, never the open hour); `MinuteStore` (1m blocks of the symbol-hours a backtest needed) and `fill_minutes` (passivbot first, then Bybit); `load_bars` and `parse_time` for the binaries | `engine-core`, ureq |
-| `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv, fills.csv, missing_1m.csv), `fill` and `fill-1m` | all of the above |
+| `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv (hourly close, balance and adverse extreme), fills.csv, missing_1m.csv), `fill` and `fill-1m` | all of the above |
 | `engine-bc` | binary `pbtb-bc`: `serve` (resident JSONL scorer of trade-by-trade overlap with a leader, stage by stage, over replayed backtests; `docs/BC_SCORER.md`) and `segments` (the leader's strategy breakpoints) | all of the above |
 | `engine-recorder` | binary `pbtb-rec`: records live-only market data (Bybit liquidations, tickers and instruments; Hyperliquid asset contexts, leaderboard and its top accounts' positions) as gzip JSON lines in S3; one ECS service task (`terraform/envs/dev/market-recorder.tf`) | no engine crate |
 
@@ -152,7 +152,12 @@ bar opens past fills at the open. Intrabar equity
 with every position at its bar's adverse extreme drives the worst drawdown and
 liquidation: the run ends when that equity falls to the maintenance margin
 of the positions at those prices (each instrument's risk-limit tiers, or
-`maintenance_margin_rate` of the notional, default 1%, without them). A held symbol with no bar for
+`maintenance_margin_rate` of the notional, default 1%, without them). An
+hour with symbols on 1m candles is checked at every minute, so a position
+built and closed inside it can liquidate too; an hour holding a symbol without
+them, at its 1h extremes. With `max_leverage`, an opening fill or add that would take
+the total notional past that multiple of equity is rejected and counted in
+`margin_rejects`; without it nothing bounds the notional. A held symbol with no bar for
 `stale_close_hours` is closed at its last price.
 
 With `replay`, recorded opening fills of another trader are applied at
@@ -252,7 +257,7 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   a symbol without tiers (no `--risk-limits`, or delisted since) uses
   `maintenance_margin_rate`. Paper checks liquidation once an hour, with
   `paper.maintenance_margin_rate` (default 1%) and no tiers, and exits as
-  wiped out.
+  wiped out. It has no leverage limit.
 - Each instrument's `minOrderQty` applies to opening orders, and `decide`
   rounds quantities to its `qtyStep`. Paper reads both from Bybit;
   `pbtb-bt` and `pbtb-bc` read both from the `--instruments` file

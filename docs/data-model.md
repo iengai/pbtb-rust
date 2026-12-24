@@ -158,6 +158,9 @@ Bucket: {project}-{env}-bot-configs
 │   └── tpl-sappt9w2.json
 ├── retired/                 # Archived: same objects, out of every listing
 │   └── tpl-wuy2q2df.json
+├── backtests/               # Backtests kept off the public site
+│   ├── index.json           # Their headline rows
+│   └── tpl-t9rdpc25.json    # One template's, with its curve
 └── {user_id}/              # User-specific data
     └── {bot_id}/
         ├── {bot_id}.json   # Bot configuration
@@ -198,6 +201,13 @@ Bucket: {project}-{env}-bot-configs
   chooser, the API and the site while its content and version history stay
   intact. `scripts/archive_templates.py` moves an id either way and refuses to
   archive one a bot's stored config still names.
+- `backtests/` — the backtests of the self-built engine's templates, written by
+  `scripts/backtest_engine_templates.py` in the shape of the site's
+  `templates/` snapshot (site/README.md). The site is public and these
+  templates are not, so they stay in this private bucket, and
+  `S3TemplateBacktestRepository` serves each to the accounts its template is
+  listed to (`GET /api/v1/backtests`). A row's `audience` is what the template
+  said when it ran; who is served follows the template as it is now.
 - `{user_id}/{bot_id}/{bot_id}.json` — the bot's configuration. A passivbot
   config is passivbot's own document plus the `pbtb` block; its line is the
   `config_version` major. A config for the self-built engine (`engine/`)
