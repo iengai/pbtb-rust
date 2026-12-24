@@ -783,7 +783,7 @@ impl StrategyConfig {
                 || self.universe.min_age_days != 0.0
             {
                 return err(
-                    "entry.spike is not with the scan's limits (max_per_day,                      min_gap_minutes, reentry_cooldown_hours, conditions, hours_utc, sessions,                      sell_off_pause, universe.min_age_days)",
+                    "entry.spike is not with the scan's limits (max_per_day, min_gap_minutes, reentry_cooldown_hours, conditions, hours_utc, sessions, sell_off_pause, universe.min_age_days)",
                 );
             }
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
