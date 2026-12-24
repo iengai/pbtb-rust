@@ -14,8 +14,9 @@ pub enum SetLeaderUrlOutcome {
     BotNotFound,
 }
 
-/// Record whose copy-trading page a paper bot replicates, or forget it. Any
-/// account may on its own bots: the link is shown to that account alone.
+/// Record the copy-trading page of the leader a paper bot replicates, or clear
+/// it. Any account may do so on its own bots: the link is shown to that
+/// account alone.
 pub struct SetBotLeaderUrlUseCase {
     bots: Arc<dyn BotRepository>,
     clock: Arc<dyn Clock>,

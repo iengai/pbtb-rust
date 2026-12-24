@@ -238,7 +238,7 @@ export const bots: typeof en = {
     saved: (long, short) => `方向已设置：多 ${long ? "开启" : "关闭"} · 空 ${short ? "开启" : "关闭"}。`,
   },
 
-  // --- BotDetail：机器人启动所用的镜像 ---
+  // --- BotDetail：虚拟盘复刻的交易员 ---
   leader: {
     open: (exchange) => `交易员 ${exchange} 主页`,
     title: "交易员主页",
@@ -248,6 +248,7 @@ export const bots: typeof en = {
     cleared: "交易员主页已去掉。",
   },
 
+  // --- BotDetail：机器人启动所用的镜像 ---
   runtimeModal: {
     hint: "机器人在其引擎线内启动时使用的镜像。正在运行的任务仍使用启动时的二进制。",
     saved: (runtime) => `执行程序已设为 ${runtime}。`,

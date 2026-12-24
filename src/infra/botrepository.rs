@@ -86,7 +86,8 @@ pub struct BotItem {
     pub public_url: Option<String>,
     /// Absent until the operator makes a showcase choice.
     pub showcase: Option<bool>,
-    /// Absent on a bot that replicates no leader. Read as stored, like `public_url`.
+    /// Absent until a paper bot's owner gives the link. Read as stored, like
+    /// `public_url`.
     pub leader_url: Option<String>,
     pub created_at: i64, // Unix timestamp in seconds
     pub updated_at: i64, // Unix timestamp in seconds

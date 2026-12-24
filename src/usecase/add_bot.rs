@@ -95,8 +95,8 @@ impl AddBotUseCase {
     /// under a name-derived id instead would leave a same-name row whose id is
     /// a numeric account id untouched and spawn yet another duplicate. The
     /// existing bot is changed in place, so everything but the name, the keys
-    /// and `updated_at` survives — an overwrite rotates the keys, it does not
-    /// reset the bot. Falls back to a fresh create when no bot by that name is
+    /// and `updated_at` survives (`Bot::rekey` drops the leader's page on a
+    /// real key) — an overwrite rotates the keys, it does not reset the bot. Falls back to a fresh create when no bot by that name is
     /// found.
     ///
     /// The exchange is not among what an overwrite changes: the bot's config
@@ -135,9 +135,7 @@ impl AddBotUseCase {
         let bot = match existing {
             Some(mut existing) => {
                 existing.name = name;
-                existing.api_key = api_key;
-                existing.secret_key = secret_key;
-                existing.updated_at = now;
+                existing.rekey(api_key, secret_key, now);
                 existing
             }
             None => Bot::create(

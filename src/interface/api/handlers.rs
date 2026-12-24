@@ -809,7 +809,7 @@ impl Handlers<'_> {
         Self::ok(body)
     }
 
-    /// Record whose copy-trading page a paper bot replicates, or clear it.
+    /// Record the page of the leader a paper bot replicates, or clear it.
     pub async fn set_leader(&self, bot_id: &str, body: LeaderBody) -> ApiResult {
         require(self.principal, WRITE)?;
         let outcome = self

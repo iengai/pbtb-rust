@@ -100,6 +100,7 @@ impl ApiError {
             | DomainError::InvalidPublicUrl { .. }
             | DomainError::InvalidBotName(_)
             | DomainError::InvalidCredentials(_)
+            | DomainError::LeaderOnRealBot
             | DomainError::InvalidPaperBalance { .. } => Self::BadRequest(err.to_string()),
             DomainError::OperatorOnly => Self::Forbidden(json!({
                 "error": "operator_only",

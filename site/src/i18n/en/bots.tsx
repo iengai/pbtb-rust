@@ -264,7 +264,7 @@ export const bots = {
       `Sides set: long ${long ? "on" : "off"} · short ${short ? "on" : "off"}.`,
   },
 
-  // --- BotDetail: which image the bot launches on ---
+  // --- BotDetail: the leader a paper bot replicates ---
   leader: {
     open: (exchange: string) => `Leader on ${exchange}`,
     title: "Leader's page",
@@ -276,6 +276,7 @@ export const bots = {
     cleared: "Leader's page removed.",
   },
 
+  // --- BotDetail: which image the bot launches on ---
   runtimeModal: {
     hint:
       "Which image the bot launches on within its engine line. A running task keeps the binary it started " +
