@@ -89,12 +89,18 @@ snapshot of every listed USDT perpetual's last price every `check_seconds`
 (`SpikeWatch`, `domain/spike.rs`); a symbol whose price stands `rise` above
 its lowest snapshot of the last `window_seconds` jumps, once until a
 snapshot below that level. A jump on a flat symbol that passes the spike's
-rules (24h change from the ticker, distance below the all-time high and
-circulating ratio from the bot's `symbol_table.json`, and with
-`copy_trading_only` its `copy_trading` flag; a missing fact fails)
+rules (24h change from the ticker; distance below the all-time high, the
+higher of the bot's `symbol_table.json` and the highest snapshot seen; the
+table's circulating ratio, `circ_ratio` or `circ_fd` by `circulating`; with
+`copy_trading_only` copy trading open both ways, with `crypto_only` a crypto
+asset; any other missing fact fails) and is not within `loss_cooldown_hours` of a
+losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` later, at that
 snapshot's price as taker (`spike_entries`, within the position and exposure
-limits), and its resting orders are placed at once.
+limits), and its resting orders are placed at once. Each jump is written
+to `engine_spikes/` with its prices, 24h change, the table's `ath` and
+circulating ratios, and why it was refused; each jump that came due, with
+whether it opened. Both carry the ticker's best bid and ask.
 
 `exit.scale_out` closes a position in `parts` equal limits at `step`,
 `2 x step`, ... in favour of the average, each for its share of what is held
@@ -268,7 +274,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   taken every `check_seconds`, not from every trade, so a dip between snapshots is not its low and
   a jump can trigger later or not at all. Snapshots pause while paper
   matches a minute (a few seconds), and the watch starts empty after a
-  restart, so nothing triggers in its first window. The backtest has no
+  restart, so nothing triggers in its first window, and the highest
+  snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots and cannot run it.
 - `exit.scale_out` places one part at a time, so a minute that runs through
   two levels fills one and the next from the next minute; a re-add and a

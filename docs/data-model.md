@@ -169,6 +169,7 @@ Bucket: {project}-{env}-bot-configs
         ├── engine_live_fills/  # Its fills on the real account, one object per UTC day
         ├── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
         ├── symbol_table.json   # Per-coin facts an engine bot's spike entries read
+        ├── engine_spikes/      # That bot's price jumps and what it did, one YYYY-MM-DD.jsonl per UTC day
         └── closed_accounts/{name}/ # engine_state.json + engine_fills/ of a paper account started over
 ```
 
@@ -245,11 +246,20 @@ Bucket: {project}-{env}-bot-configs
   each account kept there as an earlier curve ahead of the reset.
 - `{user_id}/{bot_id}/symbol_table.json` — facts per contract that a
   self-built engine bot with `entry.spike` reads at its start and every hour
-  and never writes: `{"symbols": {"<SYMBOL>": {"circulating_ratio",
-  "ath", "copy_trading"}}}`, each optional. Whoever keeps the facts writes
+  and never writes: `{"updated_at", "symbols": {"<SYMBOL>": {"circ_ratio",
+  "circ_fd", "ath", "copy_trading", "crypto"}}}`, each optional
+  (`copy_trading` is the directions open, `both` for long and short). Whoever keeps the facts writes
   it; without it, or for a contract it leaves out, every rule that needs a
-  fact fails; one that goes missing or unreadable later leaves the last
+  fact fails, except the all-time high, which then is the highest snapshot
+  the bot has seen; one that goes missing or unreadable later leaves the last
   table loaded in force.
+- `{user_id}/{bot_id}/engine_spikes/<YYYY-MM-DD>.jsonl` — a spike bot's
+  jumps of one UTC day, one JSON object per line: `kind` `trigger` (with
+  the window's low, the highest price seen, the 24h change, the table's
+  `ath`, `circ_ratio` and `circ_fd`, and in `refused` the first rule failed
+  or `held` / `pending`) or `due` (whether it opened), each with
+  the price and the ticker's best bid and ask. For comparing paper with a
+  replay of the same trades; nothing reads it back.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`
   shape (`ts, symbol, side, order_side, qty, price, fee, reason`), for

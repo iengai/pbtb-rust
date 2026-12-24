@@ -194,7 +194,8 @@ fn scale_out(
 
 /// `entry.spike`: market entries for the `due` symbols, in order, that are
 /// flat and priced, within `risk.max_positions`, the exposure caps, the
-/// universe's include and exclude lists and the market gates. Which symbols jumped and passed the spike's rules is
+/// universe's include and exclude lists, the market gates and the spike's
+/// cooldown after a losing close. Which symbols jumped and passed the spike's rules is
 /// the caller's to say.
 pub fn spike_entries(cfg: &StrategyConfig, input: &DecisionInput, due: &[String]) -> Vec<Order> {
     let acct = input.account;
@@ -217,7 +218,14 @@ pub fn spike_entries(cfg: &StrategyConfig, input: &DecisionInput, due: &[String]
         if slots == 0 {
             break;
         }
-        if acct.positions.contains_key(symbol) || excluded(symbol) {
+        let cooling = cfg
+            .entry
+            .spike
+            .as_ref()
+            .and_then(|s| s.loss_cooldown_hours)
+            .zip(acct.last_loss_exit_ms.get(symbol))
+            .is_some_and(|(h, &at)| ((input.now - at) as f64) < h * HOUR_MS as f64);
+        if acct.positions.contains_key(symbol) || excluded(symbol) || cooling {
             continue;
         }
         let Some(price) = input.price(symbol) else {
@@ -2176,6 +2184,42 @@ mod tests {
         assert_eq!(got[0].order_side, OrderSide::Sell);
         // Scan steps never open a spike strategy.
         assert!(entries(&decide(&c, &input)).is_empty());
+    }
+
+    #[test]
+    fn a_losing_close_holds_the_symbol_for_its_cooldown() {
+        let c = spike_cfg(&|v| {
+            v["entry"]["spike"]["loss_cooldown_hours"] = serde_json::json!(24);
+        })
+        .unwrap();
+        let (inst, prices, store) = world(2, &c);
+        let mut acct = Account::new(100.0);
+        // S0 shorted at 90 and stopped out above; S1 closed at a profit.
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Sell, 0.1, 90.0, 0.0, 0));
+        acct.apply_fill("S0", &x(Side::Short, OrderSide::Buy, 0.1, 100.0, 0.0, 0));
+        acct.apply_fill("S1", &x(Side::Short, OrderSide::Sell, 0.1, 120.0, 0.0, 0));
+        acct.apply_fill("S1", &x(Side::Short, OrderSide::Buy, 0.1, 110.0, 0.0, 0));
+        assert_eq!(
+            acct.last_loss_exit_ms.keys().collect::<Vec<_>>(),
+            vec!["S0"]
+        );
+        let due: Vec<String> = vec!["S0".into(), "S1".into()];
+        let at = |now| {
+            let input = DecisionInput {
+                now,
+                instruments: &inst,
+                prices: &prices,
+                features: &store,
+                account: &acct,
+            };
+            let got: Vec<String> = spike_entries(&c, &input, &due)
+                .into_iter()
+                .map(|o| o.symbol)
+                .collect();
+            got
+        };
+        assert_eq!(at(23 * HOUR_MS), vec!["S1"]);
+        assert_eq!(at(24 * HOUR_MS), vec!["S0", "S1"]);
     }
 
     #[test]

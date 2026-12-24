@@ -231,16 +231,29 @@ async fn record(store: &dyn ObjectStore, log: &str, fills: &[Fill]) {
     for f in fills {
         tracing::info!(fill = %serde_json::to_string(f).unwrap_or_default(), "[fill]");
     }
-    let mut by_day: BTreeMap<String, Vec<&Fill>> = BTreeMap::new();
-    for f in fills {
-        by_day.entry(store::utc_day(f.ts)).or_default().push(f);
+    append_lines(store, log, fills, |f| f.ts).await;
+}
+
+/// Appends each row as one JSON line to its UTC day's object of `log`.
+async fn append_lines<T: serde::Serialize>(
+    store: &dyn ObjectStore,
+    log: &str,
+    rows: &[T],
+    ts: impl Fn(&T) -> Ms,
+) {
+    let mut by_day: BTreeMap<String, Vec<&T>> = BTreeMap::new();
+    for r in rows {
+        by_day.entry(store::utc_day(ts(r))).or_default().push(r);
+    }
+    for r in rows.iter().filter(|_| log == store::SPIKES_LOG) {
+        tracing::info!(spike = %serde_json::to_string(r).unwrap_or_default(), "[spike]");
     }
     for (day, day_fills) in by_day {
         let name = store::fills_object(log, &day);
         let mut text = match store.get(&name).await {
             Ok(t) => t.unwrap_or_default(),
             Err(e) => {
-                tracing::error!("fill log {name}: {e}; the fills are only in this log");
+                tracing::error!("log {name}: {e}; these rows are only in the task log");
                 continue;
             }
         };
@@ -249,7 +262,7 @@ async fn record(store: &dyn ObjectStore, log: &str, fills: &[Fill]) {
             text.push('\n');
         }
         if let Err(e) = store.put(&name, text).await {
-            tracing::error!("fill log {name}: {e}; the fills are only in this log");
+            tracing::error!("log {name}: {e}; these rows are only in the task log");
         }
     }
 }
@@ -306,7 +319,9 @@ async fn load_facts(store: &dyn ObjectStore, trader: &mut PaperTrader) {
             tracing::info!(symbols = t.symbols.len(), "symbol table");
             trader.facts = t.symbols;
         }
-        Ok(None) => tracing::warn!("no symbol table: spikes on symbols without facts are skipped"),
+        Ok(None) => {
+            tracing::warn!("no symbol table: rules that need a fact fail, except the all-time high")
+        }
         Err(e) => tracing::error!("symbol table: {e}; keeping the last one"),
     }
 }
@@ -345,6 +360,8 @@ async fn watch_spikes(
                     record(store, store::FILLS_LOG, &fills).await;
                     save(store, state).await;
                 }
+                let events = std::mem::take(&mut trader.spike_log);
+                append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
             }
             Err(e) => tracing::warn!("tickers: {e}"),
         }
