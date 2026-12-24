@@ -164,6 +164,9 @@ pub struct SpikeEvent {
     pub refused: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opened: Option<bool>,
+    /// `stop`: the resting stop's trigger the snapshot reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<f64>,
 }
 
 /// Drives the strategy on the paper account.
@@ -184,12 +187,62 @@ pub struct PaperTrader {
     pub facts: BTreeMap<String, SymbolFacts>,
     /// What the spike watch saw and did, for the caller to keep and clear.
     pub spike_log: Vec<SpikeEvent>,
+    /// Held symbols whose stop touch or time limit is already in the log.
+    pub exit_seen: BTreeSet<(String, Ms, &'static str)>,
     /// Held symbols, set by the caller; under `entry.spike` their 1h bars
     /// are fetched besides the scope's.
     pub held: BTreeSet<String>,
 }
 
 impl PaperTrader {
+    /// Logs, once per position per run, the first snapshot at which a held symbol
+    /// reached its resting stop (`stop`) or its time limit (`time_limit`),
+    /// with the ticker's best bid and ask: the paper fills these on 1m bars,
+    /// and the quotes show what a real close would have met.
+    fn log_exit_quotes(&mut self, state: &PaperState, listed: &BTreeMap<String, Ticker>, now: Ms) {
+        let held = &state.account.positions;
+        self.exit_seen
+            .retain(|(s, at, _)| held.get(s).is_some_and(|p| p.opened_ms == *at));
+        for (s, pos) in held {
+            let Some(t) = listed.get(s) else {
+                continue;
+            };
+            let stop = state.resting.iter().find_map(|o| match o.kind {
+                OrderKind::Stop { trigger } if &o.symbol == s => Some((o.order_side, trigger)),
+                _ => None,
+            });
+            let reached = stop.and_then(|(side, trigger)| {
+                let hit = match side {
+                    OrderSide::Buy => t.price >= trigger,
+                    OrderSide::Sell => t.price <= trigger,
+                };
+                hit.then_some(trigger)
+            });
+            let timed_out = self
+                .cfg
+                .exit
+                .max_hold_hours
+                .is_some_and(|h| (now - pos.opened_ms) as f64 >= h * HOUR_MS as f64);
+            for (kind, due, stop) in [
+                ("stop", reached.is_some(), reached),
+                ("time_limit", timed_out, None),
+            ] {
+                if due && self.exit_seen.insert((s.clone(), pos.opened_ms, kind)) {
+                    self.spike_log.push(SpikeEvent {
+                        ts: now,
+                        symbol: s.clone(),
+                        kind,
+                        price: t.price,
+                        bid: t.bid,
+                        ask: t.ask,
+                        stop,
+                        ..SpikeEvent::default()
+                    });
+                }
+            }
+        }
+    }
+
     /// The tradable symbols of the last instrument read.
     pub fn listed(&self) -> impl Iterator<Item = &String> {
         self.min_qty.keys()
@@ -214,6 +267,7 @@ impl PaperTrader {
             facts: BTreeMap::new(),
             held: BTreeSet::new(),
             spike_log: Vec::new(),
+            exit_seen: BTreeSet::new(),
         }
     }
 
@@ -241,6 +295,7 @@ impl PaperTrader {
                 self.prices.insert(s.clone(), t.price);
             }
         }
+        self.log_exit_quotes(state, &listed, now);
         for t in self.spike.observe(&spec, now, &listed) {
             let tk = listed[&t.symbol];
             let refused = if state.account.positions.contains_key(&t.symbol) {
@@ -266,6 +321,7 @@ impl PaperTrader {
                 circ_fd: f.and_then(|f| f.circ_fd),
                 refused,
                 opened: None,
+                stop: None,
             });
             if refused.is_none() {
                 self.pending.push(t);
@@ -1536,6 +1592,77 @@ mod tests {
             ("B".to_string(), t(b)),
             ("UNLISTED".to_string(), t(1.0)),
         ])
+    }
+
+    #[test]
+    fn a_stop_touch_and_a_time_limit_are_logged_once_with_the_quotes() {
+        let mut t = spike_trader();
+        t.cfg.exit.stop_loss = Some(1.0);
+        t.cfg.exit.max_hold_hours = Some(1.0);
+        let mut state = PaperState::new(100.0, 0);
+        state.account.apply_fill(
+            "A",
+            &engine_core::domain::account::Execution {
+                side: Side::Short,
+                order_side: OrderSide::Sell,
+                qty: 10.0,
+                price: 1.0,
+                fee: 0.0,
+                ts: 0,
+            },
+        );
+        state.resting.push(Order {
+            symbol: "A".into(),
+            side: Side::Short,
+            order_side: OrderSide::Buy,
+            qty: 10.0,
+            kind: OrderKind::Stop { trigger: 2.0 },
+            reduce_only: true,
+            reason: Reason::StopLoss,
+        });
+        let at = |px: f64| {
+            BTreeMap::from([(
+                "A".to_string(),
+                Ticker {
+                    price: px,
+                    bid: Some(px - 0.01),
+                    ask: Some(px + 0.01),
+                    ..Ticker::default()
+                },
+            )])
+        };
+        t.log_exit_quotes(&state, &at(1.9), 1_000);
+        t.log_exit_quotes(&state, &at(2.1), 4_000);
+        t.log_exit_quotes(&state, &at(2.2), 7_000);
+        t.log_exit_quotes(&state, &at(2.2), HOUR_MS);
+        state.account.positions.clear();
+        t.log_exit_quotes(&state, &at(2.2), HOUR_MS + 3_000);
+        assert!(t.exit_seen.is_empty(), "a flat symbol's entries go");
+        state.account.apply_fill(
+            "A",
+            &engine_core::domain::account::Execution {
+                side: Side::Short,
+                order_side: OrderSide::Sell,
+                qty: 10.0,
+                price: 1.0,
+                fee: 0.0,
+                ts: HOUR_MS + 6_000,
+            },
+        );
+        t.log_exit_quotes(&state, &at(2.2), HOUR_MS + 9_000);
+        let log: Vec<(&str, Ms, Option<f64>, Option<f64>)> = t
+            .spike_log
+            .iter()
+            .map(|e| (e.kind, e.ts, e.stop, e.bid))
+            .collect();
+        assert_eq!(
+            log,
+            vec![
+                ("stop", 4_000, Some(2.0), Some(2.1 - 0.01)),
+                ("time_limit", HOUR_MS, None, Some(2.2 - 0.01)),
+                ("stop", HOUR_MS + 9_000, Some(2.0), Some(2.2 - 0.01)),
+            ]
+        );
     }
 
     #[test]
