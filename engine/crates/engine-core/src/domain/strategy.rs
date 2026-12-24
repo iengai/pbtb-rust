@@ -230,8 +230,9 @@ pub struct SpikeEntry {
     /// With a value, the window's low also takes the lows of the completed
     /// one-minute bars inside it, for symbols at least this fraction above
     /// their low (a price between two snapshots may have gone lower), as
-    /// many per check as the request pace allows, and a start reads the last
-    /// window of bars of every symbol first, so it watches at once.
+    /// many per check as the request pace allows (symbols a jump could open
+    /// first), and a start reads the last window of bars of every symbol
+    /// first, so it watches at once.
     pub minute_lows_above: Option<f64>,
 }
 

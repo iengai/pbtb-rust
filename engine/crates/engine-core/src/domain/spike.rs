@@ -86,6 +86,11 @@ impl SpikeWatch {
         }
     }
 
+    /// The highest snapshot of a symbol the watch has seen.
+    pub fn high(&self, symbol: &str) -> Option<f64> {
+        self.high.get(symbol).copied()
+    }
+
     /// The open of the newest bar the watch holds for a symbol.
     pub fn bars_through(&self, symbol: &str) -> Option<Ms> {
         self.bars
