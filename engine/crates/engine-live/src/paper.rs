@@ -12,7 +12,7 @@ use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
-use engine_core::domain::spike::{SpikeWatch, SymbolFacts, Ticker, Trigger, eligible};
+use engine_core::domain::spike::{SpikeWatch, SymbolFacts, Ticker, Trigger, refusal};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
@@ -135,6 +135,35 @@ impl Broker for PaperBroker<'_> {
     }
 }
 
+/// One line of a spike bot's log: a jump (`trigger`), with the values its
+/// rules read and the first one it failed, or a jump whose delay ran out
+/// (`due`), with whether it opened. Bid and ask are the ticker's best.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct SpikeEvent {
+    pub ts: Ms,
+    pub symbol: String,
+    pub kind: &'static str,
+    pub price: f64,
+    pub bid: Option<f64>,
+    pub ask: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_24h: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ath: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circ_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circ_fd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened: Option<bool>,
+}
+
 /// Drives the strategy on the paper account.
 pub struct PaperTrader {
     pub cfg: StrategyConfig,
@@ -151,6 +180,8 @@ pub struct PaperTrader {
     pub spike: SpikeWatch,
     pub pending: Vec<Trigger>,
     pub facts: BTreeMap<String, SymbolFacts>,
+    /// What the spike watch saw and did, for the caller to keep and clear.
+    pub spike_log: Vec<SpikeEvent>,
     /// Held symbols, set by the caller; under `entry.spike` their 1h bars
     /// are fetched besides the scope's.
     pub held: BTreeSet<String>,
@@ -171,6 +202,7 @@ impl PaperTrader {
             pending: Vec::new(),
             facts: BTreeMap::new(),
             held: BTreeSet::new(),
+            spike_log: Vec::new(),
         }
     }
 
@@ -199,10 +231,32 @@ impl PaperTrader {
             }
         }
         for t in self.spike.observe(&spec, now, &listed) {
-            let ok = !state.account.positions.contains_key(&t.symbol)
-                && eligible(&spec, &listed[&t.symbol], self.facts.get(&t.symbol));
-            tracing::info!(symbol = %t.symbol, price = listed[&t.symbol].price, eligible = ok, "[spike]");
-            if ok && !self.pending.iter().any(|p| p.symbol == t.symbol) {
+            let tk = listed[&t.symbol];
+            let refused = if state.account.positions.contains_key(&t.symbol) {
+                Some("held")
+            } else if self.pending.iter().any(|p| p.symbol == t.symbol) {
+                Some("pending")
+            } else {
+                refusal(&spec, &tk, t.high, self.facts.get(&t.symbol))
+            };
+            let f = self.facts.get(&t.symbol);
+            self.spike_log.push(SpikeEvent {
+                ts: now,
+                symbol: t.symbol.clone(),
+                kind: "trigger",
+                price: tk.price,
+                bid: tk.bid,
+                ask: tk.ask,
+                low: Some(t.low),
+                high: Some(t.high),
+                change_24h: Some(tk.change_24h),
+                ath: f.and_then(|f| f.ath),
+                circ_ratio: f.and_then(|f| f.circ_ratio),
+                circ_fd: f.and_then(|f| f.circ_fd),
+                refused,
+                opened: None,
+            });
+            if refused.is_none() {
                 self.pending.push(t);
             }
         }
@@ -218,8 +272,38 @@ impl PaperTrader {
         if due.is_empty() {
             return Vec::new();
         }
-        let mut prices = self.prices.clone();
+        let fills = self.open_due(state, &listed, &due, now);
         for s in &due {
+            let tk = listed[s];
+            self.spike_log.push(SpikeEvent {
+                ts: now,
+                symbol: s.clone(),
+                kind: "due",
+                price: tk.price,
+                bid: tk.bid,
+                ask: tk.ask,
+                opened: Some(
+                    fills
+                        .iter()
+                        .any(|f| &f.symbol == s && f.reason == Reason::Entry),
+                ),
+                ..SpikeEvent::default()
+            });
+        }
+        fills
+    }
+
+    /// Opens the `due` symbols that `spike_entries` takes at `listed`'s
+    /// prices; each takes its resting orders at once.
+    fn open_due(
+        &mut self,
+        state: &mut PaperState,
+        listed: &BTreeMap<String, Ticker>,
+        due: &[String],
+        now: Ms,
+    ) -> Vec<Fill> {
+        let mut prices = self.prices.clone();
+        for s in due {
             prices.insert(s.clone(), listed[s].price);
         }
         let market = spike_entries(
@@ -231,7 +315,7 @@ impl PaperTrader {
                 features: &self.features,
                 account: &state.account,
             },
-            &due,
+            due,
         );
         if market.is_empty() {
             return Vec::new();
@@ -1422,7 +1506,7 @@ mod tests {
                 .collect(),
         );
         let facts = SymbolFacts {
-            circulating_ratio: Some(0.9),
+            circ_ratio: Some(0.9),
             ..SymbolFacts::default()
         };
         t.facts = BTreeMap::from([("A".to_string(), facts)]);
@@ -1432,7 +1516,9 @@ mod tests {
     fn snapshot(a: f64, b: f64) -> BTreeMap<String, Ticker> {
         let t = |price| Ticker {
             price,
-            change_24h: 0.0,
+            bid: Some(price * 0.999),
+            ask: Some(price * 1.001),
+            ..Ticker::default()
         };
         BTreeMap::from([
             ("A".to_string(), t(a)),
@@ -1464,6 +1550,24 @@ mod tests {
         );
         let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000);
         assert_eq!(fills.len(), 1);
+        let log: Vec<(&str, &str, Option<&str>, Option<bool>)> = t
+            .spike_log
+            .iter()
+            .map(|e| (e.symbol.as_str(), e.kind, e.refused, e.opened))
+            .collect();
+        assert_eq!(
+            log,
+            vec![
+                ("A", "trigger", None, None),
+                ("B", "trigger", Some("circulating"), None),
+                ("A", "due", None, Some(true)),
+            ]
+        );
+        assert!(
+            t.spike_log[2]
+                .bid
+                .is_some_and(|b| (b - 1.3 * 0.999).abs() < 1e-12)
+        );
         let f = &fills[0];
         assert_eq!((f.symbol.as_str(), f.ts), ("A", now + 6_000));
         assert!(

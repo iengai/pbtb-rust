@@ -205,6 +205,8 @@ pub const LIVE_STATE_OBJECT: &str = "engine_live_state.json";
 /// console replays the paper one from an empty account.
 pub const FILLS_LOG: &str = "engine_fills";
 pub const LIVE_FILLS_LOG: &str = "engine_live_fills";
+/// A spike bot's jumps and what it did with them, one UTC day per object.
+pub const SPIKES_LOG: &str = "engine_spikes";
 
 /// The day's object of a fill log: one JSON fill per line, the backtest report's `Fill`
 /// shape, rewritten whole on each new fill of that UTC day.

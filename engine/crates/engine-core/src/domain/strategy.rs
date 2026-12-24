@@ -205,16 +205,39 @@ pub struct SpikeEntry {
     /// The ticker's 24h change must be at least this (a fraction).
     #[serde(default)]
     pub min_change_24h: Option<f64>,
-    /// Price must be at least this fraction below the symbol table's
-    /// all-time high.
+    /// Price must be at least this fraction below the all-time high: the
+    /// higher of the symbol table's and the highest snapshot seen.
     #[serde(default)]
     pub min_below_ath: Option<f64>,
-    /// The symbol table's circulating ratio must be above this.
+    /// The symbol table's circulating ratio (`circulating`) must be above
+    /// this.
     #[serde(default)]
     pub min_circulating_ratio: Option<f64>,
-    /// The symbol table must mark the contract as open to copy trading.
+    #[serde(default)]
+    pub circulating: CirculatingRatio,
+    /// The symbol table must mark the contract as open to copy trading in
+    /// both directions.
     #[serde(default)]
     pub copy_trading_only: bool,
+    /// The symbol table must mark the contract as a crypto asset.
+    #[serde(default)]
+    pub crypto_only: bool,
+    /// No position opens on a symbol for this long after one closed on it
+    /// at a loss (a stop or a time exit).
+    #[serde(default)]
+    pub loss_cooldown_hours: Option<f64>,
+}
+
+/// Which circulating ratio of the symbol table `min_circulating_ratio`
+/// reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CirculatingRatio {
+    /// Circulating over total supply.
+    #[default]
+    CircRatio,
+    /// Circulating over the larger of total and maximum supply.
+    CircFd,
 }
 
 /// Active while, at one of the last `within_bars` completed `intraday` bars,
@@ -785,6 +808,11 @@ impl StrategyConfig {
                 return err(
                     "entry.spike is not with the scan's limits (max_per_day, min_gap_minutes, reentry_cooldown_hours, conditions, hours_utc, sessions, sell_off_pause, universe.min_age_days)",
                 );
+            }
+            if s.loss_cooldown_hours
+                .is_some_and(|h| !(h.is_finite() && h >= 0.0))
+            {
+                return err("entry.spike.loss_cooldown_hours must be >= 0");
             }
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
                 return err("entry.spike.min_below_ath must be 0-1");

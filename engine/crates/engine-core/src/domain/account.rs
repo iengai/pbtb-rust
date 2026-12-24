@@ -83,6 +83,9 @@ pub struct Account {
     pub positions: BTreeMap<String, Position>,
     /// When each symbol's last position fully closed.
     pub last_exit_ms: BTreeMap<String, Ms>,
+    /// When each symbol's last position that closed at a loss closed.
+    #[serde(default)]
+    pub last_loss_exit_ms: BTreeMap<String, Ms>,
     /// Positions opened per UTC day number.
     pub opened_per_day: BTreeMap<i64, u32>,
     /// Per flat symbol that is observed: the highest high and lowest low
@@ -402,6 +405,9 @@ impl Account {
         if full {
             self.positions.remove(symbol);
             self.last_exit_ms.insert(symbol.to_string(), ts);
+            if realized < 0.0 {
+                self.last_loss_exit_ms.insert(symbol.to_string(), ts);
+            }
             self.flat_range.insert(symbol.to_string(), (price, price));
             effect.closed = true;
         } else {

@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- spike symbol table, cooldown and log
+
+**Changed.** Workspace 0.2.10. `symbol_table.json` takes the extraction thread's format (`circ_ratio`, `circ_fd`, `ath`, `copy_trading` as `both`/…, `crypto`); `entry.spike` gains `circulating`, `crypto_only` and `loss_cooldown_hours`, and its all-time high is the higher of the table's and the highest snapshot seen. `Account.last_loss_exit_ms` is new in the saved account (default empty). Paper writes every jump and its outcome, with the best bid and ask, to `engine_spikes/`. Why: the Mark S. replica and its stop variant need these, and the spread at trigger and fill calibrates the replay's slippage.
+
+**Verified.** Unit tests per rule, the cooldown and the log.
+
+**Next.** Build the image, start the two Mark S. paper bots, compare with the daily replay in `bybit_copytrade/extract/Mark_S/paper_replay/`.
+
 ## 2026-12-24 -- spike entries and scale-out exits
 
 **Changed.** Workspace 0.2.9, new optional fields (no existing config changes): `entry.spike`, `exit.scale_out`, the sizing `balance_fraction` (`docs/DESIGN.md`, Decision step), and a bot's `symbol_table.json`. `Position.reductions` and `Position.reduced_qty` are new in the saved account and default to 0. `entry.spike` and `exit.scale_out` run on paper only, and `pbtb-bt` and `pbtb-bc` refuse `entry.spike`; a real account refuses them. Why: Mark S. (short-only) shorts any perpetual that jumps 10% over its 10-minute low within seconds, and closes in thirds with a re-add; the hourly engine could not express that.

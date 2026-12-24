@@ -335,6 +335,8 @@ fn parse_full_tickers(result: &Value) -> BTreeMap<String, Ticker> {
             let ticker = Ticker {
                 price: num(&t["lastPrice"]).filter(|p| *p > 0.0)?,
                 change_24h: num(&t["price24hPcnt"])?,
+                bid: num(&t["bid1Price"]).filter(|p| *p > 0.0),
+                ask: num(&t["ask1Price"]).filter(|p| *p > 0.0),
             };
             Some((t["symbol"].as_str()?.to_string(), ticker))
         })
@@ -433,7 +435,7 @@ mod tests {
     #[test]
     fn full_tickers_carry_the_24h_change_and_drop_the_incomplete() {
         let r = json!({"list": [
-            {"symbol": "A", "lastPrice": "1.5", "price24hPcnt": "-0.052"},
+            {"symbol": "A", "lastPrice": "1.5", "price24hPcnt": "-0.052", "bid1Price": "1.49", "ask1Price": ""},
             {"symbol": "B", "lastPrice": "2"},
             {"symbol": "C", "lastPrice": "0", "price24hPcnt": "0.1"}
         ]});
@@ -441,5 +443,6 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got["A"].price, 1.5);
         assert_eq!(got["A"].change_24h, -0.052);
+        assert_eq!((got["A"].bid, got["A"].ask), (Some(1.49), None));
     }
 }
