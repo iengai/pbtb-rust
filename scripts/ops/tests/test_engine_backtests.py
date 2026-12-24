@@ -68,9 +68,10 @@ COMPLETE = {"missing_minutes": 0, "missing_funding": []}
 
 
 class Refining(unittest.TestCase):
-    def refine(self, engine: FakeEngine, a_job: bet.Job, fill_stores: bool = True, launched: int = 0):
+    def refine(self, engine: FakeEngine, a_job: bet.Job, fill_stores: bool = True, launched: int = 0, store: str = "h1"):
         with tempfile.TemporaryDirectory() as out:
             runner = backtester(engine, fill_stores)
+            runner.args.store = store
             runner.args.instruments = Path(out) / "instruments.json"
             runner.args.instruments.write_text(
                 json.dumps([{"symbol": "AUSDT", "launchTime": str(launched)}]), encoding="utf-8")
@@ -79,6 +80,13 @@ class Refining(unittest.TestCase):
     def test_a_listing_hour_is_let_through_after_one_download(self):
         engine = FakeEngine([COMPLETE | {"missing_minutes": n} for n in (3, 1)], [fill(0, "buy", 1, 1)])
         self.refine(engine, job(), launched=START_MS - 14 * 60_000)
+        self.assertEqual((len(engine.named("backtest")), len(engine.named("fill-1m"))), (2, 1))
+
+    def test_a_delisting_hour_is_let_through_after_one_download(self):
+        engine = FakeEngine([COMPLETE | {"missing_minutes": 1}] * 2, [fill(0, "buy", 1, 1)])
+        with tempfile.TemporaryDirectory() as store:
+            (Path(store) / "AUSDT.npy").write_bytes(b"header" + bet.BAR.pack(START_MS, 1, 1, 1, 1, 0, 0))
+            self.refine(engine, job(), store=store)
         self.assertEqual((len(engine.named("backtest")), len(engine.named("fill-1m"))), (2, 1))
 
     def test_only_the_first_hour_after_a_listing_is_let_through(self):
@@ -107,6 +115,25 @@ class Refining(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "5 hour"):
             self.refine(engine, job(), fill_stores=False)
         self.assertEqual([c[0] for c in engine.calls], ["backtest"])
+
+
+class Delisting(unittest.TestCase):
+    def found(self, volume: float, last_hour: int, end_hour: int) -> int:
+        with tempfile.TemporaryDirectory() as out:
+            runner = backtester(FakeEngine([], []))
+            runner.args.store = Path(out)
+            bars = [(START_MS, 1, 1, 1, 1, 9, 9), (START_MS + last_hour * HOUR_MS, 1, 1, 1, 1, volume, 0)]
+            (Path(out) / "AUSDT.npy").write_bytes(b"header" + b"".join(bet.BAR.pack(*bar) for bar in bars))
+            missing = [{"symbol": s, "hour_ms": str(START_MS + 5 * HOUR_MS)} for s in ("AUSDT", "UNSTOREDUSDT")]
+            return len(runner.delisting_hours(missing, START_MS + end_hour * HOUR_MS))
+
+    def test_the_hour_a_coins_history_ends_on_untraded_is_its_delisting(self):
+        self.assertEqual(self.found(volume=0, last_hour=5, end_hour=100), 1)
+
+    def test_a_traded_an_inner_or_a_recent_hour_is_not(self):
+        self.assertEqual(self.found(volume=3, last_hour=5, end_hour=100), 0)
+        self.assertEqual(self.found(volume=0, last_hour=9, end_hour=100), 0)
+        self.assertEqual(self.found(volume=0, last_hour=5, end_hour=6), 0)
 
 
 class Jobs(unittest.TestCase):

@@ -245,9 +245,10 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   every 1m close, and resting orders are replaced after a fill and where a
   timed exit may move; entries
   stay hourly unless `entry.every_minute`. A result counts only
-  when its `missing_minutes` is 0. The hour a coin was listed in can never
-  be: it has fewer than 60 candles, so no store holds it and it matches on its
-  1h bar. `scripts/backtest_engine_templates.py` lets that one hour through.
+  when its `missing_minutes` is 0. The hour a coin was listed or delisted in
+  can never be: it has fewer than 60 candles, so no store holds it and it
+  matches on its 1h bar. `scripts/backtest_engine_templates.py` lets those
+  hours through, a delisting one only if nothing traded in it.
 - A replay fill inside a minute lands after that minute's candle, which
   may include prices from before the fill; without minutes it lands after
   the hour's resting orders matched.
