@@ -18,7 +18,7 @@ use teloxide::{dispatching::Dispatcher, prelude::*};
 ///
 /// Order: the bind command first, because its sender is by definition not yet
 /// known; then every other branch behind sender resolution; then the refusal
-/// for whatever resolution did not admit.
+/// for whatever no branch took.
 pub fn schema(site_url: String) -> teloxide::dispatching::UpdateHandler<DependencyMap> {
     dptree::entry()
         .chain(middlewares::install())

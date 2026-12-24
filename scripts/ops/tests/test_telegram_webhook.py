@@ -20,7 +20,7 @@ URL = "https://abc.lambda-url.ap-northeast-1.on.aws/"
 
 
 class SwitchTest(unittest.TestCase):
-    def run_action(self, action: str, *, unit: str, fail: str | None = None) -> tuple[list[str], str, BaseException | None]:
+    def run_action(self, action: str, *, unit: str, state: str = "inactive", fail: str | None = None) -> tuple[list[str], str, BaseException | None]:
         """What the command did, in order, what it printed, and how it ended."""
         did: list[str] = []
 
@@ -32,7 +32,7 @@ class SwitchTest(unittest.TestCase):
 
         def ssm(nat, commands, a, timeout_s=60):
             did.append(next((w for w in ("disable --now", "enable --now") if w in commands[0]), "probe"))
-            return f"STATE=inactive\nUNIT={unit}"
+            return f"STATE={state}\nUNIT={unit}"
 
         out, ended = io.StringIO(), None
         with mock.patch.multiple(pbtb_ops, telegram=telegram, ssm=ssm, nat_instance=lambda c, a: "i-1",
@@ -58,15 +58,17 @@ class SwitchTest(unittest.TestCase):
         self.assertNotIn("setWebhook", did)
 
     def test_a_host_that_does_not_come_back_says_the_bot_is_unserved(self):
-        _, _, ended = self.run_action("off", unit="disabled")
-        self.assertIn("NOBODY", str(ended))
+        for unit, state, fail in (("disabled", "inactive", None), ("enabled", "failed", None),
+                                  ("enabled", "active", "deleteWebhook")):
+            _, _, ended = self.run_action("off", unit=unit, state=state, fail=fail)
+            self.assertIn("NOBODY", str(ended), (unit, state, fail))
 
     def test_a_refused_webhook_says_the_bot_is_unserved(self):
         _, _, ended = self.run_action("on", unit="disabled", fail="setWebhook")
         self.assertIn("NOBODY", str(ended))
 
     def test_off_removes_the_webhook_then_starts_the_poller(self):
-        did, _, ended = self.run_action("off", unit="enabled")
+        did, _, ended = self.run_action("off", unit="enabled", state="active")
         self.assertIsNone(ended)
         self.assertEqual(did, ["deleteWebhook", "enable --now", "getWebhookInfo"])
 

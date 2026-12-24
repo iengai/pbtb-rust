@@ -145,7 +145,8 @@ apply -target=module.network.aws_instance.nat_standby     # 1 to add; live path 
   → verify cloud-init done + ip_forward=1 + MASQUERADE present, over SSM
   → nat_egress_active = "standby"; apply -target=…aws_route.private_nat -target=…aws_eip_association.nat
   → apply -target=module.network.aws_instance.nat -target=aws_ssm_parameter.telebot_base_env
-  → telebot-deploy                                        # telebot is DOWN until this runs
+  → telebot-deploy                                        # telebot is DOWN until this runs; if the lambda
+                                                          # served it, `pbtb_ops.py telegram-webhook on` after
   → nat_egress_active = "primary"; re-apply the route + EIP pair
   → nat_standby_enabled = false; apply -target=…aws_instance.nat_standby   # 1 to destroy
 ```
