@@ -2,6 +2,12 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- run-up rule reads a late symbol's hour bars at its trigger
+
+**Changed.** Workspace 0.2.17. Under `max_runup`, a trigger on a symbol without hour bars (it passed the table only after the start) has them read right after the snapshot, and the rule is judged again at `due` (refused `runup` there). Trigger lines carry `runup_hours`. Why: otherwise such a symbol's low stands too high for 14 days after each restart, so signals the rule should skip get in (extraction thread).
+
+**Verified.** Unit test: a trigger passed on snapshots alone is refused at due once the hour bars arrive.
+
 ## 2026-12-24 -- spike entry can skip coins that already ran up
 
 **Changed.** Workspace 0.2.16. `entry.spike.max_runup` {days, limit} (default off): a jump is refused (`runup`) when the trigger price stands `limit` or more above the symbol's low over the `days` before the trigger's minute. A start reads that span of hour bars (one request each, 250 ms apart) for symbols held or passing the table; snapshots and minute bars extend it, folded per hour. Trigger lines carry `runup_low`. Why: the extraction thread's bear-start test of the stop variant (`days` 14, `limit` 0.6) cut 90-day liquidations from 12% to 2%; the threshold was found on the same history, so the paper twin tests it forward.

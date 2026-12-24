@@ -269,7 +269,9 @@ Bucket: {project}-{env}-bot-configs
   the window's low, the highest price seen, the 24h change, the table's
   `ath`, `circ_ratio` and `circ_fd`, and in `refused` the first rule failed
   or `held` / `pending`, and under `max_runup` the symbol's low over its
-  span in `runup_low`) or `due` (whether it opened), or, once per
+  span in `runup_low`, and in `runup_hours` whether that low took its hour
+  bars) or `due` (whether it opened; under `max_runup` judged again, with
+  `runup_low` and `refused` `runup`), or, once per
   position per run, `stop` (the snapshot that reached the resting stop, with its
   trigger in `stop`) or `time_limit`; each with the price and the ticker's
   best bid and ask. For comparing paper with a

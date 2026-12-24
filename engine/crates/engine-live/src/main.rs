@@ -373,7 +373,7 @@ async fn watch_spikes(
         if let (Some(spec), false) = (trader.cfg.entry.spike.clone(), trader.runup.is_read()) {
             if let Some(r) = spec.max_runup {
                 let symbols = start_symbols(trader, &spec);
-                add_runup_hours(market, trader, &symbols, now_ms(), r.span()).await;
+                add_runup_hours(market, trader, &symbols, now_ms(), r.span(), SEED_GAP).await;
                 tracing::info!(
                     symbols = symbols.len(),
                     days = r.days,
@@ -471,6 +471,18 @@ async fn watch_spikes(
                 }
                 let events = std::mem::take(&mut trader.spike_log);
                 append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
+                // A trigger on a symbol without hour bars (it passed the
+                // table only after the start) has them read before it comes
+                // due, where `max_runup` judges it again.
+                if let Some(r) = trader.cfg.entry.spike.as_ref().and_then(|s| s.max_runup) {
+                    let late: Vec<String> = trader
+                        .pending
+                        .iter()
+                        .map(|p| p.symbol.clone())
+                        .filter(|s| !trader.runup.has_hours(s))
+                        .collect();
+                    add_runup_hours(market, trader, &late, now, r.span(), Duration::ZERO).await;
+                }
             }
             Err(e) => tracing::warn!("tickers: {e}"),
         }
@@ -515,13 +527,14 @@ async fn add_minute_lows(
 
 /// Gives `max_runup` the hour bars of the `span` before `now` for
 /// `symbols`, the one still in progress included, each read followed by
-/// `SEED_GAP`; a symbol whose fetch fails starts from its snapshots.
+/// `gap`; a symbol whose fetch fails keeps only its snapshots.
 async fn add_runup_hours(
     market: &BybitPublic,
     trader: &mut PaperTrader,
     symbols: &[String],
     now: Ms,
     span: Ms,
+    gap: Duration,
 ) {
     let from = (now - span).div_euclid(HOUR_MS) * HOUR_MS;
     for s in symbols {
@@ -534,10 +547,13 @@ async fn add_runup_hours(
                         trader.runup.add(s, c.ts, c.low);
                     }
                 }
+                trader.runup.mark_hours(s);
             }
             Err(e) => tracing::warn!("hour bars {s}: {e}"),
         }
-        tokio::time::sleep(SEED_GAP).await;
+        if !gap.is_zero() {
+            tokio::time::sleep(gap).await;
+        }
     }
 }
 
