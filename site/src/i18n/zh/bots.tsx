@@ -122,7 +122,7 @@ export const bots: typeof en = {
 
   // --- BotDetail：虚拟盘当前持仓 ---
   paperAccount: {
-    title: "当前持仓",
+    tabs: { positions: "持仓", trades: "交易记录", returns: "收益", config: "配置" },
     loading: "当前持仓",
     live: "实时",
     connecting: "正在连接行情…",
@@ -140,12 +140,12 @@ export const bots: typeof en = {
     value: "仓位价值 (USDT)",
     pnl: "未实现盈亏",
     none: "现在没有持仓。",
+    neverRan: "这个机器人还没启动过，启动后这里会显示账户和持仓。",
     hint: "按 Bybit 实时标记价格计算，没有扣平仓手续费。百分比是相对开仓价值的涨跌，没有乘杠杆。",
   },
 
   // --- BotDetail：虚拟盘成交记录 ---
   paperFills: {
-    title: "交易记录",
     hint: "模拟成交，不会发到交易所，所以交易所里查不到，只记录在这里。",
     loading: "交易记录",
     none: "还没有成交。",
