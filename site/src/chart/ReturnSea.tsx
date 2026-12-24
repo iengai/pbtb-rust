@@ -66,6 +66,7 @@ export function useSpanText(): (win: Extract<ChartWindow, { kind: "ok" }>) => st
     const { label } = win.stats;
     const name = rangeLabel(label);
     if (win.since == null) return name;
+    if (win.earlier.length > 0) return t.returns.range.sinceReset(day(win.since));
     return `${name} · ${label.kind === "sinceRefunding" ? day(win.since) : t.returns.range.dataFrom(day(win.since))}`;
   };
 }
@@ -231,6 +232,7 @@ export function CurveSea({
   const narrow = useNarrow();
   const ok = win?.kind === "ok" ? win : null;
   const pts = useMemo<Pt[]>(() => ok?.view.map((p) => ({ ts: p.ts, v: p.return_pct })) ?? [], [ok]);
+  const past = useMemo<Pt[][]>(() => ok?.earlier.map((e) => e.map((p) => ({ ts: p.ts, v: p.return_pct }))) ?? [], [ok]);
   const span = ok?.axis;
   const replay: Replay = useReplay(span ? `${span.from}:${span.to}` : "");
   const [room, top] = useRoom(narrow ? 260 : 250);
@@ -266,7 +268,7 @@ export function CurveSea({
   }
 
   const values = rangeOf(
-    pts.map((p) => p.v),
+    [...past.flat(), ...pts].map((p) => p.v),
     2,
   );
   const y = yOf(values, top, height - 66);
@@ -274,17 +276,17 @@ export function CurveSea({
   const reading = replay.f === 1 && scrub.at != null;
   // The reading snaps to the daily close nearest the pointer.
   const near = reading
-    ? pts.reduce((best, p) => {
+    ? [...past.flat(), ...pts].reduce((best, p) => {
         const want = span.from + scrub.at! * (span.to - span.from);
         return Math.abs(p.ts - want) < Math.abs(best.ts - want) ? p : best;
       })
     : null;
-  // The picture runs in from the first point: before it there is nothing to draw.
+  // The replay runs from the running account's first point.
   const first = pts[0]!.ts;
   const ts = near ? near.ts : first + replay.f * (pts[pts.length - 1]!.ts - first);
   const now = near ? near.v : (at(pts, ts) ?? pts[pts.length - 1]!.v);
   const drawn = near ? pts : until(pts, ts);
-  const money = near ? ok.view.find((p) => p.ts === near.ts)?.realized_usdt : null;
+  const money = near ? [...ok.earlier.flat(), ...ok.view].find((p) => p.ts === near.ts)?.realized_usdt : null;
   const cursor = near != null || replay.playing;
 
   return (
@@ -311,9 +313,14 @@ export function CurveSea({
     >
       <div className="plot">
         <svg viewBox={`0 0 ${VIEW_W} ${height}`} preserveAspectRatio="none" role="img" aria-label={`${t.returns.chart.aria}: ${rangeLabel(ok.stats.label)} ${signed(ok.stats.ret)}`}>
+          {past.map((curve) => (
+            <g key={curve[0]!.ts} className="past">
+              <CurvePaths pts={curve} x={x} y={y} paper={paper} pools />
+            </g>
+          ))}
           <CurvePaths pts={drawn} x={x} y={y} paper={paper} pools />
         </svg>
-        <Begins since={ok.since} refunded={ok.reset != null} x={x} top={y(0)} />
+        <Begins since={ok.since} refunded={ok.reset != null} reset={past.length > 0 ? first : undefined} x={x} top={y(0)} />
         {ok.switches
           .filter((s) => s.ts > first && s.ts <= ts)
           .map((s) => (
@@ -339,25 +346,29 @@ export function CurveSea({
   );
 }
 
-/** Marks where the data begins, when the stretch before it is empty. */
+/** Marks where the running account's data begins, when that is well inside the window. */
 export function Begins({
   since,
   refunded,
+  reset,
   x,
   top,
 }: {
   since: number | null;
   /** The data before it belongs to an earlier stake, which the window leaves out. */
   refunded?: boolean;
+  /** Where the running account opens, when the curve before it is an earlier account's. */
+  reset?: number;
   x: (ts: number) => number;
   top: number;
 }) {
   const t = useT();
   const day = useDay();
   if (since == null) return null;
+  const left = x(reset ?? since);
   return (
-    <div className={`mark begins${x(since) > VIEW_W * 0.3 ? " late" : ""}`} style={{ left: `${x(since) / 10}%`, top }}>
-      <span>{refunded ? t.returns.range.refundedOn(day(since)) : t.returns.range.dataFrom(day(since))}</span>
+    <div className={`mark begins${left > VIEW_W * 0.3 ? " late" : ""}`} style={{ left: `${left / 10}%`, top }}>
+      <span>{reset != null ? t.returns.range.resetOn(day(since)) : refunded ? t.returns.range.refundedOn(day(since)) : t.returns.range.dataFrom(day(since))}</span>
     </div>
   );
 }

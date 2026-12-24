@@ -123,6 +123,17 @@ pub struct BotReturnSeries {
     pub config_switches: Vec<SwitchMarker>,
     /// Days the index restarted; the chart never re-bases across one.
     pub capital_resets: Vec<i64>,
+    /// The curves of the accounts a paper bot had before it was started over,
+    /// oldest first, each with an index of its own from 100. The totals above
+    /// leave them out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub earlier_accounts: Vec<EarlierAccount>,
+}
+
+/// One closed paper account's curve.
+#[derive(Debug, Clone, Serialize)]
+pub struct EarlierAccount {
+    pub points: Vec<DailyPoint>,
 }
 
 impl BotReturnSeries {
@@ -157,6 +168,7 @@ impl BotReturnSeries {
             points,
             config_switches,
             capital_resets,
+            earlier_accounts: Vec::new(),
         }
     }
 }

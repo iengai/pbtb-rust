@@ -15,7 +15,7 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
-use pbtb_rust::domain::paperfill::{PaperFill, PaperFillRepository};
+use pbtb_rust::domain::paperfill::{ClosedPaperAccount, PaperFill, PaperFillRepository};
 use pbtb_rust::domain::returncurve::ReturnCurveRepository;
 use pbtb_rust::domain::showcase::{Published, ShowcasePublisher};
 use pbtb_rust::domain::templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
@@ -163,6 +163,14 @@ impl PaperFillRepository for InMemoryPaperFills {
             .get(&(user_id.to_string(), bot_id.to_string()))
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn list_closed(
+        &self,
+        _user_id: &str,
+        _bot_id: &str,
+    ) -> Result<Vec<ClosedPaperAccount>, DomainError> {
+        Ok(Vec::new())
     }
 }
 

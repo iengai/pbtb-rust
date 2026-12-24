@@ -1,5 +1,5 @@
 use crate::domain::error::DomainError;
-use crate::domain::paperfill::{PaperFill, PaperFillRepository};
+use crate::domain::paperfill::{ClosedPaperAccount, PaperFill, PaperFillRepository};
 use crate::infra::aws_error::{repo_err, sdk_err};
 use async_trait::async_trait;
 use aws_sdk_s3::Client;
@@ -13,6 +13,11 @@ const RS_STATE: &str = "paper_state_rs.json";
 const PY_STATE: &str = "paper_state.json";
 /// The self-built engine's day files, `engine/crates/engine-live/src/store.rs`.
 const ENGINE_FILLS_DIR: &str = "engine_fills/";
+/// The self-built engine's account file, `PaperState` in the same place.
+const ENGINE_STATE: &str = "engine_state.json";
+/// One directory per account the bot was started over from, each holding that
+/// account's `engine_state.json` and `engine_fills/`.
+const CLOSED_ACCOUNTS_DIR: &str = "closed_accounts/";
 
 /// passivbot's `OrderType` in id order (`passivbot-rust/src/types.rs`, the
 /// same table on v8.1.0 and v9.0.0). A client order id starts with `0x` and
@@ -144,6 +149,13 @@ struct EngineFill {
     reason: String,
 }
 
+/// The two figures of an engine account its curve is measured from.
+#[derive(Deserialize)]
+struct EngineAccount {
+    starting_balance: f64,
+    started_ms: i64,
+}
+
 fn parse_engine_day(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
     text.split(|b| *b == b'\n')
         .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
@@ -252,7 +264,7 @@ impl S3PaperFillRepository {
         get_object(&self.client, &self.bucket_name, key).await
     }
 
-    async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, DomainError> {
+    async fn list_keys(&self, prefix: &str, suffix: &str) -> Result<Vec<String>, DomainError> {
         let mut keys = Vec::new();
         let mut pages = self
             .client
@@ -267,31 +279,20 @@ impl S3PaperFillRepository {
                 page.contents()
                     .iter()
                     .filter_map(|o| o.key())
-                    .filter(|k| k.ends_with(".jsonl"))
+                    .filter(|k| k.ends_with(suffix))
                     .map(str::to_string),
             );
         }
         Ok(keys)
     }
-}
 
-#[async_trait]
-impl PaperFillRepository for S3PaperFillRepository {
-    async fn list(&self, user_id: &str, bot_id: &str) -> Result<Vec<PaperFill>, DomainError> {
-        let base = format!("{user_id}/{bot_id}/");
-        let mut fills = Vec::new();
-        if let Some(text) = self.get(&format!("{base}{RS_STATE}")).await? {
-            fills.extend(
-                parse_rs(&text).map_err(|e| repo_err("Failed to parse paper_state_rs.json", e))?,
-            );
-        }
-        if let Some(text) = self.get(&format!("{base}{PY_STATE}")).await? {
-            fills.extend(
-                parse_py(&text).map_err(|e| repo_err("Failed to parse paper_state.json", e))?,
-            );
-        }
+    /// One engine account's whole fill log under `prefix`, priced and oldest
+    /// first.
+    async fn engine_fills(&self, prefix: &str) -> Result<Vec<PaperFill>, DomainError> {
         let mut engine = Vec::new();
-        let days = self.list_keys(&format!("{base}{ENGINE_FILLS_DIR}")).await?;
+        let days = self
+            .list_keys(&format!("{prefix}{ENGINE_FILLS_DIR}"), ".jsonl")
+            .await?;
         for chunk in days.chunks(DAY_READS_IN_FLIGHT) {
             let mut reads = tokio::task::JoinSet::new();
             for key in chunk {
@@ -312,9 +313,52 @@ impl PaperFillRepository for S3PaperFillRepository {
         // Stable: fills of one minute keep their order within the day file.
         engine.sort_by_key(|f| f.ts_ms);
         replay_engine_pnl(&mut engine);
-        fills.extend(engine);
+        Ok(engine)
+    }
+}
+
+#[async_trait]
+impl PaperFillRepository for S3PaperFillRepository {
+    async fn list(&self, user_id: &str, bot_id: &str) -> Result<Vec<PaperFill>, DomainError> {
+        let base = format!("{user_id}/{bot_id}/");
+        let mut fills = Vec::new();
+        if let Some(text) = self.get(&format!("{base}{RS_STATE}")).await? {
+            fills.extend(
+                parse_rs(&text).map_err(|e| repo_err("Failed to parse paper_state_rs.json", e))?,
+            );
+        }
+        if let Some(text) = self.get(&format!("{base}{PY_STATE}")).await? {
+            fills.extend(
+                parse_py(&text).map_err(|e| repo_err("Failed to parse paper_state.json", e))?,
+            );
+        }
+        fills.extend(self.engine_fills(&base).await?);
         fills.sort_by_key(|f| f.ts_ms);
         Ok(fills)
+    }
+
+    async fn list_closed(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Vec<ClosedPaperAccount>, DomainError> {
+        let base = format!("{user_id}/{bot_id}/{CLOSED_ACCOUNTS_DIR}");
+        let mut accounts = Vec::new();
+        for key in self.list_keys(&base, &format!("/{ENGINE_STATE}")).await? {
+            let Some(text) = self.get(&key).await? else {
+                continue;
+            };
+            let account: EngineAccount = serde_json::from_slice(&text)
+                .map_err(|e| repo_err("Failed to parse a closed engine account", e))?;
+            let prefix = key.trim_end_matches(ENGINE_STATE);
+            accounts.push(ClosedPaperAccount {
+                started_ms: account.started_ms,
+                starting_balance: account.starting_balance,
+                fills: self.engine_fills(prefix).await?,
+            });
+        }
+        accounts.sort_by_key(|a| a.started_ms);
+        Ok(accounts)
     }
 }
 

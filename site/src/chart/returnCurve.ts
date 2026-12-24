@@ -29,6 +29,9 @@ export type BotReturnSeries = {
   points?: DailyPoint[];
   config_switches?: SwitchMarker[];
   capital_resets?: number[];
+  /** The curves of the accounts a paper bot had before it was started over,
+   *  oldest first, each on an index of its own. */
+  earlier_accounts?: { points?: DailyPoint[] }[];
 };
 export type ViewPoint = { ts: number; return_pct: number; realized_usdt?: number };
 
@@ -98,12 +101,15 @@ export type ChartWindow =
   | {
       kind: "ok";
       view: ViewPoint[];
+      /** The earlier accounts' curves inside the window, oldest first, each
+       *  re-based to its own first point there; no figure counts them. */
+      earlier: ViewPoint[][];
       switches: SwitchMarker[];
       periods: Period[];
       reset: number | null;
       /** The time the picture spans: the whole preset, also where the bot has no data. */
       axis: { from: number; to: number };
-      /** When the data begins, if that is well inside the axis; the stretch before it is empty. */
+      /** When the running account's data begins, if that is well inside the axis. */
       since: number | null;
       stats: WindowStats;
       caption: WindowCaption | null;
@@ -136,6 +142,27 @@ export function withOpening(points: DailyPoint[] | undefined): DailyPoint[] {
   const first = days[0];
   if (first?.return_pct == null) return days;
   return [{ ts: first.ts - 86400, index: first.index - first.return_pct, return_pct: 0 }, ...days];
+}
+
+// Each earlier account's curve from `from` on, ending where the next account
+// opens. The day of a reset has a close in both accounts: the closed one's last
+// figure stands at the opening of the next, in place of the day before's close.
+function earlierViews(accounts: { points?: DailyPoint[] }[], from: number, opening: number): ViewPoint[][] {
+  const views: ViewPoint[][] = [];
+  let end = opening;
+  for (const { points } of [...accounts].reverse()) {
+    const inside = withOpening(points).filter((p) => p.ts >= from);
+    const before = inside.filter((p) => p.ts < end);
+    const base = before[0];
+    if (!base || !(base.index > DEAD_EPS)) continue;
+    const pct = (p: DailyPoint) => (p.index / base.index - 1) * 100;
+    const view: ViewPoint[] = before.map((p) => ({ ts: p.ts, return_pct: pct(p), realized_usdt: p.realized_usdt }));
+    if (inside.length > before.length) view.push({ ts: end, return_pct: pct(inside[inside.length - 1]!) });
+    if (view.length < 2) continue;
+    views.unshift(view);
+    end = base.ts;
+  }
+  return views;
 }
 
 // The selected look-back window of a series, re-based to its first point (0%
@@ -220,9 +247,12 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
 
   const first = view[0]!.ts;
   const axis = { from: range.days == null ? first : Math.min(first, endTs - range.days * 86400), to: endTs };
+  // The first day of data.
+  const start = opened ? view[1]!.ts : first;
+  // Daily points do not fall on the window's edge: a day and a half is no gap.
+  const since = first - axis.from > 1.5 * 86400 ? start : null;
   const sorted = (s.config_switches || []).slice().sort((a, b) => a.ts - b.ts);
   // A config chosen before the first day traded is the one it opened with, not a switch.
-  const start = opened ? view[1]!.ts : first;
   const switches = sorted.filter((c) => c.ts >= start && c.ts <= last.ts);
 
   // The config already running when the view opens, then every switch inside
@@ -244,12 +274,13 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   return {
     kind: "ok",
     view,
+    // A window that opens inside this account's history reaches no earlier one.
+    earlier: opened && since != null ? earlierViews(s.earlier_accounts ?? [], axis.from, first) : [],
     switches,
     periods,
     reset: reset ?? null,
     axis,
-    // Daily points do not fall on the window's edge: a day and a half is no gap.
-    since: first - axis.from > 1.5 * 86400 ? start : null,
+    since,
     stats: { label, ret: last.return_pct, peak, maxDrawdown, days, pnl, totalPnl },
     caption,
     quote: quoteOf(s.exchange),

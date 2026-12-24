@@ -210,7 +210,7 @@ export function Returns() {
             <path className="stick down" d={sticks(false)} strokeWidth={stroke} />
           </svg>
           {at != null && <div className="cursor" style={{ left: `${((slots[at]! + 0.5) / n) * 100}%`, top }} />}
-          <Begins since={ok.since} refunded={ok.reset != null} x={xOf(ok.axis)} top={y(0)} />
+          <Begins since={ok.since} refunded={ok.reset != null} reset={ok.earlier.length > 0 ? ok.view[0]!.ts : undefined} x={xOf(ok.axis)} top={y(0)} />
           <Reader scrub={scrub} />
           <span className="from">{day(from)}</span>
           <span className="to">{day(to)}</span>

@@ -34,7 +34,7 @@ function fakeSeries(b: BotDetail): BotReturnSeries {
   const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32) * 2 - 1;
   const days = 120;
   const start = now() - 86400 * days;
-  const points: BotReturnSeries["points"] = [];
+  const points: NonNullable<BotReturnSeries["points"]> = [];
   let index = 100;
   let cum = 0;
   const stake = 1000;
@@ -51,7 +51,20 @@ function fakeSeries(b: BotDetail): BotReturnSeries {
       cum_realized_usdt: cum,
     });
   }
+  // The second paper bot was started over two days ago, after three weeks.
+  const startedOver = b.bot_id === "b-papertwo";
+  const earlier = startedOver ? points.splice(0, days - 1).slice(0, 20) : [];
+  if (startedOver) {
+    const ends = points[0]!.ts;
+    earlier.forEach((p, i) => (p.ts = ends - 86400 * (earlier.length - 1 - i)));
+    const base = points[0]!.index;
+    for (const p of points) {
+      p.index = (p.index / base) * 100.2;
+      p.return_pct = p.index - 100;
+    }
+  }
   return {
+    ...(startedOver ? { earlier_accounts: [{ points: earlier }] } : {}),
     id: b.bot_id,
     name: b.name,
     exchange: b.exchange,

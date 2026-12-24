@@ -150,7 +150,8 @@ showcase's, by each public file's latest switch, for everyone but the operator
 and one `GET /bots/{id}` per bot. Every other page requires a token; `/bots` and `/bots/:id` poll the API every 15 s. Return curves
 (`/returns`, and the chart on `/bots/:id`) come from `GET
 /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
-return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`)
+return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`,
+`earlier_accounts[{points}]` of a paper bot that was started over)
 the daily collector writes under the owner's tenant, so an account only ever
 sees its own bots' curves. A 404 there means the collector has not written the
 bot yet.

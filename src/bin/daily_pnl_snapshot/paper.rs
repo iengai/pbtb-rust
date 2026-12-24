@@ -4,9 +4,9 @@
 
 use anyhow::{Context, Result, bail};
 
-use pbtb_rust::domain::paperfill::PaperFill;
+use pbtb_rust::domain::paperfill::{ClosedPaperAccount, PaperFill};
 
-use crate::model::LedgerEntry;
+use crate::model::{self, EarlierAccount, LedgerEntry, ReturnSeries};
 
 /// The starting balance a paper bot's secret is stored as.
 pub fn starting_balance(secret: &str) -> Result<f64> {
@@ -49,6 +49,23 @@ pub fn ledger(fills: &[PaperFill], starting_balance: f64) -> Vec<LedgerEntry> {
                 flow: false,
             })
         })
+        .collect()
+}
+
+/// The daily curve of one simulated account.
+pub fn curve(fills: &[PaperFill], starting_balance: f64) -> ReturnSeries {
+    let (days, _) = model::aggregate(&ledger(fills, starting_balance));
+    model::compute_points(&days, starting_balance)
+}
+
+/// The curves of a bot's closed accounts; one that never traded has none.
+pub fn earlier_accounts(closed: &[ClosedPaperAccount]) -> Vec<EarlierAccount> {
+    closed
+        .iter()
+        .map(|a| EarlierAccount {
+            points: curve(&a.fills, a.starting_balance).points,
+        })
+        .filter(|a| !a.points.is_empty())
         .collect()
 }
 
@@ -113,6 +130,22 @@ mod tests {
         let got = ledger(&fills, 1000.0);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].cash_balance, 1010.0);
+    }
+
+    #[test]
+    fn each_closed_account_is_measured_from_its_own_balance() {
+        let closed = |starting_balance, fills| ClosedPaperAccount {
+            started_ms: 1,
+            starting_balance,
+            fills,
+        };
+        let got = earlier_accounts(&[
+            closed(100.0, vec![fill(1, Some(10.0), 0.0)]),
+            closed(200.0, vec![]),
+            closed(200.0, vec![fill(1, Some(10.0), 0.0)]),
+        ]);
+        let ends: Vec<f64> = got.iter().map(|a| a.points[0].index).collect();
+        assert_eq!(ends, vec![110.0, 105.0]);
     }
 
     #[test]
