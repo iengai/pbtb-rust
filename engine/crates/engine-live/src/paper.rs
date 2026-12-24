@@ -190,6 +190,15 @@ pub struct PaperTrader {
 }
 
 impl PaperTrader {
+    /// The tradable symbols of the last instrument read.
+    pub fn listed(&self) -> impl Iterator<Item = &String> {
+        self.min_qty.keys()
+    }
+
+    pub fn is_listed(&self, symbol: &str) -> bool {
+        self.min_qty.contains_key(symbol)
+    }
+
     pub fn new(cfg: StrategyConfig, params: PaperParams) -> Self {
         let features = FeatureStore::new(&cfg.features);
         Self {

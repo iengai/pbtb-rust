@@ -2,7 +2,8 @@
 //! jumps a set fraction above its lowest price of a short window.
 //!
 //! The watch sees one snapshot of every symbol's last price per check, so
-//! the window's low is the lowest snapshot in it, not the lowest trade.
+//! the window's low is the lowest snapshot in it, not the lowest trade,
+//! unless it is also given one-minute bars (`add_bars`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -64,13 +65,64 @@ pub struct SpikeWatch {
     first: Option<Ms>,
     above: BTreeSet<String>,
     high: BTreeMap<String, f64>,
+    /// Completed one-minute bars `(open, low)` per symbol, oldest first.
+    bars: BTreeMap<String, VecDeque<(Ms, f64)>>,
+    /// Set by `seed`: the bars stand in for a whole window of snapshots.
+    seeded: bool,
+    observed: bool,
 }
 
+const MINUTE: Ms = 60_000;
+
 impl SpikeWatch {
+    /// Adds completed one-minute bars `(open, low)` of a symbol; only bars newer
+    /// than the newest one held are kept.
+    pub fn add_bars(&mut self, symbol: &str, bars: &[(Ms, f64)]) {
+        let q = self.bars.entry(symbol.to_string()).or_default();
+        for &(ts, low) in bars {
+            if q.back().is_none_or(|&(last, _)| ts > last) && low.is_finite() && low > 0.0 {
+                q.push_back((ts, low));
+            }
+        }
+    }
+
+    /// The open of the newest bar the watch holds for a symbol.
+    pub fn bars_through(&self, symbol: &str) -> Option<Ms> {
+        self.bars
+            .get(symbol)
+            .and_then(|q| q.back())
+            .map(|&(ts, _)| ts)
+    }
+
+    /// Lets the watch trigger from its second snapshot on once it holds the
+    /// last window of bars; the first only marks which symbols already
+    /// stand above the level.
+    pub fn seed(&mut self) {
+        self.seeded = true;
+    }
+
+    pub fn is_seeded(&self) -> bool {
+        self.seeded
+    }
+
+    /// The window's low of a symbol at `now`: its snapshots and the
+    /// completed bars that opened inside the window.
+    pub fn low(&self, symbol: &str, now: Ms, span: Ms) -> Option<f64> {
+        let since = now - span;
+        let snaps = self.window.get(symbol).into_iter().flatten();
+        let snaps = snaps.filter(|&&(ts, _)| ts > since).map(|&(_, p)| p);
+        let bars = self.bars.get(symbol).into_iter().flatten();
+        let bars = bars
+            .filter(|&&(ts, _)| ts >= since && ts + MINUTE <= now)
+            .map(|&(_, l)| l);
+        snaps.chain(bars).reduce(f64::min)
+    }
+
     /// Takes one snapshot at `now` and returns the symbols that rose to the
     /// trigger level in it: a symbol counts again only after one snapshot
     /// below the level. Nothing triggers until the watch has seen a whole
-    /// window, so its low is never read on a partial one.
+    /// window of snapshots or is seeded (`seed`), and the first snapshot
+    /// never triggers.
     pub fn observe(
         &mut self,
         spec: &SpikeEntry,
@@ -80,7 +132,8 @@ impl SpikeWatch {
         let span = Ms::from(spec.window_seconds) * 1000;
         let first = *self.first.get_or_insert(now);
         self.since = now - span;
-        let full = now - first >= span;
+        let full = (now - first >= span || self.seeded) && self.observed;
+        self.observed = true;
         let mut out = Vec::new();
         for (symbol, t) in tickers {
             if !(t.price.is_finite() && t.price > 0.0) {
@@ -91,7 +144,12 @@ impl SpikeWatch {
                 q.pop_front();
             }
             q.push_back((now, t.price));
-            let low = q.iter().map(|&(_, p)| p).fold(f64::INFINITY, f64::min);
+            if let Some(b) = self.bars.get_mut(symbol) {
+                while b.front().is_some_and(|&(ts, _)| ts < now - span) {
+                    b.pop_front();
+                }
+            }
+            let low = self.low(symbol, now, span).unwrap_or(t.price);
             let high = self.high.entry(symbol.clone()).or_insert(t.price);
             *high = high.max(t.price);
             let high = *high;
@@ -113,6 +171,7 @@ impl SpikeWatch {
         self.window
             .retain(|_, q| q.back().is_some_and(|&(ts, _)| ts > since));
         self.above.retain(|s| self.window.contains_key(s));
+        self.bars.retain(|s, _| self.window.contains_key(s));
         out
     }
 
@@ -179,6 +238,7 @@ mod tests {
             copy_trading_only: false,
             crypto_only: false,
             loss_cooldown_hours: None,
+            minute_lows_above: None,
         }
     }
 
@@ -190,6 +250,63 @@ mod tests {
                 ..Ticker::default()
             },
         )])
+    }
+
+    #[test]
+    fn a_minute_bar_low_between_snapshots_lowers_the_window_low() {
+        let s = spec();
+        let mut w = SpikeWatch::default();
+        let mut t = 0;
+        while t <= 600_000 {
+            assert!(w.observe(&s, t, &snap(1.0)).is_empty());
+            t += 3_000;
+        }
+        // 1.08 is 8% over every snapshot, 10% over a wick of the last minute.
+        assert!(w.observe(&s, t, &snap(1.08)).is_empty());
+        w.add_bars("A", &[(540_000, 0.98)]);
+        t += 3_000;
+        let got = w.observe(&s, t, &snap(1.08));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].low, 0.98);
+        // The bar leaves the window ten minutes after it opened.
+        assert_eq!(w.low("A", 1_140_000, 600_000), Some(0.98));
+        assert_eq!(w.low("A", 1_140_001, 600_000), Some(1.0));
+    }
+
+    #[test]
+    fn a_seeded_watch_triggers_from_its_second_snapshot_and_not_on_a_standing_jump() {
+        let s = spec();
+        let mut w = SpikeWatch::default();
+        let now = 10 * 60_000;
+        let bars: Vec<(Ms, f64)> = (0..10).map(|m| (m * 60_000, 1.0)).collect();
+        w.add_bars("A", &bars);
+        w.add_bars("B", &bars);
+        w.seed();
+        let two = |a: f64, b: f64| {
+            BTreeMap::from([
+                (
+                    "A".to_string(),
+                    Ticker {
+                        price: a,
+                        ..Ticker::default()
+                    },
+                ),
+                (
+                    "B".to_string(),
+                    Ticker {
+                        price: b,
+                        ..Ticker::default()
+                    },
+                ),
+            ])
+        };
+        // B already stands 20% over its bars at the start: not a jump.
+        assert!(w.observe(&s, now, &two(1.0, 1.2)).is_empty());
+        let got = w.observe(&s, now + 3_000, &two(1.1, 1.2));
+        assert_eq!(
+            got.iter().map(|t| t.symbol.as_str()).collect::<Vec<_>>(),
+            vec!["A"]
+        );
     }
 
     #[test]
