@@ -2,6 +2,12 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- spike start reads fewer bars, slower
+
+**Changed.** Workspace 0.2.14. A spike bot's start reads the minute bars only of symbols held or passing the table's rules (`static_refusal`: circulating ratio, copy trading, crypto), with 150 ms more between requests. Why: marks-o-k2-paper's restart at 15:00 UTC read 841 symbols at the client pace and drew 13 `Too many visits` answers from Bybit, whose public limit is per IP and shared with the live bots behind the NAT (other bots were restarting then too).
+
+**Verified.** Engine tests, `static_refusal` unit test.
+
 ## 2026-12-24 -- spike bar reads put openable symbols first
 
 **Changed.** Workspace 0.2.13. When a tick's minute-bar reads exceed one check, symbols not held whose spike rules pass are read first, and the tick logs `spike minute bars deferred`; with room every candidate is still read, so held and refused jumps keep triggering (and latching) as the replay's do. Why: in a market-wide move (2026-12-05 10:37 UTC) 437 symbols stood 3% over their low at once, 257 of them passing the rules (extraction thread, `t13_gate.csv`). Paper still has no margin test on spike entries and re-adds; the replay refuses them when margin runs out.

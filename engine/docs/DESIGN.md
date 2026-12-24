@@ -290,9 +290,11 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   held and passing the spike's rules, first, then the highest above their
   low), and the watch starts empty after a
   restart, so nothing triggers in its first window unless
-  `minute_lows_above` has it read the last window of bars of every symbol
-  first (about a minute at the request pace); a jump standing at the start
-  never triggers. The highest
+  `minute_lows_above` has it read the last window of bars first, for every
+  symbol held or passing the table's rules (`static_refusal`), one request
+  per 250 ms because Bybit's limit is per IP and every bot shares the NAT's;
+  a jump standing at the start never triggers, and a symbol the table
+  refuses watches from snapshots only. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots and cannot run it.
 - `exit.scale_out` places one part at a time, so a minute that runs through

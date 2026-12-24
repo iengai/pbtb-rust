@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
-use engine_core::domain::spike::refusal;
+use engine_core::domain::spike::{refusal, static_refusal};
 use engine_core::ports::{Fill, PortError};
 use engine_live::bybit::{BASE_URL, BybitPublic, Interval, REQUEST_GAP};
 use engine_live::envelope::{self, Mode};
@@ -44,6 +44,9 @@ const EXIT_WIPED_OUT: i32 = 30;
 const FETCH_CONCURRENCY: usize = 6;
 /// A bar is fetched this long after it closes, so the exchange has it.
 const SETTLE_MS: Ms = 5_000;
+/// Extra wait between the start's minute-bar reads, on top of the client's
+/// request pace.
+const SEED_GAP: Duration = Duration::from_millis(150);
 /// How long past an hour the decision waits for that hour's 1m window.
 const MATCH_DEADLINE_MS: Ms = 10 * MINUTE_MS;
 
@@ -353,9 +356,23 @@ async fn watch_spikes(
         .as_ref()
         .and_then(|s| s.minute_lows_above);
     loop {
-        if lows_above.is_some() && !trader.spike.is_seeded() {
-            let symbols: Vec<String> = trader.listed().cloned().collect();
-            add_minute_lows(market, trader, &symbols, now_ms()).await;
+        if let (Some(_), Some(spec), false) = (
+            lows_above,
+            trader.cfg.entry.spike.clone(),
+            trader.spike.is_seeded(),
+        ) {
+            // The start reads only symbols the table lets open or that are
+            // held, at a slower pace: the exchange's limit is per IP, shared
+            // with every bot behind the NAT.
+            let symbols: Vec<String> = trader
+                .listed()
+                .filter(|s| {
+                    state.account.positions.contains_key(s.as_str())
+                        || static_refusal(&spec, trader.facts.get(s.as_str())).is_none()
+                })
+                .cloned()
+                .collect();
+            add_minute_lows(market, trader, &symbols, now_ms(), SEED_GAP).await;
             trader.spike.seed();
             tracing::info!(
                 symbols = symbols.len(),
@@ -421,7 +438,7 @@ async fn watch_spikes(
                         );
                     }
                     let want: Vec<String> = want.into_iter().take(fit).map(|(_, _, s)| s).collect();
-                    add_minute_lows(market, trader, &want, now).await;
+                    add_minute_lows(market, trader, &want, now, Duration::ZERO).await;
                 }
                 trader.held = state.account.positions.keys().cloned().collect();
                 let fills = trader.on_tickers(state, &t, now);
@@ -444,6 +461,7 @@ async fn add_minute_lows(
     trader: &mut PaperTrader,
     symbols: &[String],
     now: Ms,
+    gap: Duration,
 ) {
     let Some(spec) = trader.cfg.entry.spike.as_ref() else {
         return;
@@ -459,6 +477,9 @@ async fn add_minute_lows(
                 trader.spike.add_bars(s, &lows);
             }
             Err(e) => tracing::warn!("minute bars {s}: {e}"),
+        }
+        if !gap.is_zero() {
+            tokio::time::sleep(gap).await;
         }
     }
 }
