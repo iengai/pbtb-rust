@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
+use engine_core::domain::spike::refusal;
 use engine_core::ports::{Fill, PortError};
 use engine_live::bybit::{BASE_URL, BybitPublic, Interval, REQUEST_GAP};
 use engine_live::envelope::{self, Mode};
@@ -370,7 +371,7 @@ async fn watch_spikes(
         match market.tickers().await {
             Ok(t) => {
                 let now = now_ms();
-                if let Some(above) = lows_above {
+                if let (Some(above), Some(spec)) = (lows_above, trader.cfg.entry.spike.clone()) {
                     let span = Ms::from(
                         trader
                             .cfg
@@ -386,7 +387,15 @@ async fn watch_spikes(
                         .iter()
                         .filter(|(s, k)| {
                             trader.is_listed(s)
+                                && !state.account.positions.contains_key(s.as_str())
                                 && trader.spike.bars_through(s).is_none_or(|b| b < last)
+                                && refusal(
+                                    &spec,
+                                    k,
+                                    trader.spike.high(s).unwrap_or(k.price).max(k.price),
+                                    trader.facts.get(s.as_str()),
+                                )
+                                .is_none()
                                 && trader
                                     .spike
                                     .low(s, now, span)
@@ -399,12 +408,20 @@ async fn watch_spikes(
                             )
                         })
                         .collect();
-                    // The reads must end inside one check: the highest above their
-                    // low go first, the rest wait for the next snapshot.
+                    // Only symbols a jump could open are read. The reads must end
+                    // inside one check: the highest above their low go first, the
+                    // rest wait for the next snapshot.
                     want.sort_by(|a, b| b.0.total_cmp(&a.0));
                     let fit = (every / REQUEST_GAP.as_millis() as Ms)
                         .saturating_sub(2)
                         .max(1) as usize;
+                    if want.len() > fit {
+                        tracing::info!(
+                            wanted = want.len(),
+                            read = fit,
+                            "spike minute bars deferred"
+                        );
+                    }
                     let want: Vec<String> = want.into_iter().take(fit).map(|(_, s)| s).collect();
                     add_minute_lows(market, trader, &want, now).await;
                 }

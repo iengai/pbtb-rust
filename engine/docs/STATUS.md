@@ -2,6 +2,12 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- spike bar reads only where a jump could open
+
+**Changed.** Workspace 0.2.13. Minute bars are read only for symbols not held whose spike rules pass, and a tick that defers reads logs `spike minute bars deferred`. Why: in a market-wide move (2026-12-05 10:37 UTC) 437 symbols stood 3% over their low at once, 257 of them passing the rules (extraction thread, `t13_gate.csv`). Paper still has no margin test on spike entries and re-adds; the replay refuses them when margin runs out.
+
+**Verified.** Engine tests; the threshold 0.03 loses 1 of 1,283 replay triggers against no threshold (`t13_gate.csv`).
+
 ## 2026-12-24 -- spike window lows from minute bars
 
 **Changed.** Workspace 0.2.12. `entry.spike.minute_lows_above` (default off): symbols at least that far above their snapshot low get the completed one-minute bars of the window, read once a minute each, and their lows count in the window's low; a start reads the last window of bars of every listed symbol, so the watch triggers from its second snapshot, never on a jump already standing. Why: the extraction thread measured that snapshots alone find 89% of the replay's triggers within 60 s, snapshots plus minute lows 98%.
