@@ -36,16 +36,21 @@ export const bots = {
     addBot: "Add bot",
     th: {
       bot: "Bot",
+      exposure: "Exposure",
       trend: "Trend",
       ret: "Return",
       status: "Status",
       config: "Config",
       runtime: "Engine",
     },
+    flat: "No position",
+    exposureAt: (time: string) => `Read at ${time}`,
     empty: "No bots yet. Add one to get started.",
     note:
       "“Down, should be on” is a bot you asked to run whose task is not. It comes back by itself after an " +
-      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits taken out.",
+      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits taken out. " +
+      "Exposure is the value of open positions over the account balance, unrealized PnL left out of the balance, long and " +
+      "short apart; it is read about every 5 minutes.",
   },
 
   // A bot's state in one phrase: what was asked for and what the task last
@@ -151,7 +156,7 @@ export const bots = {
     balance: "Balance (USDT)",
     unrealized: "Unrealized PnL (USDT)",
     positionValue: "Position value (USDT)",
-    timesEquity: (times: string) => `${times}x equity`,
+    timesBalance: (times: string) => `${times}x balance`,
     coin: "Coin",
     long: "Long",
     short: "Short",

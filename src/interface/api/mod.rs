@@ -37,8 +37,9 @@ use super::mcp::http::{Metadata, bearer, insufficient_scope, refuse};
 use super::redaction::redact;
 use crate::domain::error::{DomainError, Retryability};
 use crate::usecase::{
-    AddBotUseCase, BotShowcaseUseCase, GetTemplateBacktestsUseCase, PromotePaperBotUseCase,
-    SetBotLeaderUrlUseCase, SetTemplateAudienceUseCase, SignupOutcome, SignupUseCase,
+    AddBotUseCase, BotShowcaseUseCase, GetBotExposuresUseCase, GetTemplateBacktestsUseCase,
+    PromotePaperBotUseCase, SetBotLeaderUrlUseCase, SetTemplateAudienceUseCase, SignupOutcome,
+    SignupUseCase,
 };
 
 /// Every route lives under this prefix, so the MCP protocol keeps `/` and the
@@ -59,6 +60,8 @@ pub struct Deps {
     pub set_bot_leader_url_usecase: Arc<SetBotLeaderUrlUseCase>,
     pub set_template_audience_usecase: Arc<SetTemplateAudienceUseCase>,
     pub get_template_backtests_usecase: Arc<GetTemplateBacktestsUseCase>,
+    /// `None` where no chart bucket is configured; no bot then has an exposure.
+    pub get_bot_exposures_usecase: Option<Arc<GetBotExposuresUseCase>>,
 }
 
 pub struct WebApi {

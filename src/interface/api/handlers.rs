@@ -2,6 +2,7 @@
 //! case, and renders the outcome; the edge in `mod.rs` owns authentication,
 //! routing and error rendering.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use futures_util::stream::{self, StreamExt};
@@ -14,6 +15,7 @@ use crate::domain::bot::Bot;
 use crate::domain::configtemplate::Audience;
 use crate::domain::engine::Runtime;
 use crate::domain::exchange::Exchange;
+use crate::domain::exposure::Exposure;
 use crate::domain::identity::{LINK_TICKET_TTL, PROVIDER_TELEGRAM};
 use crate::domain::user::Role;
 use crate::interface::describe;
@@ -227,16 +229,19 @@ impl Handlers<'_> {
 
     pub async fn list_bots(&self) -> ApiResult {
         require(self.principal, READ)?;
-        let bots = self
-            .deps
-            .mcp
-            .list_bots_usecase
-            .execute(self.user_id())
-            .await
-            .map_err(|e| ApiError::from_domain("listing bots", e))?;
+        let (bots, exposures) = tokio::join!(
+            self.deps.mcp.list_bots_usecase.execute(self.user_id()),
+            self.exposures(),
+        );
+        let bots = bots.map_err(|e| ApiError::from_domain("listing bots", e))?;
 
+        let exposures = &exposures;
         let out: Vec<Value> = stream::iter(bots)
-            .map(|bot| async move { describe::bot(&bot, self.phase_of(&bot.id).await) })
+            .map(|bot| async move {
+                let mut body = describe::bot(&bot, self.phase_of(&bot.id).await);
+                body["exposure"] = json!(exposures.get(&bot.id));
+                body
+            })
             .buffered(READS_AT_ONCE)
             .collect()
             .await;
@@ -250,14 +255,13 @@ impl Handlers<'_> {
     /// idle Lambda each wait out a cold start of their own.
     pub async fn overview(&self) -> ApiResult {
         require(self.principal, READ)?;
-        let bots = self
-            .deps
-            .mcp
-            .list_bots_usecase
-            .execute(self.user_id())
-            .await
-            .map_err(|e| ApiError::from_domain("listing bots", e))?;
+        let (bots, exposures) = tokio::join!(
+            self.deps.mcp.list_bots_usecase.execute(self.user_id()),
+            self.exposures(),
+        );
+        let bots = bots.map_err(|e| ApiError::from_domain("listing bots", e))?;
 
+        let exposures = &exposures;
         let out: Vec<Value> = stream::iter(bots)
             .map(|bot| async move {
                 let (phase, config, returns) = tokio::join!(
@@ -268,6 +272,7 @@ impl Handlers<'_> {
                 let mut body = describe::bot(&bot, phase);
                 body["config"] = json!(config);
                 body["returns"] = json!(returns);
+                body["exposure"] = json!(exposures.get(&bot.id));
                 body
             })
             .buffered(READS_AT_ONCE)
@@ -987,6 +992,19 @@ impl Handlers<'_> {
                 tracing::warn!(bot_id, error = %e, "return curve read failed for the overview");
                 None
             })
+    }
+
+    /// What the caller's bots hold against their accounts, for a listing. Empty
+    /// where no chart store is configured and where the read failed, which costs
+    /// the page these figures and nothing else.
+    async fn exposures(&self) -> HashMap<String, Exposure> {
+        let Some(usecase) = &self.deps.get_bot_exposures_usecase else {
+            return HashMap::new();
+        };
+        usecase.execute(self.user_id()).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "exposures read failed for the bot list");
+            HashMap::new()
+        })
     }
 
     /// A runtime-read failure degrades that bot's phase to `null` rather than

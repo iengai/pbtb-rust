@@ -13,7 +13,7 @@ use pbtb_rust::domain::showcase::{PublicBotSeries, is_published, public_id};
 use pbtb_rust::domain::user::UserRepository;
 
 use crate::{AppState, wall_ms};
-use crate::{archive, bybit, hyperliquid, model, paper, s3_writer};
+use crate::{archive, bybit, exposure, hyperliquid, model, paper, s3_writer};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -36,11 +36,17 @@ pub(crate) async fn function_handler(
         return Ok(());
     }
 
-    // The monthly rule carries its job in the detail; the daily rule's is empty.
+    // The other rules carry their job in the detail; the daily rule's is empty.
     if archive::is_archive_event(&payload.detail) {
         return archive::run(&state, wall_ms(), deadline_ms)
             .await
             .map_err(|e| Error::from(format!("Raw archive failed: {e:#}")));
+    }
+
+    if exposure::is_exposure_event(&payload.detail) {
+        return exposure::run(&state)
+            .await
+            .map_err(|e| Error::from(format!("Exposure collection failed: {e:#}")));
     }
 
     // The as-of instant for this run: the schedule's fire time, falling back to
