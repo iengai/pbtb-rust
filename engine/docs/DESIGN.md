@@ -161,10 +161,20 @@ bar opens past fills at the open. Intrabar equity
 with every position at its bar's adverse extreme drives the worst drawdown and
 liquidation: the run ends when that equity falls to the maintenance margin
 of the positions at those prices (each instrument's risk-limit tiers, or
-`maintenance_margin_rate` of the notional, default 1%, without them). An
+`maintenance_margin_rate` of the notional, default 1%, without them). The
+order inside a bar is: adverse fills (adds, stops), the liquidation test,
+take-profits, replay fills, close equity, then what executes at the close; a
+take-profit never rescues a bar that liquidates. An
 hour with symbols on 1m candles is checked at every minute, so a position
 built and closed inside it can liquidate too; an hour holding a symbol without
-them, at its 1h extremes. With `max_leverage`, an opening fill or add that would take
+them, at its 1h extremes, stamped with the hour's open. Each minute's close
+equity (an hour not walked by the minute: the hour's close, stamped with its
+last minute) gives `t_150`, `t_200`, `t_300`, `t_ruin` and `min_eq_pre200`;
+a liquidation names the position losing most at the extreme (`killer`). The
+report also counts `adds`, `stops`, `time_exits`, `skipped_min_qty` (opening
+orders below `min_qty` when they would have filled), `held_hours`,
+`hourly_hours`, `gap_hours` and `no_funding_positions`, as
+`docs/FIRST_PASSAGE.md` defines them. With `max_leverage`, an opening fill or add that would take
 the total notional past that multiple of equity is rejected and counted in
 `margin_rejects`; without it nothing bounds the notional. A held symbol with no bar for
 `stale_close_hours` is closed at its last price.

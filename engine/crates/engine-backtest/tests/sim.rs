@@ -226,6 +226,10 @@ fn liquidation_stops_the_run() {
     assert_eq!(r.final_equity, 0.0);
     assert_eq!(r.balance.last(), Some(&(5 * HOUR_MS, 0.0)));
     assert!(r.worst_intrabar_drawdown >= 1.0);
+    // Short 5 from 100, 125 at the extreme.
+    let k = r.killer.unwrap();
+    assert_eq!((k.symbol.as_str(), k.entry_ms), ("A", 3 * HOUR_MS));
+    assert!((k.loss - 125.0).abs() < 1e-9, "{}", k.loss);
 }
 
 #[test]
@@ -281,6 +285,7 @@ fn stop_after_add_in_same_bar_closes_whole_position() {
     let opened: f64 = r.fills[..2].iter().map(|f| f.qty).sum();
     assert!((r.fills[2].qty - opened).abs() < 1e-12);
     assert_eq!(r.positions_closed, 1);
+    assert_eq!((r.adds, r.stops, r.time_exits), (1, 1, 0));
 }
 
 #[test]
@@ -385,6 +390,25 @@ fn opening_orders_below_min_qty_are_skipped() {
     d.instruments[0].min_qty = 2.0; // the 100 USDT entry is 1 unit
     let r = run(&ladder_cfg(), &d, &params(1, 1000.0)).unwrap();
     assert!(r.fills.is_empty());
+    assert_eq!(r.skipped_min_qty, 1);
+}
+
+#[test]
+fn resting_adds_below_min_qty_are_counted_when_reached() {
+    let c = cfg(
+        json!({ "initial": { "quote": 200.0 }, "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 0.5 } ], "max_legs": 2 }),
+        json!({ "take_profit": 0.05 }),
+    );
+    // The add of 1 at 110 is below the minimum: the bar reaches it, so it is
+    // counted, and with no adverse fill the take-profit at 95 is taken.
+    let mut d = data(&[(100.0, 112.0, 95.0, 108.0)]);
+    d.instruments[0].min_qty = 1.5;
+    let r = run(&c, &d, &params(1, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 100.0), (Reason::TakeProfit, 95.0)]
+    );
+    assert_eq!(r.skipped_min_qty, 1);
 }
 
 /// 1m candles for symbol "A" in hour 3; "B" has none and falls back to its bar.
@@ -914,4 +938,101 @@ fn max_leverage_rejects_the_adds_the_margin_does_not_cover() {
     let bought: f64 = r.fills[..3].iter().map(|f| f.qty).sum();
     assert_eq!(r.fills[3].reason, Reason::TakeProfit);
     assert!((r.fills[3].qty - bought).abs() < 1e-9);
+}
+
+fn tp_cfg() -> StrategyConfig {
+    cfg(
+        json!({ "initial": { "equity_fraction": 5.0 }, "max_legs": 1 }),
+        json!({ "take_profit": 0.05 }),
+    )
+}
+
+#[test]
+fn a_take_profit_never_rescues_a_minute_that_liquidates() {
+    // Short 5 at 100 on 100: the bar reaches the 95 take-profit and the 119
+    // high, where 5 of equity is below 1% of the 595 notional.
+    let d = data(&[(100.0, 119.0, 95.0, 100.0)]);
+    let mut p = params(1, 100.0);
+    p.maintenance_margin_rate = 0.01;
+    let hourly = run(&tp_cfg(), &d, &p).unwrap();
+    assert_eq!(hourly.liquidated_at, Some(3 * HOUR_MS));
+    assert_eq!(reasons(&hourly), vec![(Reason::Entry, 100.0)]);
+    let mut m = vec![(100.0, 119.0, 95.0, 100.0)];
+    m.resize(60, (100.0, 100.0, 100.0, 100.0));
+    let minutes = run_with(&tp_cfg(), &d, &p, Some(&Minutes(m))).unwrap();
+    assert_eq!(minutes.liquidated_at, Some(3 * HOUR_MS));
+    assert_eq!(minutes.killer.unwrap().symbol, "A");
+    // Without the liquidation the take-profit is taken in the same bar.
+    p.maintenance_margin_rate = 0.0;
+    let r = run(&tp_cfg(), &d, &p).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 100.0), (Reason::TakeProfit, 95.0)]
+    );
+}
+
+#[test]
+fn multiples_and_ruin_are_stamped_at_close_equity() {
+    let c = cfg(
+        json!({ "initial": { "equity_fraction": 5.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    // Short 5 at 100 on 100: closes 104, 90, 80 give equity 80, 150, 200;
+    // the hourly path stamps each with its hour's last minute. Intrabar
+    // highs and lows do not count.
+    let d = data(&[
+        (100.0, 105.0, 79.0, 104.0),
+        (104.0, 104.0, 90.0, 90.0),
+        (90.0, 90.0, 80.0, 80.0),
+    ]);
+    let r = run(&c, &d, &params(3, 100.0)).unwrap();
+    let last = |h: i64| Some(h * HOUR_MS + HOUR_MS - MINUTE_MS);
+    assert_eq!((r.t_150, r.t_200, r.t_300), (last(4), last(5), None));
+    assert_eq!(r.t_ruin, None);
+    assert_eq!(r.min_eq_pre200, Some(80.0));
+
+    // On minutes, the first minute that closes at 116 leaves 20.
+    let d = data(&[(100.0, 116.0, 100.0, 116.0)]);
+    let mut m = vec![(100.0, 101.0, 100.0, 101.0), (101.0, 116.0, 101.0, 116.0)];
+    m.resize(60, (116.0, 116.0, 116.0, 116.0));
+    let r = run_with(&c, &d, &params(1, 100.0), Some(&Minutes(m))).unwrap();
+    assert_eq!(r.t_ruin, Some(3 * HOUR_MS + MINUTE_MS));
+    assert_eq!(r.min_eq_pre200, Some(20.0));
+    assert_eq!(r.liquidated_at, None);
+}
+
+#[test]
+fn held_hours_count_hourly_and_gap_hours() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    // Held from hour 3: hour 3 on its bar, hour 4 has no bar, hour 5 is the
+    // symbol's last bar and is not counted as hourly.
+    let mut d = data(&[
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 100.0, 100.0, 100.0),
+    ]);
+    d.bars.get_mut("A").unwrap().remove(4);
+    let r = run(&c, &d, &params(3, 1000.0)).unwrap();
+    assert_eq!((r.held_hours, r.hourly_hours, r.gap_hours), (3, 1, 1));
+}
+
+#[test]
+fn positions_without_funding_for_eight_hours_are_counted_once() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    let d = data(&[(100.0, 100.0, 100.0, 100.0); 12]);
+    let r = run(&c, &d, &params(12, 1000.0)).unwrap();
+    assert_eq!(r.no_funding_positions, 1);
+    let mut d = d;
+    d.funding.insert(
+        "A".into(),
+        (0..4).map(|k| ((3 + 4 * k) * HOUR_MS, 0.0)).collect(),
+    );
+    let r = run(&c, &d, &params(12, 1000.0)).unwrap();
+    assert_eq!(r.no_funding_positions, 0);
 }

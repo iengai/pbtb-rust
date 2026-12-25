@@ -21,10 +21,14 @@
 //! the positions held then, at the latest close. The run is liquidated when
 //! equity with every position at its bar's adverse extreme falls to the
 //! maintenance margin of those positions (each instrument's risk-limit
-//! tiers, or [`SimParams::maintenance_margin_rate`] without them). An hour
-//! with symbols walked on 1m candles is checked at every minute, so a
+//! tiers, or [`SimParams::maintenance_margin_rate`] without them). The test
+//! comes after the bar's adverse fills and before its take-profits and
+//! replay fills, so a take-profit never rescues a bar that liquidates. An
+//! hour with symbols walked on 1m candles is checked at every minute, so a
 //! position built and closed inside the hour counts too, and at the hour's
-//! extremes only when a held symbol was not walked.
+//! extremes only when a held symbol was not walked. Close equity after each
+//! minute (an hour not walked: after the hour) gives the first-passage
+//! times of [`Report`] (`docs/FIRST_PASSAGE.md`).
 //! [`SimParams::max_leverage`] is the margin an opening order needs: without
 //! it a martingale buys any size on the way down.
 //!
@@ -44,7 +48,7 @@ use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Fill, IntrabarSource};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger};
-use engine_core::usecase::matching::{Liquidity, match_bar};
+use engine_core::usecase::matching::{BarFill, Liquidity, match_bar};
 use serde::{Deserialize, Serialize};
 
 /// Hourly bars per symbol, sorted by `ts`, including history before `start_ms`
@@ -188,7 +192,66 @@ pub struct Report {
     /// its bar's adverse extreme.
     #[serde(default)]
     pub low: Vec<(Ms, f64)>,
+    /// Open time of the first minute whose close equity reached 1.5, 2 and 3
+    /// times `starting_balance`, and fell below a quarter of it. An hour not
+    /// walked minute by minute closes at its last minute.
+    #[serde(default)]
+    pub t_150: Option<Ms>,
+    #[serde(default)]
+    pub t_200: Option<Ms>,
+    #[serde(default)]
+    pub t_300: Option<Ms>,
+    #[serde(default)]
+    pub t_ruin: Option<Ms>,
+    /// Lowest of those close equities before `t_200` (all of them if it never
+    /// came).
+    #[serde(default)]
+    pub min_eq_pre200: Option<f64>,
+    /// The position with the largest unrealised loss at the liquidating
+    /// extreme.
+    #[serde(default)]
+    pub killer: Option<Killer>,
+    /// Fills of reason `add`.
+    #[serde(default)]
+    pub adds: u64,
+    /// Positions closed by a stop-loss fill.
+    #[serde(default)]
+    pub stops: u64,
+    /// Positions closed by a time-limit exit.
+    #[serde(default)]
+    pub time_exits: u64,
+    /// Opening orders the instrument's `min_qty` refused when they would have
+    /// filled.
+    #[serde(default)]
+    pub skipped_min_qty: u64,
+    /// (symbol, hour) pairs with a position held when the hour's resting
+    /// orders are matched; of those, `hourly_hours` were matched on the 1h
+    /// bar for want of 1m candles (the symbol's first and last bar hours
+    /// excepted), and `gap_hours` had no bar although later bars exist.
+    #[serde(default)]
+    pub held_hours: u64,
+    #[serde(default)]
+    pub hourly_hours: u64,
+    #[serde(default)]
+    pub gap_hours: u64,
+    /// Positions that went more than 8 hours without a funding settlement
+    /// for their symbol, each counted once.
+    #[serde(default)]
+    pub no_funding_positions: u64,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Killer {
+    pub symbol: String,
+    /// When the position's first leg filled.
+    pub entry_ms: Ms,
+    /// Positive.
+    pub loss: f64,
+}
+
+/// A held position with no funding settlement for longer than this is
+/// counted in [`Report::no_funding_positions`].
+const FUNDING_GAP_MS: Ms = 8 * HOUR_MS;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum BacktestError {
@@ -206,6 +269,22 @@ pub enum BacktestError {
     Replay(usize, &'static str),
 }
 
+/// A symbol matched on its hour bar, with the take-profits that wait for
+/// the hour's liquidation test.
+struct HourBar {
+    symbol: String,
+    orders: Vec<Order>,
+    favourable: Vec<BarFill>,
+}
+
+/// Whether `fills` are take-profits. The matcher fills either the adverse
+/// path or the favourable one in a candle, never both.
+fn takes_profit(orders: &[Order], fills: &[BarFill]) -> bool {
+    fills
+        .first()
+        .is_some_and(|f| orders[f.order].reason == Reason::TakeProfit)
+}
+
 /// A held symbol's resting orders and the hour's 1m candles.
 struct Walk {
     symbol: String,
@@ -213,6 +292,9 @@ struct Walk {
     /// The price `orders` were placed at, until they meet their first candle.
     placed_at: Option<f64>,
     minutes: Vec<Candle>,
+    /// Opening orders below the instrument's `min_qty`, kept only to count
+    /// the ones a candle reaches.
+    too_small: Vec<Order>,
 }
 
 struct Sim<'a> {
@@ -236,6 +318,11 @@ struct Sim<'a> {
     /// Symbols walked every hour so their entries are decided at each 1m
     /// close (`entry.every_minute`).
     minute_entries: Vec<String>,
+    bars: &'a BTreeMap<String, Vec<Candle>>,
+    /// Per held symbol, the latest funding settlement or the position's
+    /// opening, whichever is later; and the positions already counted.
+    last_funding: BTreeMap<String, Ms>,
+    funding_gap_counted: Vec<String>,
 }
 
 /// The plan at `now` with the given latest prices; every walked symbol takes
@@ -359,6 +446,9 @@ pub fn run_with(
         replay,
         blocks: p.replay.as_ref().map(|r| r.blocks),
         minute_entries: cfg.minute_entry_symbols().to_vec(),
+        bars: &data.bars,
+        last_funding: BTreeMap::new(),
+        funding_gap_counted: Vec::new(),
     };
     let mut t = start;
     while t < p.end_ms {
@@ -370,6 +460,7 @@ pub fn run_with(
         sim.marks.clone_from(&prices);
         sim.minute_low = f64::INFINITY;
         sim.settle_funding(t, &data.funding, &mut funding_cursor, &prices);
+        sim.count_funding_gaps(t);
         sim.close_stale(t, &prices, &last_bar_ts);
         // A symbol without the bar that closed at `t` (delisted or gapped)
         // cannot be entered this hour; held ones stay so they keep exits.
@@ -434,14 +525,15 @@ pub fn run_with(
                 },
             )
         };
-        let walked = sim.match_resting(&plan, t, &live, &bar_at, intrabar, &replan)?;
+        let (walked, hourly) = sim.match_resting(&plan, t, &live, &bar_at, intrabar, &replan)?;
         if sim.report.liquidated_at.is_some() {
             sim.record_hour(t, 0.0, 0.0, 0.0);
             break;
         }
 
-        // Worst case inside the bar, then the bar closes. The minute walk has
-        // already been through the bars of an hour it covered.
+        // Worst case inside the bar, then the bar's take-profits, then the
+        // bar closes. The minute walk has already been through the bars of
+        // an hour it covered.
         let by_the_minute =
             !walked.is_empty() && sim.acct.positions.keys().all(|s| walked.contains(s));
         let mut low = sim.minute_low;
@@ -459,10 +551,21 @@ pub fn run_with(
             sim.record_drawdown(worst);
             if liquidated {
                 sim.report.liquidated_at = Some(t);
+                sim.report.killer = sim.killer(&|s| bar_at(s), &prices);
                 sim.record_hour(t, 0.0, 0.0, 0.0);
                 break;
             }
         }
+        // Replay fills of a symbol matched on the hour bar come after its
+        // take-profits; a position they open has no resting orders until
+        // the next hour.
+        for h in hourly {
+            sim.apply_fills(&h.orders, &h.symbol, &h.favourable, t);
+            sim.apply_replay(t + HOUR_MS, Some(&h.symbol));
+        }
+        // Every fill has a bar at its hour, so the paths above take them
+        // all; this keeps any left from carrying into a later hour.
+        sim.apply_replay(t + HOUR_MS, None);
 
         for (s, bars) in &data.bars {
             let Some(i) = cursor.get_mut(s.as_str()) else {
@@ -477,6 +580,9 @@ pub fn run_with(
         }
         let eq = sim.acct.equity(|s| prices.get(s).copied());
         sim.peak = sim.peak.max(eq);
+        if !by_the_minute {
+            sim.record_close(t + HOUR_MS - MINUTE_MS, eq);
+        }
         sim.record_hour(t, eq, sim.acct.balance, low.min(eq));
         t += HOUR_MS;
     }
@@ -511,6 +617,68 @@ impl Sim<'_> {
             1.0
         };
         self.report.worst_intrabar_drawdown = self.report.worst_intrabar_drawdown.max(dd);
+    }
+
+    /// Close equity of the minute opening at `minute`: the multiples, ruin
+    /// and the low before doubling.
+    fn record_close(&mut self, minute: Ms, eq: f64) {
+        let capital = self.p.starting_balance;
+        let r = &mut self.report;
+        if r.t_200.is_none() && eq < 2.0 * capital {
+            r.min_eq_pre200 = Some(r.min_eq_pre200.map_or(eq, |m| m.min(eq)));
+        }
+        for (t, multiple) in [
+            (&mut r.t_150, 1.5),
+            (&mut r.t_200, 2.0),
+            (&mut r.t_300, 3.0),
+        ] {
+            if t.is_none() && eq >= multiple * capital {
+                *t = Some(minute);
+            }
+        }
+        if r.t_ruin.is_none() && eq < 0.25 * capital {
+            r.t_ruin = Some(minute);
+        }
+    }
+
+    /// The position losing most with every position at its adverse extreme,
+    /// priced as in [`Sim::at_extremes`].
+    fn killer(
+        &self,
+        bar_of: &dyn Fn(&str) -> Option<Candle>,
+        prices: &BTreeMap<String, f64>,
+    ) -> Option<Killer> {
+        self.acct
+            .positions
+            .iter()
+            .map(|(s, pos)| {
+                let px = match (bar_of(s), pos.side) {
+                    (Some(b), Side::Long) => b.low,
+                    (Some(b), Side::Short) => b.high,
+                    (None, _) => prices.get(s).copied().unwrap_or(pos.avg_price),
+                };
+                Killer {
+                    symbol: s.clone(),
+                    entry_ms: pos.opened_ms,
+                    loss: -pos.unrealized(px),
+                }
+            })
+            .max_by(|a, b| a.loss.total_cmp(&b.loss))
+    }
+
+    fn count_funding_gaps(&mut self, t: Ms) {
+        for (s, pos) in &self.acct.positions {
+            let last = self
+                .last_funding
+                .get(s)
+                .copied()
+                .unwrap_or(pos.opened_ms)
+                .max(pos.opened_ms);
+            if t - last > FUNDING_GAP_MS && !self.funding_gap_counted.contains(s) {
+                self.funding_gap_counted.push(s.clone());
+                self.report.no_funding_positions += 1;
+            }
+        }
     }
 
     /// Equity with every position at the adverse extreme of its bar (a symbol
@@ -569,8 +737,11 @@ impl Sim<'_> {
     ) {
         for (s, rates) in funding {
             let i = cursor.entry(s.as_str()).or_default();
-            while let Some(&(_, rate)) = rates.get(*i).filter(|r| r.0 <= t) {
+            while let Some(&(ts, rate)) = rates.get(*i).filter(|r| r.0 <= t) {
                 *i += 1;
+                if self.acct.positions.contains_key(s) {
+                    self.last_funding.insert(s.clone(), ts);
+                }
                 let Some(&px) = prices.get(s) else { continue };
                 if let Some(paid) = self.acct.apply_funding(s, px, rate) {
                     self.report.funding += paid;
@@ -598,8 +769,18 @@ impl Sim<'_> {
         *pnl += effect.realized - fee;
         if effect.opened {
             self.report.positions_opened += 1;
+            self.last_funding.remove(&o.symbol);
+        }
+        if o.reason == Reason::Add && !o.reduce_only {
+            self.report.adds += 1;
         }
         if effect.closed {
+            match o.reason {
+                Reason::StopLoss => self.report.stops += 1,
+                Reason::TimeExit => self.report.time_exits += 1,
+                _ => {}
+            }
+            self.funding_gap_counted.retain(|s| *s != o.symbol);
             let total = self.open_pnl.remove(&o.symbol).unwrap_or(0.0);
             self.report.positions_closed += 1;
             if total >= 0.0 {
@@ -627,10 +808,20 @@ impl Sim<'_> {
         }
     }
 
-    fn opening_too_small(&self, o: &Order, price: f64) -> bool {
-        !o.reduce_only
-            && (o.qty * price < self.p.min_notional
-                || o.qty < self.min_qty.get(&o.symbol).copied().unwrap_or(0.0))
+    /// Counts the refusals by `min_qty` in [`Report::skipped_min_qty`].
+    fn opening_too_small(&mut self, o: &Order, price: f64) -> bool {
+        if o.reduce_only {
+            return false;
+        }
+        if self.below_min_qty(o) {
+            self.report.skipped_min_qty += 1;
+            return true;
+        }
+        o.qty * price < self.p.min_notional
+    }
+
+    fn below_min_qty(&self, o: &Order) -> bool {
+        !o.reduce_only && o.qty < self.min_qty.get(&o.symbol).copied().unwrap_or(0.0)
     }
 
     fn execute_market(
@@ -677,6 +868,10 @@ impl Sim<'_> {
         }
     }
 
+    /// Matches the hour's resting orders: held symbols with 1m candles
+    /// minute by minute, the others on their hour bar. The hour-bar symbols
+    /// come back with their take-profits not yet applied, for after the
+    /// hour's liquidation test.
     fn match_resting(
         &mut self,
         plan: &Plan,
@@ -685,7 +880,7 @@ impl Sim<'_> {
         bar_at: &dyn Fn(&str) -> Option<Candle>,
         intrabar: Option<&dyn IntrabarSource>,
         replan: &Replan,
-    ) -> Result<Vec<String>, BacktestError> {
+    ) -> Result<(Vec<String>, Vec<HourBar>), BacktestError> {
         let mut by_symbol: BTreeMap<&str, Vec<Order>> = BTreeMap::new();
         for o in &plan.resting {
             by_symbol
@@ -694,7 +889,7 @@ impl Sim<'_> {
                 .push(o.clone());
         }
         let mut walk: Vec<Walk> = Vec::new();
-        let mut hourly: Vec<(String, Vec<Order>, Candle)> = Vec::new();
+        let mut hourly: Vec<HourBar> = Vec::new();
         // Every held symbol is walked, with or without resting orders, so
         // its extremes and closes reach the re-plans as they do in paper.
         // Resting orders of a symbol not held never fill.
@@ -705,8 +900,22 @@ impl Sim<'_> {
         held.sort();
         held.dedup();
         for symbol in held.iter().map(String::as_str) {
-            let Some(bar) = bar_at(symbol) else { continue };
-            let orders = self.tradable(by_symbol.remove(symbol).unwrap_or_default());
+            let holds = self.acct.positions.contains_key(symbol);
+            if holds {
+                self.report.held_hours += 1;
+            }
+            let Some(bar) = bar_at(symbol) else {
+                let later = self
+                    .bars
+                    .get(symbol)
+                    .and_then(|b| b.last())
+                    .is_some_and(|b| b.ts > t);
+                if holds && later {
+                    self.report.gap_hours += 1;
+                }
+                continue;
+            };
+            let (orders, too_small) = self.tradable(by_symbol.remove(symbol).unwrap_or_default());
             let minutes = match intrabar {
                 Some(src) => src
                     .minutes(symbol, t)
@@ -723,45 +932,77 @@ impl Sim<'_> {
                         // Placed at the live prices, as in paper.
                         placed_at: live.get(symbol).copied(),
                         minutes,
+                        too_small,
                     });
                 }
                 None => {
                     if intrabar.is_some() {
                         self.report.missing_minutes.push((symbol.to_string(), t));
                     }
-                    hourly.push((symbol.to_string(), orders, bar));
+                    let edge = self.bars.get(symbol).is_some_and(|b| {
+                        b.first().map(|c| c.ts) == Some(t) || b.last().map(|c| c.ts) == Some(t)
+                    });
+                    if holds && !edge {
+                        self.report.hourly_hours += 1;
+                    }
+                    let placed_at = live.get(symbol).copied();
+                    let mut too_small = too_small;
+                    self.count_too_small(&mut too_small, symbol, &bar, placed_at);
+                    let fills = self.bar_fills(&orders, symbol, &bar, placed_at);
+                    let favourable = if takes_profit(&orders, &fills) {
+                        fills
+                    } else {
+                        self.apply_fills(&orders, symbol, &fills, t);
+                        Vec::new()
+                    };
+                    hourly.push(HourBar {
+                        symbol: symbol.to_string(),
+                        orders,
+                        favourable,
+                    });
                 }
             }
         }
         let walked: Vec<String> = walk.iter().map(|w| w.symbol.clone()).collect();
+        // Whole-hour fills come after the walk, so no minute's re-plan sees them.
         if !walk.is_empty() {
             self.match_minutes(t, live, walk, replan);
-            if self.report.liquidated_at.is_some() {
-                return Ok(walked);
-            }
         }
-        // Whole-hour fills come last, so no minute's re-plan sees them.
-        // Replay fills of such a symbol come after its resting orders; a
-        // position they open has no resting orders until the next hour.
-        for (symbol, orders, bar) in hourly {
-            let placed_at = live.get(&symbol).copied();
-            self.match_candle(&orders, &symbol, &bar, placed_at, t);
-            self.apply_replay(t + HOUR_MS, Some(&symbol));
-        }
-        // Every fill has a bar at its hour, so the paths above take them
-        // all; this keeps any left from carrying into a later hour.
-        self.apply_replay(t + HOUR_MS, None);
-        Ok(walked)
+        Ok((walked, hourly))
     }
 
-    /// Drops adds the exchange would reject for their size, and orders
-    /// replay stands in for.
-    fn tradable(&self, mut orders: Vec<Order>) -> Vec<Order> {
-        orders.retain(|o| {
-            self.allowed(o)
-                && (o.reduce_only || o.qty >= self.min_qty.get(&o.symbol).copied().unwrap_or(0.0))
+    /// Drops orders replay stands in for, and splits off the adds the
+    /// exchange would reject for their size.
+    fn tradable(&self, mut orders: Vec<Order>) -> (Vec<Order>, Vec<Order>) {
+        orders.retain(|o| self.allowed(o));
+        orders.into_iter().partition(|o| !self.below_min_qty(o))
+    }
+
+    /// Counts in [`Report::skipped_min_qty`] the orders of `too_small` that
+    /// `bar` reaches, and drops them: each is refused once.
+    fn count_too_small(
+        &mut self,
+        too_small: &mut Vec<Order>,
+        symbol: &str,
+        bar: &Candle,
+        placed_at: Option<f64>,
+    ) {
+        if too_small.is_empty() {
+            return;
+        }
+        let reached = match_bar(
+            too_small,
+            self.acct.positions.get(symbol),
+            bar,
+            placed_at,
+            0.0,
+        );
+        self.report.skipped_min_qty += reached.len() as u64;
+        let mut k = 0;
+        too_small.retain(|_| {
+            k += 1;
+            !reached.iter().any(|f| f.order == k - 1)
         });
-        orders
     }
 
     fn allowed(&self, o: &Order) -> bool {
@@ -822,23 +1063,28 @@ impl Sim<'_> {
         applied
     }
 
-    /// Fills `orders` against one candle; returns whether anything filled.
-    fn match_candle(
-        &mut self,
+    /// The fills of `orders` in one candle, given the position held at its
+    /// open.
+    fn bar_fills(
+        &self,
         orders: &[Order],
         symbol: &str,
         bar: &Candle,
         placed_at: Option<f64>,
-        ts: Ms,
-    ) -> bool {
-        let fills = match_bar(
+    ) -> Vec<BarFill> {
+        match_bar(
             orders,
             self.acct.positions.get(symbol),
             bar,
             placed_at,
             self.p.min_notional,
-        );
-        for f in &fills {
+        )
+    }
+
+    /// Books `fills` of `orders` at `ts`, refusing openings the margin does
+    /// not cover.
+    fn apply_fills(&mut self, orders: &[Order], symbol: &str, fills: &[BarFill], ts: Ms) {
+        for f in fills {
             let o = &orders[f.order];
             let (px, rate) = match f.liquidity {
                 Liquidity::Taker => (self.slipped(o.order_side, f.price), self.p.taker_fee),
@@ -858,17 +1104,18 @@ impl Sim<'_> {
                 self.fill(o, qty, px, rate, ts);
             }
         }
-        !fills.is_empty()
     }
 
     /// Walks the hour minute by minute across every symbol at once, as
     /// paper trading does, so no decision sees a later minute of another
-    /// symbol. Each minute: match each symbol's resting orders, then record
-    /// the minute's extremes and close, where a liquidated account ends the
-    /// walk; then one plan at the minute's close:
-    /// every walked symbol's reduce-only market orders (stops, risk closes,
-    /// trailing exits) execute there, and symbols that filled, or whose timed
-    /// exits may move there, take its resting orders.
+    /// symbol. Each minute: every symbol's adverse-path fills (adds, stops);
+    /// the liquidation test at the minute's extremes, which ends the walk
+    /// when it liquidates; the take-profits of symbols without an adverse
+    /// fill; replay fills inside the minute; the minute's close equity; then
+    /// one plan at the close: every walked symbol's reduce-only market
+    /// orders (stops, risk closes, trailing exits) execute there, and
+    /// symbols that filled, or whose timed exits may move there, take its
+    /// resting orders.
     fn match_minutes(
         &mut self,
         t: Ms,
@@ -882,16 +1129,45 @@ impl Sim<'_> {
         while ts < t + HOUR_MS {
             let close_ts = ts + MINUTE_MS;
             let mut filled = Vec::new();
+            let mut favourable: Vec<(usize, Vec<BarFill>)> = Vec::new();
+            for (k, w) in walk.iter_mut().enumerate() {
+                let Some(m) = w.minutes.iter().find(|m| m.ts == ts).copied() else {
+                    continue;
+                };
+                let placed_at = w.placed_at.take();
+                if !self.acct.positions.contains_key(&w.symbol) {
+                    continue;
+                }
+                self.count_too_small(&mut w.too_small, &w.symbol, &m, placed_at);
+                let fills = self.bar_fills(&w.orders, &w.symbol, &m, placed_at);
+                if takes_profit(&w.orders, &fills) {
+                    favourable.push((k, fills));
+                } else if !fills.is_empty() {
+                    self.apply_fills(&w.orders, &w.symbol, &fills, m.ts);
+                    filled.push(k);
+                }
+            }
+            let minute_of = |s: &str| {
+                let w = walk.iter().find(|w| w.symbol == s)?;
+                w.minutes.iter().find(|m| m.ts == ts).copied()
+            };
+            let (low, liquidated) = self.at_extremes(&minute_of, &prices);
+            self.minute_low = self.minute_low.min(low);
+            self.record_drawdown(low);
+            if liquidated {
+                self.report.liquidated_at = Some(ts);
+                self.report.killer = self.killer(&minute_of, &prices);
+                return;
+            }
             for (k, w) in walk.iter_mut().enumerate() {
                 if let Some(m) = w.minutes.iter().find(|m| m.ts == ts) {
-                    let placed_at = w.placed_at.take();
-                    if self.acct.positions.contains_key(&w.symbol) {
-                        if self.match_candle(&w.orders, &w.symbol, m, placed_at, m.ts) {
-                            filled.push(k);
-                        }
-                        if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {
-                            pos.observe(m.high, m.low, m.close);
-                        }
+                    if let Some(i) = favourable.iter().position(|f| f.0 == k) {
+                        let (_, fills) = favourable.swap_remove(i);
+                        self.apply_fills(&w.orders, &w.symbol, &fills, m.ts);
+                        filled.push(k);
+                    }
+                    if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {
+                        pos.observe(m.high, m.low, m.close);
                     } else {
                         // A position that closed in this minute starts its
                         // range at the closing fill, not at the whole candle.
@@ -910,24 +1186,15 @@ impl Sim<'_> {
                     }
                 }
                 // A replay fill inside this minute lands after the minute's
-                // candle, which may hold prices from before it, and before
-                // the re-plan at the close.
+                // liquidation test, since the candle may hold prices from
+                // before it, and before the re-plan at the close.
                 if self.apply_replay(close_ts, Some(&w.symbol)) {
                     filled.push(k);
                 }
             }
-            let minute_of = |s: &str| {
-                let w = walk.iter().find(|w| w.symbol == s)?;
-                w.minutes.iter().find(|m| m.ts == ts).copied()
-            };
-            let (low, liquidated) = self.at_extremes(&minute_of, &prices);
-            self.minute_low = self.minute_low.min(low);
-            self.record_drawdown(low);
-            if liquidated {
-                self.report.liquidated_at = Some(ts);
-                return;
-            }
-            self.peak = self.peak.max(self.acct.equity(|s| prices.get(s).copied()));
+            let eq = self.acct.equity(|s| prices.get(s).copied());
+            self.peak = self.peak.max(eq);
+            self.record_close(ts, eq);
             // Exits and risk checks are evaluated at every minute's close,
             // like a live runner polling; only symbols that filled, or
             // whose timed exits may move at this close, get new resting orders.
@@ -950,7 +1217,7 @@ impl Sim<'_> {
                 }
                 if filled.contains(&k) {
                     w.placed_at = Some(px);
-                    w.orders = self.tradable(
+                    (w.orders, w.too_small) = self.tradable(
                         plan.resting
                             .iter()
                             .filter(|o| o.symbol == w.symbol)
@@ -1031,7 +1298,7 @@ impl Sim<'_> {
         let plan = replan(&self.acct, prices, close_ts);
         for w in walk.iter_mut().filter(|w| opened.contains(&w.symbol)) {
             w.placed_at = prices.get(&w.symbol).copied();
-            w.orders = self.tradable(
+            (w.orders, w.too_small) = self.tradable(
                 plan.resting
                     .iter()
                     .filter(|o| o.symbol == w.symbol)

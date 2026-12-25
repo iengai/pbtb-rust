@@ -61,7 +61,9 @@ decision), then the check.
   can audit the backtest.
 - **Results come from 1m matching** (owner, 2026-12-13). A 1h-only run is a
   screen; a result reported as a result is a `--minutes` run with
-  `missing_minutes` 0.
+  `missing_minutes` 0. A first-passage record (`docs/FIRST_PASSAGE.md`) may
+  hold hours on the 1h bar: it counts them in `hourly_hours` and is then
+  `provisional`, which the report prints.
 - **No look-ahead.** A decision at `t` sees only bars closed by `t`; data
   stores never keep a candle that was still open when fetched.
 - **Config schema is versioned** (`CONFIG_VERSION`). Adding an optional field
