@@ -2,7 +2,7 @@ import { type CSSProperties, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
-import type { BotOverview, BotSummary, ConfigDescription } from "../api/types";
+import type { BotOverview, BotSummary, ExposureCap } from "../api/types";
 import { Begins, CurvePaths, useDay, useRangeLabel, useTicks } from "../chart/ReturnSea";
 import { DEFAULT_RANGE, RANGES, selectWindow } from "../chart/returnCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
@@ -221,15 +221,17 @@ export function Bots() {
 }
 
 // The most each side the bot trades may hold, by its config.
-function ExposureCaps({ caps }: { caps: ConfigDescription["exposure_caps"] }) {
+function ExposureCaps({ caps }: { caps: ExposureCap[] | null | undefined }) {
   const t = useT();
   return (
     <div className="caps">
       <span className="label">{t.bots.list.th.exposure}</span>
       {caps?.length ? (
-        caps.map(({ side, limit }) => (
-          <span key={side} className="side">
-            <small>{t.bots[side]}</small> {limit == null ? <span className="muted">{t.bots.list.noCap}</span> : `${limit.toFixed(2)}x`}
+        caps.map(({ side, limit, usdt, implied }) => (
+          <span key={side} className="side" title={implied ? t.bots.list.impliedCap : undefined}>
+            <small>{t.bots[side]}</small>{" "}
+            {limit != null ? `${limit.toFixed(2)}x` : usdt != null ? `${Math.round(usdt).toLocaleString("en-US")} U` : <span className="muted">{t.bots.list.noCap}</span>}
+            {implied && <small> {t.bots.list.implied}</small>}
           </span>
         ))
       ) : (

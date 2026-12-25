@@ -155,7 +155,7 @@ let bots: BotDetail[] = [
     task_id: null,
     observed_at: now() - 3600 * 2,
     restarts: 2,
-    config: config("tpl-3x8we339", "8.1.0", ["XRP"]),
+    config: { ...config("tpl-3x8we339", "8.1.0", ["XRP"]), exposure_caps: [{ side: "short", limit: null, usdt: 1850, implied: true }] },
   },
   {
     bot_id: "b-papertwo",
@@ -175,7 +175,7 @@ let bots: BotDetail[] = [
       ...config("tpl-engine00", "8.1.0", []),
       engine: "pbtb1",
       risk: null,
-      exposure_caps: [{ side: "long", limit: null }],
+      exposure_caps: [{ side: "long", limit: 6.2, implied: true }],
       leverage: null,
       coins: null,
     },

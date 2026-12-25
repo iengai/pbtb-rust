@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 
 use crate::domain::bot::Bot;
-use crate::domain::botconfig::BotConfig;
+use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
 use crate::domain::configtemplate::Audience;
 use crate::domain::paperfill::{PaperAccount, PaperFill};
 use crate::usecase::{TaskImage, TemplateListing, TemplatePreview};
@@ -58,8 +58,9 @@ pub(crate) fn showcase_candidate(bot: &Bot) -> Value {
 }
 
 /// The operational view of a bot's config: risk, exposure caps, leverage and
-/// coins, never the strategy's own parameters.
-pub(crate) fn config(config: &BotConfig) -> Value {
+/// coins, never the strategy's own parameters. `funds` as
+/// [`BotConfig::exposure_caps`] takes it.
+pub(crate) fn config(config: &BotConfig, funds: Option<f64>) -> Value {
     json!({
         "template_name": config.strategy_name().unwrap_or(&config.template_name),
         "title": config.title(),
@@ -84,11 +85,7 @@ pub(crate) fn config(config: &BotConfig) -> Value {
             .risk_level()
             .ok()
             .map(|r| json!({ "long": r.long, "short": r.short })),
-        "exposure_caps": config.exposure_caps().ok().map(|caps| {
-            caps.iter()
-                .map(|c| json!({ "side": c.side, "limit": c.limit }))
-                .collect::<Vec<_>>()
-        }),
+        "exposure_caps": config.exposure_caps(funds).ok().map(|caps| caps.iter().map(exposure_cap).collect::<Vec<_>>()),
         "leverage": config.leverage().ok().map(|l| l.long),
         "coins": config
             .coins()
@@ -96,6 +93,16 @@ pub(crate) fn config(config: &BotConfig) -> Value {
             .map(|c| json!({ "long": c.long, "short": c.short })),
         "updated_at": config.updated_at,
     })
+}
+
+fn exposure_cap(cap: &ExposureCap) -> Value {
+    let (limit, usdt, implied) = match cap.limit {
+        ExposureLimit::Set(times) => (Some(times), None, false),
+        ExposureLimit::Implied(times) => (Some(times), None, true),
+        ExposureLimit::ImpliedUsdt(usdt) => (None, Some(usdt), true),
+        ExposureLimit::Unknown => (None, None, false),
+    };
+    json!({ "side": cap.side, "limit": limit, "usdt": usdt, "implied": implied })
 }
 
 /// A template as the chooser lists it: its id, its titles, its engine line,
@@ -122,7 +129,7 @@ pub(crate) fn template(preview: &TemplatePreview) -> Value {
         "description": preview.template.description,
         "min_vip_level": preview.template.min_vip_level(),
     });
-    if let Value::Object(fields) = config(&preview.config) {
+    if let Value::Object(fields) = config(&preview.config, None) {
         for (key, value) in fields {
             let per_bot = ["updated_at", "risk", "exposure_caps", "leverage"];
             if !per_bot.contains(&key.as_str()) {

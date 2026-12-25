@@ -44,11 +44,14 @@ export const bots = {
       runtime: "Engine",
     },
     noCap: "No cap set",
+    implied: "est.",
+    impliedCap: "The config sets no total cap. This is every position open with every add filled.",
     empty: "No bots yet. Add one to get started.",
     note:
       "“Down, should be on” is a bot you asked to run whose task is not. It comes back by itself after an " +
       "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits taken out. " +
-      "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds.",
+      "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds; " +
+      "“est.” is worked out from the first order, the adds and the number of positions, because the config sets no total cap.",
   },
 
   // A bot's state in one phrase: what was asked for and what the task last

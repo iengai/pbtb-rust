@@ -1,5 +1,6 @@
 use crate::domain::ConfigTemplate;
 use crate::domain::engine::{EngineLine, EngineVersion};
+use crate::domain::engineladder::{self, FullSize};
 use crate::domain::error::DomainError;
 use crate::domain::exchange::{Exchange, declared_exchange};
 use async_trait::async_trait;
@@ -48,8 +49,23 @@ impl RiskLevel {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExposureCap {
     pub side: &'static str,
-    /// `None` where the config sets no total cap.
-    pub limit: Option<f64>,
+    pub limit: ExposureLimit,
+}
+
+/// Where the figure of an [`ExposureCap`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExposureLimit {
+    /// The config states it: a multiple of the account.
+    Set(f64),
+    /// The config states none; this is what its positions cost with every slot
+    /// open and every add filled, as a multiple of the account.
+    Implied(f64),
+    /// As `Implied`, in USDT: orders are sized in USDT and the account's size
+    /// is not known.
+    ImpliedUsdt(f64),
+    /// None stated and none worked out: the ladder is not readable, needs funds
+    /// that are not known, or adds up to more than any account can hold.
+    Unknown,
 }
 
 /// Leverage value object containing long and short leverage values.
@@ -378,9 +394,11 @@ impl BotConfig {
 
     /// The exposure cap of each side the config trades: the risk level on
     /// passivbot, `strategy.risk.max_total_exposure` on a self-built engine,
-    /// where it is optional. A side that opens nothing new (switched off, or
+    /// where it is optional and what the ladder adds up to stands in for it.
+    /// `funds` is the account's size in USDT where it is known, for a ladder
+    /// sized in USDT. A side that opens nothing new (switched off, or
     /// capped at zero) is left out.
-    pub fn exposure_caps(&self) -> Result<Vec<ExposureCap>, DomainError> {
+    pub fn exposure_caps(&self, funds: Option<f64>) -> Result<Vec<ExposureCap>, DomainError> {
         let caps = if let EngineLine::Pbtb(_) = self.engine_line()? {
             const CAP: &str = "strategy.risk.max_total_exposure";
             let limit = at(
@@ -390,14 +408,26 @@ impl BotConfig {
             .filter(|v| !v.is_null())
             .map(|v| v.as_f64().ok_or(DomainError::MissingConfigPath(CAP)))
             .transpose()?;
+            let limit = match limit {
+                Some(cap) => ExposureLimit::Set(cap),
+                None => at(&self.config_data, &["strategy"])
+                    .and_then(|s| engineladder::full_size(s, funds))
+                    .map_or(ExposureLimit::Unknown, |full| match full {
+                        FullSize::Times(t) => ExposureLimit::Implied(t),
+                        FullSize::Usdt(u) => ExposureLimit::ImpliedUsdt(u),
+                    }),
+            };
             [("long", limit), ("short", limit)]
         } else {
             let risk = self.risk_level()?;
-            [("long", Some(risk.long)), ("short", Some(risk.short))]
+            [
+                ("long", ExposureLimit::Set(risk.long)),
+                ("short", ExposureLimit::Set(risk.short)),
+            ]
         };
         Ok(caps
             .into_iter()
-            .filter(|(side, limit)| self.side_enabled(side) && *limit != Some(0.0))
+            .filter(|(side, limit)| self.side_enabled(side) && *limit != ExposureLimit::Set(0.0))
             .map(|(side, limit)| ExposureCap { side, limit })
             .collect())
     }
@@ -1326,8 +1356,10 @@ mod tests {
         assert_eq!(config.config_data, before, "nothing written");
     }
 
-    fn caps(config: &BotConfig) -> Vec<(&'static str, Option<f64>)> {
-        let caps = config.exposure_caps().unwrap();
+    use ExposureLimit::{Implied, ImpliedUsdt, Set, Unknown};
+
+    fn caps(config: &BotConfig) -> Vec<(&'static str, ExposureLimit)> {
+        let caps = config.exposure_caps(None).unwrap();
         caps.into_iter().map(|c| (c.side, c.limit)).collect()
     }
 
@@ -1336,22 +1368,25 @@ mod tests {
         let mut config = v8_config(0);
         assert_eq!(
             caps(&config),
-            [("long", Some(2.0)), ("short", Some(4.0))],
+            [("long", Set(2.0)), ("short", Set(4.0))],
             "both sides"
         );
         config.set_side_enabled("long", false, 1).unwrap();
-        assert_eq!(caps(&config), [("short", Some(4.0))], "long is off");
+        assert_eq!(caps(&config), [("short", Set(4.0))], "long is off");
         config.config_data["bot"]["short"]["risk"]["total_wallet_exposure_limit"] = json!(0.0);
         assert_eq!(caps(&config), [], "a side capped at zero holds nothing");
 
-        assert_eq!(caps(&v9_config()), [("long", Some(1.5))]);
+        assert_eq!(caps(&v9_config()), [("long", Set(1.5))]);
 
         config.config_data["bot"] = json!({});
-        assert!(config.exposure_caps().is_err(), "unread is not uncapped");
+        assert!(
+            config.exposure_caps(None).is_err(),
+            "unread is not uncapped"
+        );
     }
 
     #[test]
-    fn exposure_caps_of_a_self_built_engine_are_its_total_cap_or_none() {
+    fn exposure_caps_of_a_self_built_engine_are_its_total_cap_or_its_ladder() {
         let mut config = sample_config(0);
         config.config_data = json!({
             "engine": { "name": "pbtb", "major": 1 },
@@ -1361,11 +1396,22 @@ mod tests {
                 "risk": { "max_positions": 25, "max_symbol_exposure": 0.25 }
             }
         });
-        assert_eq!(caps(&config), [("short", None)]);
+        assert_eq!(caps(&config), [("short", Unknown)], "no ladder to read");
+        config.config_data["strategy"]["ladder"] =
+            json!({ "initial": { "quote": 5.0 }, "max_legs": 1 });
+        config.config_data["strategy"]["risk"] = json!({ "max_positions": 25 });
+        assert_eq!(caps(&config), [("short", ImpliedUsdt(125.0))]);
+        assert_eq!(
+            config.exposure_caps(Some(100.0)).unwrap()[0].limit,
+            Implied(1.25)
+        );
         config.config_data["strategy"]["risk"]["max_total_exposure"] = json!(1.5);
-        assert_eq!(caps(&config), [("short", Some(1.5))]);
+        assert_eq!(caps(&config), [("short", Set(1.5))]);
         config.config_data["strategy"]["risk"]["max_total_exposure"] = json!("1.5");
-        assert!(config.exposure_caps().is_err(), "unread is not uncapped");
+        assert!(
+            config.exposure_caps(None).is_err(),
+            "unread is not uncapped"
+        );
     }
 
     #[test]

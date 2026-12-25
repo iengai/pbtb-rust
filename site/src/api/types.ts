@@ -21,6 +21,16 @@ export type BotSummary = {
   updated_at: number;
 };
 
+export type ExposureCap = {
+  side: "long" | "short";
+  /** A multiple of the account. */
+  limit: number | null;
+  /** In USDT, where the account's size is not known. Null along with `limit` where no cap can be worked out. */
+  usdt?: number | null;
+  /** The config states no cap: the figure is every slot open with every add filled. */
+  implied?: boolean;
+};
+
 export type ConfigDescription = {
   template_name: string;
   title: string | null;
@@ -36,8 +46,8 @@ export type ConfigDescription = {
   strategies: { name: string; side: string }[];
   sides: { long: boolean; short: boolean };
   risk: { long: number; short: number } | null;
-  /** The most each traded side may hold, as a multiple of the account; a null limit is a config that sets no cap. */
-  exposure_caps?: { side: "long" | "short"; limit: number | null }[] | null;
+  /** The most each traded side may hold. */
+  exposure_caps?: ExposureCap[] | null;
   leverage: number | null;
   coins: { long: string[]; short: string[] } | null;
   updated_at: number;
