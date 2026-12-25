@@ -864,6 +864,7 @@ async fn run_bot_v9(
         if args.once {
             return BotExit::Stop;
         }
+        runner.top_up_shared_closes().await;
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_secs_f64(delay)) => {}
             _ = tokio::signal::ctrl_c() => {

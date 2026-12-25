@@ -3,10 +3,12 @@
 //! history here instead of downloading 90 days of it.
 //!
 //! A slot holds the close as a little-endian f32, or 0 for a minute nobody has
-//! written. Every bot writes the finalized minutes it receives; writers put the
-//! same finalized value in a slot, so they need no lock. The files are sparse:
-//! only written minutes take disk. A symbol listed inside the history window has
-//! no close at its start, so its shorter history is downloaded at every start.
+//! written. Only settled closes are written: read from REST at least a minute
+//! after the minute ended. A bar read right at its end can still change, and a
+//! wrong close would outlive every start. Writers put the same value in a slot,
+//! so they need no lock. The files are sparse: only written minutes take disk. A
+//! symbol listed inside the history window has no close at its start, so its
+//! shorter history is downloaded at every start.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -30,12 +32,16 @@ impl SharedCloses {
         Self { dir: Some(dir) }
     }
 
+    pub fn is_on(&self) -> bool {
+        self.dir.is_some()
+    }
+
     fn path(&self, symbol: &str) -> Option<PathBuf> {
         let name: String = symbol
             .chars()
             .map(|c| if c.is_alphanumeric() { c } else { '_' })
             .collect();
-        Some(self.dir.as_ref()?.join(format!("{name}.1m.close")))
+        Some(self.dir.as_ref()?.join(format!("{name}.1m.settled")))
     }
 
     /// The closes from `since` through `end` or the first minute not written.
@@ -53,7 +59,7 @@ impl SharedCloses {
         }
     }
 
-    /// Store finalized `rows`.
+    /// Store settled `rows`.
     pub fn write(&mut self, symbol: &str, rows: &[MinuteClose]) {
         let Some(path) = self.path(symbol).filter(|_| !rows.is_empty()) else {
             return;

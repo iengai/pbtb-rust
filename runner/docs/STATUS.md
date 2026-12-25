@@ -2,6 +2,22 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-25 -- the shared closes hold only settled minutes
+
+**Changed.** The shared 1m closes come only from REST reads at least a minute
+after a minute ended (D56). A refused file logs the minute and both values.
+
+**Verified.** The paper bot on build 6dcc377 (D54, D55), 03:11-03:46Z: 1.8 s
+per cycle against 8.0 s, 83-100 MB, and the same four entries as the live bot
+on the old build. No add or close came up. Its second start had the hard stop
+ready in 43 s against 123 s, with one file of seven refused, which D56 is
+about. D56 itself: unit tests over a simulated exchange, not run on a bot.
+
+**Next.** A build with D56 on the paper bot: no start may log
+"shared file differs from the exchange". "a held close differs from the
+exchange's" is expected at a top-up and counts the early bars. Then the owner
+decides on the live bot.
+
 ## 2026-12-25 -- the first line-9 bot trades a real key
 
 **Changed.** SisyphusProtocol runs on this runner, build db65937, in place of
