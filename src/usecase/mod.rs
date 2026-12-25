@@ -4,7 +4,6 @@ mod bind_telegram;
 mod delete_bot;
 mod engine_routing;
 mod get_bot_config;
-mod get_bot_exposures;
 mod get_bot_returns;
 mod get_bot_runtime;
 mod get_paper_fills;
@@ -46,7 +45,6 @@ pub use engine_routing::{
     EngineRoutedResolver, EngineTaskDefinitions, LaunchTarget, LaunchTargetResolver,
 };
 pub use get_bot_config::GetBotConfigUseCase;
-pub use get_bot_exposures::GetBotExposuresUseCase;
 pub use get_bot_returns::GetBotReturnsUseCase;
 pub use get_bot_runtime::GetBotRuntimeUseCase;
 pub use get_paper_fills::{GetPaperFillsUseCase, PaperAccountOutcome, PaperFillsOutcome};

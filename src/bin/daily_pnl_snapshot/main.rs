@@ -8,8 +8,7 @@ use pbtb_rust::config::configs::load_config;
 use pbtb_rust::domain::SystemClock;
 use pbtb_rust::infra::client::{create_dynamodb_client, create_s3_client};
 use pbtb_rust::infra::{
-    DynamoBotRepository, S3ApiKeyRepository, S3ExposureRepository, S3PaperFillRepository,
-    S3ShowcaseStore,
+    DynamoBotRepository, S3ApiKeyRepository, S3PaperFillRepository, S3ShowcaseStore,
 };
 use pbtb_rust::observability::Telemetry;
 
@@ -17,7 +16,6 @@ mod archive;
 mod bybit;
 mod config;
 mod event_handler;
-mod exposure;
 mod hyperliquid;
 mod model;
 mod paper;
@@ -35,8 +33,6 @@ pub struct AppState {
     /// is never used here).
     api_keys: Arc<S3ApiKeyRepository>,
     paper_fills: Arc<S3PaperFillRepository>,
-    /// Each tenant's current exposures, in the chart bucket.
-    exposures: Arc<S3ExposureRepository>,
     /// Writes the per-bot chart JSON to the chart bucket and the raw history
     /// to the archive bucket (the client is shared with the config store
     /// above, the bucket names are not).
@@ -85,12 +81,6 @@ async fn main() -> Result<(), Error> {
         Arc::new(SystemClock),
     ));
 
-    let exposures = Arc::new(S3ExposureRepository::new(
-        s3_client.clone(),
-        configs.chart.bucket_name.clone(),
-        configs.chart.key_prefix.clone(),
-    ));
-
     let http = reqwest::Client::builder()
         .build()
         .map_err(|e| Error::from(format!("Failed to build HTTP client: {e}")))?;
@@ -100,7 +90,6 @@ async fn main() -> Result<(), Error> {
         bots,
         api_keys,
         paper_fills,
-        exposures,
         s3: s3_client,
         showcase,
         http,

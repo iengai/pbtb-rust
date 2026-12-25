@@ -17,18 +17,8 @@ export type BotSummary = {
   /** The exchange page of the leader a paper bot replicates; read through `exchangeLink` before it is an href. */
   leader_url?: string | null;
   phase: Phase | null;
-  /** On the listings only; null where the figure is not known. */
-  exposure?: Exposure | null;
   created_at: number;
   updated_at: number;
-};
-
-/** The value of a bot's open positions over its balance, per side, as the collector last read it. */
-export type Exposure = {
-  /** Unix seconds. */
-  ts: number;
-  long: number;
-  short: number;
 };
 
 export type ConfigDescription = {

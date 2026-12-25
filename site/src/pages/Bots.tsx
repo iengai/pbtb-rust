@@ -2,7 +2,7 @@ import { type CSSProperties, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
-import type { BotOverview, BotSummary, Exposure } from "../api/types";
+import type { BotOverview, BotSummary } from "../api/types";
 import { Begins, CurvePaths, useDay, useRangeLabel, useTicks } from "../chart/ReturnSea";
 import { DEFAULT_RANGE, RANGES, selectWindow } from "../chart/returnCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
@@ -11,7 +11,6 @@ import { type Pt, type Span, VIEW_W, at, rangeOf, signed, spanOf, spread, until,
 import { Bead, Buoy, RangeSeg, Reader, ReplayButton, Sea, Seg, Trace } from "../components/Sea";
 import { ErrorBanner, Loading, Status, templateTitle } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";
-import { heldSides } from "../data/exposure";
 import { runtimeLabel } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
@@ -148,7 +147,6 @@ export function Bots() {
                     <div className="th">
                       <div>{t.bots.list.th.bot}</div>
                       <div>{t.bots.list.th.ret}</div>
-                      <div>{t.bots.list.th.exposure}</div>
                       <div>{t.bots.list.th.trend}</div>
                       <div>{t.bots.list.th.status}</div>
                       <div>{t.bots.list.th.config}</div>
@@ -176,7 +174,6 @@ export function Bots() {
                           </div>
                         </div>
                         <div className={`fig${ret == null ? " none" : ret < 0 ? " down" : ""}`}>{signed(ret)}</div>
-                        <Held exposure={b.exposure} />
                         <div className="hide-sm">{pts ? <Trace pts={pts} span={axis} paper={b.paper} /> : <span className="muted">—</span>}</div>
                         <div className="state">
                           <Status status={status} />
@@ -218,28 +215,6 @@ export function Bots() {
         {bots && bots.length > 0 && <div className="note">{t.bots.list.note}</div>}
       </div>
     </>
-  );
-}
-
-// What the bot holds now against its balance, per side.
-function Held({ exposure }: { exposure: Exposure | null | undefined }) {
-  const t = useT();
-  const { lang } = useLang();
-  const held = heldSides(exposure, Date.now());
-  const at = held && exposure && new Date(exposure.ts * 1000).toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-US", { hour: "2-digit", minute: "2-digit" });
-  return (
-    <div className="held" title={at ? t.bots.list.exposureAt(at) : undefined}>
-      <span className="label">{t.bots.list.th.exposure}</span>
-      {held == null || held === "flat" ? (
-        <span className="muted">{held ? t.bots.list.flat : "—"}</span>
-      ) : (
-        held.map((h) => (
-          <span key={h.side} className="side">
-            <small>{t.bots[h.side]}</small> {h.times}x
-          </span>
-        ))
-      )}
-    </div>
   );
 }
 

@@ -25,7 +25,6 @@ use serde_json::{Value, json};
 
 use pbtb_rust::config::hyperliquid::HyperliquidConfig;
 
-use crate::exposure::Holdings;
 use crate::model::LedgerEntry;
 
 const DAY_MS: i64 = 86_400_000;
@@ -363,46 +362,6 @@ pub async fn fetch_ledger(
     Ok(entries)
 }
 
-/// Add the open positions of a `clearinghouseState` to their side; `szi` is
-/// negative on a short, `positionValue` is at the mark and always positive.
-fn add_positions(held: &mut Holdings, perp: &Value) -> Result<()> {
-    let positions = perp["assetPositions"]
-        .as_array()
-        .ok_or_else(|| anyhow!("clearinghouseState without assetPositions"))?;
-    for p in positions {
-        let p = &p["position"];
-        let size = num(&p["szi"]).ok_or_else(|| anyhow!("a position without szi"))?;
-        let value =
-            num(&p["positionValue"]).ok_or_else(|| anyhow!("a position without positionValue"))?;
-        if size < 0.0 {
-            held.short_value += value;
-        } else {
-            held.long_value += value;
-        }
-    }
-    Ok(())
-}
-
-/// The account's cash and the value of its open positions on the default perp
-/// dex; a position on a HIP-3 dex is not in this state and is not counted.
-pub async fn fetch_holdings(
-    http: &reqwest::Client,
-    cfg: &HyperliquidConfig,
-    address: &str,
-) -> Result<Holdings> {
-    let me = address.to_ascii_lowercase();
-    let user = |kind: &str| json!({ "type": kind, "user": me });
-    let abstraction: Value = info(http, cfg, user("userAbstraction")).await?;
-    let spot: Value = info(http, cfg, user("spotClearinghouseState")).await?;
-    let perp: Value = info(http, cfg, user("clearinghouseState")).await?;
-    let mut held = Holdings {
-        balance: anchor_cash(abstraction.as_str().unwrap_or_default(), &perp, &spot)?,
-        ..Holdings::default()
-    };
-    add_positions(&mut held, &perp)?;
-    Ok(held)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,24 +555,6 @@ mod tests {
             trusted_from(&fills),
             None,
             "below the cap the history is whole"
-        );
-    }
-
-    #[test]
-    fn positions_are_valued_per_side() {
-        let state = json!({ "assetPositions": [
-            { "position": { "szi": "2", "positionValue": "300" } },
-            { "position": { "szi": "-1.5", "positionValue": "120" } },
-        ] });
-        let mut held = Holdings::default();
-        add_positions(&mut held, &state).unwrap();
-        assert_eq!((held.long_value, held.short_value), (300.0, 120.0));
-        assert!(
-            add_positions(
-                &mut held,
-                &json!({ "assetPositions": [{ "position": {} }] })
-            )
-            .is_err()
         );
     }
 }
