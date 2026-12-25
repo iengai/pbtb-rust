@@ -126,8 +126,9 @@ impl SpikeWatch {
         snaps.chain(bars).reduce(f64::min)
     }
 
-    /// Takes one snapshot at `now` and returns the symbols that rose to the
-    /// trigger level in it: a symbol counts again only after one snapshot
+    /// Takes one snapshot answered at `now` and returns the symbols that rose
+    /// to the trigger level in it, each due `delay_seconds` after `mark`, the
+    /// time the snapshot was taken for: a symbol counts again only after one snapshot
     /// below the level. Nothing triggers until the watch has seen a whole
     /// window of snapshots or is seeded (`seed`), and the first snapshot
     /// never triggers.
@@ -135,9 +136,11 @@ impl SpikeWatch {
         &mut self,
         spec: &SpikeEntry,
         now: Ms,
+        mark: Ms,
         tickers: &BTreeMap<String, Ticker>,
     ) -> Vec<Trigger> {
         let span = Ms::from(spec.window_seconds) * 1000;
+        let due = mark + Ms::from(spec.delay_seconds) * 1000;
         let first = *self.first.get_or_insert(now);
         self.since = now - span;
         let full = (now - first >= span || self.seeded) && self.observed;
@@ -168,7 +171,7 @@ impl SpikeWatch {
                 out.push(Trigger {
                     symbol: symbol.clone(),
                     ts: now,
-                    due: now + Ms::from(spec.delay_seconds) * 1000,
+                    due,
                     price: t.price,
                     low,
                     high,
@@ -388,14 +391,14 @@ mod tests {
         let mut w = SpikeWatch::default();
         let mut t = 0;
         while t <= 600_000 {
-            assert!(w.observe(&s, t, &snap(1.0)).is_empty());
+            assert!(w.observe(&s, t, t, &snap(1.0)).is_empty());
             t += 3_000;
         }
         // 1.08 is 8% over every snapshot, 10% over a wick of the last minute.
-        assert!(w.observe(&s, t, &snap(1.08)).is_empty());
+        assert!(w.observe(&s, t, t, &snap(1.08)).is_empty());
         w.add_bars("A", &[(540_000, 0.98)]);
         t += 3_000;
-        let got = w.observe(&s, t, &snap(1.08));
+        let got = w.observe(&s, t, t, &snap(1.08));
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].low, 0.98);
         // The bar leaves the window ten minutes after it opened.
@@ -431,8 +434,8 @@ mod tests {
             ])
         };
         // B already stands 20% over its bars at the start: not a jump.
-        assert!(w.observe(&s, now, &two(1.0, 1.2)).is_empty());
-        let got = w.observe(&s, now + 3_000, &two(1.1, 1.2));
+        assert!(w.observe(&s, now, now, &two(1.0, 1.2)).is_empty());
+        let got = w.observe(&s, now + 3_000, now + 3_000, &two(1.1, 1.2));
         assert_eq!(
             got.iter().map(|t| t.symbol.as_str()).collect::<Vec<_>>(),
             vec!["A"]
@@ -446,38 +449,52 @@ mod tests {
         let mut t = 0;
         // A whole window of flat prices first.
         while t <= 600_000 {
-            assert!(w.observe(&s, t, &snap(1.0)).is_empty());
+            assert!(w.observe(&s, t, t, &snap(1.0)).is_empty());
             t += 3_000;
         }
-        let got = w.observe(&s, t, &snap(1.1));
+        let got = w.observe(&s, t, t, &snap(1.1));
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].due, got[0].low, got[0].high), (t + 6_000, 1.0, 1.1));
         t += 3_000;
-        assert!(w.observe(&s, t, &snap(1.12)).is_empty(), "still above");
+        assert!(w.observe(&s, t, t, &snap(1.12)).is_empty(), "still above");
         t += 3_000;
-        assert!(w.observe(&s, t, &snap(1.05)).is_empty(), "fell back");
+        assert!(w.observe(&s, t, t, &snap(1.05)).is_empty(), "fell back");
         t += 3_000;
-        assert_eq!(w.observe(&s, t, &snap(1.11)).len(), 1, "a new trigger");
+        assert_eq!(w.observe(&s, t, t, &snap(1.11)).len(), 1, "a new trigger");
+    }
+
+    #[test]
+    fn the_delay_counts_from_the_snapshot_mark() {
+        let s = spec();
+        let mut w = SpikeWatch::default();
+        let mut t = 0;
+        while t <= 600_000 {
+            w.observe(&s, t, t, &snap(1.0));
+            t += 3_000;
+        }
+        let got = w.observe(&s, t + 91, t, &snap(1.1));
+        assert_eq!(got[0].due, t + 6_000, "two marks on, whenever it answered");
+        assert_eq!(got[0].ts, t + 91);
     }
 
     #[test]
     fn nothing_triggers_before_a_whole_window_was_seen() {
         let s = spec();
         let mut w = SpikeWatch::default();
-        assert!(w.observe(&s, 0, &snap(1.0)).is_empty());
-        assert!(w.observe(&s, 3_000, &snap(1.2)).is_empty());
+        assert!(w.observe(&s, 0, 0, &snap(1.0)).is_empty());
+        assert!(w.observe(&s, 3_000, 3_000, &snap(1.2)).is_empty());
     }
 
     #[test]
     fn the_low_leaves_the_window_after_its_span() {
         let s = spec();
         let mut w = SpikeWatch::default();
-        w.observe(&s, 0, &snap(1.0));
+        w.observe(&s, 0, 0, &snap(1.0));
         // Price steps up slowly; the 1.0 low is gone once 600 s have passed.
-        w.observe(&s, 300_000, &snap(1.05));
-        assert!(w.observe(&s, 601_000, &snap(1.09)).is_empty());
+        w.observe(&s, 300_000, 300_000, &snap(1.05));
+        assert!(w.observe(&s, 601_000, 601_000, &snap(1.09)).is_empty());
         assert!(
-            w.observe(&s, 602_000, &snap(1.1)).is_empty(),
+            w.observe(&s, 602_000, 602_000, &snap(1.1)).is_empty(),
             "1.1 over the 1.05 low is under 10%"
         );
     }

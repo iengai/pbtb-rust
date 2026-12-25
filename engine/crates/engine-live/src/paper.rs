@@ -231,7 +231,8 @@ impl PaperTrader {
         }
     }
 
-    /// `entry.spike`, at one whole-market snapshot taken at `now`: the watch
+    /// `entry.spike`, at one whole-market snapshot answered at `now` for the
+    /// check mark `mark` (a jump's delay counts from the mark): the watch
     /// sees every listed USDT perpetual; a jump on an eligible flat symbol
     /// waits for its delay, and those due open at this snapshot's prices as
     /// taker, each position taking its resting orders at once while every
@@ -241,6 +242,7 @@ impl PaperTrader {
         state: &mut PaperState,
         tickers: &BTreeMap<String, Ticker>,
         now: Ms,
+        mark: Ms,
     ) -> Vec<Fill> {
         let Some(spec) = self.cfg.entry.spike.clone() else {
             return Vec::new();
@@ -257,7 +259,7 @@ impl PaperTrader {
         }
         self.log_exit_quotes(state, &listed, now);
         let held: BTreeSet<String> = state.account.positions.keys().cloned().collect();
-        let due = self.desk.snapshot(&spec, &listed, &held, now);
+        let due = self.desk.snapshot(&spec, &listed, &held, now, mark);
         if due.is_empty() {
             return Vec::new();
         }
@@ -1524,10 +1526,10 @@ mod tests {
         let mut state = PaperState::new(100.0, 0);
         let mut now = 0;
         while now <= 600_000 {
-            t.on_tickers(&mut state, &snapshot(1.0, 1.0), now);
+            t.on_tickers(&mut state, &snapshot(1.0, 1.0), now, now);
             now += 3_000;
         }
-        t.on_tickers(&mut state, &snapshot(1.2, 1.2), now);
+        t.on_tickers(&mut state, &snapshot(1.2, 1.2), now, now);
         let a = t.desk.log.iter().find(|e| e.symbol == "A").unwrap();
         assert_eq!((a.refused, a.runup_low), (Some("runup"), Some(0.5)));
     }
@@ -1544,10 +1546,10 @@ mod tests {
         let mut state = PaperState::new(100.0, 0);
         let mut now = 0;
         while now <= 600_000 {
-            t.on_tickers(&mut state, &snapshot(1.0, 1.0), now);
+            t.on_tickers(&mut state, &snapshot(1.0, 1.0), now, now);
             now += 3_000;
         }
-        t.on_tickers(&mut state, &snapshot(1.2, 1.2), now);
+        t.on_tickers(&mut state, &snapshot(1.2, 1.2), now, now);
         let a = t.desk.log.iter().find(|e| e.symbol == "A").unwrap();
         assert_eq!(
             (a.refused, a.runup_low, a.runup_hours),
@@ -1555,8 +1557,8 @@ mod tests {
         );
         t.desk.runup.add_hour("A", -HOUR_MS, 0.5);
         t.desk.runup.mark_hours("A");
-        t.on_tickers(&mut state, &snapshot(1.25, 1.25), now + 3_000);
-        let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000);
+        t.on_tickers(&mut state, &snapshot(1.25, 1.25), now + 3_000, now + 3_000);
+        let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000, now + 6_000);
         assert!(fills.is_empty());
         let due = t.desk.log.iter().find(|e| e.kind == "due").unwrap();
         assert_eq!(
@@ -1644,21 +1646,21 @@ mod tests {
         let mut now = 0;
         while now <= 600_000 {
             assert!(
-                t.on_tickers(&mut state, &snapshot(1.0, 1.0), now)
+                t.on_tickers(&mut state, &snapshot(1.0, 1.0), now, now)
                     .is_empty()
             );
             now += 3_000;
         }
         // Both jump; B has no facts and is skipped.
         assert!(
-            t.on_tickers(&mut state, &snapshot(1.2, 1.2), now)
+            t.on_tickers(&mut state, &snapshot(1.2, 1.2), now, now)
                 .is_empty()
         );
         assert!(
-            t.on_tickers(&mut state, &snapshot(1.25, 1.25), now + 3_000)
+            t.on_tickers(&mut state, &snapshot(1.25, 1.25), now + 3_000, now + 3_000)
                 .is_empty()
         );
-        let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000);
+        let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000, now + 6_000);
         assert_eq!(fills.len(), 1);
         let log: Vec<(&str, &str, Option<&str>, Option<bool>)> = t
             .desk

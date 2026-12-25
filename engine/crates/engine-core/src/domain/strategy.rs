@@ -191,7 +191,8 @@ pub struct EntrySpec {
 /// Opens at the market where a symbol's last price stands at least `rise`
 /// (a fraction) above its window's low over the last `window_seconds` (its
 /// snapshots, plus completed one-minute bars under `minute_lows_above`),
-/// `delay_seconds` after the snapshot that saw it, at that later snapshot's
+/// `delay_seconds` after the `check_seconds` mark of the snapshot that saw it
+/// (on a real account, after that snapshot), at that later snapshot's
 /// price. Snapshots of every symbol are taken each `check_seconds`. A
 /// symbol rising to the level counts again only after one snapshot below
 /// it; the rules below are read at the trigger.

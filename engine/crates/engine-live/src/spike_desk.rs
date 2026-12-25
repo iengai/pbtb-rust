@@ -82,6 +82,7 @@ impl SpikeDesk {
         listed: &BTreeMap<String, Ticker>,
         held: &BTreeSet<String>,
         now: Ms,
+        mark: Ms,
     ) -> Vec<Due> {
         let minute = now.div_euclid(MINUTE_MS) * MINUTE_MS;
         if let Some(r) = spec.max_runup {
@@ -90,7 +91,7 @@ impl SpikeDesk {
                 self.runup.add(s, minute, t.price);
             }
         }
-        for t in self.watch.observe(spec, now, listed) {
+        for t in self.watch.observe(spec, now, mark, listed) {
             let tk = listed[&t.symbol];
             let runup_low = spec
                 .max_runup
@@ -128,7 +129,7 @@ impl SpikeDesk {
         }
         let (due, wait): (Vec<Trigger>, Vec<Trigger>) = std::mem::take(&mut self.pending)
             .into_iter()
-            .partition(|t| t.due <= now);
+            .partition(|t| t.due <= mark);
         self.pending = wait;
         due.into_iter()
             .filter(|t| listed.contains_key(&t.symbol))
