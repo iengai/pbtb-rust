@@ -2,6 +2,18 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-25 -- the first line-9 bot trades a real key
+
+**Changed.** SisyphusProtocol runs on this runner, build db65937, in place of
+Python v9 since 02:06Z. Its shadow is stopped and leaves the shadow map.
+
+**Verified.** Switched flat. The HSL was ready and three entries rested after
+about 8 minutes: Bybit refused over 50 requests of the 1m backfill (retCode
+10016). DOT and DOGE equalled the shadow's plan in price and quantity; XRP was
+not compared. Half an hour in: no ERROR, 8 s per cycle, 69-102 MB, no fill.
+
+**Next.** Compare the first live entry, add and close with the plan.
+
 ## 2026-12-24 -- a line-9 start reads its HSL history from shared files
 
 **Changed.** Line-9 bots keep their 1m closes in a volume of the host and a
