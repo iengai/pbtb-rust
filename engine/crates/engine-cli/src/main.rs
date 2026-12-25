@@ -8,7 +8,15 @@
 //! pbtb-bt fill-1m --minutes M [--passivbot-root R] --need O/1000/missing_1m.csv
 //! pbtb-bt fill-funding --funding F --instruments J [--symbols A,B] --start 2021-11-01
 //! pbtb-bt fetch-risk-limits --out risk_limits.json
+//! pbtb-bt report --runs runs.csv.gz [--runs B.csv] --labels regime_labels.csv
+//!     [--horizons 30,90,180] [--pair A,B] [--json]
+//! pbtb-bt regime-labels --store D --instruments J --start 2022-01-03 --end 2026-12-21
+//!     --out regime_labels.csv
 //! ```
+//! `report` and `regime-labels` follow `docs/FIRST_PASSAGE.md`: each runs
+//! file needs its meta file (`<name>.meta.json` beside it, else
+//! `meta.json` in its directory, or `--meta`); files whose definitions
+//! differ are never pooled into one table.
 //! `backtest --funding F` pays funding from the store that `fill-funding`
 //! keeps and lists traded symbols the store has no rates for as
 //! `missing_funding` in `summary.json`; `--risk-limits P` gives each instrument Bybit's maintenance-margin
@@ -39,11 +47,16 @@ use engine_backtest::{BacktestData, Report, SimParams, run_with};
 use engine_core::domain::market::{DAY_MS, Ms};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{HourlySource, IntrabarSource};
+use engine_core::usecase::first_passage::{
+    LABEL_LOOKBACK_DAYS, daily_closes, labels_csv, mondays, regime_labels,
+};
 use engine_data::{
     BybitKlines, FundingStore, MinuteStore, PassivbotCache, fetch_risk_limits, fill_funding,
     fill_minutes, fill_missing, load_bars, load_risk_limits, now_ms, parse_time,
 };
 use serde_json::{Value, json};
+
+mod report;
 
 #[derive(Parser)]
 #[command(
@@ -146,6 +159,48 @@ enum Cmd {
         #[arg(long, required = true)]
         need: Vec<PathBuf>,
     },
+    /// Classes, shares, intervals and pairings from fp1 run records.
+    Report {
+        /// `runs.csv` files (`.gz` allowed).
+        #[arg(long, required = true)]
+        runs: Vec<PathBuf>,
+        /// Meta files, one per `--runs` in order, when not beside them.
+        #[arg(long)]
+        meta: Vec<PathBuf>,
+        /// `regime_labels.csv`; without it only `all` cells are printed.
+        #[arg(long)]
+        labels: Option<PathBuf>,
+        #[arg(long, value_delimiter = ',', default_value = "30,90,180")]
+        horizons: Vec<u32>,
+        /// Only these config ids.
+        #[arg(long = "config", value_delimiter = ',')]
+        configs: Vec<String>,
+        /// Only these `coins` values.
+        #[arg(long, value_delimiter = ',')]
+        coins: Vec<String>,
+        /// Paired comparison `A,B` of two config ids on each coins value
+        /// they share; repeatable.
+        #[arg(long)]
+        pair: Vec<String>,
+        #[arg(long)]
+        json: bool,
+        /// Seed of the bootstrap's random numbers.
+        #[arg(long, default_value_t = 1)]
+        boot_seed: u64,
+    },
+    /// Write the bull/bear label of every Monday start from BTCUSDT daily closes.
+    #[command(name = "regime-labels")]
+    RegimeLabels {
+        #[command(flatten)]
+        data: DataArgs,
+        /// First and last start (`YYYY-MM-DD`); every Monday between.
+        #[arg(long)]
+        start: String,
+        #[arg(long)]
+        end: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Download the hours of every USDT perpetual that no source holds.
     Fill {
         #[command(flatten)]
@@ -205,6 +260,33 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Fill { data, start, end } => fill(&data, parse_time(&start)?, parse_time(&end)?),
+        Cmd::Report {
+            runs,
+            meta,
+            labels,
+            horizons,
+            configs,
+            coins,
+            pair,
+            json,
+            boot_seed,
+        } => report::report(&report::ReportArgs {
+            runs: &runs,
+            metas: &meta,
+            labels: labels.as_deref(),
+            horizons: &horizons,
+            configs: &configs,
+            coins: &coins,
+            pairs: &pair,
+            json,
+            boot_seed,
+        }),
+        Cmd::RegimeLabels {
+            data,
+            start,
+            end,
+            out,
+        } => regime_labels_cmd(&data, parse_time(&start)?, parse_time(&end)?, &out),
         Cmd::FillMinutes {
             minutes,
             passivbot_root,
@@ -217,6 +299,35 @@ fn main() -> Result<()> {
             &need,
         ),
     }
+}
+
+/// `regime_labels.csv` for the Mondays from `start` to `end`, from the
+/// store's BTCUSDT hours.
+fn regime_labels_cmd(data: &DataArgs, start: Ms, end: Ms, out: &Path) -> Result<()> {
+    let (_, src) = open(data)?;
+    let mut instruments = src.instruments()?;
+    instruments.retain(|i| i.symbol == "BTCUSDT");
+    if instruments.is_empty() {
+        bail!("BTCUSDT is not in the instruments file");
+    }
+    let bars = load_bars(
+        &src,
+        &instruments,
+        start - LABEL_LOOKBACK_DAYS * DAY_MS,
+        end,
+    )?;
+    let hourly = bars.get("BTCUSDT").map_or(&[][..], Vec::as_slice);
+    let (daily, skipped) = daily_closes(hourly);
+    let starts = mondays(start, end);
+    let text = labels_csv(&regime_labels(&daily, &starts));
+    let rows = text.lines().count() - 1;
+    fs::write(out, &text).with_context(|| format!("write {}", out.display()))?;
+    println!(
+        "{rows} of {} starts labelled -> {} ({skipped} days without their 23:00 bar left out)",
+        starts.len(),
+        out.display()
+    );
+    Ok(())
 }
 
 /// `--params` as given, or the contents of the file after a leading `@`.

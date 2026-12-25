@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-25 -- one report for doubling-before-liquidation
+
+**Changed.** Workspace 0.2.20. `docs/FIRST_PASSAGE.md` (fp1) fixes the definitions and files every first-passage simulator writes: per-run facts in `runs.csv` + `meta.json`, no outcome classes. `engine-core::usecase::first_passage` is the only implementation of the classes (doubled / liquidated / ruined / open, tie = liquidated), dead / dipped / ev, seed ranges, the circular block bootstrap, paired comparisons and the killer list. `pbtb-bt report` reads any simulator's files and never pools files whose definitions differ; `pbtb-bt regime-labels` writes the shared bull/bear file from BTCUSDT daily closes of the day before each start. The backtest itself is unchanged. Why: five simulators had counted the same thing five ways (plan approved by kk 12-25, both steps).
+
+**Verified.** Unit tests for the classes, completeness, intervals, labels and pairing. Old tables converted outside the repo reproduce their published counts: ENA ladder alone 24 / 33 of 57 bear starts at 90 d (17 liquidation dates), 47.3 / 52.7 of 129 starts; Mark S. W13 S_k3_RU60 46.7% / 0 / 0 at 90 d, 69.8% doubled at 180 d (seed mean).
+
+**Next.** Step 2: the backtest writes fp1 records itself (minute events, entry-minute rule, fixed warm-up, jitter), the multi-start runner, spike entries from a trigger file, the resident scorer.
+
 ## 2026-12-25 -- spike delay counts from the snapshot mark
 
 **Changed.** Workspace 0.2.19. On paper a trigger is due `delay_seconds` after the `check_seconds` mark its snapshot was taken for, not after the millisecond the snapshot answered; a real account, whose passes are off the marks, keeps counting from the pass. Why: day-1 reconciliation (extraction thread) found that with the answer's own time, a check two marks on came due only if it answered later than the trigger did, so about half the entries waited a third mark (TRUST 8.97 s, INIT 6.05 s). The replay and the live paper then drift apart by a snapshot.
