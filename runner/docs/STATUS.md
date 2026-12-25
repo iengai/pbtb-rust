@@ -5,14 +5,19 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 ## 2026-12-24 -- line 9 can trade a real key
 
 **Changed.** The `9rs` task definition runs with `--live` (D53), and a line-9
-paper bot on this runner may go live from the console.
+paper bot on this runner may go live from the console, its short side off
+until an image with the signed short size is checked (D53).
 
-**Verified.** The shadow of a live Python v9 bot on build db65937: one
-take-profit fill matched (symbol, side, quantity; price one tick apart), no
-ERROR in seven hours.
+**Verified.** 21 hours of the shadow of a live Python v9 bot on build
+db65937, no ERROR. Live fills against its plan (symbol, side, quantity; price
+within a tick or two): a DOGE entry, a UNI entry (its last step inferred from
+the log) and two take-profits. No add has filled. One ADA entry did not match:
+the shadow planned XRP for the slot, first by more than the hysteresis in its
+own rankings and in the last one the Python bot logged, 15 minutes earlier.
+The Python bot then ran 19-28 s cycles with a stale plan and expired fetch
+budgets; its log does not say why it took ADA.
 
-**Next.** One entry or add matched the same way, then the apply and the first
-bot. Then `v900` with the signed short size.
+**Next.** The apply and the first bot. Then `v900` with the signed short size.
 
 ## 2026-12-24 -- a held short is planned with a negative size
 

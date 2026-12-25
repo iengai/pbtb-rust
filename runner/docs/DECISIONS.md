@@ -2031,9 +2031,9 @@ fill-confirmation state D32 lists is still not ported.
     the missing EMA.
 - The evidence is the L9.5 shadow of a live Python v9 bot: it plans from the
   same account, and live fills are compared with its plan by symbol, side
-  and quantity, with the price within a tick. At the time of this entry that
-  is one take-profit and no entry or add. It peaked at 174 MB with 17 coins,
-  past one HSL replay rebuild (2026-12-24, build db65937).
+  and quantity (STATUS has the result; no add has been compared yet). It
+  peaked at 174 MB with 17 coins over three HSL replay rebuilds
+  (2026-12-24, build db65937).
 - After a start the first cycle reads 90 days of 1m candles for the HSL
   before it plans, up to 15 s per symbol (about 100 s for seven coins).
   Nothing is sent meanwhile and resting orders stay. A held pair whose read
