@@ -85,6 +85,7 @@ module "passivbot_shadow" {
   memory        = coalesce(each.value.memory, var.passivbot_engines[each.value.line].memory)
   user_id       = each.value.user_id
   bot_id        = each.value.bot_id
+  shared_closes = var.passivbot_engines[each.value.line].shared_closes
 }
 
 output "passivbot_shadow_families" {

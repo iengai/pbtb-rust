@@ -117,7 +117,7 @@ passivbot_engines = {
   # bot with a real key trades it, while a paper bot (API key `paper`) trades
   # its simulated account regardless (runner D35, D53). 384 MiB is about twice
   # what a live bot's shadow peaked at (174 MB with 17 coins, 2026-12-24).
-  "9rs" = { image_tag = "v900", memory = 384, family_suffix = "-v9-rs", image_repo = "pb_runner", command = ["--live"] }
+  "9rs" = { image_tag = "v900", memory = 384, shared_closes = true, family_suffix = "-v9-rs", image_repo = "pb_runner", command = ["--live"] }
   # The self-built engine's line 1 (engine/crates/engine-live, built by the
   # engine-image workflow into the pb-runner repo under the moving tag
   # `pbtb1`). Launched for a config with `engine: {name: "pbtb", major: 1}`,

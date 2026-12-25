@@ -12,6 +12,15 @@ resource "aws_cloudwatch_log_group" "main" {
   )
 }
 
+locals {
+  closes_volume = "${var.project}-${var.env}-closes"
+  # Created in the pb-runner image (runner/docker/Dockerfile).
+  closes_dir = "/var/cache/pb-closes"
+  closes_mount = var.shared_closes ? {
+    mountPoints = [{ sourceVolume = local.closes_volume, containerPath = local.closes_dir, readOnly = false }]
+  } : {}
+}
+
 # ECS Task Definition for Bot Processor
 resource "aws_ecs_task_definition" "main" {
   family                   = "${var.project}-${var.env}-passivbot${var.family_suffix}"
@@ -29,6 +38,21 @@ resource "aws_ecs_task_definition" "main" {
   memory             = var.memory
   execution_role_arn = var.execution_role_arn
   task_role_arn      = var.task_role_arn
+
+  # A Docker volume rather than a host path: a new one takes the ownership of
+  # the image's directory, which the nonroot pb-runner must be able to write.
+  # It outlives its tasks, not its host.
+  dynamic "volume" {
+    for_each = var.shared_closes ? [1] : []
+    content {
+      name = local.closes_volume
+      docker_volume_configuration {
+        scope         = "shared"
+        autoprovision = true
+        driver        = "local"
+      }
+    }
+  }
 
   # `command` is merged in only when set: a null value would still be emitted
   # as `"command": null` and read as a diff against the registered definition.
@@ -77,8 +101,9 @@ resource "aws_ecs_task_definition" "main" {
           name  = "BUCKET"
           value = var.s3_bucket_name
         },
-      ], [for name, value in var.extra_environment : { name = name, value = value }])
-    }, var.command == null ? {} : { command = var.command })
+        ], var.shared_closes ? [{ name = "PB_SHARED_CLOSES", value = local.closes_dir }] : [],
+      [for name, value in var.extra_environment : { name = name, value = value }])
+    }, var.command == null ? {} : { command = var.command }, local.closes_mount)
   ])
 
   tags = merge(

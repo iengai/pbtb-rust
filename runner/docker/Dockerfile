@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     cargo build --release -p pb-runner --bin pb-runner --no-default-features --features ${ENGINE} \
-    && cp target/release/pb-runner /pb-runner
+    && cp target/release/pb-runner /pb-runner && mkdir /pb-closes
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 # The commit this image was built from. The task definition points at a
@@ -36,6 +36,8 @@ ARG GIT_SHA=unknown
 ENV PB_RUNNER_BUILD=${GIT_SHA}
 WORKDIR /app
 COPY --from=builder /pb-runner /usr/local/bin/pb-runner
+# Mount point of the host's shared closes (D55); a new volume takes its owner.
+COPY --from=builder --chown=nonroot:nonroot /pb-closes /var/cache/pb-closes
 # /app/configs is created by the binary; /app must be writable by nonroot.
 USER nonroot
 ENTRYPOINT ["/usr/local/bin/pb-runner"]

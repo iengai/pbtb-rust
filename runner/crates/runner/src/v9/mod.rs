@@ -2,6 +2,7 @@
 //! `engine-v9`, which reaches the engine crate as `passivbot_rust`.
 
 pub mod bot_params;
+pub mod closes;
 pub mod emas;
 pub mod entry_confirm;
 pub mod hsl;

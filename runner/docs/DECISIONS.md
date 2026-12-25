@@ -2061,3 +2061,23 @@ fill-confirmation state D32 lists is still not ported.
   unchanged. 488 engine tests; `pb-hslcheck9` on `fakev9/hsl3`, 14,202
   calls, no mismatch; 540,000 random evaluations against `5091ff6`, no
   difference. Not measured on ARM or on a bot.
+
+## D55 (2026-12-24) Line-9 bots of one host share their HSL closes
+
+- A start downloaded 90 days of 1m closes per HSL symbol (~907 pages for
+  seven) inside its first cycles: ~100 s without a hard-stop decision, 4-8 min
+  over several cycles when Bybit refuses pages. Changes D53's start item: that
+  read is left only for closes the files do not cover.
+- `PB_SHARED_CLOSES` names a directory with one sparse file per symbol, four
+  bytes a minute (`v9::closes`). A start reads its history there and needs
+  the exchange to confirm the newest hour of it, one page per symbol, before
+  using it. Closes that differ are deleted and downloaded.
+- No lock: a slot holds one finalized close, whoever writes it. Without the
+  directory, or when it fails, the bot downloads as before.
+- Only the start gets faster. Each bot still holds its closes in memory
+  (~2 MB a symbol) and reads each new minute itself.
+- Limits: a symbol listed inside the window is downloaded at every start; a
+  wrong close older than an hour would persist, where a restart used to
+  reload it; a new host starts with an empty volume. Line 8 does not use it.
+- Evidence: a runner test over a simulated exchange (same rows as a full
+  download, one page; refused reads; closes that differ). Not run on a bot.
