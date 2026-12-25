@@ -61,6 +61,16 @@ pub const COLUMNS: [&str; 39] = [
     "no_funding_positions",
     "dropped_triggers",
 ];
+/// Text columns of 4.1; every other column holds numbers.
+const TEXT_COLUMNS: [&str; 7] = [
+    "schema",
+    "variant",
+    "config_id",
+    "coins",
+    "sample",
+    "end_reason",
+    "killer",
+];
 /// Columns of 4.1 whose absence is not a missing fact.
 const OPTIONAL_COLUMNS: [&str; 2] = ["provisional", "data_end_ms"];
 /// The meta keys of the pooling guard (section 7).
@@ -373,6 +383,9 @@ pub fn parse_runs(text: &str) -> Result<(Vec<Run>, BTreeSet<String>), String> {
             if get(k).trim().is_empty() {
                 return Err(at(format!("{k} empty")));
             }
+        }
+        for k in COLUMNS.iter().filter(|k| !TEXT_COLUMNS.contains(k)) {
+            num(get(k)).map_err(|e| at(format!("{k}: {e}")))?;
         }
         let mut eq = BTreeMap::new();
         for d in SNAPSHOT_DAYS {
@@ -1069,6 +1082,15 @@ fn index<'a>(runs: &[Dated<'a>], h: u32, capital: f64) -> BTreeMap<RunKey<'a>, (
         .collect()
 }
 
+/// The seeds of each (coins, start) of `runs`.
+fn seed_sets<'a, V>(runs: &BTreeMap<RunKey<'a>, V>) -> BTreeMap<(&'a str, Ms), BTreeSet<u64>> {
+    let mut m: BTreeMap<(&str, Ms), BTreeSet<u64>> = BTreeMap::new();
+    for k in runs.keys() {
+        m.entry((k.0, k.1)).or_default().insert(k.2);
+    }
+    m
+}
+
 /// Rows and columns of a pairing table, in `table` order.
 pub const PAIR_CLASSES: [&str; 5] = ["doubled", "liquidated", "ruined", "open", "unsettled"];
 
@@ -1089,10 +1111,16 @@ fn pair(
     boot_seed: u64,
 ) -> Pairing {
     let (ia, ib) = (index(a, h, capital), index(b, h, capital));
-    let mut seeds_of: BTreeMap<(&str, Ms), BTreeSet<u64>> = BTreeMap::new();
-    for k in ia.keys().filter(|k| ib.contains_key(k)) {
-        seeds_of.entry((k.0, k.1)).or_default().insert(k.2);
-    }
+    // Every (coins, start) complete on both sides, with the seeds both
+    // have there; one that shares none leaves no common seed.
+    let (sa, sb) = (seed_sets(&ia), seed_sets(&ib));
+    let seeds_of: BTreeMap<(&str, Ms), BTreeSet<u64>> = sa
+        .iter()
+        .filter_map(|(k, s)| {
+            sb.get(k)
+                .map(|t| (*k, s.intersection(t).copied().collect()))
+        })
+        .collect();
     let seen: BTreeSet<u64> = ia
         .keys()
         .chain(ib.keys())
@@ -1256,7 +1284,14 @@ impl Source {
     /// meta's missing columns.
     pub fn parse(name: &str, meta_text: &str, runs_text: &str) -> Result<Source, String> {
         let mut meta = Meta::parse(meta_text)?;
-        let (runs, absent) = parse_runs(runs_text).map_err(|e| format!("{name}: {e}"))?;
+        let (runs, mut absent) = parse_runs(runs_text).map_err(|e| format!("{name}: {e}"))?;
+        // 4.1 asks for `eq_d365` only when the runs reach that far.
+        if meta.raw["horizon_max_days"]
+            .as_f64()
+            .is_some_and(|d| d < 365.0)
+        {
+            absent.remove("eq_d365");
+        }
         meta.missing.extend(absent);
         Ok(Source {
             name: name.to_string(),
@@ -2244,6 +2279,13 @@ mod tests {
         let eq = "schema,config_id,coins,start_ms,seed,provisional,eq_d90";
         assert!(parse_runs(&format!("{eq}\nfp1,c,x,1,0,0,nan\n")).is_err());
         assert!(parse_runs(&format!("{eq}\nfp1,c,x,1,0,0,inf\n")).is_err());
+        assert!(
+            parse_runs(
+                "schema,config_id,coins,start_ms,seed,provisional,fees_paid\nfp1,c,x,1,0,0,nan\n"
+            )
+            .is_err(),
+            "a column the report does not read"
+        );
         let m = |extra: &str| {
             Meta::parse(&format!(
                 r#"{{"schema":"fp1","capital":100,"data":{{"end_ms":1}}{extra}}}"#
@@ -2262,6 +2304,14 @@ mod tests {
         )
         .unwrap();
         assert!(src.meta.missing.contains("t_200_ms"));
+        assert!(src.meta.missing.contains("eq_d365"));
+        let short = Source::parse(
+            "s",
+            r#"{"schema":"fp1","capital":100,"horizon_max_days":180,"data":{"end_ms":1}}"#,
+            &format!("{base}\nfp1,c,x,1,0,0,\n"),
+        )
+        .unwrap();
+        assert!(!short.meta.missing.contains("eq_d365"));
     }
 
     #[test]
@@ -2467,6 +2517,15 @@ mod tests {
             (&[1][..], &[2][..])
         );
         assert_eq!((p.pairs, p.starts), (4, 4));
+        // A start complete in both that shares no seed leaves none common.
+        let mut c = b.clone();
+        c.retain(|r| !(r.start_ms == S + 4 * WEEK_MS && r.seed > 0));
+        for r in c.iter_mut().filter(|r| r.start_ms == S + 4 * WEEK_MS) {
+            r.seed = 7;
+        }
+        let rc: Vec<Dated> = c.iter().map(|r| (r, &meta)).collect();
+        let p = pair(&ra, &rc, 100.0, Some(&cal), ("", "all", 90), 1);
+        assert_eq!((p.pairs, p.seeds.len()), (0, 0));
     }
 
     #[test]
