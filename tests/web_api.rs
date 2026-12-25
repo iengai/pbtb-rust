@@ -24,7 +24,7 @@ use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
-use pbtb_rust::domain::paperfill::PaperFill;
+use pbtb_rust::domain::paperfill::{PaperAccount, PaperFill, PaperPosition};
 use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
 use pbtb_rust::domain::user::Role;
 use pbtb_rust::interface::mcp::{AuthError, Principal, TokenVerifier};
@@ -999,6 +999,92 @@ async fn paper_fills_are_read_for_the_callers_own_paper_bot_only() {
     );
 }
 
+#[tokio::test]
+async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
+    let h = harness!();
+    h.given_bot(a_paper_bot(USER, "pp")).await;
+    h.given_bot(a_paper_bot(USER, "fresh")).await;
+    h.given_bot(a_bot(USER, "real")).await;
+    h.given_bot(a_paper_bot(SOMEONE_ELSE, "theirs")).await;
+    let account = PaperAccount {
+        saved_ms: 5,
+        balance: 990.5,
+        positions: vec![PaperPosition {
+            symbol: "HYPEUSDT".into(),
+            position_side: "long".into(),
+            qty: 2.0,
+            entry_price: 60.0,
+        }],
+        source: "pbtb1",
+    };
+    h.paper_fills.put_account(USER, "pp", account.clone());
+    h.paper_fills.put_account(SOMEONE_ELSE, "theirs", account);
+    let api = h.http_api(TOKEN);
+
+    let mine = api.handle(get("/bots/pp/paper-account")).await;
+    assert_eq!(mine.status(), StatusCode::OK);
+    assert_eq!(
+        body(&mine),
+        json!({"bot_id": "pp", "account": {
+            "saved_ms": 5, "balance": 990.5, "source": "pbtb1",
+            "positions": [{"symbol": "HYPEUSDT", "position_side": "long", "qty": 2.0, "entry_price": 60.0}],
+        }})
+    );
+
+    let fresh = api.handle(get("/bots/fresh/paper-account")).await;
+    assert_eq!(fresh.status(), StatusCode::OK);
+    assert!(body(&fresh)["account"].is_null());
+
+    let real = api.handle(get("/bots/real/paper-account")).await;
+    assert_eq!(real.status(), StatusCode::CONFLICT);
+    assert_eq!(body(&real)["error"], json!("not_paper"));
+
+    let not_mine = api.handle(get("/bots/theirs/paper-account")).await;
+    assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_paper_bot_carries_the_page_of_the_leader_it_replicates() {
+    let h = harness!();
+    let link = "https://www.bybit.com/copyTrade/trade-center/detail?leaderMark=a%2Fb%3D%3D";
+    h.given_bot(a_paper_bot(USER, "pp")).await;
+    h.given_bot(a_bot(USER, "real")).await;
+    h.given_bot(a_paper_bot(SOMEONE_ELSE, "theirs")).await;
+    let set = |bot: &str, url: Value| {
+        request(
+            "PUT",
+            &format!("/bots/{bot}/leader"),
+            Some(TOKEN),
+            Some(json!({ "url": url })),
+        )
+    };
+    let api = h.http_api(TOKEN);
+    let shown = async || body(&api.handle(get("/bots/pp")).await)["leader_url"].clone();
+
+    assert_eq!(shown().await, Value::Null, "a fresh bot replicates no one");
+    let updated = api.handle(set("pp", json!(link))).await;
+    assert_eq!(body(&updated), json!({ "status": "updated" }));
+    assert_eq!(shown().await, json!(link), "stored and read back as given");
+    let again = api.handle(set("pp", json!(link))).await;
+    assert_eq!(body(&again), json!({ "status": "unchanged" }));
+
+    let off_site = api
+        .handle(set("pp", json!("https://bybit.com.evil.example/x")))
+        .await;
+    assert_eq!(off_site.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(shown().await, json!(link), "a refused link changes nothing");
+
+    let real = api.handle(set("real", json!(link))).await;
+    assert_eq!(real.status(), StatusCode::CONFLICT);
+    assert_eq!(body(&real)["error"], json!("not_paper"));
+    let not_mine = api.handle(set("theirs", json!(link))).await;
+    assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
+
+    let cleared = api.handle(set("pp", Value::Null)).await;
+    assert_eq!(body(&cleared), json!({ "status": "updated" }));
+    assert_eq!(shown().await, Value::Null);
+}
+
 // ---------------------------------------------------------------- templates
 
 #[tokio::test]
@@ -1252,6 +1338,54 @@ async fn the_operator_retires_and_publishes_a_template() {
         !h.templates.exists("tpl-nope").await.unwrap(),
         "a write to an unlisted name creates nothing"
     );
+}
+
+#[tokio::test]
+async fn an_operator_only_templates_backtest_reaches_the_operator_alone() {
+    let h = harness!();
+    let mut internal = a_template("internal");
+    internal.config_data["pbtb"]["audience"] = json!("operator");
+    h.templates.add(internal);
+    h.templates.add(a_template("open"));
+    h.templates.add(a_template("bare"));
+    for name in ["internal", "open", "archived"] {
+        h.backtests
+            .put(name, json!({ "name": name, "points": [{ "ts": 1 }] }));
+    }
+    let names = |r: &http::Response<bytes::Bytes>| -> Vec<Value> {
+        body(r)["backtests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["name"].clone())
+            .collect()
+    };
+
+    let member = h.http_api_with(at_level(USER, 9));
+    assert_eq!(
+        names(&member.handle(get("/backtests")).await),
+        vec![json!("open")]
+    );
+    let hidden = member.handle(get("/backtests/internal")).await;
+    let none = member.handle(get("/backtests/bare")).await;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        body(&hidden),
+        body(&none),
+        "a member cannot tell a hidden backtest from one that does not exist"
+    );
+
+    let operator = h.http_api(TOKEN);
+    assert_eq!(
+        names(&operator.handle(get("/backtests")).await),
+        vec![json!("internal"), json!("open")],
+        "a template no longer in the catalogue is left out"
+    );
+    let read = operator.handle(get("/backtests/internal")).await;
+    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(body(&read)["points"], json!([{ "ts": 1 }]));
+    let archived = operator.handle(get("/backtests/archived")).await;
+    assert_eq!(archived.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

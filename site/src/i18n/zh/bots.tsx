@@ -120,9 +120,32 @@ export const bots: typeof en = {
     created: (name) => `${name} 已建好，现在是停着的。点启动后开始用真钱交易。`,
   },
 
+  // --- BotDetail：虚拟盘账户、分区标签和当前持仓 ---
+  paperAccount: {
+    tabs: { positions: "持仓", trades: "交易记录", returns: "收益", config: "配置" },
+    loading: "当前持仓",
+    live: "实时",
+    connecting: "正在连接行情…",
+    equity: "账户权益 (USDT)",
+    balance: "余额 (USDT)",
+    unrealized: "未实现盈亏 (USDT)",
+    positionValue: "仓位价值 (USDT)",
+    timesEquity: (times) => `权益的 ${times} 倍`,
+    coin: "币种",
+    long: "多",
+    short: "空",
+    qty: "数量",
+    entry: "持仓均价",
+    mark: "标记价格",
+    value: "仓位价值 (USDT)",
+    pnl: "未实现盈亏",
+    none: "现在没有持仓。",
+    noAccount: "还没有账户记录，机器人第一次下单后会显示在这里。",
+    hint: "按 Bybit 实时标记价格计算，没有扣平仓手续费。百分比是相对开仓价值的涨跌，没有乘杠杆。",
+  },
+
   // --- BotDetail：虚拟盘成交记录 ---
   paperFills: {
-    title: "交易记录",
     hint: "模拟成交，不会发到交易所，所以交易所里查不到，只记录在这里。",
     loading: "交易记录",
     none: "还没有成交。",
@@ -213,6 +236,16 @@ export const bots: typeof en = {
   sidesModal: {
     hint: "启用或禁用策略的某个方向。下次启动或重启时生效。",
     saved: (long, short) => `方向已设置：多 ${long ? "开启" : "关闭"} · 空 ${short ? "开启" : "关闭"}。`,
+  },
+
+  // --- BotDetail：虚拟盘复刻的交易员 ---
+  leader: {
+    open: (exchange) => `交易员 ${exchange} 主页`,
+    title: "交易员主页",
+    hint: (exchange) => `这个虚拟盘复刻的是谁？填 TA 的 ${exchange} 带单主页，页面上就会出现打开它的按钮。只有你自己看得到；清空则去掉按钮。`,
+    invalid: (exchange) => `请填 ${exchange} 网站上的 https 链接。`,
+    saved: "交易员主页已保存。",
+    cleared: "交易员主页已去掉。",
   },
 
   // --- BotDetail：机器人启动所用的镜像 ---

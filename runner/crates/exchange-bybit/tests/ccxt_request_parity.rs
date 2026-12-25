@@ -95,9 +95,7 @@ impl MockBybit {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { break };
-                if let Some(rec) = serve_one(stream) {
-                    sink.lock().unwrap().push(rec);
-                }
+                serve_one(stream, &sink);
             }
         });
         Self { base_url, seen }
@@ -111,7 +109,9 @@ impl MockBybit {
 
 /// One request, one response, connection closed. Blocking on purpose: the
 /// client's runtime is elsewhere and this thread has nothing else to do.
-fn serve_one(mut stream: TcpStream) -> Option<Recorded> {
+/// Recorded before it is answered: the test drains as soon as the client
+/// returns.
+fn serve_one(mut stream: TcpStream, sink: &Mutex<Vec<Recorded>>) -> Option<()> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let mut request_line = String::new();
     reader.read_line(&mut request_line).ok()?;
@@ -160,6 +160,13 @@ fn serve_one(mut stream: TcpStream) -> Option<Recorded> {
         .collect::<BTreeMap<_, _>>();
 
     let payload = canned(&path).to_string();
+    sink.lock().unwrap().push(Recorded {
+        method,
+        path,
+        headers,
+        query,
+        body,
+    });
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         payload.len(),
@@ -167,14 +174,7 @@ fn serve_one(mut stream: TcpStream) -> Option<Recorded> {
     );
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
-
-    Some(Recorded {
-        method,
-        path,
-        headers,
-        query,
-        body,
-    })
+    Some(())
 }
 
 // ---------------------------------------------------------------------------

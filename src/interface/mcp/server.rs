@@ -18,8 +18,8 @@ use crate::domain::identity::{LINK_TICKET_TTL, PROVIDER_TELEGRAM};
 use crate::interface::describe;
 use crate::interface::redaction::redact;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, PaperFillsOutcome, RestartOutcome, SetRuntimeOutcome, StartOutcome,
-    StopOutcome,
+    AddOutcome, DeleteOutcome, PaperAccountOutcome, PaperFillsOutcome, RestartOutcome,
+    SetRuntimeOutcome, StartOutcome, StopOutcome,
 };
 use std::str::FromStr;
 
@@ -194,6 +194,7 @@ impl BotTools {
                 "enabled": bot.enabled,
                 "runtime": bot.runtime.as_str(),
                 "paper": bot.is_paper(),
+                "leader_url": bot.leader_url,
                 "phase": phase,
             }));
         }
@@ -328,6 +329,37 @@ impl BotTools {
                 &fills,
                 describe::MCP_PAPER_FILLS,
             )),
+        }
+    }
+
+    /// A paper bot's simulated account: realized balance and open positions
+    /// (coin, side, qty, average entry price). It holds no market price, so
+    /// unrealized PnL is not in it. Refused for a bot on a real key, whose
+    /// positions are on its exchange account.
+    #[tool(annotations(read_only_hint = true))]
+    pub async fn get_paper_account(
+        &self,
+        Parameters(args): Parameters<BotRef>,
+    ) -> Result<CallToolResult, McpError> {
+        let principal = self.principal(SCOPE_READ)?;
+        let outcome = self
+            .deps
+            .get_paper_fills_usecase
+            .account(&principal.user_id, &args.bot_id)
+            .await
+            .map_err(|e| failed("reading the paper account", e))?;
+        match outcome {
+            PaperAccountOutcome::NotFound => Err(McpError::resource_not_found(
+                format!("no bot {:?}", args.bot_id),
+                None,
+            )),
+            PaperAccountOutcome::NotPaper => Err(McpError::invalid_params(
+                "this bot trades a real exchange account; its positions are on the exchange",
+                None,
+            )),
+            PaperAccountOutcome::Account(account) => {
+                Self::ok(describe::paper_account(&args.bot_id, account.as_ref()))
+            }
         }
     }
 

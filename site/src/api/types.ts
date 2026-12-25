@@ -14,6 +14,8 @@ export type BotSummary = {
   runtime: Runtime;
   /** A paper bot: simulated fills on public market data, no exchange account behind it. */
   paper: boolean;
+  /** The exchange page of the leader a paper bot replicates; read through `exchangeLink` before it is an href. */
+  leader_url?: string | null;
   phase: Phase | null;
   created_at: number;
   updated_at: number;
@@ -130,6 +132,23 @@ export type PaperFill = {
   reason: string;
   maker: boolean | null;
   /** The runtime whose simulated account made it: `rs`, `py` or `pbtb1`. */
+  source: string;
+};
+
+/** One open position of a paper bot's simulated account. */
+export type PaperPosition = {
+  symbol: string;
+  position_side: "long" | "short" | string;
+  qty: number;
+  entry_price: number;
+};
+
+/** A paper bot's account as its runtime last saved it (`GET /bots/{id}/paper-account`); it holds no market price. */
+export type PaperAccount = {
+  saved_ms: number;
+  /** Starting balance plus realized PnL less fees and, on `pbtb1`, net funding paid. */
+  balance: number;
+  positions: PaperPosition[];
   source: string;
 };
 

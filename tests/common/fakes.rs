@@ -7,7 +7,7 @@
 //! DynamoDB Local (see `super::dynamo`).
 
 use async_trait::async_trait;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use pbtb_rust::domain::bot::{ApiKeyRepository, Bot};
@@ -15,10 +15,13 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
-use pbtb_rust::domain::paperfill::{ClosedPaperAccount, PaperFill, PaperFillRepository};
+use pbtb_rust::domain::paperfill::{
+    ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository,
+};
 use pbtb_rust::domain::returncurve::ReturnCurveRepository;
 use pbtb_rust::domain::showcase::{Published, ShowcasePublisher};
 use pbtb_rust::domain::templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
+use pbtb_rust::domain::templatebacktest::{TemplateBacktestRepository, TemplateBacktestRow};
 use pbtb_rust::usecase::{TaskController, TaskLiveness, TaskRunner};
 
 /// A clock frozen at a known instant, so timestamps in assertions are exact
@@ -140,8 +143,41 @@ impl ReturnCurveRepository for InMemoryReturnCurves {
 }
 
 #[derive(Default)]
+pub struct InMemoryTemplateBacktests {
+    artifacts: Mutex<BTreeMap<String, serde_json::Value>>,
+}
+
+impl InMemoryTemplateBacktests {
+    pub fn put(&self, template: &str, artifact: serde_json::Value) {
+        self.artifacts
+            .lock()
+            .unwrap()
+            .insert(template.to_string(), artifact);
+    }
+}
+
+#[async_trait]
+impl TemplateBacktestRepository for InMemoryTemplateBacktests {
+    async fn index(&self) -> Result<Vec<TemplateBacktestRow>, DomainError> {
+        let artifacts = self.artifacts.lock().unwrap();
+        Ok(artifacts
+            .keys()
+            .map(|name| TemplateBacktestRow {
+                template_name: name.clone(),
+                headline: serde_json::json!({ "name": name }),
+            })
+            .collect())
+    }
+
+    async fn get(&self, template_name: &str) -> Result<Option<serde_json::Value>, DomainError> {
+        Ok(self.artifacts.lock().unwrap().get(template_name).cloned())
+    }
+}
+
+#[derive(Default)]
 pub struct InMemoryPaperFills {
     fills: Mutex<HashMap<(String, String), Vec<PaperFill>>>,
+    accounts: Mutex<HashMap<(String, String), PaperAccount>>,
 }
 
 impl InMemoryPaperFills {
@@ -150,6 +186,13 @@ impl InMemoryPaperFills {
             .lock()
             .unwrap()
             .insert((user_id.to_string(), bot_id.to_string()), fills);
+    }
+
+    pub fn put_account(&self, user_id: &str, bot_id: &str, account: PaperAccount) {
+        self.accounts
+            .lock()
+            .unwrap()
+            .insert((user_id.to_string(), bot_id.to_string()), account);
     }
 }
 
@@ -163,6 +206,19 @@ impl PaperFillRepository for InMemoryPaperFills {
             .get(&(user_id.to_string(), bot_id.to_string()))
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Option<PaperAccount>, DomainError> {
+        Ok(self
+            .accounts
+            .lock()
+            .unwrap()
+            .get(&(user_id.to_string(), bot_id.to_string()))
+            .cloned())
     }
 
     async fn list_closed(

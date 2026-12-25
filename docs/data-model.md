@@ -9,7 +9,7 @@ One table holds the tenant's rows under a shared partition key `pk = "user_id#<u
 ```
 Bot row      pk = "user_id#<user_id>", sk = "<bot_id>"
              Attributes: name, exchange, api_key, secret_key, enabled,
-                         runtime, public_url, showcase, created_at, updated_at
+                         runtime, public_url, showcase, leader_url, created_at, updated_at
              (enabled = desired state; there is no status attribute)
 
 Runtime row  pk = "user_id#<user_id>", sk = "ecs_task_metadata#<bot_id>"
@@ -34,6 +34,7 @@ The bot's configured identity and desired state.
 | `runtime` | Which image runs the bot's engine line: `py` (passivbot, Python) or `rs` (pb-runner, Rust). Optional; a row without it reads as `py`. Read at launch only (`/runtime <bot_id> py\|rs` sets it; applies on the next Run or Restart) |
 | `public_url` | The bot's page on its exchange: an https URL on `bybit.com` (a copy-trading page) or `hyperliquid.xyz` (a vault), or a subdomain of either, matching the bot's `exchange`. Optional; written by `/public <bot_id> <url>` (the operator's account only) or by the ops `set-public-url` (any account; the collector publishes only an operator's bots, so on a member's bot the link is inert); `off` removes it. Read as stored |
 | `showcase` | Whether the bot is on the public showcase page: a boolean the operator sets from the console (`PUT /api/v1/bots/{id}/showcase`). Optional; absent means no choice was made, and the bot is shown exactly when it carries `public_url`. Independent of the link: hiding keeps `public_url`, and a bot without one can be shown (its page has no exchange button) |
+| `leader_url` | On a paper bot, the page of the copy-trading leader it replicates, under the same URL rule as `public_url`. Optional; set by its owner from the console (`PUT /api/v1/bots/{id}/leader`), shown to that account alone and never published; an overwrite with a real key drops it |
 | `created_at` | Creation timestamp |
 | `updated_at` | Last-modified timestamp |
 
@@ -158,6 +159,9 @@ Bucket: {project}-{env}-bot-configs
 │   └── tpl-sappt9w2.json
 ├── retired/                 # Archived: same objects, out of every listing
 │   └── tpl-wuy2q2df.json
+├── backtests/               # Backtests kept off the public site
+│   ├── index.json           # Their headline rows
+│   └── tpl-t9rdpc25.json    # One template's, with its curve
 └── {user_id}/              # User-specific data
     └── {bot_id}/
         ├── {bot_id}.json   # Bot configuration
@@ -168,6 +172,8 @@ Bucket: {project}-{env}-bot-configs
         ├── engine_live_state.json # The same bot's memory when it trades a real key
         ├── engine_live_fills/  # Its fills on the real account, one object per UTC day
         ├── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
+        ├── symbol_table.json   # Per-coin facts an engine bot's spike entries read
+        ├── engine_spikes/      # That bot's price jumps and what it did, one YYYY-MM-DD.jsonl per UTC day
         └── closed_accounts/{name}/ # engine_state.json + engine_fills/ of a paper account started over
 ```
 
@@ -196,6 +202,13 @@ Bucket: {project}-{env}-bot-configs
   chooser, the API and the site while its content and version history stay
   intact. `scripts/archive_templates.py` moves an id either way and refuses to
   archive one a bot's stored config still names.
+- `backtests/` — the backtests of the self-built engine's templates, written by
+  `scripts/backtest_engine_templates.py` in the shape of the site's
+  `templates/` snapshot (site/README.md). The site is public and these
+  templates are not, so they stay in this private bucket, and
+  `S3TemplateBacktestRepository` serves each to the accounts its template is
+  listed to (`GET /api/v1/backtests`). A row's `audience` is what the template
+  said when it ran; who is served follows the template as it is now.
 - `{user_id}/{bot_id}/{bot_id}.json` — the bot's configuration. A passivbot
   config is passivbot's own document plus the `pbtb` block; its line is the
   `config_version` major. A config for the self-built engine (`engine/`)
@@ -225,7 +238,10 @@ Bucket: {project}-{env}-bot-configs
   `paper_state_rs.json` and `engine_fills/` are also read by the web/MCP Lambda
   (`S3PaperFillRepository`) for a paper bot's trade history
   (`GET /bots/{id}/paper-fills`, `get_paper_fills`), and by the collector
-  Lambda (`daily_pnl_snapshot`, the same reader) for its return curve.
+  Lambda (`daily_pnl_snapshot`, the same reader) for its return curve. The
+  web/MCP Lambda reads the balance and open positions from the two passivbot
+  records and `engine_state.json`, whichever was written last
+  (`GET /bots/{id}/paper-account`, `get_paper_account`).
 - `{user_id}/{bot_id}/paper_state_rs.json` — the same for a paper bot on the
   rs runner (`runner/crates/runner/src/paper.rs`, saved after every change).
   The two runtimes keep separate accounts and neither reads the other's, so a
@@ -239,6 +255,27 @@ Bucket: {project}-{env}-bot-configs
   behind. To start the account over, stop the bot and move this file and
   `engine_fills/` together to `closed_accounts/<YYYYMMDD>/`: the collector draws
   each account kept there as an earlier curve ahead of the reset.
+- `{user_id}/{bot_id}/symbol_table.json` — facts per contract that a
+  self-built engine bot with `entry.spike` reads at its start and every hour
+  and never writes: `{"updated_at", "symbols": {"<SYMBOL>": {"circ_ratio",
+  "circ_fd", "ath", "copy_trading", "crypto"}}}`, each optional
+  (`copy_trading` is the directions open, `both` for long and short). Whoever keeps the facts writes
+  it; without it, or for a contract it leaves out, every rule that needs a
+  fact fails, except the all-time high, which then is the highest snapshot
+  the bot has seen; one that goes missing or unreadable later leaves the last
+  table loaded in force.
+- `{user_id}/{bot_id}/engine_spikes/<YYYY-MM-DD>.jsonl` — a spike bot's
+  jumps of one UTC day, one JSON object per line: `kind` `trigger` (with
+  the window's low, the highest price seen, the 24h change, the table's
+  `ath`, `circ_ratio` and `circ_fd`, and in `refused` the first rule failed
+  or `held` / `pending`, and under `max_runup` the symbol's low over its
+  span in `runup_low`, and in `runup_hours` whether that low took its hour
+  bars) or `due` (whether it opened; under `max_runup` judged again, with
+  `runup_low` and `refused` `runup`), or, once per
+  position per run, `stop` (the snapshot that reached the resting stop, with its
+  trigger in `stop`) or `time_limit`; each with the price and the ticker's
+  best bid and ask. For comparing paper with a
+  replay of the same trades; nothing reads it back.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`
   shape (`ts, symbol, side, order_side, qty, price, fee, reason`), for

@@ -31,6 +31,11 @@ export const Restart = ({ size = 16 }: P) => (
     <path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4v3h-3" />
   </svg>
 );
+export const External = ({ size = 16 }: P) => (
+  <svg {...stroke(size)}>
+    <path d="M8 5H5v10h10v-3M11 4h5v5M16 4l-7 7" />
+  </svg>
+);
 export const Trash = ({ size = 16 }: P) => (
   <svg {...stroke(size)}>
     <path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10" />

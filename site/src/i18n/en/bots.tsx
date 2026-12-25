@@ -141,9 +141,32 @@ export const bots = {
     created: (name: string) => `${name} is created and switched off. Run it to start trading real money.`,
   },
 
+  // --- BotDetail: a paper bot's account, tabs and open positions ---
+  paperAccount: {
+    tabs: { positions: "Positions", trades: "Trades", returns: "Returns", config: "Configuration" },
+    loading: "open positions",
+    live: "Live",
+    connecting: "Connecting to prices…",
+    equity: "Equity (USDT)",
+    balance: "Balance (USDT)",
+    unrealized: "Unrealized PnL (USDT)",
+    positionValue: "Position value (USDT)",
+    timesEquity: (times: string) => `${times}x equity`,
+    coin: "Coin",
+    long: "Long",
+    short: "Short",
+    qty: "Qty",
+    entry: "Avg entry",
+    mark: "Mark price",
+    value: "Value (USDT)",
+    pnl: "Unrealized PnL",
+    none: "No open positions.",
+    noAccount: "No account saved yet. It shows here once the bot places its first order.",
+    hint: "Priced at Bybit's live mark price, before closing fees. Percentages are against the entry value, without leverage.",
+  },
+
   // --- BotDetail: a paper bot's simulated trades ---
   paperFills: {
-    title: "Trade history",
     hint: "Simulated fills: they never reach the exchange, so this is the only record of them.",
     loading: "trade history",
     none: "No trades yet.",
@@ -239,6 +262,18 @@ export const bots = {
     hint: "Enable or disable one side of the strategy. Applies on the next start or Restart.",
     saved: (long: boolean, short: boolean) =>
       `Sides set: long ${long ? "on" : "off"} · short ${short ? "on" : "off"}.`,
+  },
+
+  // --- BotDetail: the leader a paper bot replicates ---
+  leader: {
+    open: (exchange: string) => `Leader on ${exchange}`,
+    title: "Leader's page",
+    hint: (exchange: string) =>
+      `Whose trading does this paper bot replicate? Give their ${exchange} copy-trading page and a button here opens it. ` +
+      "Only you see it; clear the field to take the button away.",
+    invalid: (exchange: string) => `Give an https link on ${exchange}'s site.`,
+    saved: "Leader's page saved.",
+    cleared: "Leader's page removed.",
   },
 
   // --- BotDetail: which image the bot launches on ---

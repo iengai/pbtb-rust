@@ -45,6 +45,9 @@ pub enum DomainError {
     /// fix the value.
     #[error("a public link must be an https URL on {host}, got {got:?}")]
     InvalidPublicUrl { host: &'static str, got: String },
+    /// A leader's page was given to a bot that trades a real key.
+    #[error("only a paper bot carries the page of the leader it replicates")]
+    LeaderOnRealBot,
     /// The credentials a bot is added with do not have the shape its exchange
     /// uses. The message says what was expected and never carries the value.
     #[error("invalid credentials: {0}")]

@@ -13,7 +13,8 @@ use pbtb_rust::infra::client::{
 };
 use pbtb_rust::infra::{
     DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3PaperFillRepository,
-    S3ReturnCurveRepository, S3ShowcaseStore, S3TemplateAudienceStore, S3TemplateRepository,
+    S3ReturnCurveRepository, S3ShowcaseStore, S3TemplateAudienceStore,
+    S3TemplateBacktestRepository, S3TemplateRepository,
 };
 use pbtb_rust::interface::{api, mcp};
 use pbtb_rust::usecase::*;
@@ -52,8 +53,13 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         s3_client.clone(),
         bucket_name.clone(),
     ));
-    let api_keys: Arc<dyn domain::ApiKeyRepository> =
-        Arc::new(S3ApiKeyRepository::new(s3_client.clone(), bucket_name));
+    let api_keys: Arc<dyn domain::ApiKeyRepository> = Arc::new(S3ApiKeyRepository::new(
+        s3_client.clone(),
+        bucket_name.clone(),
+    ));
+    let template_backtests: Arc<dyn domain::TemplateBacktestRepository> = Arc::new(
+        S3TemplateBacktestRepository::new(s3_client.clone(), bucket_name),
+    );
     // The chart bucket is in the same account and region as the config bucket,
     // so the one client serves both; only the bucket differs.
     let get_bot_returns_usecase = configs.chart.as_ref().map(|chart| {
@@ -105,6 +111,10 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         engines.clone(),
     ));
     let get_template_usecase = Arc::new(GetTemplateUseCase::new(templates.clone()));
+    let get_template_backtests_usecase = Arc::new(GetTemplateBacktestsUseCase::new(
+        templates.clone(),
+        template_backtests,
+    ));
     let set_template_audience_usecase = Arc::new(SetTemplateAudienceUseCase::new(
         templates.clone(),
         clock.clone(),
@@ -115,6 +125,8 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         clock.clone(),
         showcase_publisher,
     ));
+    let set_bot_leader_url_usecase =
+        Arc::new(SetBotLeaderUrlUseCase::new(bots.clone(), clock.clone()));
     let list_identities_usecase = Arc::new(ListIdentitiesUseCase::new(identities.clone()));
     let users: Arc<dyn domain::UserRepository> = bot_repository.clone();
     let tickets: Arc<dyn domain::LinkTicketRepository> = bot_repository.clone();
@@ -198,6 +210,8 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         promote_paper_bot_usecase,
         signup_usecase,
         showcase_usecase,
+        set_bot_leader_url_usecase,
         set_template_audience_usecase,
+        get_template_backtests_usecase,
     })
 }

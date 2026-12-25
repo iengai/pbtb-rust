@@ -27,6 +27,9 @@ pub struct Bot {
     /// The operator's explicit showcase choice. `None` on a row that never
     /// made one, which is on the showcase exactly when it carries a link.
     pub showcase: Option<bool>,
+    /// The exchange page of the copy-trading leader a paper bot replicates.
+    /// Never published: who a bot replicates is its owner's alone.
+    pub leader_url: Option<String>,
     pub created_at: i64, // Unix timestamp in seconds
     pub updated_at: i64, // Unix timestamp in seconds
 }
@@ -63,6 +66,7 @@ impl Bot {
             runtime,
             public_url: None,
             showcase: None,
+            leader_url: None,
             created_at,
             updated_at,
         }
@@ -119,6 +123,7 @@ impl Bot {
             runtime: Runtime::default(),
             public_url: None,
             showcase: None,
+            leader_url: None,
             created_at: now,
             updated_at: now,
         }
@@ -182,6 +187,31 @@ impl Bot {
         self.public_url = url;
         self.updated_at = now;
         Ok(())
+    }
+
+    /// Give a paper bot the page of the leader it replicates, or take it away,
+    /// under the same URL rule as the public link.
+    pub fn set_leader_url(&mut self, url: Option<String>, now: i64) -> Result<(), DomainError> {
+        if let Some(u) = &url {
+            if !self.is_paper() {
+                return Err(DomainError::LeaderOnRealBot);
+            }
+            Self::validate_public_url(self.exchange, u)?;
+        }
+        self.leader_url = url;
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Replace the bot's credentials. A real key ends the bot's life as a
+    /// replica, so the leader's page goes with the paper key.
+    pub fn rekey(&mut self, api_key: String, secret_key: String, now: i64) {
+        self.api_key = api_key;
+        self.secret_key = secret_key;
+        if !self.is_paper() {
+            self.leader_url = None;
+        }
+        self.updated_at = now;
     }
 
     /// Whether the bot is meant for the public showcase page. The link and the
@@ -268,6 +298,29 @@ mod tests {
         );
         bot.set_showcase(true, 2);
         assert!(!bot.on_showcase());
+    }
+
+    #[test]
+    fn a_leaders_page_lives_and_dies_with_the_paper_key() {
+        let link = || Some("https://www.bybit.com/leader".to_string());
+        let mut bot = Bot::create(
+            "u".into(),
+            Exchange::Bybit,
+            "p".into(),
+            PAPER_API_KEY.into(),
+            "1000".into(),
+            1,
+        );
+        bot.set_leader_url(link(), 2).unwrap();
+        bot.rekey(PAPER_API_KEY.into(), "500".into(), 3);
+        assert_eq!(bot.leader_url, link(), "still paper");
+        bot.rekey("ak".into(), "sk".into(), 4);
+        assert_eq!(bot.leader_url, None);
+        assert_eq!(bot.updated_at, 4);
+        assert!(matches!(
+            bot.set_leader_url(link(), 5),
+            Err(DomainError::LeaderOnRealBot)
+        ));
     }
 
     #[test]

@@ -1,7 +1,15 @@
 use crate::domain::bot::BotRepository;
 use crate::domain::error::DomainError;
-use crate::domain::paperfill::{PaperFill, PaperFillRepository};
+use crate::domain::paperfill::{PaperAccount, PaperFill, PaperFillRepository};
 use std::sync::Arc;
+
+pub enum PaperAccountOutcome {
+    /// The running account; `None` before the bot's first run saves one.
+    Account(Option<PaperAccount>),
+    /// The bot trades a real exchange account.
+    NotPaper,
+    NotFound,
+}
 
 pub enum PaperFillsOutcome {
     /// Every recorded fill, oldest first.
@@ -11,8 +19,8 @@ pub enum PaperFillsOutcome {
     NotFound,
 }
 
-/// A paper bot's simulated trades for its owner. The bot is looked up under
-/// the caller's own `user_id` and the fills are read under the same tenant,
+/// A paper bot's simulated trades and account for its owner. The bot is looked
+/// up under the caller's own `user_id` and its records are read under the same tenant,
 /// so another account's bot of the same name is simply not there.
 pub struct GetPaperFillsUseCase {
     bots: Arc<dyn BotRepository>,
@@ -37,6 +45,23 @@ impl GetPaperFillsUseCase {
         }
         Ok(PaperFillsOutcome::Fills(
             self.fills.list(user_id, &bot.id).await?,
+        ))
+    }
+
+    /// The simulated account's balance and open positions.
+    pub async fn account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<PaperAccountOutcome, DomainError> {
+        let Some(bot) = self.bots.find(user_id, bot_id).await? else {
+            return Ok(PaperAccountOutcome::NotFound);
+        };
+        if !bot.is_paper() {
+            return Ok(PaperAccountOutcome::NotPaper);
+        }
+        Ok(PaperAccountOutcome::Account(
+            self.fills.account(user_id, &bot.id).await?,
         ))
     }
 }
@@ -105,6 +130,19 @@ mod tests {
                 maker: Some(true),
                 source: "rs",
             }])
+        }
+
+        async fn account(
+            &self,
+            _user_id: &str,
+            _bot_id: &str,
+        ) -> Result<Option<PaperAccount>, DomainError> {
+            Ok(Some(PaperAccount {
+                saved_ms: 1,
+                balance: 1000.0,
+                positions: Vec::new(),
+                source: "rs",
+            }))
         }
 
         async fn list_closed(

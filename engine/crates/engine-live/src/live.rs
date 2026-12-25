@@ -52,12 +52,15 @@ pub enum StartError {
 }
 
 /// Why this strategy cannot trade a real account, if it cannot: it must name
-/// its symbols, and stops, scan adds, entry bands and pullbacks, which the
-/// backtest and paper fill, are not placed here.
+/// its symbols, and stops, scan adds, entry bands and pullbacks, spike
+/// entries and scale-out exits, which paper fills, are not placed here.
 pub fn unsupported(cfg: &StrategyConfig) -> Option<&'static str> {
     let include = cfg.universe.include.as_deref().unwrap_or_default();
     if include.is_empty() {
         return Some("universe.include must name the symbols");
+    }
+    if cfg.entry.spike.is_some() || cfg.exit.scale_out.is_some() {
+        return Some("entry.spike and exit.scale_out run on paper only");
     }
     if cfg.exit.stop_loss.is_some() {
         return Some("exit.stop_loss is not placed on a real account");
@@ -459,6 +462,8 @@ impl LiveTrader {
                             last_fill_ms: now,
                             best_price: r.entry_price,
                             best_close: 0.0,
+                            reductions: 0,
+                            reduced_qty: 0.0,
                         },
                     );
                     account.last_opened_ms = now;

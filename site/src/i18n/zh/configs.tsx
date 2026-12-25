@@ -1,3 +1,4 @@
+import { isPbtbEngine } from "../../data/runtime";
 import { configs as en } from "../en/configs";
 
 export const configs: typeof en = {
@@ -62,12 +63,12 @@ export const configs: typeof en = {
     style: "下单逻辑",
     generation: "进化代数",
     engine: "引擎",
-    engineValue: (version) => `passivbot ${version} · 可在 py 或 rs 上运行`,
+    engineValue: (version) => (isPbtbEngine(version) ? `${version} · 自研引擎` : `passivbot ${version} · 可在 py 或 rs 上运行`),
     minCapital: "最低资金",
     minCapitalHint: "回测从这个资金起步。资金更多的账户用的是同一套参数。",
     minCapitalProfileHint: "但结果不一定相同：见下方的本金画像。",
     metricsTitle: "回测指标",
-    metricsHint: "USD 数值来自 analysis.json",
+    metricsHint: "USD 数值来自回测结果",
   },
 
   profile: {

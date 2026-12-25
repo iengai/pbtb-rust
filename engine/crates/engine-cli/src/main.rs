@@ -272,6 +272,9 @@ fn backtest(
 ) -> Result<()> {
     let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
     let cfg = StrategyConfig::from_json(&text)?;
+    if cfg.entry.spike.is_some() {
+        bail!("entry.spike runs on paper only: the backtest has no ticker snapshots");
+    }
     if seeds.is_some() && cfg.entry.sessions.is_none() {
         bail!("--seeds needs entry.sessions in the config");
     }
@@ -387,6 +390,8 @@ fn summary(r: &Report, start: Ms, end: Ms) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.remove("fills");
         o.remove("equity");
+        o.remove("balance");
+        o.remove("low");
         o.insert(
             "missing_minutes".into(),
             json!(r.missing_minutes.len() as u64),
@@ -415,9 +420,9 @@ fn write_outputs(dir: &Path, r: &Report, summary: &Value) -> Result<()> {
         dir.join("summary.json"),
         serde_json::to_string_pretty(summary)?,
     )?;
-    let mut eq = String::from("ts,equity\n");
-    for (t, e) in &r.equity {
-        writeln!(eq, "{t},{e}")?;
+    let mut eq = String::from("ts,equity,balance,low\n");
+    for (((t, e), (_, b)), (_, l)) in r.equity.iter().zip(&r.balance).zip(&r.low) {
+        writeln!(eq, "{t},{e},{b},{l}")?;
     }
     fs::write(dir.join("equity.csv"), eq)?;
     let mut f = String::from("ts,symbol,side,order_side,qty,price,fee,reason\n");

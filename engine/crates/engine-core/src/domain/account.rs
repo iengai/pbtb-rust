@@ -39,6 +39,12 @@ pub struct Position {
     /// before the first and in state saved before it was recorded.
     #[serde(default)]
     pub best_close: f64,
+    /// Partial closes since the last opening or add fill.
+    #[serde(default)]
+    pub reductions: u32,
+    /// Quantity those partial closes took off.
+    #[serde(default)]
+    pub reduced_qty: f64,
 }
 
 impl Position {
@@ -77,6 +83,10 @@ pub struct Account {
     pub positions: BTreeMap<String, Position>,
     /// When each symbol's last position fully closed.
     pub last_exit_ms: BTreeMap<String, Ms>,
+    /// When each symbol last had a position closed by a fill that realized a loss
+    /// before fees.
+    #[serde(default)]
+    pub last_loss_exit_ms: BTreeMap<String, Ms>,
     /// Positions opened per UTC day number.
     pub opened_per_day: BTreeMap<i64, u32>,
     /// Per flat symbol that is observed: the highest high and lowest low
@@ -350,6 +360,8 @@ impl Account {
                     // the best price restarts at the add.
                     p.best_price = price;
                     p.best_close = 0.0;
+                    p.reductions = 0;
+                    p.reduced_qty = 0.0;
                 }
                 None => {
                     self.positions.insert(
@@ -367,6 +379,8 @@ impl Account {
                             last_fill_ms: ts,
                             best_price: price,
                             best_close: 0.0,
+                            reductions: 0,
+                            reduced_qty: 0.0,
                         },
                     );
                     self.flat_range.remove(symbol);
@@ -392,8 +406,14 @@ impl Account {
         if full {
             self.positions.remove(symbol);
             self.last_exit_ms.insert(symbol.to_string(), ts);
+            if realized < 0.0 {
+                self.last_loss_exit_ms.insert(symbol.to_string(), ts);
+            }
             self.flat_range.insert(symbol.to_string(), (price, price));
             effect.closed = true;
+        } else {
+            p.reductions += 1;
+            p.reduced_qty += q;
         }
         effect
     }

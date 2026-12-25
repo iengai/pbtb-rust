@@ -312,7 +312,7 @@ def detect_engine(config: dict) -> str | None:
     one carrying none — its shape, since v8 nests each side's exposure under
     ``risk``. ``None`` for a stamp with no major to read, which the launcher
     refuses. A self-built engine config (top-level ``engine`` object) is
-    ``pbtb<major>``, a line this script has no backtester for. The launcher
+    ``pbtb<major>``, which ``backtest_engine_templates.py`` runs. The launcher
     routes a bot by the same rule (``EngineLine::of_config``)."""
     if "engine" in config:
         engine = config["engine"]
@@ -662,7 +662,11 @@ def read_equity_rows(result_dir: Path) -> list[tuple]:
 
 
 def load_points(result_dir: Path) -> list[dict]:
-    rows = read_equity_rows(result_dir)
+    return index_points(read_equity_rows(result_dir))
+
+
+def index_points(rows: list[tuple]) -> list[dict]:
+    """`(ts, balance, equity)` rows as the page's curve: downsampled, each series from 100."""
     if not rows:
         return []
 
@@ -686,6 +690,11 @@ def fill_shares(result_dir: Path) -> list[dict]:
         return []
     with path.open(newline="", encoding="utf-8") as handle:
         coins = [row.get("coin") for row in csv.DictReader(handle)]
+    return coin_shares(coins)
+
+
+def coin_shares(coins: list[str]) -> list[dict]:
+    """Each coin of a list of fills' coins, as a percentage of the fill count, largest first."""
     coins = [coin for coin in coins if coin]
     if not coins:
         return []
@@ -850,14 +859,14 @@ def write_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
-def write_index() -> None:
-    """Rebuild index.json from every per-template artifact on disk."""
+def write_index(output_dir: Path = OUTPUT_DIR) -> None:
+    """Rebuild index.json from every per-template artifact in ``output_dir``."""
     index_fields = (
         "name", "title", "title_zh", "style", "generation", "profile", "positions", "engine", "audience", "exchange",
         "coins", "start", "end", "starting_balance", "params_sha", "metrics", "traded",
     )
     rows = []
-    for path in sorted(OUTPUT_DIR.glob("*.json")):
+    for path in sorted(output_dir.glob("*.json")):
         if path.name == "index.json":
             continue
         artifact = json.loads(path.read_text(encoding="utf-8"))
@@ -866,7 +875,7 @@ def write_index() -> None:
         row["capital_drawdown"] = capital_drawdown(artifact.get("capital_profile"))
         rows.append(row)
     rows.sort(key=lambda row: row["name"])
-    write_json(OUTPUT_DIR / "index.json", rows)
+    write_json(output_dir / "index.json", rows)
 
 
 def published_entries(templates_dir: Path) -> list[dict]:
@@ -993,7 +1002,8 @@ def main(argv=None) -> int:
     if args.engine:
         templates = [t for t in templates if t.engine == args.engine]
     # A line with no checkout here (v10 and on, a self-built pbtb line, or an unreadable stamp) is not run on another line's
-    # engine: the site lists such a template from the overlay, marked as having no backtest.
+    # engine, and the public snapshot holds no backtest of it. backtest_engine_templates.py runs the pbtb lines and keeps
+    # their artifacts off the public site.
     unrunnable = [t for t in templates if t.engine not in ENGINE_VERSION]
     for template in unrunnable:
         print(f"[skip] {template.name} ({template.engine}) no backtester for this engine line")

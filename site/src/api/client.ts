@@ -9,6 +9,7 @@ import type {
   BotSummary,
   GoLiveBody,
   Me,
+  PaperAccount,
   PaperFills,
   RestartStatus,
   ShowcaseCandidate,
@@ -18,6 +19,7 @@ import type {
   TemplateListing,
 } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
+import type { TemplateBacktest, TemplateSummary } from "../data/static";
 
 export class ApiError extends Error {
   status: number;
@@ -144,12 +146,18 @@ export const api = {
     request<{ status: "updated" | "unchanged" }>("PUT", `/bots/${encodeURIComponent(id)}/runtime`, {
       runtime,
     }),
+  /** The page of the leader a paper bot replicates, `null` to clear it; 409 `not_paper` for a bot on a real key. */
+  setLeader: (id: string, url: string | null) =>
+    request<{ status: "updated" | "unchanged" }>("PUT", `/bots/${encodeURIComponent(id)}/leader`, { url }),
   applyTemplate: (id: string, name: string) =>
     request<{ status: "applied" }>("POST", `/bots/${encodeURIComponent(id)}/template`, { name }),
   /** The bot's return series; 404 until the daily collector has written one. */
   botReturns: (id: string) => request<BotReturnSeries>("GET", `/bots/${encodeURIComponent(id)}/returns`),
   /** A paper bot's simulated trades; 409 `not_paper` for a bot on a real key. */
   paperFills: (id: string) => request<PaperFills>("GET", `/bots/${encodeURIComponent(id)}/paper-fills`),
+  /** A paper bot's balance and open positions, null before its first run; 409 `not_paper` for a bot on a real key. */
+  paperAccount: (id: string) =>
+    request<{ bot_id: string; account: PaperAccount | null }>("GET", `/bots/${encodeURIComponent(id)}/paper-account`),
 
   /** The operator's own bots and whether each is on the public showcase page; 403 `operator_only` otherwise. */
   showcaseCandidates: () => request<{ bots: ShowcaseCandidate[] }>("GET", "/showcase"),
@@ -161,6 +169,19 @@ export const api = {
       `/bots/${encodeURIComponent(id)}/showcase`,
       { public: shown },
     ),
+
+  /** The backtests kept off the public site (the self-built engine's templates), of the templates
+   *  this account is listed; without their curves. */
+  listBacktests: () => request<{ backtests: TemplateSummary[] }>("GET", "/backtests"),
+  /** One of them with its curve; null for a template with none. */
+  backtest: async (name: string): Promise<TemplateBacktest | null> => {
+    try {
+      return await request<TemplateBacktest>("GET", `/backtests/${encodeURIComponent(name)}`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  },
 
   listTemplates: () => request<{ templates: TemplateListing[] }>("GET", "/templates"),
   getTemplate: (name: string) =>

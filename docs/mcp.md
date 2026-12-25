@@ -33,7 +33,7 @@ Every write is logged with principal, tool, bot id and outcome.
 
 The browser console's REST surface (`/api/v1`, [web-api.md](web-api.md)) shares
 this function, this bearer check and these use cases, and the two cover the same
-ground: `describe_bot`, `describe_template`, `whoami`, `get_bot_returns`, `get_paper_fills` and the
+ground: `describe_bot`, `describe_template`, `whoami`, `get_bot_returns`, `get_paper_fills`, `get_paper_account` and the
 Telegram binding tools answer with the field names their routes do, from the
 same renderers (`src/interface/describe.rs`). What the web has and this does not
 is key entry (`POST /bots`, `POST /bots/{id}/go-live`) and signup; what this has and the web does not is `get_bot_config`.
@@ -43,12 +43,13 @@ is key entry (`POST /bots`, `POST /bots/{id}/go-live`) and signup; what this has
 | Tool | Scope | Notes |
 | --- | --- | --- |
 | `whoami` | `bots:read` | the account the token resolved to: level, role, scopes, linked identities |
-| `list_bots` | `bots:read` | id, name, exchange, desired state, runtime, `paper` (a paper account, not a real key), observed phase |
+| `list_bots` | `bots:read` | id, name, exchange, desired state, runtime, `paper` (a paper account, not a real key), `leader_url` (the leader a paper bot replicates), observed phase |
 | `get_bot_status` | `bots:read` | observed phase, task id, restart generation |
 | `describe_bot` | `bots:read` | one bot: desired and observed state, and its config *described* |
 | `get_bot_config` | `config:read` | the stored passivbot config, parameters included |
 | `get_bot_returns` | `bots:read` | the daily collector's return series; a tool error where no chart bucket is configured |
 | `get_paper_fills` | `bots:read` | a paper bot's simulated trades, the newest 1000 with totals over all (`GET /bots/{id}/paper-fills` shape); refused for a bot on a real key |
+| `get_paper_account` | `bots:read` | a paper bot's simulated balance and open positions, with no market price (`GET /bots/{id}/paper-account` shape); refused for a bot on a real key |
 | `list_templates` | `bots:read` | `{name, title, title_zh, engine, exchange, min_vip_level, audience}` each; nothing is hidden by level; a template whose `audience` is `operator` (retired) is listed to the operator's account only |
 | `describe_template` | `bots:read` | one template described, never its parameters |
 | `issue_telegram_bind_ticket` | `bots:write` | a one-time link binding a Telegram account to the caller's own; only the account holder may open it |

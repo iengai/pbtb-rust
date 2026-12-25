@@ -179,6 +179,94 @@ pub struct EntrySpec {
     /// Needs `intraday` and `universe.include`.
     #[serde(default)]
     pub sell_off_pause: Option<SellOffPause>,
+    /// Positions open only on a price jump seen in whole-market snapshots,
+    /// never at a scan. Not with `every_minute`, `band`, `pullback`,
+    /// `signals` or the scan's limits (`max_per_day`, `min_gap_minutes`,
+    /// `reentry_cooldown_hours`, `conditions`, `hours_utc`, `sessions`,
+    /// `sell_off_pause`, `universe.min_age_days`).
+    #[serde(default)]
+    pub spike: Option<SpikeEntry>,
+}
+
+/// Opens at the market where a symbol's last price stands at least `rise`
+/// (a fraction) above its window's low over the last `window_seconds` (its
+/// snapshots, plus completed one-minute bars under `minute_lows_above`),
+/// `delay_seconds` after the snapshot that saw it, at that later snapshot's
+/// price. Snapshots of every symbol are taken each `check_seconds`. A
+/// symbol rising to the level counts again only after one snapshot below
+/// it; the rules below are read at the trigger.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpikeEntry {
+    pub rise: f64,
+    pub window_seconds: u32,
+    pub check_seconds: u32,
+    #[serde(default)]
+    pub delay_seconds: u32,
+    /// The ticker's 24h change must be at least this (a fraction).
+    #[serde(default)]
+    pub min_change_24h: Option<f64>,
+    /// Price must be at least this fraction below the all-time high: the
+    /// higher of the symbol table's and the highest snapshot seen.
+    #[serde(default)]
+    pub min_below_ath: Option<f64>,
+    /// The symbol table's circulating ratio (`circulating`) must be above
+    /// this.
+    #[serde(default)]
+    pub min_circulating_ratio: Option<f64>,
+    #[serde(default)]
+    pub circulating: CirculatingRatio,
+    /// The symbol table must mark the contract as open to copy trading in
+    /// both directions.
+    #[serde(default)]
+    pub copy_trading_only: bool,
+    /// The symbol table must mark the contract as a crypto asset.
+    #[serde(default)]
+    pub crypto_only: bool,
+    /// No position opens on a symbol for this long after one closed on it
+    /// by a fill that realized a loss before fees (a stop or a time exit).
+    #[serde(default)]
+    pub loss_cooldown_hours: Option<f64>,
+    /// With a value, the window's low also takes the lows of the completed
+    /// one-minute bars inside it, for symbols at least this fraction above
+    /// their low (a price between two snapshots may have gone lower), as
+    /// many per check as the request pace allows (symbols a jump could open
+    /// first), and a start reads the last window of bars of every symbol
+    /// held or passing the symbol table's rules first, so it watches at once.
+    pub minute_lows_above: Option<f64>,
+    #[serde(default)]
+    pub max_runup: Option<MaxRunup>,
+}
+
+/// Skips a jump whose price stands `limit` (a fraction) or more above the
+/// symbol's lowest price over the `days` before the trigger's minute, or
+/// over as much of them as the bot holds: a start reads that many days of
+/// hour bars of every symbol held or passing the symbol table's rules, and
+/// the snapshots and minute bars extend them. The oldest hour of the span
+/// counts only once it lies wholly inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaxRunup {
+    pub days: f64,
+    pub limit: f64,
+}
+
+impl MaxRunup {
+    pub fn span(&self) -> Ms {
+        (self.days * 86_400_000.0) as Ms
+    }
+}
+
+/// Which circulating ratio of the symbol table `min_circulating_ratio`
+/// reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CirculatingRatio {
+    /// Circulating over total supply.
+    #[default]
+    CircRatio,
+    /// Circulating over the larger of total and maximum supply.
+    CircFd,
 }
 
 /// Active while, at one of the last `within_bars` completed `intraday` bars,
@@ -345,19 +433,22 @@ pub enum Sizing {
     EquityFraction(f64),
     /// Notional in quote currency.
     Quote(f64),
+    /// Notional = balance (realised, without open profit or loss) x fraction.
+    BalanceFraction(f64),
 }
 
 impl Sizing {
-    /// The first fill's notional at `equity`.
-    pub fn notional(&self, equity: f64) -> f64 {
+    /// The first fill's notional at `equity` and the realised `balance`.
+    pub fn notional(&self, equity: f64, balance: f64) -> f64 {
         match *self {
             Sizing::EquityFraction(f) => equity * f,
             Sizing::Quote(q) => q,
+            Sizing::BalanceFraction(f) => balance * f,
         }
     }
 
     fn is_positive(&self) -> bool {
-        let (Sizing::EquityFraction(v) | Sizing::Quote(v)) = *self;
+        let (Sizing::EquityFraction(v) | Sizing::Quote(v) | Sizing::BalanceFraction(v)) = *self;
         v.is_finite() && v > 0.0
     }
 }
@@ -419,6 +510,25 @@ pub struct ExitSpec {
     pub timed_step_minutes: Option<u32>,
     /// Market close at the close of an `intraday` bar on which it applies.
     pub signal: Option<SignalExit>,
+    /// The position closes in equal parts at evenly spaced limits from the
+    /// average, and may re-open what it closed. Not with `take_profit` (also
+    /// per symbol), `timed`, `trailing` or ladder legs.
+    pub scale_out: Option<ScaleOut>,
+}
+
+/// The position closes in `parts` limits: after `n` partial closes since
+/// its last opening or add fill, one rests at `step x (n + 1)` in favour of
+/// the average for `1 / (parts - n)` of what is held, so the last one takes
+/// the rest. With `readd`, a limit rests at `readd` against the average for
+/// everything closed since that fill; its fill is an add, from which the
+/// parts count again.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScaleOut {
+    pub step: f64,
+    pub parts: u32,
+    #[serde(default)]
+    pub readd: Option<f64>,
 }
 
 /// Applies when every signal holds and the bar's close is at least
@@ -543,7 +653,10 @@ impl StrategyConfig {
                 .map_err(|m| ConfigError(format!("feature {name}: {m}")))?;
         }
         let known = |f: &str| self.features.contains_key(f);
-        if self.score.terms.is_empty() && self.universe.include.is_none() {
+        if self.score.terms.is_empty()
+            && self.universe.include.is_none()
+            && self.entry.spike.is_none()
+        {
             return err("score needs at least one term or a universe.include order".into());
         }
         for t in &self.score.terms {
@@ -574,6 +687,7 @@ impl StrategyConfig {
             return err("entry pullback needs entry.every_minute".into());
         }
         self.validate_intraday()?;
+        self.validate_spike()?;
         let mut legs = self.ladder.legs.iter().chain(&self.ladder.repeat);
         if legs.any(|l| l.from == LegAnchor::FirstFill)
             && self.symbols.values().any(|o| o.leg_distances.is_some())
@@ -694,6 +808,72 @@ impl StrategyConfig {
             .any(|f| !(f.is_finite() && *f > 0.0))
         {
             return err("exit fractions must be > 0".into());
+        }
+        Ok(())
+    }
+
+    fn validate_spike(&self) -> Result<(), ConfigError> {
+        let err = |m: &str| Err(ConfigError(m.into()));
+        let positive = |f: f64| f.is_finite() && f > 0.0;
+        if let Some(s) = &self.entry.spike {
+            if !positive(s.rise) || s.window_seconds == 0 || s.check_seconds == 0 {
+                return err("entry.spike needs rise > 0, window_seconds and check_seconds > 0");
+            }
+            let e = &self.entry;
+            if e.every_minute || e.band.is_some() || e.pullback.is_some() || !e.signals.is_empty() {
+                return err("entry.spike is not with every_minute, band, pullback or signals");
+            }
+            // Spike entries do not read the scan's limits; refuse them rather
+            // than ignore them.
+            if e.max_per_day.is_some()
+                || e.min_gap_minutes.is_some()
+                || e.reentry_cooldown_hours != 0.0
+                || !e.conditions.is_empty()
+                || !e.hours_utc.is_empty()
+                || e.sessions.is_some()
+                || e.sell_off_pause.is_some()
+                || self.universe.min_age_days != 0.0
+            {
+                return err(
+                    "entry.spike is not with the scan's limits (max_per_day, min_gap_minutes, reentry_cooldown_hours, conditions, hours_utc, sessions, sell_off_pause, universe.min_age_days)",
+                );
+            }
+            if s.loss_cooldown_hours
+                .is_some_and(|h| !(h.is_finite() && h >= 0.0))
+            {
+                return err("entry.spike.loss_cooldown_hours must be >= 0");
+            }
+            if s.minute_lows_above
+                .is_some_and(|m| !(m.is_finite() && m > 0.0 && m <= s.rise))
+            {
+                return err("entry.spike.minute_lows_above must be above 0 and at most rise");
+            }
+            if s.max_runup
+                .is_some_and(|r| !(positive(r.days) && r.days <= 30.0 && positive(r.limit)))
+            {
+                return err("entry.spike.max_runup needs days in (0, 30] and limit > 0");
+            }
+            if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
+                return err("entry.spike.min_below_ath must be 0-1");
+            }
+        }
+        if let Some(o) = &self.exit.scale_out {
+            if !positive(o.step) || o.parts == 0 || o.readd.is_some_and(|r| !positive(r)) {
+                return err("exit.scale_out needs step > 0, parts >= 1 and readd > 0");
+            }
+            let x = &self.exit;
+            if x.take_profit.is_some()
+                || !x.timed.is_empty()
+                || x.trailing.is_some()
+                || self.symbols.values().any(|o| o.take_profit.is_some())
+            {
+                return err("exit.scale_out is not with take_profit, timed or trailing");
+            }
+            if self.ladder.max_legs > 1
+                && (!self.ladder.legs.is_empty() || self.ladder.repeat.is_some())
+            {
+                return err("exit.scale_out re-adds itself; the ladder must have no legs");
+            }
         }
         Ok(())
     }
@@ -947,12 +1127,17 @@ impl StrategyConfig {
             .any(|&m| now.rem_euclid(i64::from(m) * MINUTE_MS) == 0)
     }
 
-    /// The only symbols this strategy can read or trade, when it names them
-    /// all: `universe.include` plus symbol-gate references. `None` when it
-    /// ranks or gates on the whole market (no include list, or a breadth gate).
+    /// The symbols whose bars the strategy reads, when it names them all:
+    /// `universe.include` plus symbol-gate references. `None` when it needs
+    /// the whole market's bars (a breadth gate, or no include list without
+    /// `entry.spike`). Under `entry.spike` this does not bound what it trades.
     pub fn symbol_scope(&self) -> Option<Vec<String>> {
-        let include = self.universe.include.as_ref()?;
-        let mut out = include.clone();
+        // Spike entries read tickers, not bars: only the gates need bars.
+        let mut out = match (&self.universe.include, &self.entry.spike) {
+            (_, Some(_)) => self.universe.include.clone().unwrap_or_default(),
+            (Some(include), None) => include.clone(),
+            (None, None) => return None,
+        };
         for g in &self.entry.market_gates {
             match g {
                 MarketGate::Symbol { symbol, .. } => out.push(symbol.clone()),

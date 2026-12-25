@@ -2,6 +2,68 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- run-up rule reads a late symbol's hour bars at its trigger
+
+**Changed.** Workspace 0.2.17. Under `max_runup`, a trigger on a symbol without hour bars (it passed the table only after the start) has them read right after the snapshot, and the rule is judged again at `due` (refused `runup` there). Trigger lines carry `runup_hours`. Why: otherwise such a symbol's low stands too high for 14 days after each restart, so signals the rule should skip get in (extraction thread).
+
+**Verified.** Unit test: a trigger passed on snapshots alone is refused at due once the hour bars arrive.
+
+## 2026-12-24 -- spike entry can skip coins that already ran up
+
+**Changed.** Workspace 0.2.16. `entry.spike.max_runup` {days, limit} (default off): a jump is refused (`runup`) when the trigger price stands `limit` or more above the symbol's low over the `days` before the trigger's minute. A start reads that span of hour bars (one request each, 250 ms apart) for symbols held or passing the table; snapshots and minute bars extend it, folded per hour. Trigger lines carry `runup_low`. Why: the extraction thread's bear-start test of the stop variant (`days` 14, `limit` 0.6) cut 90-day liquidations from 12% to 2%; the threshold was found on the same history, so the paper twin tests it forward.
+
+**Verified.** Unit tests for the lows (hour/minute fold, span, trigger minute excluded) and a refused jump in paper.
+
+## 2026-12-24 -- spike log records stop touches and time limits
+
+**Changed.** Workspace 0.2.15. A spike paper bot also writes to `engine_spikes/`, once per position per run, the first snapshot at which a held symbol reached its resting stop (`kind` `stop`, the trigger in `stop`) or its `max_hold_hours` (`time_limit`), with the best bid and ask. Why: paper fills these on 1m bars; whether the stop variant can take real money depends on what a real close would have met (extraction thread).
+
+**Verified.** Unit test for one stop touch and one time limit per position.
+
+## 2026-12-24 -- spike start reads fewer bars, slower
+
+**Changed.** Workspace 0.2.14. A spike bot's start reads the minute bars only of symbols held or passing the table's rules (`static_refusal`: circulating ratio, copy trading, crypto), at least 250 ms apart. Why: marks-o-k2-paper's restart at 15:00 UTC read 841 symbols at the client pace and drew 13 `Too many visits` answers from Bybit, whose public limit is per IP and shared with the live bots behind the NAT (other bots were restarting then too).
+
+**Verified.** Engine tests, `static_refusal` unit test.
+
+## 2026-12-24 -- spike bar reads put openable symbols first
+
+**Changed.** Workspace 0.2.13. When a tick's minute-bar reads exceed one check, symbols not held whose spike rules pass are read first, and the tick logs `spike minute bars deferred`; with room every candidate is still read, so held and refused jumps keep triggering (and latching) as the replay's do. Why: in a market-wide move (2026-12-05 10:37 UTC) 437 symbols stood 3% over their low at once, 257 of them passing the rules (extraction thread, `t13_gate.csv`). Paper still has no margin test on spike entries and re-adds; the replay refuses them when margin runs out.
+
+**Verified.** Engine tests; the threshold 0.03 loses 1 of 1,283 replay triggers against no threshold (`t13_gate.csv`).
+
+## 2026-12-24 -- spike window lows from minute bars
+
+**Changed.** Workspace 0.2.12. `entry.spike.minute_lows_above` (default off): symbols at least that far above their snapshot low get the completed one-minute bars of the window, read once a minute each, and their lows count in the window's low; a start reads the last window of bars of every listed symbol, so the watch triggers from its second snapshot, never on a jump already standing. Why: the extraction thread measured that snapshots alone find 89% of the replay's triggers within 60 s, snapshots plus minute lows 98%.
+
+**Verified.** Unit tests for the bar low and the seeded start.
+
+## 2026-12-24 -- backtest: liquidation inside the hour, leverage limit, balance curve
+
+**Changed.** Workspace 0.2.11. `pbtb-bt` checks liquidation and the intrabar drawdown each minute while every held symbol has 1m candles, and takes an optional `max_leverage` in `--params` (`docs/DESIGN.md`, Execution). `equity.csv` has two more columns, `balance` and `low` (the hour's lowest equity). A run can therefore end in a liquidation, or show a deeper drawdown, that an hourly check missed; the decision step, paper and real accounts are unchanged. Why: a ladder that filled about 200 times its equity in a two-minute crash and closed on the rebound was booked as a large win. `scripts/backtest_engine_templates.py` builds the web console's backtest curves from these runs.
+
+Backtest numbers from before this entry are void when their window holds such a crash (2026-08-22 05:10 UTC on ONDO is one).
+
+**Verified.** Unit tests for both rules and the curve. The original Husky VVV config on 1m candles, 2026-10-20 to 12-03: fills and hourly equity identical to the version before.
+
+**Next.** Paper has no leverage limit and checks liquidation hourly: decide whether it follows.
+
+## 2026-12-24 -- spike symbol table, cooldown and log
+
+**Changed.** Workspace 0.2.10. `symbol_table.json` takes the extraction thread's format (`circ_ratio`, `circ_fd`, `ath`, `copy_trading` as `both`/…, `crypto`); `entry.spike` gains `circulating`, `crypto_only` and `loss_cooldown_hours`, and its all-time high is the higher of the table's and the highest snapshot seen. `Account.last_loss_exit_ms` is new in the saved account (default empty). `min_below_ath` and `copy_trading_only` change meaning under config v1; no shipped config uses `entry.spike` yet, so v1 stays. Paper writes every jump and its outcome, with the best bid and ask, to `engine_spikes/`. Why: the Mark S. replica and its stop variant need these, and the spread at trigger and fill calibrates the replay's slippage.
+
+**Verified.** Unit tests per rule, the cooldown and the log.
+
+**Next.** Build the image, start the two Mark S. paper bots, compare with the daily replay in `bybit_copytrade/extract/Mark_S/paper_replay/`.
+
+## 2026-12-24 -- spike entries and scale-out exits
+
+**Changed.** Workspace 0.2.9, new optional fields (no existing config changes): `entry.spike`, `exit.scale_out`, the sizing `balance_fraction` (`docs/DESIGN.md`, Decision step), and a bot's `symbol_table.json`. `Position.reductions` and `Position.reduced_qty` are new in the saved account and default to 0. `entry.spike` and `exit.scale_out` run on paper only, and `pbtb-bt` and `pbtb-bc` refuse `entry.spike`; a real account refuses them. Why: Mark S. (short-only) shorts any perpetual that jumps 10% over its 10-minute low within seconds, and closes in thirds with a re-add; the hourly engine could not express that.
+
+**Verified.** Unit tests for the watch, the rules, sizing, the parts and the re-add, and a paper test from snapshots to the fill and its first part.
+
+**Next.** Build the engine image, measure the paper bot's CPU and memory with the whole-market snapshots, start a Mark S. paper bot, compare its fills with the reference replay of the same days.
+
 ## 2026-12-23 -- trailing exit on closes and a recent high
 
 **Changed.** Workspace 0.2.8, `exit.trailing.threshold_on_close` and `exit.trailing.recent_high` (`docs/DESIGN.md`, Decision step); no existing config changes. `Position.best_close` is new in the saved account and defaults to 0, so a position held across the update counts closes from then on. Why: Iron Edge closes at the market only on such a run; the rule without them closed 23 of 166 real cycles early.

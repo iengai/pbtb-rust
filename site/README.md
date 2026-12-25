@@ -13,8 +13,9 @@ No UI kit and no chart library: the charts are dependency-free SVG in
 Every page opens with the same picture (`components/Sea.tsx`): 0% is the
 surface of the water, a gain stands above it and a loss sinks below. A bot's
 line or bead is solid when it trades real money, dashed or hollow when its
-fills are simulated; coral is a loss or an alarm. A paper bot's trade list alone takes an
-exchange's colours, green for a buy or a gain and red for a sell or a loss. On the config page's chart
+fills are simulated; coral is a loss or an alarm. A paper bot's open positions and trade list alone take an
+exchange's colours, green for a buy, a long or a gain and red for a sell, a short or a loss. A paper bot's page keeps the account's worth in view and
+puts positions, trades, returns and configuration in tabs under it; a real bot's page has no tabs. On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
 setting, as tokens at the top of `src/styles.css`; motion stops under
 `prefers-reduced-motion`.
@@ -41,7 +42,8 @@ site/
                         curves (ReturnSea), replay and pointer reading, the showcase's runs, the config
                         page's combined chart (backtest + live runs over a chosen period, presets and a brush)
     components/         nav, the sea and its beads, badges, banners, modal, icons, the sign-in scene
-    data/               static JSON access (templates/, the showcase), a bot's status in one word
+    data/               static JSON access (templates/, the showcase), a bot's status in one word, Bybit's
+                        public mark-price stream and what paper positions are worth at it
     i18n/               English + Simplified Chinese catalogs (see Languages below)
     pages/              Login, Signup, Callback, Bots, BotDetail, AddBot, Configs, ConfigDetail (+ ConfigChart),
                         Account, Returns, Showcase (+ ShowcaseManage), ShowcaseBot
@@ -73,7 +75,7 @@ returning `ReactNode`, which is why catalog files are `.tsx`. Components read `t
 `useT()`.
 
 The pure modules — `chart/returnCurve.ts`, `chart/showcase.ts`, `chart/combo.ts`, `chart/water.ts`,
-`pages/metrics.ts`, `pages/fillKind.ts` — stay language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
+`pages/metrics.ts`, `pages/fillKind.ts`, `data/positions.ts` — stay language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
 sentences, and the React side (`ReturnSea.tsx`, `ComboChart.tsx`, the pages) resolves it through
 `t`.
 
@@ -149,7 +151,9 @@ showcase's, by each public file's latest switch, for everyone but the operator
 (whose own bots they are), and with a token the account's own, from `GET
 /overview`. Every other page requires a token; `/bots` opens with one `GET /overview` (bots, configs and
 curves: concurrent requests to an idle API each wait out a cold start) and then polls `GET /bots` every
-15 s, `/bots/:id` polls its bot as often. Return curves (`/returns`, and the chart on `/bots/:id`) come
+15 s, `/bots/:id` polls its bot and a paper bot's
+`GET /bots/{id}/paper-account` as often. The prices of a paper bot's positions come to the browser from
+Bybit's public WebSocket stream, not from the API. Return curves (`/returns`, and the chart on `/bots/:id`) come
 from `GET /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
 return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`,
 `earlier_accounts[{points}]` of a paper bot that was started over)
@@ -232,7 +236,8 @@ into `dist/` after `vite build`. The build also copies `index.html` to
   from the overlay's `templates` (the operator's, from `GET /api/v1/templates`)
   as a row without numbers, marked "no backtest yet", and its page shows the
   same head with the switch and the apply. The list filters by engine line
-  (`v7`, `v8`, `v9`, the major of a backtest's `engine` or the overlay's) once
+  (`v7`, `v8`, `v9`, the major of a backtest's `engine` or the overlay's, and
+  `pbtb1` for the self-built engine) once
   it holds more than one. How the overlay is kept is in docs/data-model.md. `templates/<name>.json` — the same
   (without `capital_drawdown`) plus `capital_profile` (`{key, rows[{balance, gain,
   drawdown_worst, coins[{coin, share}]}]}`: the same parameters and window started
@@ -267,6 +272,13 @@ into `dist/` after `vite build`. The build also copies `index.html` to
   and exposure caps, so the description is
   deliberately absent here and reaches a signed-in tenant only through
   `GET /api/v1/templates/{name}`.
+
+The self-built engine's templates are not in the snapshot: their backtests stay
+off the public site, and a signed-in account reads those of the templates it is
+offered from `GET /api/v1/backtests` and `/backtests/{name}`, in the same shape
+without the capital profile. The Configs list merges them in and the template's
+page falls back to them, so a visitor sees neither.
+`scripts/backtest_engine_templates.py` writes them.
 
 `templates/` is generated, committed output of `scripts/backtest_templates.py`
 (its docstring has the flags). The script syncs the `predefined/` templates

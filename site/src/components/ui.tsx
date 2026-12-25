@@ -210,7 +210,7 @@ export function templateTitle(
 // A template's engine line, from the version the API/backtest reports.
 export function engineLabel(version: string | null | undefined): string {
   if (!version) return "—";
-  return version.startsWith("v") ? version : `v${version}`;
+  return /^\d/.test(version) ? `v${version}` : version;
 }
 
 // A template's position class and lab generation, as badges beside its title.

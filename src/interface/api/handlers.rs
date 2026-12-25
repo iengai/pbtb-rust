@@ -19,9 +19,9 @@ use crate::domain::user::Role;
 use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, LiveBotRequest, LiveTarget, PaperFillsOutcome, PromoteOutcome,
-    RestartOutcome, SetAudienceOutcome, SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome,
-    StopOutcome,
+    AddOutcome, DeleteOutcome, LiveBotRequest, LiveTarget, PaperAccountOutcome, PaperFillsOutcome,
+    PromoteOutcome, RestartOutcome, SetAudienceOutcome, SetLeaderUrlOutcome, SetRuntimeOutcome,
+    SetShowcaseOutcome, StartOutcome, StopOutcome,
 };
 
 pub(super) struct Handlers<'a> {
@@ -93,6 +93,13 @@ pub(super) struct TemplateBody {
 #[derive(Deserialize)]
 pub(super) struct ShowcaseBody {
     pub public: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct LeaderBody {
+    /// The leader's page on the bot's exchange; `null` or absent clears it.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -727,6 +734,30 @@ impl Handlers<'_> {
         }
     }
 
+    /// A paper bot's simulated balance and open positions. The page prices
+    /// them itself: the runtimes save no market price. A bot on a real key
+    /// answers 409 `not_paper`.
+    pub async fn paper_account(&self, bot_id: &str) -> ApiResult {
+        require(self.principal, READ)?;
+        let outcome = self
+            .deps
+            .mcp
+            .get_paper_fills_usecase
+            .account(self.user_id(), bot_id)
+            .await
+            .map_err(|e| ApiError::from_domain("reading the paper account", e))?;
+        match outcome {
+            PaperAccountOutcome::NotFound => Err(ApiError::NotFound),
+            PaperAccountOutcome::NotPaper => Err(ApiError::Conflict(json!({
+                "error": "not_paper",
+                "message": "this bot trades a real exchange account; its positions are on the exchange",
+            }))),
+            PaperAccountOutcome::Account(account) => {
+                Self::ok(describe::paper_account(bot_id, account.as_ref()))
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- showcase
 
     /// The caller's own bots as candidates for the public showcase page, each
@@ -776,6 +807,36 @@ impl Handlers<'_> {
             body["status"].as_str().unwrap_or("unknown"),
         );
         Self::ok(body)
+    }
+
+    /// Record the page of the leader a paper bot replicates, or clear it.
+    pub async fn set_leader(&self, bot_id: &str, body: LeaderBody) -> ApiResult {
+        require(self.principal, WRITE)?;
+        let outcome = self
+            .deps
+            .set_bot_leader_url_usecase
+            .execute(self.user_id(), bot_id, body.url)
+            .await
+            .map_err(|e| {
+                self.audit("set_leader", bot_id, "error");
+                ApiError::from_domain("setting the leader's page", e)
+            })?;
+        let (status, answer) = match outcome {
+            SetLeaderUrlOutcome::Updated => ("updated", Self::ok(json!({ "status": "updated" }))),
+            SetLeaderUrlOutcome::Unchanged => {
+                ("unchanged", Self::ok(json!({ "status": "unchanged" })))
+            }
+            SetLeaderUrlOutcome::NotPaper => (
+                "not_paper",
+                Err(ApiError::Conflict(json!({
+                    "error": "not_paper",
+                    "message": "only a paper bot carries the page of the leader it replicates",
+                }))),
+            ),
+            SetLeaderUrlOutcome::BotNotFound => ("bot_not_found", Err(ApiError::NotFound)),
+        };
+        self.audit("set_leader", bot_id, status);
+        answer
     }
 
     // ---------------------------------------------------------------- templates
@@ -848,6 +909,35 @@ impl Handlers<'_> {
             body["status"].as_str().unwrap_or("unknown"),
         );
         Self::ok(body)
+    }
+
+    // ---------------------------------------------------------------- backtests
+
+    /// The backtests the public site does not carry, one row per template
+    /// without its curve, of the templates this account is listed.
+    pub async fn list_backtests(&self) -> ApiResult {
+        require(self.principal, READ)?;
+        let rows = self
+            .deps
+            .get_template_backtests_usecase
+            .list(self.role())
+            .await
+            .map_err(|e| ApiError::from_domain("listing the backtests", e))?;
+        Self::ok(json!({ "backtests": rows }))
+    }
+
+    /// One of them with its curve. An operator-only template answers a member
+    /// as one without a backtest does.
+    pub async fn get_backtest(&self, template: &str) -> ApiResult {
+        require(self.principal, READ)?;
+        let backtest = self
+            .deps
+            .get_template_backtests_usecase
+            .get(self.role(), template)
+            .await
+            .map_err(|e| ApiError::from_domain("reading the backtest", e))?
+            .ok_or(ApiError::NotFound)?;
+        Self::ok(backtest)
     }
 
     // ---------------------------------------------------------------- helpers

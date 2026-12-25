@@ -1,20 +1,15 @@
 import { useState } from "react";
 import type { Loaded } from "../api/hooks";
 import type { PaperFill, PaperFills } from "../api/types";
-import { AccountBadge, ErrorBanner, Loading } from "../components/ui";
+import { ErrorBanner, Loading } from "../components/ui";
 import { Facts } from "../components/Sea";
 import { useT } from "../i18n/locale";
 import { fillAction, fillKind } from "./fillKind";
 import { paperFillsCsv } from "./paperFillsCsv";
+import { coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone } from "./paperFormat";
 
 // How many rows the page lists at first and adds per press; the export carries every fill the API returned.
 const PAGE = 20;
-
-const fmtNum = (v: number, digits = 6) => Number(v.toPrecision(digits)).toString();
-const fmtUsd = (v: number) => `${v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}`;
-const fmtPnl = (v: number) => `${v > 0 ? "+" : ""}${fmtUsd(v)}`;
-const pnlTone = (v: number | null) => (v ? (v > 0 ? " buy" : " sell") : "");
-const coinOf = (symbol: string) => symbol.split(/[/:]/)[0]!.replace(/USDT$/, "");
 
 const two = (n: number) => String(n).padStart(2, "0");
 /** Local time the way an exchange's trade list writes it, the year only on another year's trades. */
@@ -86,10 +81,7 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
   return (
     <section>
       <div className="sec-head">
-        <div>
-          <h2>{p.title}</h2>
-          <AccountBadge paper />
-        </div>
+        <div className="hint">{p.hint}</div>
         <button
           type="button"
           className="btn"
@@ -98,9 +90,6 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
         >
           {p.exportCsv}
         </button>
-      </div>
-      <div className="hint" style={{ marginBottom: 12 }}>
-        {p.hint}
       </div>
       <ErrorBanner error={fills.error} onRetry={fills.reload} />
       {!d && fills.loading && <Loading what={p.loading} />}

@@ -64,6 +64,7 @@ fn params(hours: i64, balance: f64) -> SimParams {
         slippage: 0.0,
         min_notional: 0.0,
         maintenance_margin_rate: 0.0,
+        max_leverage: None,
         stale_close_hours: 24.0,
         replay: None,
     }
@@ -223,7 +224,27 @@ fn liquidation_stops_the_run() {
     let r = run(&c, &d, &params(3, 100.0)).unwrap();
     assert_eq!(r.liquidated_at, Some(4 * HOUR_MS));
     assert_eq!(r.final_equity, 0.0);
+    assert_eq!(r.balance.last(), Some(&(5 * HOUR_MS, 0.0)));
     assert!(r.worst_intrabar_drawdown >= 1.0);
+}
+
+#[test]
+fn balance_moves_when_pnl_is_realized() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({ "stop_loss": 0.12 }),
+    );
+    // Short from 100: under water at the first close, stopped at 112 after.
+    let d = data(&[(100.0, 105.0, 100.0, 105.0), (105.0, 113.0, 105.0, 110.0)]);
+    let r = run(&c, &d, &params(2, 1000.0)).unwrap();
+    assert_eq!(r.balance.len(), r.equity.len());
+    assert!((r.balance[0].1 - 1000.0).abs() < 1e-9);
+    assert!((r.equity[0].1 - 995.0).abs() < 1e-9);
+    assert!((r.balance[1].1 - 988.0).abs() < 1e-9);
+    assert_eq!(r.balance[1], r.equity[1]);
+    // The first hour's high marks the short at 105.
+    assert_eq!(r.low.len(), r.equity.len());
+    assert!((r.low[0].1 - 995.0).abs() < 1e-9);
 }
 
 #[test]
@@ -847,4 +868,50 @@ fn a_band_entry_fills_at_its_level_and_the_exit_moves_to_the_average_at_a_mark()
     );
     assert_eq!(r.fills[0].ts, 3 * HOUR_MS + 6 * MINUTE_MS);
     assert_eq!(r.fills[1].ts, 3 * HOUR_MS + 10 * MINUTE_MS);
+}
+
+/// A ladder walked through a crash inside one hour: 4% down in the second
+/// minute, back over the take-profit in the third.
+fn crash_minutes() -> Minutes {
+    let mut m = vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 100.0, 96.0, 96.0),
+        (96.0, 120.0, 96.0, 100.0),
+    ];
+    m.resize(60, (100.0, 100.0, 100.0, 100.0));
+    Minutes(m)
+}
+
+#[test]
+fn a_position_built_and_closed_inside_the_hour_can_liquidate() {
+    let d = data(&[(100.0, 120.0, 96.0, 100.0)]);
+    let c = minute_grid_cfg(None);
+    // One at 100, then 2, 4, 8 and 16 at 99 to 96: 26 under water at 96.
+    let rich = run_with(&c, &d, &params(1, 1000.0), Some(&crash_minutes())).unwrap();
+    assert_eq!(rich.liquidated_at, None);
+    assert!(rich.final_equity > 1000.0);
+    assert!(rich.low[0].1 < 1000.0, "the hour's low is the crash's");
+
+    let poor = run_with(&c, &d, &params(1, 20.0), Some(&crash_minutes())).unwrap();
+    assert_eq!(poor.liquidated_at, Some(3 * HOUR_MS + MINUTE_MS));
+    assert_eq!(poor.final_equity, 0.0);
+    assert_eq!(poor.equity.last(), Some(&(4 * HOUR_MS, 0.0)));
+}
+
+#[test]
+fn max_leverage_rejects_the_adds_the_margin_does_not_cover() {
+    let d = data(&[(100.0, 120.0, 96.0, 100.0)]);
+    let c = minute_grid_cfg(None);
+    let mut p = params(1, 100.0);
+    p.max_leverage = Some(10.0);
+    let r = run_with(&c, &d, &p, Some(&crash_minutes())).unwrap();
+    // 100 + 200 + 400 fits in ten times the equity, the add of 800 does not.
+    let adds = r.fills.iter().filter(|f| f.reason == Reason::Add).count();
+    assert_eq!(adds, 2);
+    // Both adds left are tried again in the third minute, which also dips to 96.
+    assert_eq!(r.margin_rejects, 4);
+    // The take-profit closes what was filled and never reverses.
+    let bought: f64 = r.fills[..3].iter().map(|f| f.qty).sum();
+    assert_eq!(r.fills[3].reason, Reason::TakeProfit);
+    assert!((r.fills[3].qty - bought).abs() < 1e-9);
 }
