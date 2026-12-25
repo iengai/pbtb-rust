@@ -348,7 +348,7 @@ async fn watch_spikes(
                 )
                 .await;
                 trader.held = state.account.positions.keys().cloned().collect();
-                let fills = trader.on_tickers(state, &t, now);
+                let fills = trader.on_tickers(state, &t, now, tick);
                 if !fills.is_empty() {
                     record(store, store::FILLS_LOG, &fills).await;
                     save(store, state).await;

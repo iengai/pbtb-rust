@@ -4,9 +4,9 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-25 -- spike delay counts from the snapshot mark
 
-**Changed.** Workspace 0.2.19. A trigger is due `delay_seconds` after its `check_seconds` mark, not after the millisecond its snapshot answered. Why: day-1 reconciliation (extraction thread) found that with the answer's own time, a check two marks on came due only if it answered later than the trigger did, so about half the entries waited a third mark (TRUST 8.97 s, INIT 6.05 s). The replay and the live paper then drift apart by a snapshot.
+**Changed.** Workspace 0.2.19. On paper a trigger is due `delay_seconds` after the `check_seconds` mark its snapshot was taken for, not after the millisecond the snapshot answered; a real account, whose passes are off the marks, keeps counting from the pass. Why: day-1 reconciliation (extraction thread) found that with the answer's own time, a check two marks on came due only if it answered later than the trigger did, so about half the entries waited a third mark (TRUST 8.97 s, INIT 6.05 s). The replay and the live paper then drift apart by a snapshot.
 
-**Verified.** Unit test: a trigger answered 91 ms past its mark is due two marks on.
+**Verified.** Unit test: a trigger answered 91 ms past its mark is due two marks on. Husky VVV compat identical.
 
 ## 2026-12-25 -- real accounts take spike entries and exchange-side stops
 

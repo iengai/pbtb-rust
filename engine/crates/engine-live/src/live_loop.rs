@@ -257,7 +257,8 @@ async fn watch_spikes(
         now,
     )
     .await;
-    let due = desk.snapshot(&spec, &listed, &held, now);
+    // A pass is not on the check marks: its own time is the mark.
+    let due = desk.snapshot(&spec, &listed, &held, now, now);
     let open: Vec<String> = due
         .iter()
         .filter(|d| !d.refused)
