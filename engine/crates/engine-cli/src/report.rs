@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use engine_core::domain::market::{DAY_MS, Ms};
 use engine_core::usecase::first_passage::{
-    Calendar, Cell, Class, Interval, Killer, Meta, Metric, Pairing, Rng, Run, SNAPSHOT_DAYS,
+    Calendar, Cell, Class, Dated, Interval, Killer, Meta, Metric, Pairing, Run, SNAPSHOT_DAYS,
     SeedStat, cell, killers, pair, parse_labels, parse_runs, regime_labels,
 };
 use serde::Serialize;
@@ -142,7 +142,7 @@ pub fn report(a: &ReportArgs) -> Result<()> {
             None => groups.push((key, vec![s])),
         }
     }
-    let mut rng = Rng::new(a.boot_seed);
+
     let mut tables = Vec::new();
     let mut paired: BTreeSet<&String> = BTreeSet::new();
     for (_, group) in &groups {
@@ -164,7 +164,12 @@ pub fn report(a: &ReportArgs) -> Result<()> {
         let mut configs = Vec::new();
         for (id, rows) in &by_config {
             configs.push(config_report(
-                id, rows, &labels, &order, a.horizons, &mut rng,
+                id,
+                rows,
+                &labels,
+                &order,
+                a.horizons,
+                a.boot_seed,
             )?);
         }
         let mut pairs = Vec::new();
@@ -175,6 +180,7 @@ pub fn report(a: &ReportArgs) -> Result<()> {
             let (Some(ra), Some(rb)) = (by_config.get(ca), by_config.get(cb)) else {
                 continue;
             };
+            let capital = ra[0].1.meta.capital;
             paired.insert(spec);
             let cal = Calendar::of(ra.iter().chain(rb.iter()).map(|(r, _)| r.start_ms))
                 .context("no starts")?;
@@ -184,14 +190,7 @@ pub fn report(a: &ReportArgs) -> Result<()> {
                     continue;
                 }
                 for &h in a.horizons {
-                    pairs.push(pair(
-                        &va,
-                        &vb,
-                        (&ra[0].1.meta, &rb[0].1.meta),
-                        &cal,
-                        (label, h),
-                        &mut rng,
-                    ));
+                    pairs.push(pair(&va, &vb, capital, &cal, (label, h), a.boot_seed));
                 }
             }
         }
@@ -221,14 +220,15 @@ pub fn report(a: &ReportArgs) -> Result<()> {
     Ok(())
 }
 
+/// The runs of `label`, each with its own file's data end.
 fn pick<'a>(
     rows: &[(&'a Run, &Source)],
     label: &str,
     labels: &BTreeMap<Ms, String>,
-) -> Vec<&'a Run> {
+) -> Vec<Dated<'a>> {
     rows.iter()
         .filter(|(r, _)| has_label(r, label, labels))
-        .map(|(r, _)| *r)
+        .map(|(r, s)| (*r, s.meta.data_end_ms))
         .collect()
 }
 
@@ -242,7 +242,7 @@ fn config_report(
     labels: &BTreeMap<Ms, String>,
     order: &[String],
     horizons: &[u32],
-    rng: &mut Rng,
+    boot_seed: u64,
 ) -> Result<ConfigReport> {
     let set = |f: fn(&Run) -> &String| -> Vec<String> {
         rows.iter()
@@ -257,11 +257,13 @@ fn config_report(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    // One meta decides capital and data end: a config split over files
-    // with different data ends would be judged on the earliest.
-    let metas: Vec<&Meta> = rows.iter().map(|(_, s)| &s.meta).collect();
-    let mut meta = metas[0].clone();
-    meta.data_end_ms = metas.iter().map(|m| m.data_end_ms).min().unwrap_or(0);
+    // The pool key makes capital equal across the files of a table.
+    let capital = rows[0].1.meta.capital;
+    let fallback: BTreeSet<String> = rows
+        .iter()
+        .flat_map(|(_, s)| s.meta.fallback_symbols())
+        .collect();
+
     let cal = Calendar::of(rows.iter().map(|(r, _)| r.start_ms)).context("no starts")?;
     let mut seen = BTreeSet::new();
     for (r, _) in rows {
@@ -271,16 +273,12 @@ fn config_report(
     }
     let mut cells = Vec::new();
     for label in order {
-        let runs: Vec<&Run> = rows
-            .iter()
-            .filter(|(r, _)| has_label(r, label, labels))
-            .map(|(r, _)| *r)
-            .collect();
+        let runs = pick(rows, label, labels);
         if runs.is_empty() {
             continue;
         }
         for &h in horizons {
-            cells.push(cell(&runs, &meta, &cal, (id, label, h), rng));
+            cells.push(cell(&runs, capital, &cal, (id, label, h), boot_seed));
         }
     }
     let all: Vec<&Run> = rows.iter().map(|(r, _)| *r).collect();
@@ -291,7 +289,7 @@ fn config_report(
         samples: set(|r| &r.sample),
         files,
         cells,
-        killers: killers(&all, &meta),
+        killers: killers(&all, &fallback),
     })
 }
 
@@ -389,7 +387,7 @@ fn text(o: &Output) -> String {
                         k.starts,
                         k.before_doubling,
                         if k.fallback_margin {
-                            "  (flat 2% margin)"
+                            "  (fallback margin rate)"
                         } else {
                             ""
                         }
