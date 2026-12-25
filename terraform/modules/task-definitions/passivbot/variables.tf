@@ -117,3 +117,9 @@ variable "memory" {
   type        = number
   default     = 400
 }
+
+variable "shared_closes" {
+  description = "Mount the host's volume of finalized 1m closes, which pb-runner's line-9 bots share so that a start does not download 90 days of them (runner D55)."
+  type        = bool
+  default     = false
+}

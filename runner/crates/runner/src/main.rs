@@ -700,6 +700,9 @@ async fn run_bot_v9(
             pb_exchange_bybit::bybit::ws::MAINNET_PUBLIC_LINEAR,
         ));
     }
+    if let Some(dir) = std::env::var_os("PB_SHARED_CLOSES").filter(|d| !d.is_empty()) {
+        runner.share_closes(dir.into());
+    }
     if let Some(tap) = paper {
         runner.set_paper_tap(tap);
     }
