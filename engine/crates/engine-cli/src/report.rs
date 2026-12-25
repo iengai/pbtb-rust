@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use engine_core::usecase::first_passage::{
-    Cell, Interval, Meta, Metric, Report, SeedStat, Source, build_report, parse_labels, parse_runs,
+    Cell, Interval, Meta, Metric, PAIR_CLASSES, Report, SeedStat, Source, build_report,
+    parse_labels, parse_runs,
 };
 
 /// Text of a file, gunzipped when it ends in `.gz`.
@@ -163,9 +164,6 @@ fn notes(cell: &Cell) -> String {
     out
 }
 
-/// Rows and columns of a pairing table.
-const CLASS_NAMES: [&str; 5] = ["doubled", "liquidated", "ruined", "open", "unsettled"];
-
 fn text(o: &Report) -> String {
     let mut s = String::new();
     let _ = writeln!(
@@ -198,7 +196,7 @@ fn text(o: &Report) -> String {
                     if cell.provisional { " PROVISIONAL" } else { "" },
                     pct(Some(cell.provisional_share)),
                     pct(cell.hourly_share),
-                    cell.intervals.get(&Metric::Doubled).map_or(0, |i| i.blocks),
+                    opt_count(cell.blocks),
                     opt_count(cell.liq_dates_seed0),
                     opt_count(cell.liq_dates_all),
                     notes(cell),
@@ -259,7 +257,7 @@ fn text(o: &Report) -> String {
             let _ = writeln!(
                 s,
                 "    A \\ B       {}",
-                CLASS_NAMES[..k]
+                PAIR_CLASSES[..k]
                     .iter()
                     .map(|c| format!("{c:>11}"))
                     .collect::<String>()
@@ -268,7 +266,7 @@ fn text(o: &Report) -> String {
                 let _ = writeln!(
                     s,
                     "    {:<10} {}",
-                    CLASS_NAMES[i],
+                    PAIR_CLASSES[i],
                     row[..k]
                         .iter()
                         .map(|n| format!("{n:>11}"))

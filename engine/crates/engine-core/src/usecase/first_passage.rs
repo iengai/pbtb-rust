@@ -635,6 +635,8 @@ pub struct Cell {
     pub seeds_dropped: Vec<u64>,
     /// `W` of the calendar behind the intervals (section 8.2).
     pub weeks: Option<usize>,
+    /// Independent blocks of `ceil(h / 7)` weeks among the complete starts.
+    pub blocks: Option<usize>,
 }
 
 /// Per start: the values of seeds >= 1, and seed 0's.
@@ -810,6 +812,14 @@ fn cell(
         unsettled,
         seeds_dropped: all_seeds.difference(&common).copied().collect(),
         weeks: cal.map(|c| c.weeks),
+        blocks: cal.map(|cal| {
+            let l = h.div_ceil(7).max(1) as usize;
+            starts
+                .iter()
+                .map(|&s| cal.week(s) / l)
+                .collect::<BTreeSet<_>>()
+                .len()
+        }),
     }
 }
 
@@ -907,6 +917,9 @@ fn index<'a>(runs: &[Dated<'a>], h: u32, capital: f64) -> BTreeMap<(Ms, u64), (&
         })
         .collect()
 }
+
+/// Rows and columns of a pairing table, in `table` order.
+pub const PAIR_CLASSES: [&str; 5] = ["doubled", "liquidated", "ruined", "open", "unsettled"];
 
 fn class_index(c: Option<Class>) -> usize {
     c.and_then(|c| Class::ALL.iter().position(|&x| x == c))
@@ -1371,9 +1384,9 @@ fn pair_calendar(union: &[Dated], a: &[Dated], b: &[Dated], h: u32) -> Option<Ca
     Calendar::of([first, last])
 }
 
-/// Days of BTC history to load before the first start: the 200 closes
-/// `regime_labels` needs, plus room for days without their 23:00 bar.
-pub const LABEL_LOOKBACK_DAYS: i64 = 210;
+/// Days of BTC history to load before the first start: the 200
+/// consecutive days `regime_labels` requires.
+pub const LABEL_LOOKBACK_DAYS: i64 = 200;
 
 /// Mondays 00:00 UTC in `[from, to]`: the fp1 starts.
 pub fn mondays(from: Ms, to: Ms) -> Vec<Ms> {
@@ -2009,5 +2022,14 @@ mod tests {
                 .iter()
                 .all(|k| k.before_doubling.is_none())
         );
+    }
+
+    #[test]
+    fn pair_class_names_follow_the_classes() {
+        for (i, k) in Class::ALL.iter().enumerate() {
+            assert_eq!(PAIR_CLASSES[i], k.name());
+            assert_eq!(class_index(Some(*k)), i);
+        }
+        assert_eq!(class_index(None), 4);
     }
 }

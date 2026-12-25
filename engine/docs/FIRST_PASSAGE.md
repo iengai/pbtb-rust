@@ -320,7 +320,7 @@ independent. The interval is a circular block bootstrap over the calendar:
   `round(p * (n - 1))`, counted from 0). The RNG is seeded from the cell's own
   runs, so that two cells with the same runs print the same interval and a cell's interval does not depend
   on what else is reported;
-- in a cell pooled over coins the value of a start is the pair (sum over its runs, number of its runs), and
+- in a cell pooled over coins (not yet implemented) the value of a start is the pair (sum over its runs, number of its runs), and
   a resample's statistic is the ratio of the two sums.
 
 The cell's number of independent blocks is the number of distinct `floor(week / L)` among its starts. With
