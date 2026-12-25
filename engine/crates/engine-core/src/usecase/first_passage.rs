@@ -1114,6 +1114,9 @@ pub struct Pairing {
     /// Seeds some such start lacks on either side, left out (seed 0 only
     /// when no seed >= 1 is compared).
     pub seeds_dropped: Vec<u64>,
+    /// The shortest `horizon_max_days` of either side's files when the
+    /// horizon exceeds it: every count and value is then n/a (section 5).
+    pub beyond_horizon: Option<u32>,
     /// Independent blocks among the paired starts (section 8.2).
     pub blocks: Option<usize>,
     /// The coins compared: those both configurations have.
@@ -1172,7 +1175,17 @@ fn pair(
     (coins, label, h): (&str, &str, u32),
     boot_seed: u64,
 ) -> Pairing {
-    let (ia, ib) = (index(a, h, capital), index(b, h, capital));
+    let beyond_horizon = a
+        .iter()
+        .chain(b)
+        .map(|(_, m)| m.horizon_max_days)
+        .filter(|&d| d < h)
+        .min();
+    let (ia, ib) = if beyond_horizon.is_none() {
+        (index(a, h, capital), index(b, h, capital))
+    } else {
+        (BTreeMap::new(), BTreeMap::new())
+    };
     // Every (coins, start) complete on both sides, with the seeds both
     // have there; one that shares none leaves no common seed.
     let (sa, sb) = (seed_sets(&ia), seed_sets(&ib));
@@ -1253,14 +1266,15 @@ fn pair(
         coins: coins.to_string(),
         label: label.to_string(),
         horizon: h,
-        weeks: cal.map(|c| c.weeks),
+        weeks: cal.filter(|_| any).map(|c| c.weeks),
         seeds: used.iter().copied().collect(),
         seeds_dropped: seen
             .difference(&used)
             .copied()
             .filter(|&s| s > 0 || !seeded)
             .collect(),
-        blocks: cal.map(|cal| block_count(cal, h, &starts)),
+        beyond_horizon,
+        blocks: cal.filter(|_| any).map(|cal| block_count(cal, h, &starts)),
         compared_coins: seeds_of
             .keys()
             .map(|k| k.0.to_string())
@@ -1354,12 +1368,10 @@ impl Source {
     pub fn parse(name: &str, meta_text: &str, runs_text: &str) -> Result<Source, String> {
         let mut meta = Meta::parse(meta_text)?;
         let (runs, mut absent) = parse_runs(runs_text).map_err(|e| format!("{name}: {e}"))?;
-        // 4.1 asks for `eq_d365` only when the runs reach that far.
-        if meta.raw["horizon_max_days"]
-            .as_f64()
-            .is_some_and(|d| d < 365.0)
-        {
-            absent.remove("eq_d365");
+        // A snapshot day beyond the simulated horizon is not a missing
+        // column (section 5).
+        for d in SNAPSHOT_DAYS.iter().filter(|&&d| d > meta.horizon_max_days) {
+            absent.remove(&format!("eq_d{d}"));
         }
         meta.missing.extend(absent);
         Ok(Source {
@@ -2397,11 +2409,18 @@ mod tests {
         assert!(src.meta.missing.contains("eq_d365"));
         let short = Source::parse(
             "s",
-            r#"{"schema":"fp1","capital":100,"horizon_max_days":365,"horizon_max_days":180,"data":{"end_ms":1}}"#,
+            r#"{"schema":"fp1","capital":100,"horizon_max_days":180,"data":{"end_ms":1}}"#,
             &format!("{base}\nfp1,c,x,1,0,0,\n"),
         )
         .unwrap();
         assert!(!short.meta.missing.contains("eq_d365"));
+        let ninety = Source::parse(
+            "s",
+            r#"{"schema":"fp1","capital":100,"horizon_max_days":90,"data":{"end_ms":1}}"#,
+            &format!("{base}\nfp1,c,x,1,0,0,\n"),
+        )
+        .unwrap();
+        assert!(!ninety.meta.missing.contains("eq_d180") && ninety.meta.missing.contains("eq_d90"));
     }
 
     #[test]
@@ -2619,6 +2638,13 @@ mod tests {
             (p.pairs, p.starts, p.table, p.seeds.len()),
             (None, None, None, 0)
         );
+        assert_eq!((p.weeks, p.blocks), (None, None));
+        let mut short = meta_until(day(400));
+        short.horizon_max_days = 90;
+        let rs: Vec<Dated> = b.iter().map(|r| (r, &short)).collect();
+        let p = pair(&ra, &rs, 100.0, Some(&cal), ("", "all", 180), 1);
+        assert_eq!((p.beyond_horizon, p.pairs, p.weeks), (Some(90), None, None));
+        assert!(p.diff.is_empty() && p.intervals.is_empty());
     }
 
     #[test]

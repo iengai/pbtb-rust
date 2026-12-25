@@ -322,6 +322,13 @@ fn text(o: &Report) -> String {
                 opt_count(p.weeks),
                 opt_count(p.blocks),
             );
+            if let Some(d) = p.beyond_horizon {
+                let _ = writeln!(
+                    s,
+                    "    n/a: the runs were simulated for {d} days, fewer than {}",
+                    p.horizon
+                );
+            }
             if p.coins == POOLED {
                 let _ = writeln!(s, "    coins compared: {}", p.compared_coins.join(","));
             }
