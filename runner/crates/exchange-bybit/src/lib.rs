@@ -107,6 +107,31 @@ impl Position {
     }
 }
 
+/// A conditional reduce-only market order that closes `qty` of the
+/// position once the last price reaches `trigger`: rising to it for a buy,
+/// falling to it for a sell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewStop {
+    pub client_id: String,
+    pub symbol: String,
+    pub side: Side,
+    pub pside: PositionSide,
+    pub qty: f64,
+    pub trigger: f64,
+}
+
+/// A conditional order still waiting for its trigger.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenStop {
+    pub id: String,
+    pub client_id: Option<String>,
+    pub symbol: String,
+    pub side: Side,
+    pub pside: PositionSide,
+    pub qty: f64,
+    pub trigger: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenOrder {
     pub id: String,
@@ -298,6 +323,20 @@ pub trait ExchangeClient: Send + Sync {
     /// Cancel by exchange id; an order that is already gone counts as
     /// cancelled with `already_gone` set (Python: `execute_cancellation`).
     async fn cancel_orders(&self, orders: &[(String, String)]) -> Vec<OrderResult<CancelAck>>;
+    /// Places conditional stops (see [`NewStop`]), one request each, sent
+    /// concurrently; they are cancelled with [`Self::cancel_orders`].
+    /// Default: a client without them refuses each.
+    async fn create_stops(&self, stops: &[NewStop]) -> Vec<OrderResult<OpenStop>> {
+        stops
+            .iter()
+            .map(|_| Err(ExchangeError::NotSupported("conditional stops".into())))
+            .collect()
+    }
+    /// The conditional orders waiting for their trigger. Default: a client
+    /// without them refuses.
+    async fn fetch_stops(&self) -> Result<Vec<OpenStop>, ExchangeError> {
+        Err(ExchangeError::NotSupported("conditional stops".into()))
+    }
     /// Hedge mode for the whole linear account (Bybit `switch-mode` 3;
     /// Python `update_exchange_config` = ccxt `set_position_mode(True)`),
     /// "not modified" tolerated.
