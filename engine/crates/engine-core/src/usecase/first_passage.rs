@@ -15,7 +15,7 @@ pub const SCHEMA: &str = "fp1";
 /// read for.
 pub const SNAPSHOT_DAYS: [u32; 5] = [30, 60, 90, 180, 365];
 /// Resamples behind every interval.
-pub const RESAMPLES: usize = 2_000;
+pub const RESAMPLES: usize = 20_000;
 const WEEK_MS: Ms = 7 * DAY_MS;
 
 /// One row of `runs.csv`: the facts of one simulated account.
@@ -53,6 +53,8 @@ pub struct Meta {
     pub raw: Value,
     pub capital: f64,
     pub data_end_ms: Ms,
+    /// `missing_columns`: runs.csv columns the producer could not fill.
+    pub missing: BTreeSet<String>,
 }
 
 impl Meta {
@@ -68,20 +70,33 @@ impl Meta {
         let data_end_ms = raw["data"]["end_ms"]
             .as_i64()
             .ok_or("meta: data.end_ms missing")?;
+        let missing = raw["missing_columns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(str::to_string))
+            .collect();
         Ok(Meta {
             raw,
             capital,
             data_end_ms,
+            missing,
         })
     }
 
-    /// The keys two files must agree on to share a table.
-    pub fn pool_key(&self) -> String {
+    /// The keys two files must agree on to share a table, and apart from
+    /// them the jitter, which matters only when the file has seeds >= 1
+    /// (`seeded`). `timed_entry = n/a` agrees with `after_test`.
+    pub fn pool_key(&self, seeded: bool) -> (String, Option<String>) {
         let r = &self.raw;
         let mm = &r["maintenance_margin"];
-        serde_json::json!([
+        let mut checks = r["checks"].clone();
+        if checks["timed_entry"] == "n/a" {
+            checks["timed_entry"] = Value::from("after_test");
+        }
+        let key = serde_json::json!([
             r["capital"],
-            r["checks"],
+            checks,
             mm["kind"],
             mm["rate"],
             mm["fallback_rate"],
@@ -89,14 +104,15 @@ impl Meta {
             r["funding"],
             r["slippage"],
             r["margin_refusal"],
-            r["jitter"],
         ])
-        .to_string()
+        .to_string();
+        (key, seeded.then(|| r["jitter"].to_string()))
     }
 
     /// Footnotes: non-conforming values, nonzero slippage, fallback-rate
-    /// symbols, then the file's notes.
-    pub fn footnotes(&self) -> Vec<String> {
+    /// symbols, missing columns, then the file's notes. `seeded`: the
+    /// file has seeds >= 1.
+    pub fn footnotes(&self, seeded: bool) -> Vec<String> {
         let r = &self.raw;
         let mut out = Vec::new();
         let mut want = |path: &str, v: &Value, ok: &str| {
@@ -111,11 +127,13 @@ impl Meta {
             "1m_extreme",
         );
         want("checks.intrabar", &r["checks"]["intrabar"], "adverse_first");
-        want(
-            "checks.timed_entry",
-            &r["checks"]["timed_entry"],
-            "after_test",
-        );
+        if r["checks"]["timed_entry"] != "n/a" {
+            want(
+                "checks.timed_entry",
+                &r["checks"]["timed_entry"],
+                "after_test",
+            );
+        }
         want(
             "maintenance_margin.kind",
             &r["maintenance_margin"]["kind"],
@@ -123,7 +141,9 @@ impl Meta {
         );
         want("funding", &r["funding"], "history");
         want("margin_refusal", &r["margin_refusal"], "notional_cap");
-        want("jitter.kind", &r["jitter"]["kind"], "first_leg_price");
+        if seeded {
+            want("jitter.kind", &r["jitter"]["kind"], "first_leg_price");
+        }
         if r["maintenance_margin"]["kind"] == "flat" {
             out.push(format!("flat rate {}", r["maintenance_margin"]["rate"]));
         }
@@ -135,6 +155,10 @@ impl Meta {
             let names: Vec<&str> = fallback.iter().map(String::as_str).collect();
             let rate = &r["maintenance_margin"]["fallback_rate"];
             out.push(format!("flat rate {rate} for {}", names.join(", ")));
+        }
+        if !self.missing.is_empty() {
+            let names: Vec<&str> = self.missing.iter().map(String::as_str).collect();
+            out.push(format!("missing columns: {}", names.join(", ")));
         }
         for n in r["notes"].as_array().into_iter().flatten() {
             out.push(n.as_str().map_or_else(|| n.to_string(), str::to_string));
@@ -295,13 +319,15 @@ impl Class {
     }
 }
 
-/// What a complete run gives at horizon `h` days.
+/// What a complete run gives at horizon `h` days. `None` where the
+/// records cannot tell: `class` when neither event happened and the
+/// day's equity is missing (ruined or open), `dipped` without `t_ruin_ms`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Outcome {
-    pub class: Class,
-    pub dead: bool,
-    pub dipped: bool,
-    pub ev: f64,
+    pub class: Option<Class>,
+    pub dead: Option<bool>,
+    pub dipped: Option<bool>,
+    pub ev: Option<f64>,
 }
 
 /// Whether the data cover `h` days from the run's start (section 5).
@@ -309,9 +335,8 @@ pub fn complete(run: &Run, h: u32, data_end_ms: Ms) -> bool {
     data_end_ms >= run.start_ms + Ms::from(h) * DAY_MS
 }
 
-/// Section 6 for a complete run. `None` when the run lacks the equity of
-/// day `h` and neither event settles it.
-pub fn outcome(run: &Run, h: u32, capital: f64) -> Option<Outcome> {
+/// Section 6 for a complete run; `missing` = the file's missing columns.
+pub fn outcome(run: &Run, h: u32, capital: f64, missing: &BTreeSet<String>) -> Outcome {
     let t = run.start_ms + Ms::from(h) * DAY_MS;
     let liq = run.t_liq_ms.filter(|&l| l < t);
     let doubled = run
@@ -319,35 +344,45 @@ pub fn outcome(run: &Run, h: u32, capital: f64) -> Option<Outcome> {
         .is_some_and(|d| d < t && run.t_liq_ms.is_none_or(|l| d < l));
     let eq = if liq.is_some() {
         Some(0.0)
+    } else if missing.contains(&format!("eq_d{h}")) {
+        None
     } else {
         run.eq.get(&h).copied()
     };
     let floor = 0.25 * capital;
     let class = if doubled {
-        Class::Doubled
+        Some(Class::Doubled)
     } else if liq.is_some() {
-        Class::Liquidated
-    } else if eq? < floor {
-        Class::Ruined
+        Some(Class::Liquidated)
     } else {
-        Class::Open
+        eq.map(|e| {
+            if e < floor {
+                Class::Ruined
+            } else {
+                Class::Open
+            }
+        })
     };
-    let eq_h = eq.unwrap_or(0.0);
-    let dead = liq.is_some() || eq.is_some_and(|e| e < floor);
-    let dipped = run
-        .t_ruin_ms
-        .is_some_and(|r| r < t && run.t_200_ms.is_none_or(|d| r < d));
+    let dead = if liq.is_some() {
+        Some(true)
+    } else {
+        eq.map(|e| e < floor)
+    };
+    let dipped = (!missing.contains("t_ruin_ms")).then(|| {
+        run.t_ruin_ms
+            .is_some_and(|r| r < t && run.t_200_ms.is_none_or(|d| r < d))
+    });
     let ev = match class {
-        Class::Doubled => 2.0,
-        Class::Liquidated => 0.0,
-        _ => eq_h / capital,
+        Some(Class::Doubled) => Some(2.0),
+        Some(Class::Liquidated) => Some(0.0),
+        _ => eq.map(|e| e / capital),
     };
-    Some(Outcome {
+    Outcome {
         class,
         dead,
         dipped,
         ev,
-    })
+    }
 }
 
 /// A metric of an outcome as a number, for shares and means.
@@ -388,15 +423,18 @@ impl Metric {
         }
     }
 
-    pub fn of(self, o: &Outcome) -> f64 {
+    /// `None` when the records cannot tell.
+    pub fn of(self, o: &Outcome) -> Option<f64> {
         let b = |x: bool| if x { 1.0 } else { 0.0 };
+        let is = |k: Class| o.class.map(|c| b(c == k));
         match self {
-            Metric::Doubled => b(o.class == Class::Doubled),
-            Metric::Liquidated => b(o.class == Class::Liquidated),
-            Metric::Ruined => b(o.class == Class::Ruined),
-            Metric::Open => b(o.class == Class::Open),
-            Metric::Dead => b(o.dead),
-            Metric::Dipped => b(o.dipped),
+            // The events alone decide these two.
+            Metric::Doubled => Some(b(o.class == Some(Class::Doubled))),
+            Metric::Liquidated => Some(b(o.class == Some(Class::Liquidated))),
+            Metric::Ruined => is(Class::Ruined),
+            Metric::Open => is(Class::Open),
+            Metric::Dead => o.dead.map(b),
+            Metric::Dipped => o.dipped.map(b),
             Metric::Ev => o.ev,
         }
     }
@@ -410,8 +448,9 @@ impl Rng {
     pub fn new(seed: u64) -> Rng {
         Rng(seed)
     }
-    /// The stream of one interval: `seed` mixed with a key naming the
-    /// interval, so a cell's bounds do not depend on what else is reported.
+    /// The stream of one interval: `seed` mixed with a key built from the
+    /// interval's own runs, so equal runs give equal bounds whatever else
+    /// is reported.
     pub fn keyed(seed: u64, key: &str) -> Rng {
         // FNV-1a.
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -530,6 +569,7 @@ impl SeedStat {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Cell {
     pub config_id: String,
+    pub coins: String,
     pub label: String,
     pub horizon: u32,
     pub complete: usize,
@@ -541,8 +581,9 @@ pub struct Cell {
     pub intervals: BTreeMap<Metric, Interval>,
     pub liq_dates_seed0: usize,
     pub liq_dates_all: usize,
-    /// Runs whose equity of the day was missing although the data cover it.
-    pub unreadable: usize,
+    /// Complete runs neither doubled nor liquidated whose equity of the
+    /// day is missing: ruined or open.
+    pub unsettled: usize,
 }
 
 /// Per start: the values of seeds >= 1, and seed 0's.
@@ -555,14 +596,18 @@ fn mean(v: &[f64]) -> Option<f64> {
 }
 
 /// The value of each start for `m`: its mean over seeds >= 1, or seed 0.
+/// Empty when any run cannot tell.
 fn start_values(outs: &[(&Run, Outcome)], m: Metric) -> Vec<(Ms, f64)> {
     let mut by: BySeed = BTreeMap::new();
     for (r, o) in outs {
+        let Some(v) = m.of(o) else {
+            return Vec::new();
+        };
         let e = by.entry(r.start_ms).or_default();
         if r.seed == 0 {
-            e.1 = Some(m.of(o));
+            e.1 = Some(v);
         } else {
-            e.0.push(m.of(o));
+            e.0.push(v);
         }
     }
     by.into_iter()
@@ -570,10 +615,14 @@ fn start_values(outs: &[(&Run, Outcome)], m: Metric) -> Vec<(Ms, f64)> {
         .collect()
 }
 
+/// All `None` when any run cannot tell.
 fn seed_stat(outs: &[(&Run, Outcome)], m: Metric) -> SeedStat {
     let mut per: BTreeMap<u64, Vec<f64>> = BTreeMap::new();
     for (r, o) in outs {
-        per.entry(r.seed).or_default().push(m.of(o));
+        let Some(v) = m.of(o) else {
+            return SeedStat::default();
+        };
+        per.entry(r.seed).or_default().push(v);
     }
     let seed0 = per.get(&0).and_then(|v| mean(v));
     let shares: Vec<f64> = per
@@ -593,31 +642,38 @@ fn utc_date(ms: Ms) -> Ms {
     ms.div_euclid(DAY_MS)
 }
 
-/// A run and the end of its own file's data.
-pub type Dated<'a> = (&'a Run, Ms);
+/// A run and its own file's meta.
+pub type Dated<'a> = (&'a Run, &'a Meta);
 
-/// One cell over `runs` (already narrowed to one config and label).
-/// Intervals draw from `Rng::keyed(boot_seed, ...)`.
+/// The run keys of `runs`, sorted: the seed of their intervals.
+fn runs_key<'a>(runs: impl Iterator<Item = &'a Run>) -> String {
+    let mut keys: Vec<String> = runs
+        .map(|r| format!("{}|{}|{}|{}", r.config_id, r.coins, r.start_ms, r.seed))
+        .collect();
+    keys.sort();
+    keys.join(";")
+}
+
+/// One cell over `runs` (already narrowed to one config, coins and
+/// label). Intervals draw from `Rng::keyed(boot_seed, <the cell's runs>)`.
 fn cell(
     runs: &[Dated],
     capital: f64,
     cal: &Calendar,
-    (config_id, label, h): (&str, &str, u32),
+    (config_id, coins, label, h): (&str, &str, &str, u32),
     boot_seed: u64,
 ) -> Cell {
     let mut outs = Vec::new();
     let mut incomplete = BTreeSet::new();
-    let mut unreadable = 0;
-    for &(r, end) in runs {
-        if !complete(r, h, end) {
+    for &(r, meta) in runs {
+        if !complete(r, h, meta.data_end_ms) {
             incomplete.insert(r.start_ms);
             continue;
         }
-        match outcome(r, h, capital) {
-            Some(o) => outs.push((r, o)),
-            None => unreadable += 1,
-        }
+        outs.push((r, outcome(r, h, capital, &meta.missing)));
     }
+    let unsettled = outs.iter().filter(|(_, o)| o.class.is_none()).count();
+    let key = runs_key(outs.iter().map(|(r, _)| *r));
     let starts: BTreeSet<Ms> = outs.iter().map(|(r, _)| r.start_ms).collect();
     let n = outs.len().max(1) as f64;
     let provisional_runs = outs.iter().filter(|(r, _)| r.provisional).count();
@@ -635,20 +691,20 @@ fn cell(
     let intervals = Metric::INTERVAL
         .iter()
         .map(|&m| {
-            let mut rng = Rng::keyed(boot_seed, &format!("{config_id}|{label}|{h}|{}", m.name()));
+            let mut rng = Rng::keyed(boot_seed, &format!("{h}|{}|{key}", m.name()));
             (m, block_interval(&start_values(&outs, m), cal, h, &mut rng))
         })
         .collect();
-    let t_of = |r: &Run| r.start_ms + Ms::from(h) * DAY_MS;
     let liq_dates = |seed0: bool| {
         outs.iter()
-            .filter(|(r, _)| !seed0 || r.seed == 0)
-            .filter_map(|(r, _)| r.t_liq_ms.filter(|&l| l < t_of(r)).map(utc_date))
+            .filter(|(r, o)| o.class == Some(Class::Liquidated) && (!seed0 || r.seed == 0))
+            .filter_map(|(r, _)| r.t_liq_ms.map(utc_date))
             .collect::<BTreeSet<_>>()
             .len()
     };
     Cell {
         config_id: config_id.to_string(),
+        coins: coins.to_string(),
         label: label.to_string(),
         horizon: h,
         complete: starts.len(),
@@ -660,7 +716,7 @@ fn cell(
         intervals,
         liq_dates_seed0: liq_dates(true),
         liq_dates_all: liq_dates(false),
-        unreadable,
+        unsettled,
     }
 }
 
@@ -727,22 +783,26 @@ fn killers(runs: &[&Run], fallback: &BTreeSet<String>) -> Vec<Killer> {
 pub struct Pairing {
     pub a: String,
     pub b: String,
+    pub coins: String,
     pub label: String,
     pub horizon: u32,
     pub pairs: usize,
     pub starts: usize,
-    /// `table[i][j]`: runs of class `Class::ALL[i]` in A and `Class::ALL[j]` in B.
-    pub table: [[usize; 4]; 4],
+    /// `table[i][j]`: runs of class `Class::ALL[i]` in A and `Class::ALL[j]`
+    /// in B; index 4 = unsettled (ruined or open).
+    pub table: [[usize; 5]; 5],
     pub starts_differing: usize,
     pub diff: BTreeMap<Metric, f64>,
     pub intervals: BTreeMap<Metric, Interval>,
 }
 
-fn class_index(c: Class) -> usize {
-    Class::ALL.iter().position(|&x| x == c).unwrap_or(3)
+fn class_index(c: Option<Class>) -> usize {
+    c.and_then(|c| Class::ALL.iter().position(|&x| x == c))
+        .unwrap_or(4)
 }
 
-/// Pairs `a` and `b` (each one config, one label) at horizon `h`.
+/// Pairs `a` and `b` (each one config on the same coins, one label) at
+/// horizon `h`. A metric either side cannot tell has no difference.
 fn pair(
     a: &[Dated],
     b: &[Dated],
@@ -753,18 +813,26 @@ fn pair(
 ) -> Pairing {
     let index = |runs: &[Dated]| -> BTreeMap<(Ms, u64), Outcome> {
         runs.iter()
-            .filter(|(r, end)| complete(r, h, *end))
-            .filter_map(|(r, _)| outcome(r, h, capital).map(|o| ((r.start_ms, r.seed), o)))
+            .filter(|(r, m)| complete(r, h, m.data_end_ms))
+            .map(|(r, m)| ((r.start_ms, r.seed), outcome(r, h, capital, &m.missing)))
             .collect()
     };
     let (ia, ib) = (index(a), index(b));
+    let paired_runs = |side: &[Dated]| {
+        runs_key(side.iter().map(|d| d.0).filter(|r| {
+            ia.contains_key(&(r.start_ms, r.seed)) && ib.contains_key(&(r.start_ms, r.seed))
+        }))
+    };
+    let key = format!("{}#{}", paired_runs(a), paired_runs(b));
+    let coins = a.first().map(|r| r.0.coins.clone()).unwrap_or_default();
     let name = |runs: &[Dated]| {
         runs.first()
             .map(|r| r.0.config_id.clone())
             .unwrap_or_default()
     };
     let (na, nb) = (name(a), name(b));
-    let mut table = [[0; 4]; 4];
+    let mut table = [[0; 5]; 5];
+    let mut unknown: BTreeSet<Metric> = BTreeSet::new();
     let mut differ = BTreeSet::new();
     let mut starts = BTreeSet::new();
     let mut per: BTreeMap<Metric, BySeed> = BTreeMap::new();
@@ -778,8 +846,12 @@ fn pair(
             differ.insert(k.0);
         }
         for m in Metric::INTERVAL {
+            let (Some(va), Some(vb)) = (m.of(oa), m.of(ob)) else {
+                unknown.insert(m);
+                continue;
+            };
             let e = per.entry(m).or_default().entry(k.0).or_default();
-            let d = m.of(oa) - m.of(ob);
+            let d = va - vb;
             if k.1 == 0 {
                 e.1 = Some(d);
             } else {
@@ -790,18 +862,22 @@ fn pair(
     let mut diff = BTreeMap::new();
     let mut intervals = BTreeMap::new();
     for (m, by_start) in per {
+        if unknown.contains(&m) {
+            continue;
+        }
         let values: Vec<(Ms, f64)> = by_start
             .into_iter()
             .filter_map(|(s, (seeded, zero))| mean(&seeded).or(zero).map(|v| (s, v)))
             .collect();
         let vs: Vec<f64> = values.iter().map(|v| v.1).collect();
         diff.insert(m, mean(&vs).unwrap_or(0.0));
-        let mut rng = Rng::keyed(boot_seed, &format!("{na}|{nb}|{label}|{h}|{}", m.name()));
+        let mut rng = Rng::keyed(boot_seed, &format!("{h}|{}|{key}", m.name()));
         intervals.insert(m, block_interval(&values, cal, h, &mut rng));
     }
     Pairing {
         a: na,
         b: nb,
+        coins,
         label: label.to_string(),
         horizon: h,
         pairs,
@@ -889,7 +965,7 @@ pub struct Source {
 pub struct ConfigReport {
     pub config_id: String,
     pub variants: Vec<String>,
-    pub coins: Vec<String>,
+    pub coins: String,
     pub samples: Vec<String>,
     pub files: Vec<String>,
     pub cells: Vec<Cell>,
@@ -930,20 +1006,29 @@ fn has_label(r: &Run, label: &str, labels: &BTreeMap<Ms, String>) -> bool {
     label == "all" || labels.get(&r.start_ms).is_some_and(|l| l == label)
 }
 
-/// The runs of `label`, each with its own file's data end.
+/// The runs of `label`, each with its own file's meta.
 fn pick<'a>(
-    rows: &[(&'a Run, &Source)],
+    rows: &[(&'a Run, &'a Source)],
     label: &str,
     labels: &BTreeMap<Ms, String>,
 ) -> Vec<Dated<'a>> {
     rows.iter()
         .filter(|(r, _)| has_label(r, label, labels))
-        .map(|(r, s)| (*r, s.meta.data_end_ms))
+        .map(|(r, s)| (*r, &s.meta))
         .collect()
 }
 
+/// Whether a label block holds every run of the config, so that `all`
+/// would repeat it.
+fn repeats(order: &[String], rows: &[(&Run, &Source)], labels: &BTreeMap<Ms, String>) -> bool {
+    order
+        .iter()
+        .filter(|l| *l != "all")
+        .any(|l| rows.iter().all(|(r, _)| has_label(r, l, labels)))
+}
+
 fn config_report(
-    id: &str,
+    (id, coins): (&str, &str),
     rows: &[(&Run, &Source)],
     labels: &BTreeMap<Ms, String>,
     order: &[String],
@@ -970,21 +1055,25 @@ fn config_report(
         .flat_map(|(_, s)| s.meta.fallback_symbols())
         .collect();
     let cal = Calendar::of(rows.iter().map(|(r, _)| r.start_ms)).ok_or("no starts")?;
+    let skip_all = repeats(order, rows, labels);
     let mut cells = Vec::new();
     for label in order {
+        if label == "all" && skip_all {
+            continue;
+        }
         let runs = pick(rows, label, labels);
         if runs.is_empty() {
             continue;
         }
         for &h in horizons {
-            cells.push(cell(&runs, capital, &cal, (id, label, h), boot_seed));
+            cells.push(cell(&runs, capital, &cal, (id, coins, label, h), boot_seed));
         }
     }
     let all: Vec<&Run> = rows.iter().map(|(r, _)| *r).collect();
     Ok(ConfigReport {
         config_id: id.to_string(),
         variants: set(|r| &r.variant),
-        coins: set(|r| &r.coins),
+        coins: coins.to_string(),
         samples: set(|r| &r.sample),
         files,
         cells,
@@ -992,10 +1081,15 @@ fn config_report(
     })
 }
 
+/// A table under construction: its pool key, its jitter once a file with
+/// seeds >= 1 has set it, and its files.
+type Group<'a> = (String, Option<String>, Vec<&'a Source>);
+
 /// The standard report (section 7) and the pairings of section 8.3 over
-/// `sources`. Files share a table only when their pool keys agree; a
-/// pair must name two configs of one table; a (start, seed) may appear
-/// once per config.
+/// `sources`. Files share a table only when their pool keys agree (the
+/// jitter only between files with seeds >= 1); a cell is one
+/// (config_id, coins, label, H); a pair must name two configs of one
+/// table and pairs each coins value they share; a run key may appear once.
 pub fn build_report(
     sources: &[Source],
     labels: &BTreeMap<Ms, String>,
@@ -1011,65 +1105,84 @@ pub fn build_report(
         }
     }
     let (first_label, order) = label_order(labels);
-    let mut groups: Vec<(String, Vec<&Source>)> = Vec::new();
+    let seeded = |s: &Source| s.runs.iter().any(|r| r.seed > 0);
+    let mut groups: Vec<Group> = Vec::new();
     for s in sources {
-        let key = s.meta.pool_key();
-        match groups.iter_mut().find(|g| g.0 == key) {
-            Some(g) => g.1.push(s),
-            None => groups.push((key, vec![s])),
+        let (key, jitter) = s.meta.pool_key(seeded(s));
+        let fits = |g: &Group| g.0 == key && (g.1.is_none() || jitter.is_none() || g.1 == jitter);
+        match groups.iter_mut().find(|g| fits(g)) {
+            Some(g) => {
+                if g.1.is_none() {
+                    g.1 = jitter;
+                }
+                g.2.push(s);
+            }
+            None => groups.push((key, jitter, vec![s])),
         }
     }
     let mut tables = Vec::new();
     let mut paired = BTreeSet::new();
-    for (_, group) in &groups {
+    for (_, _, group) in &groups {
         let mut footnotes: Vec<String> = Vec::new();
         for s in group {
-            for f in s.meta.footnotes() {
+            for f in s.meta.footnotes(seeded(s)) {
                 if !footnotes.contains(&f) {
                     footnotes.push(f);
                 }
             }
         }
-        let mut by_config: BTreeMap<&str, Vec<(&Run, &Source)>> = BTreeMap::new();
+        type Rows<'a> = Vec<(&'a Run, &'a Source)>;
+        let mut by_config: BTreeMap<(&str, &str), Rows> = BTreeMap::new();
         for s in group {
             for r in &s.runs {
-                by_config.entry(&r.config_id).or_default().push((r, *s));
+                by_config
+                    .entry((&r.config_id, &r.coins))
+                    .or_default()
+                    .push((r, *s));
             }
         }
-        for (id, rows) in &by_config {
+        for ((id, coins), rows) in &by_config {
             let mut seen = BTreeSet::new();
             for (r, _) in rows {
                 if !seen.insert((r.start_ms, r.seed)) {
                     return Err(format!(
-                        "{id}: start {} seed {} appears twice",
+                        "{id} on {coins}: start {} seed {} appears twice",
                         r.start_ms, r.seed
                     ));
                 }
             }
         }
         let mut configs = Vec::new();
-        for (id, rows) in &by_config {
+        for (key, rows) in &by_config {
             configs.push(config_report(
-                id, rows, labels, &order, horizons, boot_seed,
+                *key, rows, labels, &order, horizons, boot_seed,
             )?);
         }
         let mut out_pairs = Vec::new();
         for (ca, cb) in pairs {
-            let (Some(ra), Some(rb)) = (by_config.get(ca.as_str()), by_config.get(cb.as_str()))
-            else {
-                continue;
-            };
-            paired.insert((ca, cb));
-            let capital = ra[0].1.meta.capital;
-            let cal = Calendar::of(ra.iter().chain(rb.iter()).map(|(r, _)| r.start_ms))
-                .ok_or("no starts")?;
-            for label in &order {
-                let (va, vb) = (pick(ra, label, labels), pick(rb, label, labels));
-                if va.is_empty() || vb.is_empty() {
+            for ((id, coins), ra) in &by_config {
+                if id != ca {
                     continue;
                 }
-                for &h in horizons {
-                    out_pairs.push(pair(&va, &vb, capital, &cal, (label, h), boot_seed));
+                let Some(rb) = by_config.get(&(cb.as_str(), *coins)) else {
+                    continue;
+                };
+                paired.insert((ca, cb));
+                let capital = ra[0].1.meta.capital;
+                let cal = Calendar::of(ra.iter().chain(rb.iter()).map(|(r, _)| r.start_ms))
+                    .ok_or("no starts")?;
+                let skip_all = repeats(&order, ra, labels) && repeats(&order, rb, labels);
+                for label in &order {
+                    if label == "all" && skip_all {
+                        continue;
+                    }
+                    let (va, vb) = (pick(ra, label, labels), pick(rb, label, labels));
+                    if va.is_empty() || vb.is_empty() {
+                        continue;
+                    }
+                    for &h in horizons {
+                        out_pairs.push(pair(&va, &vb, capital, &cal, (label, h), boot_seed));
+                    }
                 }
             }
         }
@@ -1082,7 +1195,7 @@ pub fn build_report(
     for (ca, cb) in pairs {
         if !paired.contains(&(ca, cb)) {
             return Err(format!(
-                "pair {ca},{cb}: both configs must be in one table (same definitions)"
+                "pair {ca},{cb}: both configs must be in one table (same definitions) on the same coins"
             ));
         }
     }
@@ -1169,41 +1282,77 @@ mod tests {
         S + n * DAY_MS
     }
 
+    fn none() -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
+    fn meta_until(end: Ms) -> Meta {
+        Meta {
+            raw: Value::Null,
+            capital: 100.0,
+            data_end_ms: end,
+            missing: BTreeSet::new(),
+        }
+    }
+
     #[test]
     fn classes_follow_the_first_event_and_a_tie_is_liquidated() {
+        let m = none();
         let mut r = run(0);
-        assert_eq!(outcome(&r, 90, 100.0).unwrap().class, Class::Open);
+        assert_eq!(outcome(&r, 90, 100.0, &m).class, Some(Class::Open));
         r.t_200_ms = Some(day(10));
-        assert_eq!(outcome(&r, 90, 100.0).unwrap().class, Class::Doubled);
+        assert_eq!(outcome(&r, 90, 100.0, &m).class, Some(Class::Doubled));
         r.t_liq_ms = Some(day(10));
-        let o = outcome(&r, 90, 100.0).unwrap();
-        assert_eq!((o.class, o.dead, o.ev), (Class::Liquidated, true, 0.0));
-        r.t_liq_ms = Some(day(50));
-        let o = outcome(&r, 90, 100.0).unwrap();
+        let o = outcome(&r, 90, 100.0, &m);
         assert_eq!(
             (o.class, o.dead, o.ev),
-            (Class::Doubled, true, 2.0),
+            (Some(Class::Liquidated), Some(true), Some(0.0))
+        );
+        r.t_liq_ms = Some(day(50));
+        let o = outcome(&r, 90, 100.0, &m);
+        assert_eq!(
+            (o.class, o.dead, o.ev),
+            (Some(Class::Doubled), Some(true), Some(2.0)),
             "dead without cashing out"
         );
-        assert_eq!(outcome(&r, 30, 100.0).unwrap().class, Class::Doubled);
+        assert_eq!(outcome(&r, 30, 100.0, &m).class, Some(Class::Doubled));
         r.t_200_ms = None;
         r.eq.insert(30, 20.0);
-        let o = outcome(&r, 30, 100.0).unwrap();
-        assert_eq!((o.class, o.dead), (Class::Ruined, true));
-        assert!((o.ev - 0.2).abs() < 1e-12);
+        let o = outcome(&r, 30, 100.0, &m);
+        assert_eq!((o.class, o.dead), (Some(Class::Ruined), Some(true)));
+        assert!((o.ev.unwrap() - 0.2).abs() < 1e-12);
         // An event at the horizon's own instant is outside it.
         let mut r = run(0);
         r.t_200_ms = Some(day(90));
-        assert_eq!(outcome(&r, 90, 100.0).unwrap().class, Class::Open);
+        assert_eq!(outcome(&r, 90, 100.0, &m).class, Some(Class::Open));
+    }
+
+    #[test]
+    fn without_the_day_equity_only_the_events_decide() {
+        let mut r = run(0);
+        r.eq.clear();
+        let o = outcome(&r, 90, 100.0, &none());
+        assert_eq!((o.class, o.dead, o.ev), (None, None, None));
+        assert_eq!(Metric::Doubled.of(&o), Some(0.0));
+        assert_eq!(Metric::Liquidated.of(&o), Some(0.0));
+        assert_eq!(Metric::Open.of(&o), None);
+        r.t_liq_ms = Some(day(5));
+        let o = outcome(&r, 90, 100.0, &none());
+        assert_eq!((o.class, o.dead), (Some(Class::Liquidated), Some(true)));
+        // A declared missing column wins over a value in the row.
+        let r = run(0);
+        let m: BTreeSet<String> = ["eq_d90".to_string(), "t_ruin_ms".to_string()].into();
+        let o = outcome(&r, 90, 100.0, &m);
+        assert_eq!((o.class, o.dipped), (None, None));
     }
 
     #[test]
     fn a_fall_below_a_quarter_counts_as_a_dip_only_before_doubling() {
         let mut r = run(0);
         r.t_ruin_ms = Some(day(5));
-        assert!(outcome(&r, 90, 100.0).unwrap().dipped);
+        assert_eq!(outcome(&r, 90, 100.0, &none()).dipped, Some(true));
         r.t_200_ms = Some(day(3));
-        assert!(!outcome(&r, 90, 100.0).unwrap().dipped);
+        assert_eq!(outcome(&r, 90, 100.0, &none()).dipped, Some(false));
     }
 
     #[test]
@@ -1215,11 +1364,7 @@ mod tests {
 
     #[test]
     fn the_four_classes_add_up_to_the_starts() {
-        let meta = Meta {
-            raw: Value::Null,
-            capital: 100.0,
-            data_end_ms: day(400),
-        };
+        let meta = meta_until(day(400));
         let mut runs = Vec::new();
         for w in 0..40 {
             for seed in 0..3 {
@@ -1236,26 +1381,27 @@ mod tests {
                 runs.push(r);
             }
         }
-        let refs: Vec<Dated> = runs.iter().map(|r| (r, meta.data_end_ms)).collect();
+        let refs: Vec<Dated> = runs.iter().map(|r| (r, &meta)).collect();
         let cal = Calendar::of(runs.iter().map(|r| r.start_ms)).unwrap();
-        let c = cell(&refs, meta.capital, &cal, ("c", "all", 90), 1);
+        let c = cell(&refs, meta.capital, &cal, ("c", "x", "all", 90), 1);
         assert_eq!(c.complete, 40);
         let sum: f64 = Class::ALL
             .iter()
             .map(|k| {
-                let m = Metric::ALL[class_index(*k)];
+                let m = Metric::ALL[class_index(Some(*k))];
                 c.metrics[&m].seed0.unwrap()
             })
             .sum();
         assert!((sum - 1.0).abs() < 1e-12);
         assert!(c.intervals[&Metric::Doubled].lo.is_some());
         assert_eq!(c.intervals[&Metric::Doubled].blocks, 40usize.div_ceil(13));
-        let again = cell(&refs, meta.capital, &cal, ("c", "all", 90), 1);
-        assert_eq!(c, again, "same input, same output");
+        let again = cell(&refs, meta.capital, &cal, ("c", "x", "bear", 90), 1);
+        assert_eq!(c.intervals, again.intervals, "same runs, same interval");
         // A run whose own data stop short is incomplete, whatever the others' end.
+        let short_meta = meta_until(S);
         let mut short = refs.clone();
-        short[0].1 = S;
-        let c2 = cell(&short, meta.capital, &cal, ("c", "all", 90), 1);
+        short[0].1 = &short_meta;
+        let c2 = cell(&short, meta.capital, &cal, ("c", "x", "all", 90), 1);
         assert_eq!(
             (c2.complete, c2.incomplete),
             (40, 0),
@@ -1314,11 +1460,7 @@ mod tests {
 
     #[test]
     fn pairs_count_the_starts_that_change_class() {
-        let meta = Meta {
-            raw: Value::Null,
-            capital: 100.0,
-            data_end_ms: day(400),
-        };
+        let meta = meta_until(day(400));
         let a: Vec<Run> = (0..10)
             .map(|w| {
                 let mut r = run(0);
@@ -1333,9 +1475,8 @@ mod tests {
         }
         b[3].t_200_ms = None;
         b[3].t_liq_ms = Some(b[3].start_ms + DAY_MS);
-        let end = meta.data_end_ms;
-        let ra: Vec<Dated> = a.iter().map(|r| (r, end)).collect();
-        let mut rb: Vec<Dated> = b.iter().map(|r| (r, end)).collect();
+        let ra: Vec<Dated> = a.iter().map(|r| (r, &meta)).collect();
+        let mut rb: Vec<Dated> = b.iter().map(|r| (r, &meta)).collect();
         let cal = Calendar::of(a.iter().map(|r| r.start_ms)).unwrap();
         let p = pair(&ra, &rb, 100.0, &cal, ("all", 90), 1);
         assert_eq!((p.pairs, p.starts_differing), (10, 1));
@@ -1343,7 +1484,8 @@ mod tests {
         assert_eq!(p.table[0][1], 1);
         assert!((p.diff[&Metric::Doubled] - 0.1).abs() < 1e-12);
         // A start whose B data stop short is not paired.
-        rb[3].1 = S;
+        let short = meta_until(S);
+        rb[3].1 = &short;
         let p = pair(&ra, &rb, 100.0, &cal, ("all", 90), 1);
         assert_eq!((p.pairs, p.starts_differing), (9, 0));
     }
@@ -1417,5 +1559,82 @@ mod tests {
         let l: BTreeMap<Ms, String> =
             [(1, "bull".into()), (2, "bear".into()), (3, "bull".into())].into();
         assert_eq!(label_order(&l).1, ["bull", "bear", "all"]);
+    }
+
+    #[test]
+    fn cells_are_per_coins_and_all_is_not_repeated() {
+        let meta = |jitter: &str| {
+            Meta::parse(&format!(
+                r#"{{"schema":"fp1","capital":100,"data":{{"end_ms":{}}},"checks":{{"timed_entry":"n/a"}},"jitter":{{"kind":"{jitter}"}}}}"#,
+                S + 400 * DAY_MS
+            ))
+            .unwrap()
+        };
+        let runs = |coins: &str, seeds: u64| -> Vec<Run> {
+            (0..4)
+                .flat_map(|w| {
+                    (0..seeds).map(move |seed| {
+                        let mut r = run(seed);
+                        r.coins = coins.into();
+                        r.start_ms = S + w * WEEK_MS;
+                        r
+                    })
+                })
+                .collect()
+        };
+        let mut both = runs("ENA", 1);
+        both.extend(runs("HYPE", 1));
+        let plain = Source {
+            name: "plain".into(),
+            meta: meta("none"),
+            runs: both,
+        };
+        let seeded = Source {
+            name: "seeded".into(),
+            meta: meta("first_leg_price"),
+            runs: runs("SOL", 3)
+                .into_iter()
+                .map(|mut r| {
+                    r.config_id = "d".into();
+                    r
+                })
+                .collect(),
+        };
+        let bear: BTreeMap<Ms, String> = (0..4).map(|w| (S + w * WEEK_MS, "bear".into())).collect();
+        let rep = build_report(&[plain, seeded], &bear, &[90], &[], 1).unwrap();
+        assert_eq!(rep.tables.len(), 1, "seed-0 file with jitter none pools");
+        let t = &rep.tables[0];
+        assert!(
+            !t.footnotes
+                .iter()
+                .any(|f| f.contains("timed_entry") || f.contains("jitter")),
+            "{:?}",
+            t.footnotes
+        );
+        let ids: Vec<(&str, &str)> = t
+            .configs
+            .iter()
+            .map(|c| (c.config_id.as_str(), c.coins.as_str()))
+            .collect();
+        assert_eq!(ids, [("c", "ENA"), ("c", "HYPE"), ("d", "SOL")]);
+        for c in &t.configs {
+            let labels: Vec<&str> = c.cells.iter().map(|x| x.label.as_str()).collect();
+            assert_eq!(labels, ["bear"], "all holds the same runs as bear");
+        }
+    }
+
+    #[test]
+    fn liquidation_dates_count_liquidated_runs_only() {
+        let meta = meta_until(day(400));
+        let mut a = run(0);
+        a.t_200_ms = Some(day(2));
+        a.t_liq_ms = Some(day(20));
+        let mut b = run(0);
+        b.start_ms += WEEK_MS;
+        b.t_liq_ms = Some(b.start_ms + 3 * DAY_MS);
+        let refs: Vec<Dated> = vec![(&a, &meta), (&b, &meta)];
+        let cal = Calendar::of([a.start_ms, b.start_ms]).unwrap();
+        let c = cell(&refs, 100.0, &cal, ("c", "x", "all", 90), 1);
+        assert_eq!((c.liq_dates_seed0, c.liq_dates_all), (1, 1));
     }
 }

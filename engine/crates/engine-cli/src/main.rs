@@ -175,7 +175,11 @@ enum Cmd {
         /// Only these config ids.
         #[arg(long = "config", value_delimiter = ',')]
         configs: Vec<String>,
-        /// Paired comparison `A,B` of two config ids; repeatable.
+        /// Only these `coins` values.
+        #[arg(long, value_delimiter = ',')]
+        coins: Vec<String>,
+        /// Paired comparison `A,B` of two config ids on each coins value
+        /// they share; repeatable.
         #[arg(long)]
         pair: Vec<String>,
         #[arg(long)]
@@ -262,6 +266,7 @@ fn main() -> Result<()> {
             labels,
             horizons,
             configs,
+            coins,
             pair,
             json,
             boot_seed,
@@ -271,6 +276,7 @@ fn main() -> Result<()> {
             labels: labels.as_deref(),
             horizons: &horizons,
             configs: &configs,
+            coins: &coins,
             pairs: &pair,
             json,
             boot_seed,

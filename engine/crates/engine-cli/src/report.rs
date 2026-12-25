@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use engine_core::usecase::first_passage::{
-    Class, Interval, Meta, Metric, Report, SeedStat, Source, build_report, parse_labels, parse_runs,
+    Interval, Meta, Metric, Report, SeedStat, Source, build_report, parse_labels, parse_runs,
 };
 
 /// Text of a file, gunzipped when it ends in `.gz`.
@@ -47,6 +47,7 @@ pub struct ReportArgs<'a> {
     pub labels: Option<&'a Path>,
     pub horizons: &'a [u32],
     pub configs: &'a [String],
+    pub coins: &'a [String],
     pub pairs: &'a [String],
     pub json: bool,
     pub boot_seed: u64,
@@ -68,6 +69,9 @@ pub fn report(a: &ReportArgs) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         if !a.configs.is_empty() {
             runs.retain(|r| a.configs.contains(&r.config_id));
+        }
+        if !a.coins.is_empty() {
+            runs.retain(|r| a.coins.contains(&r.coins));
         }
         sources.push(Source {
             name: path.display().to_string(),
@@ -97,11 +101,11 @@ pub fn report(a: &ReportArgs) -> Result<()> {
 }
 
 fn pct(v: Option<f64>) -> String {
-    v.map_or("-".into(), |x| format!("{:.1}%", x * 100.0))
+    v.map_or("n/a".into(), |x| format!("{:.1}%", x * 100.0))
 }
 
 fn num(v: Option<f64>) -> String {
-    v.map_or("-".into(), |x| format!("{x:.3}"))
+    v.map_or("n/a".into(), |x| format!("{x:.3}"))
 }
 
 fn stat(m: Metric, s: &SeedStat, i: Option<&Interval>) -> String {
@@ -127,11 +131,14 @@ fn stat(m: Metric, s: &SeedStat, i: Option<&Interval>) -> String {
     out
 }
 
+/// Rows and columns of a pairing table.
+const CLASS_NAMES: [&str; 5] = ["doubled", "liquidated", "ruined", "open", "unsettled"];
+
 fn text(o: &Report) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "fp1 report; intervals: circular block bootstrap, {} resamples, seed {}",
+        "fp1 report; intervals: circular block bootstrap, {} resamples, RNG from each cell's runs and seed {}",
         o.resamples, o.bootstrap_seed
     );
     for (n, t) in o.tables.iter().enumerate() {
@@ -145,7 +152,7 @@ fn text(o: &Report) -> String {
                 "\n## {}  variant {}  coins {}  sample {}",
                 c.config_id,
                 c.variants.join("|"),
-                c.coins.join("|"),
+                c.coins,
                 c.samples.join("|")
             );
             for cell in &c.cells {
@@ -162,8 +169,8 @@ fn text(o: &Report) -> String {
                     cell.intervals.get(&Metric::Doubled).map_or(0, |i| i.blocks),
                     cell.liq_dates_seed0,
                     cell.liq_dates_all,
-                    if cell.unreadable > 0 {
-                        format!("  {} runs without that day's equity", cell.unreadable)
+                    if cell.unsettled > 0 {
+                        format!("\n    unsettled (ruined or open): {} runs", cell.unsettled)
                     } else {
                         String::new()
                     },
@@ -201,30 +208,31 @@ fn text(o: &Report) -> String {
         for p in &t.pairs {
             let _ = writeln!(
                 s,
-                "\n## pair {} vs {}, {} d{}: {} pairs over {} starts, {} starts differ",
-                p.a, p.b, p.label, p.horizon, p.pairs, p.starts, p.starts_differing
+                "\n## pair {} vs {} on {}, {} d{}: {} pairs over {} starts, {} starts differ",
+                p.a, p.b, p.coins, p.label, p.horizon, p.pairs, p.starts, p.starts_differing
             );
             let _ = writeln!(
                 s,
                 "    A \\ B       {}",
-                Class::ALL.map(|c| format!("{:>11}", c.name())).join("")
+                CLASS_NAMES.map(|c| format!("{c:>11}")).join("")
             );
             for (i, row) in p.table.iter().enumerate() {
                 let _ = writeln!(
                     s,
                     "    {:<10} {}",
-                    Class::ALL[i].name(),
+                    CLASS_NAMES[i],
                     row.map(|n| format!("{n:>11}")).join("")
                 );
             }
-            for (m, d) in &p.diff {
-                let f = if *m == Metric::Ev { num } else { pct };
-                let i = p.intervals.get(m);
+            for m in Metric::INTERVAL {
+                let f = if m == Metric::Ev { num } else { pct };
+                let d = p.diff.get(&m).copied();
+                let i = p.intervals.get(&m);
                 let iv = match i.and_then(|i| i.lo.zip(i.hi)) {
                     Some((lo, hi)) => format!("{} .. {}", f(Some(lo)), f(Some(hi))),
                     None => "n/a".into(),
                 };
-                let _ = writeln!(s, "    A - B {:<10} {:>7}  90% {iv}", m.name(), f(Some(*d)));
+                let _ = writeln!(s, "    A - B {:<10} {:>7}  90% {iv}", m.name(), f(d));
             }
         }
     }

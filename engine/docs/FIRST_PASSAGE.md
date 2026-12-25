@@ -133,8 +133,8 @@ available".
 |---|---|---|
 | `schema` | str | `fp1` |
 | `variant` | str | human label of the configuration |
-| `config_id` | str | identifier chosen by the producer: equal for equal (strategy config, simulation parameters), different otherwise. It never encodes start, end or seed |
-| `coins` | str | the symbol for a single-coin strategy, otherwise a universe name |
+| `config_id` | str | identifier chosen by the producer: equal for equal (strategy config, simulation parameters), different otherwise. It never encodes the coin, the start, the end or the seed |
+| `coins` | str | the symbol for a single-coin run, otherwise a universe name |
 | `sample` | str | name of the start set |
 | `leverage` | float | 3.7 |
 | `start_ms` | int | |
@@ -162,8 +162,11 @@ available".
 | `dropped_triggers` | int | section 9 |
 | `provisional` | 0 or 1 | 3.8 |
 
-A converter for an older table leaves a column empty when the source lacks it and lists the gaps under
-`notes` in the meta file. A converter that cannot tell whether a run used hourly bars sets
+A run is identified by (`config_id`, `coins`, `start_ms`, `seed`). A file does not hold two rows with the
+same four values.
+
+A converter for an older table leaves a column empty when the source lacks it and names the column under
+`missing_columns` in the meta file. A converter that cannot tell whether a run used hourly bars sets
 `provisional = 1`.
 
 ### 4.2 `meta.json` (one per runs file)
@@ -190,12 +193,15 @@ A converter for an older table leaves a column empty when the source lacks it an
   "jitter": {"kind": "first_leg_price", "half_width": 0.0005, "hash": "blake2b-8"},
   "data": {"source": "bybit-linear", "end_ms": 0, "hash": "..."},
   "triggers": {"file_sha256": "...", "runup_checks_without_minutes": 0},
+  "missing_columns": [],
   "notes": []
 }
 ```
 
 `data.end_ms` is the time up to which the simulator had data. `triggers` is present only when a trigger
-file was used.
+file was used. `missing_columns` names the runs.csv columns that the producer could not fill. The report
+prints n/a, never 0, for every value that depends on one of them (for example `dipped` without
+`t_ruin_ms`, or `ev` without `eq_dH`).
 
 Values that mark a file as non-conforming:
 
@@ -211,12 +217,16 @@ Values that mark a file as non-conforming:
 | `margin_refusal` | `none` | |
 | `jitter.kind` | anything else, for seeds >= 1 | |
 
+`checks.timed_entry` is `n/a` for a strategy without timed entries, and `jitter.kind` is `none` in a file
+that holds only seed 0. Neither is a deviation, neither prints a footnote, and neither blocks pooling.
+
 ### 4.3 `regime_labels.csv`
 
 Columns: `start_ms, date, btc_close_prev, sma200_prev, ratio, label`.
 
 - `btc_close_prev` = close of the last completed UTC daily bar before the start (for a Monday start,
-  Sunday's bar). Source: Bybit BTCUSDT linear.
+  Sunday's bar). Source: Bybit BTCUSDT linear, from the 1h store and, for days before the store begins,
+  from Bybit's public kline files.
 - `sma200_prev` = mean of the last 200 completed daily closes, that bar included.
 - `ratio = btc_close_prev / sma200_prev`. `label` is `bear` if `ratio < 1`, else `bull`.
 
@@ -246,15 +256,16 @@ The four are exclusive and exhaustive. Further values per run:
 
 ## 7. Standard report
 
-A cell is (config_id, regime label or `all`, H). The standard horizons are 30, 90 and 180 days. Per cell
-the report prints:
+A cell is (config_id, coins, regime label or `all`, H). The standard horizons are 30, 90 and 180 days. Per
+cell the report prints:
 
 - complete starts, incomplete starts, the share of provisional runs, and the mean of
   `hourly_hours / held_hours`. A cell that contains provisional runs is marked provisional;
 - for doubled, liquidated, ruined, open, dead, dipped and ev: the seed-0 value, then the mean and the
   minimum to maximum over seeds >= 1;
 - a 90% interval for doubled, dead and ev, and the number of independent blocks behind it (8.2);
-- the number of distinct UTC dates of `t_liq`, for seed 0 and over all seeds;
+- the number of distinct UTC dates of `t_liq` among the runs classed liquidated, for seed 0 and over all
+  seeds;
 - the coin scope, the sample name and every footnote from the meta file.
 
 For the high-risk tier, cells whose label equals the label of the latest start in the labels file are
@@ -267,7 +278,12 @@ Pooling guard: runs files appear in one table only if their meta agree on `capit
 `maintenance_margin` (kind and rates), `fees`, `funding`, `slippage`, `margin_refusal` and `jitter`.
 Otherwise the report prints separate tables, each with its footnotes.
 
-The report prints text tables and, on request, the same content as JSON.
+The report prints text tables and, on request, the same content as JSON. An `all` block that holds the
+same runs as a label block is not printed again.
+
+Pooling over coins happens only on request. The report then pools the `coins` values of one `config_id`
+into one cell, states how many coins it pools and names them, and prints the number of runs beside the
+number of distinct starts. A share is taken over runs.
 
 ## 8. Uncertainty
 
@@ -284,7 +300,11 @@ independent. The interval is a circular block bootstrap over the calendar:
 - one resample draws `ceil(W / L)` block origins uniformly from the `W` weeks and takes the cell's
   complete starts that fall in each block (a start counts once per block that covers it). A resample
   without starts is drawn again;
-- 2,000 resamples, 5th and 95th percentiles of the resample means, fixed RNG seed stated in the output.
+- 20,000 resamples, 5th and 95th percentiles of the resample means. The RNG is seeded from the cell's own
+  runs, so that two cells with the same runs print the same interval and a cell's interval does not depend
+  on what else is reported;
+- in a cell pooled over coins the value of a start is the pair (sum over its runs, number of its runs), and
+  a resample's statistic is the ratio of the two sums.
 
 The cell's number of independent blocks is the number of distinct `floor(week / L)` among its starts. With
 fewer than 3 the interval is printed as n/a.
