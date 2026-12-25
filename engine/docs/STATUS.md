@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-25 -- real accounts take spike entries and exchange-side stops
+
+**Changed.** Workspace 0.2.18. `engine-live` on a real key no longer refuses `entry.spike`, `exit.scale_out` or `exit.stop_loss`. Spike signals run through `SpikeDesk`, shared with paper, so both judge the same snapshots alike. The stop rests on Bybit as a conditional market order per held position; a price past it for 5 s with the position still held closes it at the market. `pb-exchange-bybit` gains `create_stops` / `fetch_stops` (defaults refuse). Still refused live: `add_mode: scan`, band / pullback, no symbols without spike. Why: kk wants the candidate Mark S. rule (marks-h2s-k3-ru) able to run on a real account; whether it gets real money is decided after the 12-30 comparison.
+
+**Verified.** Fake-exchange tests: a spike opens at the market, its first part and stop are placed, the stop follows the held size, a triggered stop flattens and cancels the rest, a stop that did not fire is backed by a market close, nothing opens while the exchange differs. Husky VVV backtest compat identical.
+
+**Next.** Paper first; no bot has `live.real_money` with these rules.
+
 ## 2026-12-24 -- run-up rule reads a late symbol's hour bars at its trigger
 
 **Changed.** Workspace 0.2.17. Under `max_runup`, a trigger on a symbol without hour bars (it passed the table only after the start) has them read right after the snapshot, and the rule is judged again at `due` (refused `runup` there). Trigger lines carry `runup_hours`. Why: otherwise such a symbol's low stands too high for 14 days after each restart, so signals the rule should skip get in (extraction thread).

@@ -1,0 +1,187 @@
+//! `entry.spike`'s signals, for paper and real accounts alike: the
+//! whole-market watch, the run-up lows, the jumps waiting for their delay,
+//! the bot's symbol table, and the log of what it saw. Which jumps open, and
+//! how, is the trader's.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use engine_core::domain::market::{MINUTE_MS, Ms};
+use engine_core::domain::spike::{RunupLows, SpikeWatch, SymbolFacts, Ticker, Trigger, refusal};
+use engine_core::domain::strategy::SpikeEntry;
+
+/// One line of a spike bot's log: a jump (`trigger`), with its prices, 24h
+/// change, the table's `ath`, `circ_ratio` and `circ_fd`, and why it was
+/// refused (the first rule failed, `held` or `pending`), or a jump whose
+/// delay ran out (`due`), with whether it opened. Bid and ask are the
+/// ticker's best.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct SpikeEvent {
+    pub ts: Ms,
+    pub symbol: String,
+    pub kind: &'static str,
+    pub price: f64,
+    pub bid: Option<f64>,
+    pub ask: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_24h: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ath: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circ_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circ_fd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened: Option<bool>,
+    /// `stop`: the resting stop's trigger the snapshot reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<f64>,
+    /// Under `max_runup`, at `trigger` and `due`: the symbol's low over its
+    /// span before the trigger's minute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runup_low: Option<f64>,
+    /// `trigger` under `max_runup`: whether that low took the symbol's hour
+    /// bars (`false`: only the snapshots since the start; the hour bars are
+    /// read before the trigger comes due, and `due` judges it again).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runup_hours: Option<bool>,
+}
+
+/// A jump whose delay ran out at this snapshot, on a listed symbol:
+/// `refused` when `max_runup`, judged again, refuses it now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Due {
+    pub symbol: String,
+    pub runup_low: Option<f64>,
+    pub refused: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct SpikeDesk {
+    pub watch: SpikeWatch,
+    /// `entry.spike.max_runup`'s lows.
+    pub runup: RunupLows,
+    pub pending: Vec<Trigger>,
+    pub facts: BTreeMap<String, SymbolFacts>,
+    /// What the watch saw and did, for the caller to keep and clear.
+    pub log: Vec<SpikeEvent>,
+}
+
+impl SpikeDesk {
+    /// One whole-market snapshot of the `listed` symbols at `now`: logs each
+    /// jump, refused (`held` for a symbol in `held`) or waiting for its
+    /// delay, and returns the jumps due now.
+    pub fn snapshot(
+        &mut self,
+        spec: &SpikeEntry,
+        listed: &BTreeMap<String, Ticker>,
+        held: &BTreeSet<String>,
+        now: Ms,
+    ) -> Vec<Due> {
+        let minute = now.div_euclid(MINUTE_MS) * MINUTE_MS;
+        if let Some(r) = spec.max_runup {
+            self.runup.roll(now, r.span());
+            for (s, t) in listed {
+                self.runup.add(s, minute, t.price);
+            }
+        }
+        for t in self.watch.observe(spec, now, listed) {
+            let tk = listed[&t.symbol];
+            let runup_low = spec
+                .max_runup
+                .and_then(|r| self.runup.low_before(&t.symbol, minute, r.span()));
+            let refused = if held.contains(&t.symbol) {
+                Some("held")
+            } else if self.pending.iter().any(|p| p.symbol == t.symbol) {
+                Some("pending")
+            } else {
+                refusal(spec, &tk, t.high, runup_low, self.facts.get(&t.symbol))
+            };
+            let f = self.facts.get(&t.symbol);
+            self.log.push(SpikeEvent {
+                ts: now,
+                symbol: t.symbol.clone(),
+                kind: "trigger",
+                price: tk.price,
+                bid: tk.bid,
+                ask: tk.ask,
+                low: Some(t.low),
+                high: Some(t.high),
+                change_24h: Some(tk.change_24h),
+                ath: f.and_then(|f| f.ath),
+                circ_ratio: f.and_then(|f| f.circ_ratio),
+                circ_fd: f.and_then(|f| f.circ_fd),
+                refused,
+                opened: None,
+                stop: None,
+                runup_low,
+                runup_hours: spec.max_runup.map(|_| self.runup.has_hours(&t.symbol)),
+            });
+            if refused.is_none() {
+                self.pending.push(Trigger { runup_low, ..t });
+            }
+        }
+        let (due, wait): (Vec<Trigger>, Vec<Trigger>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|t| t.due <= now);
+        self.pending = wait;
+        due.into_iter()
+            .filter(|t| listed.contains_key(&t.symbol))
+            .map(|t| {
+                // `max_runup` again, with what arrived since the trigger
+                // (the hour bars of a symbol that had none); the trigger's
+                // own low stands for minutes a roll since has folded into an
+                // hour still partly after the trigger's minute.
+                let Some(r) = spec.max_runup else {
+                    return Due {
+                        symbol: t.symbol,
+                        runup_low: None,
+                        refused: false,
+                    };
+                };
+                let minute = t.ts.div_euclid(MINUTE_MS) * MINUTE_MS;
+                let low = self
+                    .runup
+                    .low_before(&t.symbol, minute, r.span())
+                    .into_iter()
+                    .chain(t.runup_low)
+                    .reduce(f64::min);
+                Due {
+                    refused: low.is_some_and(|l| t.price / l - 1.0 >= r.limit),
+                    symbol: t.symbol,
+                    runup_low: low,
+                }
+            })
+            .collect()
+    }
+
+    /// Logs the `due` jumps at `now`, each with whether it opened.
+    pub fn log_due(
+        &mut self,
+        due: &[Due],
+        listed: &BTreeMap<String, Ticker>,
+        opened: &dyn Fn(&str) -> bool,
+        now: Ms,
+    ) {
+        for d in due {
+            let tk = listed[&d.symbol];
+            self.log.push(SpikeEvent {
+                ts: now,
+                symbol: d.symbol.clone(),
+                kind: "due",
+                price: tk.price,
+                bid: tk.bid,
+                ask: tk.ask,
+                refused: d.refused.then_some("runup"),
+                opened: Some(opened(&d.symbol)),
+                runup_low: d.runup_low,
+                ..SpikeEvent::default()
+            });
+        }
+    }
+}

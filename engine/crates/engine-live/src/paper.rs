@@ -12,7 +12,7 @@ use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
-use engine_core::domain::spike::{RunupLows, SpikeWatch, SymbolFacts, Ticker, Trigger, refusal};
+use engine_core::domain::spike::Ticker;
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
@@ -20,6 +20,8 @@ use engine_core::usecase::matching::{Liquidity, match_bar};
 
 use crate::envelope::PaperParams;
 use crate::intraday;
+use crate::spike_desk::SpikeDesk;
+pub use crate::spike_desk::SpikeEvent;
 use crate::store::PaperState;
 
 /// A [`Broker`] over the paper account. Market orders fill at the price the
@@ -135,49 +137,6 @@ impl Broker for PaperBroker<'_> {
     }
 }
 
-/// One line of a spike bot's log: a jump (`trigger`), with its prices, 24h
-/// change, the table's `ath`, `circ_ratio` and `circ_fd`, and why it was
-/// refused (the first rule failed, `held` or `pending`), or a jump whose
-/// delay ran out (`due`), with whether it opened. Bid and ask are the
-/// ticker's best.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
-pub struct SpikeEvent {
-    pub ts: Ms,
-    pub symbol: String,
-    pub kind: &'static str,
-    pub price: f64,
-    pub bid: Option<f64>,
-    pub ask: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub low: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub high: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub change_24h: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ath: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub circ_ratio: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub circ_fd: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub refused: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub opened: Option<bool>,
-    /// `stop`: the resting stop's trigger the snapshot reached.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stop: Option<f64>,
-    /// Under `max_runup`, at `trigger` and `due`: the symbol's low over its
-    /// span before the trigger's minute.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub runup_low: Option<f64>,
-    /// `trigger` under `max_runup`: whether that low took the symbol's hour
-    /// bars (`false`: only the snapshots since the start; the hour bars are
-    /// read before the trigger comes due, and `due` judges it again).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub runup_hours: Option<bool>,
-}
-
 /// Drives the strategy on the paper account.
 pub struct PaperTrader {
     pub cfg: StrategyConfig,
@@ -189,15 +148,8 @@ pub struct PaperTrader {
     pub prices: BTreeMap<String, f64>,
     /// Open time of the last 1h bar fed per symbol.
     pub last_bar: BTreeMap<String, Ms>,
-    /// `entry.spike`: the whole-market watch, the jumps waiting for their
-    /// delay, and the bot's symbol table.
-    pub spike: SpikeWatch,
-    /// `entry.spike.max_runup`'s lows.
-    pub runup: RunupLows,
-    pub pending: Vec<Trigger>,
-    pub facts: BTreeMap<String, SymbolFacts>,
-    /// What the spike watch saw and did, for the caller to keep and clear.
-    pub spike_log: Vec<SpikeEvent>,
+    /// `entry.spike`'s signals and log.
+    pub desk: SpikeDesk,
     /// Held symbols whose stop touch or time limit is already in the log.
     pub exit_seen: BTreeSet<(String, Ms, &'static str)>,
     /// Held symbols, set by the caller; under `entry.spike` their 1h bars
@@ -239,7 +191,7 @@ impl PaperTrader {
                 ("time_limit", timed_out, None),
             ] {
                 if due && self.exit_seen.insert((s.clone(), pos.opened_ms, kind)) {
-                    self.spike_log.push(SpikeEvent {
+                    self.desk.log.push(SpikeEvent {
                         ts: now,
                         symbol: s.clone(),
                         kind,
@@ -273,12 +225,8 @@ impl PaperTrader {
             min_qty: BTreeMap::new(),
             prices: BTreeMap::new(),
             last_bar: BTreeMap::new(),
-            spike: SpikeWatch::default(),
-            runup: RunupLows::default(),
-            pending: Vec::new(),
-            facts: BTreeMap::new(),
+            desk: SpikeDesk::default(),
             held: BTreeSet::new(),
-            spike_log: Vec::new(),
             exit_seen: BTreeSet::new(),
         }
     }
@@ -308,105 +256,23 @@ impl PaperTrader {
             }
         }
         self.log_exit_quotes(state, &listed, now);
-        let minute = now.div_euclid(MINUTE_MS) * MINUTE_MS;
-        if let Some(r) = spec.max_runup {
-            self.runup.roll(now, r.span());
-            for (s, t) in &listed {
-                self.runup.add(s, minute, t.price);
-            }
-        }
-        for t in self.spike.observe(&spec, now, &listed) {
-            let tk = listed[&t.symbol];
-            let runup_low = spec
-                .max_runup
-                .and_then(|r| self.runup.low_before(&t.symbol, minute, r.span()));
-            let refused = if state.account.positions.contains_key(&t.symbol) {
-                Some("held")
-            } else if self.pending.iter().any(|p| p.symbol == t.symbol) {
-                Some("pending")
-            } else {
-                refusal(&spec, &tk, t.high, runup_low, self.facts.get(&t.symbol))
-            };
-            let f = self.facts.get(&t.symbol);
-            self.spike_log.push(SpikeEvent {
-                ts: now,
-                symbol: t.symbol.clone(),
-                kind: "trigger",
-                price: tk.price,
-                bid: tk.bid,
-                ask: tk.ask,
-                low: Some(t.low),
-                high: Some(t.high),
-                change_24h: Some(tk.change_24h),
-                ath: f.and_then(|f| f.ath),
-                circ_ratio: f.and_then(|f| f.circ_ratio),
-                circ_fd: f.and_then(|f| f.circ_fd),
-                refused,
-                opened: None,
-                stop: None,
-                runup_low,
-                runup_hours: spec.max_runup.map(|_| self.runup.has_hours(&t.symbol)),
-            });
-            if refused.is_none() {
-                self.pending.push(Trigger { runup_low, ..t });
-            }
-        }
-        let (due, wait): (Vec<Trigger>, Vec<Trigger>) = std::mem::take(&mut self.pending)
-            .into_iter()
-            .partition(|t| t.due <= now);
-        self.pending = wait;
-        // `max_runup` again, with what arrived since the trigger (the hour
-        // bars of a symbol that had none).
-        let mut runup: BTreeMap<String, (Option<f64>, bool)> = BTreeMap::new();
-        if let Some(r) = spec.max_runup {
-            for t in &due {
-                let minute = t.ts.div_euclid(MINUTE_MS) * MINUTE_MS;
-                // The trigger's own low stands for minutes a roll since has
-                // folded into an hour still partly after the trigger's minute.
-                let low = self
-                    .runup
-                    .low_before(&t.symbol, minute, r.span())
-                    .into_iter()
-                    .chain(t.runup_low)
-                    .reduce(f64::min);
-                let refused = low.is_some_and(|l| t.price / l - 1.0 >= r.limit);
-                runup.insert(t.symbol.clone(), (low, refused));
-            }
-        }
-        let due: Vec<String> = due
-            .into_iter()
-            .map(|t| t.symbol)
-            .filter(|s| listed.contains_key(s))
-            .collect();
+        let held: BTreeSet<String> = state.account.positions.keys().cloned().collect();
+        let due = self.desk.snapshot(&spec, &listed, &held, now);
         if due.is_empty() {
             return Vec::new();
         }
         let open: Vec<String> = due
             .iter()
-            .filter(|s| !runup.get(*s).is_some_and(|r| r.1))
-            .cloned()
+            .filter(|d| !d.refused)
+            .map(|d| d.symbol.clone())
             .collect();
         let fills = self.open_due(state, &listed, &open, now);
-        for s in &due {
-            let tk = listed[s];
-            let (runup_low, refused) = runup.get(s).copied().unwrap_or((None, false));
-            self.spike_log.push(SpikeEvent {
-                ts: now,
-                symbol: s.clone(),
-                kind: "due",
-                price: tk.price,
-                bid: tk.bid,
-                ask: tk.ask,
-                refused: refused.then_some("runup"),
-                opened: Some(
-                    fills
-                        .iter()
-                        .any(|f| &f.symbol == s && f.reason == Reason::Entry),
-                ),
-                runup_low,
-                ..SpikeEvent::default()
-            });
-        }
+        let opened = |s: &str| {
+            fills
+                .iter()
+                .any(|f| f.symbol == s && f.reason == Reason::Entry)
+        };
+        self.desk.log_due(&due, &listed, &opened, now);
         fills
     }
 
@@ -922,6 +788,7 @@ pub(crate) fn settled_by(account: &Account, symbol: &str, minute: Ms) -> bool {
 mod tests {
     use super::*;
     use engine_core::domain::market::{Instrument, Side};
+    use engine_core::domain::spike::SymbolFacts;
 
     fn order(
         symbol: &str,
@@ -1626,7 +1493,7 @@ mod tests {
             circ_ratio: Some(0.9),
             ..SymbolFacts::default()
         };
-        t.facts = BTreeMap::from([("A".to_string(), facts)]);
+        t.desk.facts = BTreeMap::from([("A".to_string(), facts)]);
         t
     }
 
@@ -1653,7 +1520,7 @@ mod tests {
                 limit: 0.6,
             });
         }
-        t.runup.add_hour("A", -HOUR_MS, 0.5);
+        t.desk.runup.add_hour("A", -HOUR_MS, 0.5);
         let mut state = PaperState::new(100.0, 0);
         let mut now = 0;
         while now <= 600_000 {
@@ -1661,7 +1528,7 @@ mod tests {
             now += 3_000;
         }
         t.on_tickers(&mut state, &snapshot(1.2, 1.2), now);
-        let a = t.spike_log.iter().find(|e| e.symbol == "A").unwrap();
+        let a = t.desk.log.iter().find(|e| e.symbol == "A").unwrap();
         assert_eq!((a.refused, a.runup_low), (Some("runup"), Some(0.5)));
     }
 
@@ -1681,17 +1548,17 @@ mod tests {
             now += 3_000;
         }
         t.on_tickers(&mut state, &snapshot(1.2, 1.2), now);
-        let a = t.spike_log.iter().find(|e| e.symbol == "A").unwrap();
+        let a = t.desk.log.iter().find(|e| e.symbol == "A").unwrap();
         assert_eq!(
             (a.refused, a.runup_low, a.runup_hours),
             (None, Some(1.0), Some(false))
         );
-        t.runup.add_hour("A", -HOUR_MS, 0.5);
-        t.runup.mark_hours("A");
+        t.desk.runup.add_hour("A", -HOUR_MS, 0.5);
+        t.desk.runup.mark_hours("A");
         t.on_tickers(&mut state, &snapshot(1.25, 1.25), now + 3_000);
         let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000);
         assert!(fills.is_empty());
-        let due = t.spike_log.iter().find(|e| e.kind == "due").unwrap();
+        let due = t.desk.log.iter().find(|e| e.kind == "due").unwrap();
         assert_eq!(
             (due.refused, due.runup_low, due.opened),
             (Some("runup"), Some(0.5), Some(false))
@@ -1755,7 +1622,8 @@ mod tests {
         );
         t.log_exit_quotes(&state, &at(2.2), HOUR_MS + 9_000);
         let log: Vec<(&str, Ms, Option<f64>, Option<f64>)> = t
-            .spike_log
+            .desk
+            .log
             .iter()
             .map(|e| (e.kind, e.ts, e.stop, e.bid))
             .collect();
@@ -1793,7 +1661,8 @@ mod tests {
         let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000);
         assert_eq!(fills.len(), 1);
         let log: Vec<(&str, &str, Option<&str>, Option<bool>)> = t
-            .spike_log
+            .desk
+            .log
             .iter()
             .map(|e| (e.symbol.as_str(), e.kind, e.refused, e.opened))
             .collect();
@@ -1806,7 +1675,7 @@ mod tests {
             ]
         );
         assert!(
-            t.spike_log[2]
+            t.desk.log[2]
                 .bid
                 .is_some_and(|b| (b - 1.3 * 0.999).abs() < 1e-12)
         );

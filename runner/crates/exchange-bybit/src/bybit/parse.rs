@@ -8,7 +8,7 @@
 use crate::{
     Balance, ExchangeError, Fill, MarketSpec, OpenOrder, Position, PositionSide, Side, Ticker,
 };
-use crate::{Candle, ClosedPnl, MarginMode};
+use crate::{Candle, ClosedPnl, MarginMode, OpenStop};
 use serde_json::Value;
 
 pub const QUOTE: &str = "USDT";
@@ -337,6 +337,30 @@ pub fn parse_open_orders(
     Ok(out)
 }
 
+/// `/v5/order/realtime` with `orderFilter=StopOrder`: conditional orders
+/// waiting for their trigger, filtered to known markets.
+pub fn parse_stops(
+    result: &Value,
+    symbol_of: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<OpenStop>, ExchangeError> {
+    let mut out = Vec::new();
+    for v in list(result)? {
+        let Some(o) = parse_order(v, symbol_of)? else {
+            continue;
+        };
+        out.push(OpenStop {
+            id: o.id,
+            client_id: o.client_id,
+            symbol: o.symbol,
+            side: o.side,
+            pside: o.pside,
+            qty: o.qty,
+            trigger: num(v, "triggerPrice")?,
+        });
+    }
+    Ok(out)
+}
+
 /// `/v5/market/tickers` (category=linear), filtered to known markets.
 pub fn parse_tickers(
     result: &Value,
@@ -609,6 +633,24 @@ mod tests {
             (PositionSide::Long, true, true)
         );
         assert_eq!(o[2].pside, PositionSide::Short);
+    }
+
+    #[test]
+    fn untriggered_stops_carry_their_trigger() {
+        let r = json!({"list":[
+            {"symbol":"BTCUSDT","orderId":"s1","orderLinkId":"pbtb1-s-1","side":"Buy","qty":"0.010","price":"0","triggerPrice":"52000.5","positionIdx":2,"reduceOnly":true,"orderStatus":"Untriggered"}
+        ]});
+        let s = parse_stops(&r, &sym).unwrap();
+        assert_eq!(
+            (
+                s[0].id.as_str(),
+                s[0].pside,
+                s[0].side,
+                s[0].qty,
+                s[0].trigger
+            ),
+            ("s1", PositionSide::Short, Side::Buy, 0.01, 52000.5)
+        );
     }
 
     #[test]

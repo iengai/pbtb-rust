@@ -10,7 +10,8 @@ pub mod ws;
 
 use crate::{
     Balance, CancelAck, Candle, ClosedPnl, ExchangeClient, ExchangeError, Fill, MarginMode,
-    MarketSpec, NewOrder, OpenOrder, OrderResult, Position, PositionSide, Side, Ticker,
+    MarketSpec, NewOrder, NewStop, OpenOrder, OpenStop, OrderResult, Position, PositionSide, Side,
+    Ticker,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -628,6 +629,45 @@ impl BybitClient {
         })
     }
 
+    /// A conditional market order, reduce-only and closing on its trigger,
+    /// that the last price triggers (`triggerDirection` 1 rising for a buy,
+    /// 2 falling for a sell).
+    fn stop_body(&self, o: &NewStop) -> Result<Value, ExchangeError> {
+        let m = self.market(&o.symbol)?;
+        Ok(json!({
+            "category": "linear",
+            "symbol": m.id,
+            "side": match o.side { Side::Buy => "Buy", Side::Sell => "Sell" },
+            "orderType": "Market",
+            "qty": parse::fmt_step(o.qty.abs(), m.qty_step),
+            "triggerPrice": parse::fmt_step(o.trigger, m.price_step),
+            "triggerDirection": match o.side { Side::Buy => 1, Side::Sell => 2 },
+            "triggerBy": "LastPrice",
+            "reduceOnly": true,
+            "closeOnTrigger": true,
+            "positionIdx": match o.pside { PositionSide::Long => 1, PositionSide::Short => 2 },
+            "orderLinkId": o.client_id,
+        }))
+    }
+
+    async fn create_stop(&self, o: &NewStop) -> OrderResult<OpenStop> {
+        let body = self.stop_body(o)?;
+        let result = self.private_post("/v5/order/create", &body).await?;
+        let id = result
+            .get("orderId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ExchangeError::Malformed("order/create without orderId".into()))?;
+        Ok(OpenStop {
+            id: id.to_string(),
+            client_id: Some(o.client_id.clone()),
+            symbol: o.symbol.clone(),
+            side: o.side,
+            pside: o.pside,
+            qty: o.qty.abs(),
+            trigger: o.trigger,
+        })
+    }
+
     /// `execute_cancellation` (passivbot.py:22373-22408): an "already gone"
     /// error is a success carrying the ambiguity marker.
     async fn cancel_one(&self, id: &str, symbol: &str) -> OrderResult<CancelAck> {
@@ -888,6 +928,25 @@ impl ExchangeClient for BybitClient {
         .await
     }
 
+    async fn create_stops(&self, stops: &[NewStop]) -> Vec<OrderResult<OpenStop>> {
+        futures::future::join_all(stops.iter().map(|o| self.create_stop(o))).await
+    }
+
+    async fn fetch_stops(&self) -> Result<Vec<OpenStop>, ExchangeError> {
+        let base = [
+            ("category", "linear".to_string()),
+            ("settleCoin", parse::QUOTE.to_string()),
+            ("orderFilter", "StopOrder".to_string()),
+        ];
+        let mut out = Vec::new();
+        for page in self.paginate("/v5/order/realtime", &base, 50).await? {
+            out.extend(parse::parse_stops(&page, &|id| self.symbol_of(id))?);
+        }
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|o| seen.insert(o.id.clone()));
+        Ok(out)
+    }
+
     /// `exchanges/bybit.py::update_exchange_config` (584-596): ccxt
     /// `set_position_mode(True)` = `POST /v5/position/switch-mode`
     /// `{category: linear, coin: USDT, mode: 3}` (ccxt bybit.py:6801-6836);
@@ -1089,6 +1148,56 @@ mod tests {
         assert!(
             after + 1_400 <= before + 50,
             "expected the offset to move the timestamp back: {before} -> {after}"
+        );
+    }
+
+    #[test]
+    fn stop_body_shape() {
+        let client = BybitClient::new(BybitConfig::mainnet("k", "s")).unwrap();
+        client.markets.write().unwrap().insert(
+            "ETH/USDT:USDT".into(),
+            MarketSpec {
+                symbol: "ETH/USDT:USDT".into(),
+                id: "ETHUSDT".into(),
+                qty_step: 0.01,
+                price_step: 0.01,
+                min_qty: 0.01,
+                min_cost: 0.1,
+                min_notional: Some(5.0),
+                contract_size: 1.0,
+                max_leverage: 100.0,
+                maker_fee: 0.0002,
+                taker_fee: 0.00055,
+                active: true,
+                launch_ms: None,
+            },
+        );
+        let o = NewStop {
+            client_id: "pbtb1-s-1".into(),
+            symbol: "ETH/USDT:USDT".into(),
+            side: Side::Buy,
+            pside: PositionSide::Short,
+            qty: 0.05,
+            trigger: 7628.523,
+        };
+        assert_eq!(
+            client.stop_body(&o).unwrap(),
+            json!({"category":"linear","symbol":"ETHUSDT","side":"Buy","orderType":"Market","qty":"0.05",
+                "triggerPrice":"7628.52","triggerDirection":1,"triggerBy":"LastPrice","reduceOnly":true,
+                "closeOnTrigger":true,"positionIdx":2,"orderLinkId":"pbtb1-s-1"})
+        );
+        let sell = NewStop {
+            side: Side::Sell,
+            pside: PositionSide::Long,
+            ..o
+        };
+        let body = client.stop_body(&sell).unwrap();
+        assert_eq!(
+            (
+                body["triggerDirection"].clone(),
+                body["positionIdx"].clone()
+            ),
+            (json!(2), json!(1))
         );
     }
 

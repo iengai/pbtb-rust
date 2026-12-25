@@ -84,7 +84,7 @@ step.
 same form; its adds scale from that first fill. `balance_fraction` sizes a
 first fill from the realised balance, without open profit or loss.
 
-`entry.spike` (paper only) opens no position at a scan. Paper takes a
+`entry.spike` opens no position at a scan. The trader takes a
 snapshot of every listed USDT perpetual's last price every `check_seconds`
 (`SpikeWatch`, `domain/spike.rs`); a symbol whose price stands `rise` above
 its window's low over the last `window_seconds` (its snapshots, plus
@@ -100,11 +100,12 @@ plus the snapshots and minute bars since (`RunupLows`); any other missing
 fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` later, at that
-snapshot's price as taker (`spike_entries`, within the position and exposure
+snapshot's price as taker (on paper; a real account sends a market order;
+`spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the table's `ath` and
 circulating ratios, and why it was refused; each jump that came due, with
-whether it opened; and, once per position per run, the first snapshot at which a
+whether it opened; and, on paper, once per position per run, the first snapshot at which a
 held symbol reached its resting stop (`stop`, with the trigger) or its
 `max_hold_hours` (`time_limit`). All carry the ticker's best bid and ask.
 
@@ -198,14 +199,25 @@ side) is skipped and counted.
 - A new bot needs a flat account, and a held position must fit the config it
   restarts with. What the exchange does not say (ladder leg, opening time,
   best price and close) is in `engine_live_state.json`.
-- Refused at start: `exit.stop_loss`, `ladder.add_mode: scan`, an entry band
-  or pullback, a strategy that does not name its symbols.
+- `exit.stop_loss` rests on the exchange as a conditional market order
+  (reduce-only, close on trigger, last price) for each held position's whole
+  size at the decided trigger, replaced when the size or average moves. If
+  the price stays past the trigger for 5 s and the position is still held,
+  the bot closes it at the market itself.
+- `entry.spike` watches the whole market as paper does (the same snapshot
+  reads, run-up and minute-bar reads, and `engine_spikes/` lines) and opens
+  due symbols at the market from that pass's prices; leverage and cross
+  margin are set on a symbol when it first opens.
+- Refused at start: `ladder.add_mode: scan`, an entry band or pullback, a
+  strategy that names no symbols and has no `entry.spike`.
 
 Differences from paper: a take-profit moves up to about 3 s after an add
 fills; between a full take-profit and the next pass the remaining adds still
 rest; market orders pay the real spread; the whole ladder rests at once and
 locks notional / leverage as margin, so a leverage too low for the ladder gets
-its last adds refused.
+its last adds refused. A spike bot takes its snapshot once a pass (about 3 s,
+plus the bar reads) rather than on `check_seconds` marks, so a trigger or its
+delay can fall a snapshot apart from paper's.
 
 ## Behaviour overlap
 

@@ -264,17 +264,17 @@ Bucket: {project}-{env}-bot-configs
   fact fails, except the all-time high, which then is the highest snapshot
   the bot has seen; one that goes missing or unreadable later leaves the last
   table loaded in force.
-- `{user_id}/{bot_id}/engine_spikes/<YYYY-MM-DD>.jsonl` — a spike bot's
+- `{user_id}/{bot_id}/engine_spikes/<YYYY-MM-DD>.jsonl` — a spike bot's (paper or real)
   jumps of one UTC day, one JSON object per line: `kind` `trigger` (with
   the window's low, the highest price seen, the 24h change, the table's
   `ath`, `circ_ratio` and `circ_fd`, and in `refused` the first rule failed
   or `held` / `pending`, and under `max_runup` the symbol's low over its
   span in `runup_low`, and in `runup_hours` whether that low took its hour
   bars) or `due` (whether it opened; under `max_runup` judged again, with
-  `runup_low` and `refused` `runup`), or, once per
+  `runup_low` and `refused` `runup`), or, on paper, once per
   position per run, `stop` (the snapshot that reached the resting stop, with its
   trigger in `stop`) or `time_limit`; each with the price and the ticker's
-  best bid and ask. For comparing paper with a
+  best bid and ask. For comparing the bot with a
   replay of the same trades; nothing reads it back.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`

@@ -17,7 +17,7 @@ use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, Or
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::{AddMode, StrategyConfig};
 use engine_core::ports::Fill;
-use engine_core::usecase::decide::{DecisionInput, decide};
+use engine_core::usecase::decide::{DecisionInput, decide, spike_entries};
 use pb_exchange_bybit as ex;
 use pb_exchange_bybit::{ExchangeClient, ExchangeError, MarketSpec};
 
@@ -42,6 +42,9 @@ const EXIT_RETRY_MS: Ms = 60_000;
 const WIPED_OUT_SHARE: f64 = 0.05;
 /// Starts the `orderLinkId` of every order this engine places.
 const ORDER_PREFIX: &str = "pbtb1-";
+/// How long a held position may stand past its stop's trigger before it is
+/// closed at the market: the exchange's stop fires within about a second.
+const STOP_GRACE_MS: Ms = 5_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -52,18 +55,12 @@ pub enum StartError {
 }
 
 /// Why this strategy cannot trade a real account, if it cannot: it must name
-/// its symbols, and stops, scan adds, entry bands and pullbacks, spike
-/// entries and scale-out exits, which paper fills, are not placed here.
+/// its symbols or watch the whole market (`entry.spike`), and scan adds,
+/// entry bands and pullbacks are not placed here.
 pub fn unsupported(cfg: &StrategyConfig) -> Option<&'static str> {
     let include = cfg.universe.include.as_deref().unwrap_or_default();
-    if include.is_empty() {
+    if include.is_empty() && cfg.entry.spike.is_none() {
         return Some("universe.include must name the symbols");
-    }
-    if cfg.entry.spike.is_some() || cfg.exit.scale_out.is_some() {
-        return Some("entry.spike and exit.scale_out run on paper only");
-    }
-    if cfg.exit.stop_loss.is_some() {
-        return Some("exit.stop_loss is not placed on a real account");
     }
     if cfg.ladder.add_mode == AddMode::Scan {
         return Some("ladder.add_mode scan is not placed on a real account");
@@ -118,6 +115,13 @@ pub struct LiveTrader {
     /// Refused orders and when each may be tried again.
     refused: BTreeMap<(String, String), Ms>,
     next_id: u64,
+    /// The exchange's conditional stops of ours, by the last [`Self::sync`].
+    open_stops: Vec<ex::OpenStop>,
+    /// Since when a held symbol's price has stood past its stop's trigger.
+    past_stop: BTreeMap<String, Ms>,
+    /// Symbols whose leverage and margin mode are set.
+    configured: BTreeSet<String>,
+    leverage: u32,
 }
 
 impl LiveTrader {
@@ -137,9 +141,11 @@ impl LiveTrader {
         exchange.sync_time().await?;
         let markets = exchange.load_markets().await?;
         let scope = cfg.symbol_scope().unwrap_or_default();
+        // A spike strategy may open any listed USDT perpetual.
+        let whole = cfg.entry.spike.is_some();
         let specs: BTreeMap<String, MarketSpec> = markets
             .into_iter()
-            .filter(|m| m.active && scope.contains(&m.id))
+            .filter(|m| m.active && (whole || scope.contains(&m.id)))
             .map(|m| (m.id.clone(), m))
             .collect();
         let include = cfg.universe.include.clone().unwrap_or_default();
@@ -150,6 +156,10 @@ impl LiveTrader {
         let positions = exchange.fetch_positions().await?;
         let orders = exchange.fetch_open_orders().await?;
         let balance = exchange.fetch_balance().await?.total_usdt;
+        if cfg.exit.stop_loss.is_some() {
+            // A client without conditional stops refuses here.
+            exchange.fetch_stops().await?;
+        }
         let other_side = |p: &&ex::Position| {
             side_of(p.pside) != cfg.side && specs.values().any(|m| m.symbol == p.symbol)
         };
@@ -162,9 +172,9 @@ impl LiveTrader {
         let state = match saved {
             Some(mut s) => {
                 let held = &s.account.positions;
-                let foreign = held
-                    .iter()
-                    .find(|(k, p)| !include.contains(k) || p.side != cfg.side);
+                let foreign = held.iter().find(|(k, p)| {
+                    !(whole && specs.contains_key(*k) || include.contains(k)) || p.side != cfg.side
+                });
                 if let Some((symbol, _)) = foreign {
                     return Err(StartError::Refused(format!(
                         "the bot holds {symbol}, which this config does not trade"
@@ -186,12 +196,16 @@ impl LiveTrader {
             }
         };
         exchange.set_hedge_mode().await?;
-        for s in &include {
+        // A spike strategy sets each symbol when it first opens there.
+        let mut configured = BTreeSet::new();
+        for s in include.iter().chain(state.account.positions.keys()) {
             let m = &specs[s];
-            let leverage = f64::from(leverage).min(m.max_leverage);
-            exchange
-                .configure_symbol(&m.symbol, leverage, ex::MarginMode::Cross)
-                .await?;
+            if configured.insert(s.clone()) {
+                let leverage = f64::from(leverage).min(m.max_leverage);
+                exchange
+                    .configure_symbol(&m.symbol, leverage, ex::MarginMode::Cross)
+                    .await?;
+            }
         }
         let instruments = specs
             .values()
@@ -219,6 +233,10 @@ impl LiveTrader {
             exits: BTreeMap::new(),
             refused: BTreeMap::new(),
             next_id: 0,
+            open_stops: Vec::new(),
+            past_stop: BTreeMap::new(),
+            configured,
+            leverage,
         })
     }
 
@@ -226,9 +244,38 @@ impl LiveTrader {
         &self.instruments
     }
 
-    /// The symbols whose 1m bars are walked: every one the strategy names.
+    /// The symbols whose 1m bars are walked: every one the strategy names,
+    /// and under `entry.spike` the ones held.
     pub fn watched(&self) -> BTreeSet<String> {
-        self.specs.keys().cloned().collect()
+        if self.cfg.entry.spike.is_none() {
+            return self.specs.keys().cloned().collect();
+        }
+        let scope = self.cfg.symbol_scope().unwrap_or_default();
+        scope
+            .into_iter()
+            .filter(|s| self.specs.contains_key(s))
+            .chain(self.state.account.positions.keys().cloned())
+            .collect()
+    }
+
+    /// Whether the exchange lists `symbol` for trading here.
+    pub fn is_listed(&self, symbol: &str) -> bool {
+        self.specs.contains_key(symbol)
+    }
+
+    /// Every symbol listed for trading here.
+    pub fn listed(&self) -> impl Iterator<Item = &String> {
+        self.specs.keys()
+    }
+
+    /// Takes a snapshot's last prices of the held symbols, fresher than the
+    /// last minute's close.
+    pub fn on_prices(&mut self, prices: &BTreeMap<String, f64>) {
+        for s in self.state.account.positions.keys() {
+            if let Some(&p) = prices.get(s) {
+                self.prices.insert(s.clone(), p);
+            }
+        }
     }
 
     /// Feeds one completed 1h bar. Bars of one symbol must arrive in order.
@@ -250,7 +297,15 @@ impl LiveTrader {
     /// orders are read is still listed, so it is not placed again; a fill
     /// after the executions are read shows as a position that differs.
     pub async fn sync(&mut self, now: Ms) -> Result<Vec<Fill>, ExchangeError> {
-        let orders = self.exchange.fetch_open_orders().await?;
+        let mut orders = self.exchange.fetch_open_orders().await?;
+        // The open orders list conditional ones too; ours are followed apart.
+        orders.retain(|o| !o.client_id.as_deref().is_some_and(is_stop_id));
+        // Read whatever the config: a stop left from an earlier config is
+        // still ours to cancel.
+        let stops = match self.exchange.fetch_stops().await {
+            Err(ExchangeError::NotSupported(_)) if self.cfg.exit.stop_loss.is_none() => Vec::new(),
+            r => r?,
+        };
         let from = (self.state.fills_through_ms - FILL_OVERLAP_MS).max(self.state.started_ms);
         let listed = self
             .exchange
@@ -271,6 +326,10 @@ impl LiveTrader {
         self.compare(&positions, now);
         self.state.account.balance = balance.total_usdt;
         self.open_orders = orders;
+        self.open_stops = stops
+            .into_iter()
+            .filter(|o| o.client_id.as_deref().is_some_and(is_stop_id))
+            .collect();
         Ok(fills)
     }
 
@@ -548,6 +607,7 @@ impl LiveTrader {
         if settled {
             self.state.decided_to_ms = at.max(self.state.decided_to_ms);
         }
+        self.close_past_stops(&plan.resting, at, now);
         let positions = &self.state.account.positions;
         self.exits
             .retain(|s, e| positions.contains_key(s) && now - e.decided_ms <= EXIT_RETRY_MS);
@@ -556,12 +616,15 @@ impl LiveTrader {
         let desired: Vec<ex::NewOrder> = plan
             .resting
             .iter()
+            .filter(|o| !matches!(o.kind, OrderKind::Stop { .. }))
             .filter(|o| !self.exits.contains_key(&o.symbol))
             .filter(|o| o.reduce_only || !self.state.no_adds.contains(&o.symbol))
             .filter_map(|o| self.new_order(o))
             .collect();
         due.retain(|s| !self.exits.contains_key(s));
-        let (stale, missing) = self.difference(desired, &due);
+        let (stale_stops, new_stops) = self.stop_difference(&plan.resting, &due);
+        let (mut stale, missing) = self.difference(desired, &due);
+        stale.extend(stale_stops);
         let mut moved = BTreeSet::new();
         for (order, ack) in stale.iter().zip(self.exchange.cancel_orders(&stale).await) {
             match ack {
@@ -605,6 +668,28 @@ impl LiveTrader {
             o.client_id = format!("{}{now}-{}", o.client_id, self.next_id + i as u64);
         }
         self.next_id += orders.len() as u64;
+        let mut stops: Vec<ex::NewStop> = new_stops
+            .into_iter()
+            .filter(|o| !moved.contains(&o.symbol))
+            .collect();
+        for (i, o) in stops.iter_mut().enumerate() {
+            o.client_id = format!("{}{now}-{}", o.client_id, self.next_id + i as u64);
+        }
+        self.next_id += stops.len() as u64;
+        for (o, result) in stops.iter().zip(self.exchange.create_stops(&stops).await) {
+            match result {
+                Ok(_) => tracing::info!(
+                    symbol = %o.symbol, id = %o.client_id, side = ?o.side, qty = o.qty,
+                    trigger = o.trigger, "[stop]"
+                ),
+                Err(e @ ExchangeError::Auth(_)) => return Err(e),
+                // Sent again at the next pass; a price already past it is
+                // closed at the market after `STOP_GRACE_MS`.
+                Err(e) => {
+                    tracing::error!(symbol = %o.symbol, id = %o.client_id, trigger = o.trigger, "stop refused: {e}")
+                }
+            }
+        }
         let mut sent = false;
         for (o, result) in orders
             .iter()
@@ -657,6 +742,202 @@ impl LiveTrader {
                 account: &self.state.account,
             },
         )
+    }
+
+    /// A held symbol whose price has stood past its stop's trigger for
+    /// `STOP_GRACE_MS` and is still held, its stop not filled or not placed,
+    /// is closed at the market as a forced exit.
+    fn close_past_stops(&mut self, resting: &[Order], at: Ms, now: Ms) {
+        let mut past = BTreeMap::new();
+        for o in resting {
+            let OrderKind::Stop { trigger } = o.kind else {
+                continue;
+            };
+            let Some(&price) = self.prices.get(&o.symbol) else {
+                continue;
+            };
+            let reached = match o.order_side {
+                OrderSide::Buy => price >= trigger,
+                OrderSide::Sell => price <= trigger,
+            };
+            if reached {
+                let since = self.past_stop.get(&o.symbol).copied().unwrap_or(now);
+                past.insert(o.symbol.clone(), since);
+            }
+        }
+        self.past_stop = past;
+        for (symbol, since) in &self.past_stop {
+            if now - since >= STOP_GRACE_MS
+                && !self.unsettled.contains(symbol)
+                && !self.exits.contains_key(symbol)
+            {
+                tracing::error!(%symbol, "the price stands past the stop and the position is still held; closing at the market");
+                self.exits.insert(
+                    symbol.clone(),
+                    Exit {
+                        reason: Reason::StopLoss,
+                        minute: at,
+                        decided_ms: now,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Our conditional stops no longer wanted, as `(id, symbol)`, and the
+    /// wanted ones not placed, for settled symbols outside `due`: one per
+    /// held position, at its trigger, for its whole quantity.
+    fn stop_difference(
+        &self,
+        resting: &[Order],
+        due: &BTreeSet<String>,
+    ) -> (Vec<(String, String)>, Vec<ex::NewStop>) {
+        let mut stale = Vec::new();
+        let mut missing = Vec::new();
+        for (symbol, spec) in &self.specs {
+            if due.contains(symbol) || self.unsettled.contains(symbol) {
+                continue;
+            }
+            let held = self.state.account.positions.contains_key(symbol);
+            if held && (!self.prices.contains_key(symbol) || self.exits.contains_key(symbol)) {
+                // A forced exit keeps the stop until the position is gone.
+                continue;
+            }
+            let want = resting
+                .iter()
+                .filter(|o| &o.symbol == symbol)
+                .find_map(|o| match o.kind {
+                    OrderKind::Stop { trigger } => Some((o, trigger)),
+                    _ => None,
+                })
+                .map(|(o, trigger)| ex::NewStop {
+                    client_id: format!("{ORDER_PREFIX}{STOP_CODE}-"),
+                    symbol: spec.symbol.clone(),
+                    side: match o.order_side {
+                        OrderSide::Buy => ex::Side::Buy,
+                        OrderSide::Sell => ex::Side::Sell,
+                    },
+                    pside: match o.side {
+                        Side::Long => ex::PositionSide::Long,
+                        Side::Short => ex::PositionSide::Short,
+                    },
+                    qty: o.qty,
+                    trigger: (trigger / spec.price_step).round() * spec.price_step,
+                });
+            let mut kept = false;
+            for s in self.open_stops.iter().filter(|s| s.symbol == spec.symbol) {
+                let same = want.as_ref().is_some_and(|w| {
+                    !kept
+                        && w.side == s.side
+                        && w.pside == s.pside
+                        && (w.trigger - s.trigger).abs() < spec.price_step / 2.0
+                        && (w.qty - s.qty).abs() < spec.qty_step / 2.0
+                });
+                if same {
+                    kept = true;
+                } else {
+                    stale.push((s.id.clone(), s.symbol.clone()));
+                }
+            }
+            if let (Some(w), false) = (want, kept) {
+                missing.push(w);
+            }
+        }
+        for s in &self.open_stops {
+            if !self.specs.values().any(|spec| spec.symbol == s.symbol) {
+                stale.push((s.id.clone(), s.symbol.clone()));
+            }
+        }
+        (stale, missing)
+    }
+
+    /// `entry.spike`: opens the `due` symbols that `spike_entries` takes,
+    /// at the market, at `prices` (a snapshot's last prices), when every
+    /// symbol agrees with the exchange; a symbol is given its leverage and
+    /// margin mode first. Returns the symbols whose entry the exchange took.
+    pub async fn open_spikes(
+        &mut self,
+        due: &[String],
+        prices: &BTreeMap<String, f64>,
+        now: Ms,
+    ) -> Result<Vec<String>, ExchangeError> {
+        if due.is_empty() || !self.settled() {
+            return Ok(Vec::new());
+        }
+        let mut input_prices = self.prices.clone();
+        for s in due {
+            if let Some(&p) = prices.get(s) {
+                input_prices.insert(s.clone(), p);
+            }
+        }
+        let entries = spike_entries(
+            &self.cfg,
+            &DecisionInput {
+                now,
+                instruments: &self.instruments,
+                prices: &input_prices,
+                features: &self.features,
+                account: &self.state.account,
+            },
+            due,
+        );
+        let mut orders = Vec::new();
+        for o in &entries {
+            let Some(spec) = self.specs.get(&o.symbol) else {
+                continue;
+            };
+            if !self.configured.contains(&o.symbol) {
+                let leverage = f64::from(self.leverage).min(spec.max_leverage);
+                match self
+                    .exchange
+                    .configure_symbol(&spec.symbol, leverage, ex::MarginMode::Cross)
+                    .await
+                {
+                    Ok(()) => {
+                        self.configured.insert(o.symbol.clone());
+                    }
+                    Err(e @ ExchangeError::Auth(_)) => return Err(e),
+                    Err(e) => {
+                        tracing::warn!(symbol = %o.symbol, "leverage: {e}; not opening");
+                        continue;
+                    }
+                }
+            }
+            if let Some(n) = self.new_order(o) {
+                orders.push((o.symbol.clone(), n));
+            }
+        }
+        for (i, (_, o)) in orders.iter_mut().enumerate() {
+            o.client_id = format!("{}{now}-{}", o.client_id, self.next_id + i as u64);
+        }
+        self.next_id += orders.len() as u64;
+        let sent: Vec<ex::NewOrder> = orders.iter().map(|(_, o)| o.clone()).collect();
+        let mut opened = Vec::new();
+        for ((symbol, o), result) in orders.iter().zip(self.exchange.create_orders(&sent).await) {
+            match result {
+                Ok(placed) => {
+                    self.working.insert(
+                        placed.id,
+                        Working {
+                            symbol: o.symbol.clone(),
+                            qty: o.qty,
+                            lost_since: None,
+                        },
+                    );
+                    tracing::info!(symbol = %o.symbol, id = %o.client_id, side = ?o.side, qty = o.qty, "[order] spike entry");
+                    // Its resting orders are priced from the next pass on.
+                    if let Some(&p) = input_prices.get(symbol) {
+                        self.prices.insert(symbol.clone(), p);
+                    }
+                    opened.push(symbol.clone());
+                }
+                Err(e @ ExchangeError::Auth(_)) => return Err(e),
+                Err(e) => {
+                    tracing::error!(symbol = %o.symbol, id = %o.client_id, qty = o.qty, "spike entry: {e}")
+                }
+            }
+        }
+        Ok(opened)
     }
 
     /// A symbol entered by the minute opens at any minute; another only at
@@ -753,6 +1034,17 @@ impl LiveTrader {
     }
 }
 
+/// Marks the conditional stops this engine places; a stop's market close
+/// carries `s`.
+const STOP_CODE: char = 'S';
+
+/// Whether `client_id` is that of a conditional stop this engine placed.
+fn is_stop_id(client_id: &str) -> bool {
+    client_id
+        .strip_prefix(ORDER_PREFIX)
+        .is_some_and(|c| c.starts_with(STOP_CODE))
+}
+
 /// Whether this engine placed `o`.
 fn ours(o: &ex::OpenOrder) -> bool {
     let id = o.client_id.as_deref();
@@ -793,6 +1085,9 @@ fn reason_code(r: Reason) -> char {
 
 fn reason_of(client_id: &str) -> Option<Reason> {
     let code = client_id.strip_prefix(ORDER_PREFIX)?.chars().next()?;
+    if code == STOP_CODE {
+        return Some(Reason::StopLoss);
+    }
     REASONS.iter().find(|(c, _)| *c == code).map(|(_, r)| *r)
 }
 

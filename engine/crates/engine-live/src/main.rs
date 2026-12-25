@@ -14,16 +14,15 @@
 //! `pbtb-engine <config.json> <api-keys.json>`, keeping nothing.
 
 mod live_loop;
+mod spike_feed;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms};
-use engine_core::domain::spike::{refusal, static_refusal};
-use engine_core::domain::strategy::SpikeEntry;
 use engine_core::ports::{Fill, PortError};
-use engine_live::bybit::{BASE_URL, BybitPublic, Interval, REQUEST_GAP};
+use engine_live::bybit::{BASE_URL, BybitPublic, Interval};
 use engine_live::envelope::{self, Mode};
 use engine_live::memory;
 use engine_live::paper::PaperTrader;
@@ -45,9 +44,6 @@ const EXIT_WIPED_OUT: i32 = 30;
 const FETCH_CONCURRENCY: usize = 6;
 /// A bar is fetched this long after it closes, so the exchange has it.
 const SETTLE_MS: Ms = 5_000;
-/// Wait after each answer of the start's minute-bar reads, so they come at
-/// least this far apart.
-const SEED_GAP: Duration = Duration::from_millis(250);
 /// How long past an hour the decision waits for that hour's 1m window.
 const MATCH_DEADLINE_MS: Ms = 10 * MINUTE_MS;
 
@@ -313,24 +309,6 @@ async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut Pap
     state.funding_through.retain(|s, _| held.contains_key(s));
 }
 
-/// Reloads `entry.spike`'s symbol table; a missing or unreadable one keeps
-/// the last loaded.
-async fn load_facts(store: &dyn ObjectStore, trader: &mut PaperTrader) {
-    if trader.cfg.entry.spike.is_none() {
-        return;
-    }
-    match store::load_symbol_table(store).await {
-        Ok(Some(t)) => {
-            tracing::info!(symbols = t.symbols.len(), "symbol table");
-            trader.facts = t.symbols;
-        }
-        Ok(None) => {
-            tracing::warn!("no symbol table: rules that need a fact fail, except the all-time high")
-        }
-        Err(e) => tracing::error!("symbol table: {e}; keeping the last one"),
-    }
-}
-
 /// `entry.spike`: whole-market snapshots every `check_seconds`, on the
 /// clock's multiples, until `until`.
 async fn watch_spikes(
@@ -340,61 +318,15 @@ async fn watch_spikes(
     state: &mut PaperState,
     until: Ms,
 ) {
-    let Some(every) = trader
-        .cfg
-        .entry
-        .spike
-        .as_ref()
-        .map(|s| Ms::from(s.check_seconds) * 1000)
-    else {
+    let Some(spec) = trader.cfg.entry.spike.clone() else {
         sleep_until(until).await;
         return;
     };
-    let lows_above = trader
-        .cfg
-        .entry
-        .spike
-        .as_ref()
-        .and_then(|s| s.minute_lows_above);
+    let every = Ms::from(spec.check_seconds) * 1000;
     loop {
-        // The start reads only symbols the table lets open or that are
-        // held, at a slower pace: the exchange's limit is per IP, shared
-        // with every bot behind the NAT.
-        let start_symbols = |trader: &PaperTrader, spec: &SpikeEntry| -> Vec<String> {
-            trader
-                .listed()
-                .filter(|s| {
-                    state.account.positions.contains_key(s.as_str())
-                        || static_refusal(spec, trader.facts.get(s.as_str())).is_none()
-                })
-                .cloned()
-                .collect()
-        };
-        if let (Some(spec), false) = (trader.cfg.entry.spike.clone(), trader.runup.is_read()) {
-            if let Some(r) = spec.max_runup {
-                let symbols = start_symbols(trader, &spec);
-                add_runup_hours(market, trader, &symbols, now_ms(), r.span(), SEED_GAP).await;
-                tracing::info!(
-                    symbols = symbols.len(),
-                    days = r.days,
-                    "spike watch read the run-up span of hour bars"
-                );
-            }
-            trader.runup.mark_read();
-        }
-        if let (Some(_), Some(spec), false) = (
-            lows_above,
-            trader.cfg.entry.spike.clone(),
-            trader.spike.is_seeded(),
-        ) {
-            let symbols = start_symbols(trader, &spec);
-            add_minute_lows(market, trader, &symbols, now_ms(), SEED_GAP).await;
-            trader.spike.seed();
-            tracing::info!(
-                symbols = symbols.len(),
-                "spike watch read the last window of minute bars"
-            );
-        }
+        let held: BTreeSet<String> = state.account.positions.keys().cloned().collect();
+        let symbols = spike_feed::start_symbols(&spec, &trader.desk.facts, trader.listed(), &held);
+        let _ = spike_feed::start_reads(market, &mut trader.desk, &spec, &symbols, now_ms).await;
         let tick = (now_ms().div_euclid(every) + 1) * every;
         if tick >= until {
             sleep_until(until).await;
@@ -404,155 +336,28 @@ async fn watch_spikes(
         match market.tickers().await {
             Ok(t) => {
                 let now = now_ms();
-                if let (Some(above), Some(spec)) = (lows_above, trader.cfg.entry.spike.clone()) {
-                    let span = Ms::from(
-                        trader
-                            .cfg
-                            .entry
-                            .spike
-                            .as_ref()
-                            .map_or(0, |s| s.window_seconds),
-                    ) * 1000;
-                    let last = (now - SETTLE_MS).div_euclid(MINUTE_MS) * MINUTE_MS - MINUTE_MS;
-                    // Bars are read only where a lower price between two
-                    // snapshots could make the jump, once per minute each.
-                    let mut want: Vec<(bool, f64, String)> = t
-                        .iter()
-                        .filter(|(s, k)| {
-                            trader.is_listed(s)
-                                && trader.spike.bars_through(s).is_none_or(|b| b < last)
-                                && trader
-                                    .spike
-                                    .low(s, now, span)
-                                    .is_some_and(|l| k.price >= l * (1.0 + above))
-                        })
-                        .map(|(s, k)| {
-                            let open = !state.account.positions.contains_key(s.as_str())
-                                && refusal(
-                                    &spec,
-                                    k,
-                                    trader.spike.high(s).unwrap_or(k.price).max(k.price),
-                                    spec.max_runup.and_then(|r| {
-                                        trader.runup.low_before(
-                                            s,
-                                            now.div_euclid(MINUTE_MS) * MINUTE_MS,
-                                            r.span(),
-                                        )
-                                    }),
-                                    trader.facts.get(s.as_str()),
-                                )
-                                .is_none();
-                            let ratio = k.price / trader.spike.low(s, now, span).unwrap_or(k.price);
-                            (open, ratio, s.clone())
-                        })
-                        .collect();
-                    // The reads must end inside one check: symbols a jump could
-                    // open (not held, passing the rules) go first, then the
-                    // highest above their low; the rest wait for the next snapshot.
-                    want.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
-                    let fit = (every / REQUEST_GAP.as_millis() as Ms)
-                        .saturating_sub(2)
-                        .max(1) as usize;
-                    if want.len() > fit {
-                        tracing::info!(
-                            wanted = want.len(),
-                            read = fit,
-                            "spike minute bars deferred"
-                        );
-                    }
-                    let want: Vec<String> = want.into_iter().take(fit).map(|(_, _, s)| s).collect();
-                    add_minute_lows(market, trader, &want, now, Duration::ZERO).await;
-                }
+                let listed: BTreeSet<String> = trader.listed().cloned().collect();
+                spike_feed::read_near_jumps(
+                    market,
+                    &mut trader.desk,
+                    &spec,
+                    &t,
+                    &|s| listed.contains(s),
+                    &held,
+                    now,
+                )
+                .await;
                 trader.held = state.account.positions.keys().cloned().collect();
                 let fills = trader.on_tickers(state, &t, now);
                 if !fills.is_empty() {
                     record(store, store::FILLS_LOG, &fills).await;
                     save(store, state).await;
                 }
-                let events = std::mem::take(&mut trader.spike_log);
+                let events = std::mem::take(&mut trader.desk.log);
                 append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
-                // A trigger on a symbol without hour bars (it passed the
-                // table only after the start) has them read before it comes
-                // due, where `max_runup` judges it again.
-                if let Some(r) = trader.cfg.entry.spike.as_ref().and_then(|s| s.max_runup) {
-                    let late: Vec<String> = trader
-                        .pending
-                        .iter()
-                        .map(|p| p.symbol.clone())
-                        .filter(|s| !trader.runup.has_hours(s))
-                        .collect();
-                    add_runup_hours(market, trader, &late, now, r.span(), Duration::ZERO).await;
-                }
+                spike_feed::read_late_runup(market, &mut trader.desk, &spec, now).await;
             }
             Err(e) => tracing::warn!("tickers: {e}"),
-        }
-    }
-}
-
-/// Gives the spike watch the completed one-minute bars of its window for
-/// `symbols`; a symbol whose fetch fails keeps what the watch already holds.
-async fn add_minute_lows(
-    market: &BybitPublic,
-    trader: &mut PaperTrader,
-    symbols: &[String],
-    now: Ms,
-    gap: Duration,
-) {
-    let Some(spec) = trader.cfg.entry.spike.as_ref() else {
-        return;
-    };
-    let from = (now - Ms::from(spec.window_seconds) * 1000).div_euclid(MINUTE_MS) * MINUTE_MS;
-    let runup = spec.max_runup.is_some();
-    for s in symbols {
-        match market
-            .klines(s, Interval::Minute, from, now - SETTLE_MS)
-            .await
-        {
-            Ok(bars) => {
-                let lows: Vec<(Ms, f64)> = bars.iter().map(|c| (c.ts, c.low)).collect();
-                trader.spike.add_bars(s, &lows);
-                if runup {
-                    for &(ts, low) in &lows {
-                        trader.runup.add(s, ts, low);
-                    }
-                }
-            }
-            Err(e) => tracing::warn!("minute bars {s}: {e}"),
-        }
-        if !gap.is_zero() {
-            tokio::time::sleep(gap).await;
-        }
-    }
-}
-
-/// Gives `max_runup` the hour bars of the `span` before `now` for
-/// `symbols`, the one still in progress included, each read followed by
-/// `gap`; a symbol whose fetch fails keeps only its snapshots.
-async fn add_runup_hours(
-    market: &BybitPublic,
-    trader: &mut PaperTrader,
-    symbols: &[String],
-    now: Ms,
-    span: Ms,
-    gap: Duration,
-) {
-    let from = (now - span).div_euclid(HOUR_MS) * HOUR_MS;
-    for s in symbols {
-        match market.klines(s, Interval::Hour, from, now + HOUR_MS).await {
-            Ok(bars) => {
-                for c in bars {
-                    if c.ts + HOUR_MS <= now {
-                        trader.runup.add_hour(s, c.ts, c.low);
-                    } else {
-                        trader.runup.add(s, c.ts, c.low);
-                    }
-                }
-                trader.runup.mark_hours(s);
-            }
-            Err(e) => tracing::warn!("hour bars {s}: {e}"),
-        }
-        if !gap.is_zero() {
-            tokio::time::sleep(gap).await;
         }
     }
 }
@@ -627,7 +432,9 @@ async fn main() {
     let warmup = i64::from(cfg.paper.warmup_hours) * HOUR_MS;
     let mut trader = PaperTrader::new(cfg.strategy, cfg.paper);
     trader.held = state.account.positions.keys().cloned().collect();
-    load_facts(store, &mut trader).await;
+    if trader.cfg.entry.spike.is_some() {
+        spike_feed::load_facts(store, &mut trader.desk).await;
+    }
 
     // Warm up on every 1h bar closed by the current hour.
     let mut hour = now_ms().div_euclid(HOUR_MS) * HOUR_MS;
@@ -693,7 +500,9 @@ async fn main() {
                 let list = scoped(&trader, &state, list);
                 trader.set_instruments(list);
             }
-            load_facts(store, &mut trader).await;
+            if trader.cfg.entry.spike.is_some() {
+                spike_feed::load_facts(store, &mut trader.desk).await;
+            }
             trader.held = state.account.positions.keys().cloned().collect();
             feed_hours(&market, &mut trader, hour - warmup, hour).await;
             let tickers = retry("tickers", || market.prices())
