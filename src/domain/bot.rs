@@ -79,6 +79,13 @@ impl Bot {
         self.exchange == Exchange::Bybit && self.api_key.trim().eq_ignore_ascii_case(PAPER_API_KEY)
     }
 
+    /// The USDT a paper bot's simulated account starts with; `None` for a bot
+    /// on a real key.
+    pub fn paper_balance(&self) -> Option<f64> {
+        let balance = self.secret_key.trim().parse::<f64>().ok()?;
+        (self.is_paper() && balance.is_finite() && balance > 0.0).then_some(balance)
+    }
+
     /// A paper bot's starting balance, as the secret it is stored as.
     pub fn paper_secret(balance_usdt: f64) -> Result<String, DomainError> {
         if balance_usdt.is_finite() && balance_usdt > 0.0 && balance_usdt <= MAX_PAPER_BALANCE {

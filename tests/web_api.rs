@@ -543,7 +543,7 @@ async fn the_bot_detail_describes_the_config_without_dumping_it() {
     assert_eq!(detail["config"]["coins"]["long"], json!(["XRP"]));
     assert_eq!(
         detail["config"]["exposure_caps"],
-        json!([{ "side": "long", "limit": 1.5 }])
+        json!([{ "side": "long", "limit": 1.5, "usdt": null, "implied": false }])
     );
     // The strategy's parameters are the whole value of a template and never
     // leave the server: no `bot` section, no grid or trailing values.
@@ -1911,4 +1911,42 @@ fn a_template(name: &str) -> ConfigTemplate {
             },
         }),
     }
+}
+
+#[tokio::test]
+async fn a_ladder_in_usdt_is_read_against_a_paper_bots_starting_balance() {
+    let h = harness!();
+    let paper = a_paper_bot(USER, "pp");
+    let real = a_bot(USER, "real");
+    for bot in [&paper, &real] {
+        h.given_bot(bot.clone()).await;
+        put_config(
+            &h,
+            bot,
+            json!({
+                "engine": { "name": "pbtb", "major": 1 },
+                "pbtb": { "name": "tpl", "exchange": "bybit" },
+                "live": { "user": "" },
+                "strategy": {
+                    "side": "short",
+                    "ladder": { "initial": { "quote": 60.0 }, "max_legs": 1 },
+                    "risk": { "max_positions": 5 }
+                },
+            }),
+        );
+    }
+    let api = h.http_api(TOKEN);
+    let caps = |detail: Value| detail["config"]["exposure_caps"].clone();
+
+    let of_paper = caps(body(&api.handle(get("/bots/pp")).await));
+    let funds = paper.paper_balance().expect("a paper bot has a balance");
+    assert_eq!(
+        of_paper,
+        json!([{ "side": "short", "limit": 300.0 / funds, "usdt": null, "implied": true }])
+    );
+    let of_real = caps(body(&api.handle(get("/bots/real")).await));
+    assert_eq!(
+        of_real,
+        json!([{ "side": "short", "limit": null, "usdt": 300.0, "implied": true }])
+    );
 }

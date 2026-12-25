@@ -123,11 +123,18 @@ Config changes take effect on a bot's next start or restart. A running task
 keeps the config and the binary it started with; `POST /bots/{id}/restart` is
 how a change is applied to one.
 
-`config.exposure_caps` is the most each side may hold, `[{side, limit}]`:
-position value over balance (equity on the self-built engine), all coins
-together. It is the risk level on
-passivbot and `strategy.risk.max_total_exposure` on the self-built engine, where
-`limit` is `null` if the config sets none. A side switched off or capped at zero
+`config.exposure_caps` is the most each side may hold,
+`[{side, limit, usdt, implied}]`: `limit` is position value over balance (equity
+on the self-built engine), all coins together. It is the risk level on
+passivbot and `strategy.risk.max_total_exposure` on the self-built engine. An
+engine config that sets none gets `implied: true` and the cost of its positions
+with every slot open and every add filled (`src/domain/engineladder.rs`), an
+aggregate that names no parameter; a ladder sized in USDT is divided by a paper
+bot's starting balance, and for a bot on a real key, whose balance is not known
+here, is given as `usdt` with a `null` `limit`. Exchange minimum orders are not
+counted. Both are `null` where the figure needs that balance (a per-symbol cap,
+USDT and fraction sizes mixed) or is more than any margin covers: over 100 times
+the account, or over 100M USDT where its size is not known. A side switched off or capped at zero
 is left out; the whole field is `null` where the config could not be read.
 
 A bot's risk level (per-side wallet exposure, and the leverage derived from

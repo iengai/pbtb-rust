@@ -256,7 +256,7 @@ impl BotTools {
             .execute(&principal.user_id, &args.bot_id)
             .await
         {
-            Ok(config) => Some(describe::config(&config)),
+            Ok(config) => Some(describe::config(&config, bot.paper_balance())),
             Err(e) => {
                 tracing::info!(bot_id = %args.bot_id, error = %e, "no config to describe");
                 None
