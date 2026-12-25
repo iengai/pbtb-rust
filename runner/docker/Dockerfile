@@ -36,7 +36,7 @@ ARG GIT_SHA=unknown
 ENV PB_RUNNER_BUILD=${GIT_SHA}
 WORKDIR /app
 COPY --from=builder /pb-runner /usr/local/bin/pb-runner
-# Mount point of the host's shared closes (D54); a new volume takes its owner.
+# Mount point of the host's shared closes (D55); a new volume takes its owner.
 COPY --from=builder --chown=nonroot:nonroot /pb-closes /var/cache/pb-closes
 # /app/configs is created by the binary; /app must be writable by nonroot.
 USER nonroot

@@ -1,9 +1,9 @@
-//! Finalized 1m closes shared by the line-9 bots of one host (D54): one file
+//! Finalized 1m closes shared by the line-9 bots of one host (D55): one file
 //! per symbol, a 4-byte slot per minute since the epoch. A start reads the HSL
 //! history here instead of downloading 90 days of it.
 //!
 //! A slot holds the close as a little-endian f32, or 0 for a minute nobody has
-//! written. Every bot writes what it downloaded; writers put the same finalized
+//! written. Every bot writes the finalized minutes it receives; writers put the same finalized
 //! value in a slot, so they need no lock. The files are sparse: only written
 //! minutes take disk. A symbol listed inside the history window has no close at
 //! its start, so its shorter history is downloaded at every start.

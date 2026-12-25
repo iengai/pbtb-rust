@@ -2013,7 +2013,36 @@ fill-confirmation state D32 lists is still not ported.
   in its disk cache.
 - Replaces the last item of D50.
 
-## D54 (2026-12-24) Line-9 bots of one host share their HSL closes
+## D53 (2026-12-24) Line 9 sends orders on a real key
+
+- The `9rs` task definition runs with `--live`. Supersedes the last item of
+  D34 ("ships without `--live`") and D35's "a real key on it only plans".
+  Paper accounts and shadows do not change: a paper account always sends to
+  its simulation, and a shadow's task definition has no command.
+- The two gaps D34 held it back for are still there and are accepted:
+  - Fill confirmation: fills are read after the position in every cycle, so
+    there is no order-stream pending state. A fill the reads do not show yet
+    is covered by two waits: the trailing anchor's 15 s (D39) and the missing
+    entry's 5 min (D49). passivbot also holds every symbol to `tp_only`
+    meanwhile; the runner does not.
+  - EMA fallbacks: close EMAs are carried for the fallback age (D38), other
+    missing inputs are not. A flat forager symbol then gets no entry, and a
+    held one can also go without a new close when its close threshold needs
+    the missing EMA.
+- The evidence is the L9.5 shadow of a live Python v9 bot: it plans from the
+  same account, and live fills are compared with its plan by symbol, side
+  and quantity (STATUS has the result; no add has been compared yet). It
+  peaked at 174 MB with 17 coins over three HSL replay rebuilds
+  (2026-12-24, build db65937).
+- After a start the first cycle reads 90 days of 1m candles for the HSL
+  before it plans, up to 15 s per symbol (about 100 s for seven coins).
+  Nothing is sent meanwhile and resting orders stay. A held pair whose read
+  still ends over an hour short has no drawdown stop: its entries are
+  cancelled and its closes go on, until a later cycle completes the read.
+- No line-9 bot with a short side on a real key before an image with the
+  signed short size runs and a line-9 paper short has been checked.
+
+## D55 (2026-12-24) Line-9 bots of one host share their HSL closes
 
 - A start downloaded 90 days of 1m closes per HSL symbol (~907 pages for
   seven) inside the first cycle: ~100 s without a hard-stop decision, 4-7 min

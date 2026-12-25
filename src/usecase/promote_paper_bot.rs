@@ -209,7 +209,6 @@ impl PromotePaperBotUseCase {
             .await?
             .copy_for(&live.id, now)?;
         let line = config.engine_line()?;
-        line.ensure_trades_real_money(live.runtime)?;
         self.engines.resolve(line, live.runtime, false)?;
         config.consent_to_real_money(leverage)?;
         Ok(config)

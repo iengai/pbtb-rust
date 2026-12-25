@@ -2,6 +2,24 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-24 -- run-up rule reads a late symbol's hour bars at its trigger
+
+**Changed.** Workspace 0.2.17. Under `max_runup`, a trigger on a symbol without hour bars (it passed the table only after the start) has them read right after the snapshot, and the rule is judged again at `due` (refused `runup` there). Trigger lines carry `runup_hours`. Why: otherwise such a symbol's low stands too high for 14 days after each restart, so signals the rule should skip get in (extraction thread).
+
+**Verified.** Unit test: a trigger passed on snapshots alone is refused at due once the hour bars arrive.
+
+## 2026-12-24 -- spike entry can skip coins that already ran up
+
+**Changed.** Workspace 0.2.16. `entry.spike.max_runup` {days, limit} (default off): a jump is refused (`runup`) when the trigger price stands `limit` or more above the symbol's low over the `days` before the trigger's minute. A start reads that span of hour bars (one request each, 250 ms apart) for symbols held or passing the table; snapshots and minute bars extend it, folded per hour. Trigger lines carry `runup_low`. Why: the extraction thread's bear-start test of the stop variant (`days` 14, `limit` 0.6) cut 90-day liquidations from 12% to 2%; the threshold was found on the same history, so the paper twin tests it forward.
+
+**Verified.** Unit tests for the lows (hour/minute fold, span, trigger minute excluded) and a refused jump in paper.
+
+## 2026-12-24 -- spike log records stop touches and time limits
+
+**Changed.** Workspace 0.2.15. A spike paper bot also writes to `engine_spikes/`, once per position per run, the first snapshot at which a held symbol reached its resting stop (`kind` `stop`, the trigger in `stop`) or its `max_hold_hours` (`time_limit`), with the best bid and ask. Why: paper fills these on 1m bars; whether the stop variant can take real money depends on what a real close would have met (extraction thread).
+
+**Verified.** Unit test for one stop touch and one time limit per position.
+
 ## 2026-12-24 -- spike start reads fewer bars, slower
 
 **Changed.** Workspace 0.2.14. A spike bot's start reads the minute bars only of symbols held or passing the table's rules (`static_refusal`: circulating ratio, copy trading, crypto), at least 250 ms apart. Why: marks-o-k2-paper's restart at 15:00 UTC read 841 symbols at the client pace and drew 13 `Too many visits` answers from Bybit, whose public limit is per IP and shared with the live bots behind the NAT (other bots were restarting then too).

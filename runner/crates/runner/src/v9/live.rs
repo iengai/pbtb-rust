@@ -189,7 +189,7 @@ pub struct LiveRunner9 {
     /// for each still end within `HSL_STALE_TAIL_MS` of the last finalized
     /// minute.
     hsl_failed: BTreeMap<String, bool>,
-    /// The HSL closes the line-9 bots of this host share (D54).
+    /// The HSL closes the line-9 bots of this host share (D55).
     shared_closes: SharedCloses,
     /// Where the next candle refresh starts among the symbols without
     /// exposure.
