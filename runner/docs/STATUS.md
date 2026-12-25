@@ -10,9 +10,12 @@ start reads them there, confirmed by one page per symbol (D55).
 **Verified.** Unit tests and a runner test over a simulated exchange. No
 container has mounted the volume yet.
 
-**Next.** Scoped apply of the `9rs` task definition, v900 rebuild, then two
-starts of the paper bot: the first fills the files, the second should log
-`[closes] history read` and have its hard stop within half a minute.
+**Next.** Build `v900` without a promote, then the scoped apply of the `9rs`
+task definition. The live line-9 bot shares both the tag and the definition
+and gets them at its next start, so `v900` points at the build only while the
+paper bot starts, until the owner agrees. Two paper starts: the first fills the
+files, the second should log `[closes] history read` and have its hard stop
+within half a minute.
 
 ## 2026-12-24 -- line 9's HSL evaluation takes a tenth of the CPU
 
@@ -22,9 +25,8 @@ bootstrap between evaluations, outputs unchanged.
 **Verified.** Engine tests, the recorded `fakev9/hsl3` run and random
 evaluations against `5091ff6`, on x86_64. No bot has run it.
 
-**Next.** A v900 image on the paper bot after the first line-9 real-key bot
-has started on the image its shadow checked. Compare cycle time, CPU and
-plans before any real-key bot gets it.
+**Next.** The paper bot on this build, started as the entry above says.
+Compare cycle time, CPU and plans before the live bot gets it.
 
 ## 2026-12-24 -- line 9 can trade a real key
 

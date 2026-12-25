@@ -2065,8 +2065,9 @@ fill-confirmation state D32 lists is still not ported.
 ## D55 (2026-12-24) Line-9 bots of one host share their HSL closes
 
 - A start downloaded 90 days of 1m closes per HSL symbol (~907 pages for
-  seven) inside the first cycle: ~100 s without a hard-stop decision, 4-8 min
-  when Bybit refuses pages.
+  seven) inside its first cycles: ~100 s without a hard-stop decision, 4-8 min
+  over several cycles when Bybit refuses pages. Changes D53's start item: that
+  read is left only for closes the files do not cover.
 - `PB_SHARED_CLOSES` names a directory with one sparse file per symbol, four
   bytes a minute (`v9::closes`). A start reads its history there and needs
   the exchange to confirm the newest hour of it, one page per symbol, before
