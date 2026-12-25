@@ -23,6 +23,7 @@ const config = (name: string, version: string, coins: string[], short = false): 
   strategies: [{ name: name.replace(/-v\d+$/, ""), side: short ? "long,short" : "long" }],
   sides: { long: true, short },
   risk: { long: 1.75, short: short ? 0.5 : 0 },
+  exposure_caps: [{ side: "long", limit: 1.75 }, ...(short ? [{ side: "short" as const, limit: 0.5 }] : [])],
   leverage: 2.75,
   coins: { long: coins, short: short ? coins.slice(0, 2) : [] },
   updated_at: now() - 86400 * 3,
@@ -170,7 +171,14 @@ let bots: BotDetail[] = [
     task_id: "arn:task/ghi",
     observed_at: now() - 3600,
     restarts: 0,
-    config: config("tpl-3en2ktxp", "8.1.0", ["SOL", "XRP"]),
+    config: {
+      ...config("tpl-engine00", "8.1.0", []),
+      engine: "pbtb1",
+      risk: null,
+      exposure_caps: [{ side: "long", limit: null }],
+      leverage: null,
+      coins: null,
+    },
   },
 ];
 

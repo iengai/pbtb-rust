@@ -57,9 +57,8 @@ pub(crate) fn showcase_candidate(bot: &Bot) -> Value {
     })
 }
 
-/// The operational view of a bot's config — what telebot's State screen
-/// prints. Risk, leverage and coins are the fields the user set or can set;
-/// the strategy's own parameters are not among them.
+/// The operational view of a bot's config: risk, exposure caps, leverage and
+/// coins, never the strategy's own parameters.
 pub(crate) fn config(config: &BotConfig) -> Value {
     json!({
         "template_name": config.strategy_name().unwrap_or(&config.template_name),
@@ -85,6 +84,11 @@ pub(crate) fn config(config: &BotConfig) -> Value {
             .risk_level()
             .ok()
             .map(|r| json!({ "long": r.long, "short": r.short })),
+        "exposure_caps": config.exposure_caps().ok().map(|caps| {
+            caps.iter()
+                .map(|c| json!({ "side": c.side, "limit": c.limit }))
+                .collect::<Vec<_>>()
+        }),
         "leverage": config.leverage().ok().map(|l| l.long),
         "coins": config
             .coins()
@@ -109,8 +113,8 @@ pub(crate) fn listing(listing: &TemplateListing) -> Value {
 }
 
 /// A template described through the same accessors a bot's config is, since a
-/// template is a config before any bot has claimed it. Risk and leverage are
-/// left out: they are per-bot settings, not properties of the template.
+/// template is a config before any bot has claimed it. Risk, exposure caps and
+/// leverage are left out: they are shown for a bot alone.
 pub(crate) fn template(preview: &TemplatePreview) -> Value {
     let mut body = json!({
         "name": preview.template.name,
@@ -120,7 +124,8 @@ pub(crate) fn template(preview: &TemplatePreview) -> Value {
     });
     if let Value::Object(fields) = config(&preview.config) {
         for (key, value) in fields {
-            if key != "updated_at" && key != "risk" && key != "leverage" {
+            let per_bot = ["updated_at", "risk", "exposure_caps", "leverage"];
+            if !per_bot.contains(&key.as_str()) {
                 body[key] = value;
             }
         }
