@@ -94,14 +94,19 @@ rules (24h change from the ticker; distance below the all-time high, the
 higher of the bot's `symbol_table.json` and the highest snapshot seen; the
 table's circulating ratio, `circ_ratio` or `circ_fd` by `circulating`; with
 `copy_trading_only` copy trading open both ways, with `crypto_only` a crypto
-asset; any other missing fact fails) and is not within `loss_cooldown_hours` of a
+asset; with `max_runup` a price under `limit` above the symbol's low over
+the `days` before the trigger's minute, from hour bars read at the start
+plus the snapshots and minute bars since (`RunupLows`); any other missing
+fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` later, at that
 snapshot's price as taker (`spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the table's `ath` and
 circulating ratios, and why it was refused; each jump that came due, with
-whether it opened. Both carry the ticker's best bid and ask.
+whether it opened; and, once per position per run, the first snapshot at which a
+held symbol reached its resting stop (`stop`, with the trigger) or its
+`max_hold_hours` (`time_limit`). All carry the ticker's best bid and ask.
 
 `exit.scale_out` closes a position in `parts` equal limits at `step`,
 `2 x step`, ... in favour of the average, each for its share of what is held
@@ -243,9 +248,10 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   every 1m close, and resting orders are replaced after a fill and where a
   timed exit may move; entries
   stay hourly unless `entry.every_minute`. A result counts only
-  when its `missing_minutes` is 0. The hour a coin was listed in can never
-  be: it has fewer than 60 candles, so no store holds it and it matches on its
-  1h bar. `scripts/backtest_engine_templates.py` lets that one hour through.
+  when its `missing_minutes` is 0. The hour a coin was listed or delisted in
+  can never be: it has fewer than 60 candles, so no store holds it and it
+  matches on its 1h bar. `scripts/backtest_engine_templates.py` lets those
+  hours through, a delisting one only if nothing traded in it.
 - A replay fill inside a minute lands after that minute's candle, which
   may include prices from before the fill; without minutes it lands after
   the hour's resting orders matched.
@@ -294,7 +300,15 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   symbol held or passing the table's rules (`static_refusal`), at least 250 ms
   apart because Bybit's limit is per IP and every bot shares the NAT's;
   a jump standing at the start never triggers, and a symbol the table
-  refuses watches from snapshots only. The highest
+  refuses watches from snapshots only. `max_runup` likewise reads its span
+  of hour bars at the start for the same symbols, so a start under it
+  takes about a quarter second per symbol before it watches; the oldest
+  hour of the span counts once wholly inside it. A symbol that starts
+  passing the table after the start (it is reloaded hourly) has only the
+  snapshots since the start until it triggers: its hour bars are read
+  then, and the trigger is judged again when it comes due (not with
+  `delay_seconds` 0, where it is due at once). A failed read is retried
+  at each snapshot until it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots and cannot run it.
 - `exit.scale_out` places one part at a time, so a minute that runs through

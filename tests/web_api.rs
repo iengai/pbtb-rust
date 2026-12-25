@@ -950,7 +950,7 @@ async fn a_self_built_engine_bot_goes_live_only_with_a_leverage() {
 }
 
 #[tokio::test]
-async fn a_runtime_that_places_no_real_orders_does_not_go_live() {
+async fn a_line_9_paper_bot_on_rs_goes_live_on_rs() {
     let h = harness!();
     let mut paper = a_paper_bot(USER, "pp");
     paper.runtime = Runtime::Rs;
@@ -964,15 +964,17 @@ async fn a_runtime_that_places_no_real_orders_does_not_go_live() {
             "live": { "account": { "user": "", "leverage": 5 } },
         }),
     );
-    let refused = h.http_api(TOKEN).handle(go_live("pp", json!({}))).await;
-    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        body(&refused)["error"]
-            .as_str()
-            .unwrap()
-            .contains("places no orders")
-    );
-    assert_eq!(h.api_keys.get(USER, "live"), None);
+    let created = h.http_api(TOKEN).handle(go_live("pp", json!({}))).await;
+    let text = String::from_utf8_lossy(created.body()).to_string();
+    assert_eq!(created.status(), StatusCode::CREATED, "{text}");
+
+    let live = BotRepository::find(h.bots.as_ref(), USER, "live")
+        .await
+        .expect("read")
+        .expect("the live bot");
+    assert_eq!(live.runtime, Runtime::Rs);
+    assert!(!live.is_paper() && !live.enabled);
+    assert!(h.ecs.launches().is_empty(), "real money starts with a Run");
 }
 
 fn a_fill(ts_ms: i64, pnl: f64, fee: f64) -> PaperFill {
