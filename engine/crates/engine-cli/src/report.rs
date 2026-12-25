@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use engine_core::usecase::first_passage::{
-    Interval, Meta, Metric, Report, SeedStat, Source, build_report, parse_labels, parse_runs,
+    Cell, Interval, Meta, Metric, Report, SeedStat, Source, build_report, parse_labels, parse_runs,
 };
 
 /// Text of a file, gunzipped when it ends in `.gz`.
@@ -131,6 +131,38 @@ fn stat(m: Metric, s: &SeedStat, i: Option<&Interval>) -> String {
     out
 }
 
+fn opt_count(v: Option<usize>) -> String {
+    v.map_or("n/a".into(), |n| n.to_string())
+}
+
+fn seed_list(seeds: &[u64]) -> String {
+    seeds
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The lines under a cell's head: unsettled runs and dropped seeds.
+fn notes(cell: &Cell) -> String {
+    let mut out = String::new();
+    if cell.unsettled > 0 {
+        let _ = write!(
+            out,
+            "\n    unsettled (ruined or open): {} runs",
+            cell.unsettled
+        );
+    }
+    if !cell.seeds_dropped.is_empty() {
+        let _ = write!(
+            out,
+            "\n    seeds left out (not at every start): {}",
+            seed_list(&cell.seeds_dropped)
+        );
+    }
+    out
+}
+
 /// Rows and columns of a pairing table.
 const CLASS_NAMES: [&str; 5] = ["doubled", "liquidated", "ruined", "open", "unsettled"];
 
@@ -167,13 +199,9 @@ fn text(o: &Report) -> String {
                     pct(Some(cell.provisional_share)),
                     pct(cell.hourly_share),
                     cell.intervals.get(&Metric::Doubled).map_or(0, |i| i.blocks),
-                    cell.liq_dates_seed0,
-                    cell.liq_dates_all,
-                    if cell.unsettled > 0 {
-                        format!("\n    unsettled (ruined or open): {} runs", cell.unsettled)
-                    } else {
-                        String::new()
-                    },
+                    opt_count(cell.liq_dates_seed0),
+                    opt_count(cell.liq_dates_all),
+                    notes(cell),
                 );
                 for m in Metric::ALL {
                     if let Some(st) = cell.metrics.get(&m) {
@@ -208,20 +236,43 @@ fn text(o: &Report) -> String {
         for p in &t.pairs {
             let _ = writeln!(
                 s,
-                "\n## pair {} vs {} on {}, {} d{}: {} pairs over {} starts, {} starts differ",
-                p.a, p.b, p.coins, p.label, p.horizon, p.pairs, p.starts, p.starts_differing
+                "\n## pair {} vs {} on {}, {} d{}: {} pairs over {} starts (seeds {}), {} starts differ",
+                p.a,
+                p.b,
+                p.coins,
+                p.label,
+                p.horizon,
+                p.pairs,
+                p.starts,
+                seed_list(&p.seeds),
+                opt_count(p.starts_differing)
             );
+            // The unsettled row and column only when a run is unsettled.
+            let k = if p.table[4].iter().sum::<usize>()
+                + p.table.iter().map(|r| r[4]).sum::<usize>()
+                > 0
+            {
+                5
+            } else {
+                4
+            };
             let _ = writeln!(
                 s,
                 "    A \\ B       {}",
-                CLASS_NAMES.map(|c| format!("{c:>11}")).join("")
+                CLASS_NAMES[..k]
+                    .iter()
+                    .map(|c| format!("{c:>11}"))
+                    .collect::<String>()
             );
-            for (i, row) in p.table.iter().enumerate() {
+            for (i, row) in p.table.iter().take(k).enumerate() {
                 let _ = writeln!(
                     s,
                     "    {:<10} {}",
                     CLASS_NAMES[i],
-                    row.map(|n| format!("{n:>11}")).join("")
+                    row[..k]
+                        .iter()
+                        .map(|n| format!("{n:>11}"))
+                        .collect::<String>()
                 );
             }
             for m in Metric::INTERVAL {
@@ -237,4 +288,39 @@ fn text(o: &Report) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_prints_n_a_for_what_the_records_lack() {
+        let meta = Meta::parse(
+            r#"{"schema":"fp1","capital":100,"data":{"end_ms":1800000000000},"missing_columns":["t_ruin_ms","eq_d30"]}"#,
+        )
+        .unwrap();
+        let runs = parse_runs(
+            "schema,config_id,coins,start_ms,seed,provisional,t_liq_ms\n\
+             fp1,c,ENA,1704672000000,0,0,1704758400000\n\
+             fp1,c,ENA,1705276800000,0,0,\n",
+        )
+        .unwrap();
+        let src = Source {
+            name: "t".into(),
+            meta,
+            runs,
+        };
+        let out = build_report(&[src], &BTreeMap::new(), &[30], &[], 1).unwrap();
+        let t = text(&out);
+        assert!(t.contains("## c  variant   coins ENA"), "{t}");
+        assert!(t.contains("unsettled (ruined or open): 1 runs"), "{t}");
+        assert!(t.contains("liquidated s0  50.0%"), "{t}");
+        assert!(t.contains("dipped     s0    n/a"), "{t}");
+        assert!(t.contains("open       s0    n/a"), "{t}");
+        assert!(
+            t.contains("note: missing columns: eq_d30, t_ruin_ms"),
+            "{t}"
+        );
+    }
 }

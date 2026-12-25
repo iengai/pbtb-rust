@@ -163,7 +163,10 @@ available".
 | `provisional` | 0 or 1 | 3.8 |
 
 A run is identified by (`config_id`, `coins`, `start_ms`, `seed`). A file does not hold two rows with the
-same four values.
+same four values. Required in every row: `schema`, `config_id`, `coins`, `start_ms`, `seed` and
+`provisional` (0 or 1; any other value is an error). An optional column `data_end_ms` gives the end of the
+data for that run and replaces `data.end_ms` of the meta file, for files whose coins or segments end at
+different times.
 
 A converter for an older table leaves a column empty when the source lacks it and names the column under
 `missing_columns` in the meta file. A converter that cannot tell whether a run used hourly bars sets
@@ -219,6 +222,8 @@ Values that mark a file as non-conforming:
 
 `checks.timed_entry` is `n/a` for a strategy without timed entries, and `jitter.kind` is `none` in a file
 that holds only seed 0. Neither is a deviation, neither prints a footnote, and neither blocks pooling.
+Meta values are compared as numbers where they are numbers (100 equals 100.0). A key that one file has and
+another lacks counts as a difference.
 
 ### 4.3 `regime_labels.csv`
 
@@ -227,7 +232,8 @@ Columns: `start_ms, date, btc_close_prev, sma200_prev, ratio, label`.
 - `btc_close_prev` = close of the last completed UTC daily bar before the start (for a Monday start,
   Sunday's bar). Source: Bybit BTCUSDT linear, from the 1h store and, for days before the store begins,
   from Bybit's public kline files.
-- `sma200_prev` = mean of the last 200 completed daily closes, that bar included.
+- `sma200_prev` = mean of the closes of the 200 consecutive UTC days that end with that bar. If one of
+  them is missing, the start gets no row.
 - `ratio = btc_close_prev / sma200_prev`. `label` is `bear` if `ratio < 1`, else `bull`.
 
 One file serves the whole project. Simulators do not compute regimes. The report joins on `start_ms`. A
@@ -235,8 +241,9 @@ start without a row has no label and appears only under `all`.
 
 ## 5. Completeness
 
-A run is **complete for horizon H** when `data.end_ms >= start_ms + H days`. An incomplete run is left out
-of H whatever happened in it, and is counted as incomplete.
+A run is **complete for horizon H** when `data.end_ms >= start_ms + H days` (the run's own `data_end_ms`
+where that column exists). An incomplete run is left out of H whatever happened in it, and is counted as
+incomplete.
 
 ## 6. Classes (report side)
 
@@ -254,6 +261,11 @@ The four are exclusive and exhaustive. Further values per run:
 - `dipped_H`: `t_ruin < T`, and `t_200` is empty or `t_ruin < t_200`. The account fell below a quarter of
   its capital before any doubling.
 
+Every share is over all complete runs of the cell, never over the settled ones only. A complete run that
+was not liquidated before T needs `eq_dH`. If a cell holds such a run without it, the cell prints n/a for
+ruined, open, dead and ev and says how many runs are unsettled. Doubled and liquidated depend on event
+times only and are still printed.
+
 ## 7. Standard report
 
 A cell is (config_id, coins, regime label or `all`, H). The standard horizons are 30, 90 and 180 days. Per
@@ -268,11 +280,14 @@ cell the report prints:
   seeds;
 - the coin scope, the sample name and every footnote from the meta file.
 
+Seeds: a cell uses the seeds that every one of its complete starts has, and names the seeds it leaves out.
+
 For the high-risk tier, cells whose label equals the label of the latest start in the labels file are
 printed first. The other label is reference only and is never a reason to reject.
 
-Killer list: per (config_id, killer, UTC date of `t_liq`): runs, distinct starts, runs in which the
-liquidation came before any doubling, and a mark if the symbol is on the fallback margin rate.
+Killer list: per (config_id, killer, UTC date of `t_liq`), over every run with a `t_liq` (all seeds,
+complete or not): runs, distinct starts, runs in which the liquidation came before any doubling, and a
+mark if the symbol is on the fallback margin rate.
 
 Pooling guard: runs files appear in one table only if their meta agree on `capital`, `checks`,
 `maintenance_margin` (kind and rates), `fees`, `funding`, `slippage`, `margin_refusal` and `jitter`.
@@ -281,7 +296,7 @@ Otherwise the report prints separate tables, each with its footnotes.
 The report prints text tables and, on request, the same content as JSON. An `all` block that holds the
 same runs as a label block is not printed again.
 
-Pooling over coins happens only on request. The report then pools the `coins` values of one `config_id`
+Pooling over coins (not yet implemented) happens only on request. The report then pools the `coins` values of one `config_id`
 into one cell, states how many coins it pools and names them, and prints the number of runs beside the
 number of distinct starts. A share is taken over runs.
 
@@ -294,13 +309,15 @@ fills. A single run is one draw.
 independent. The interval is a circular block bootstrap over the calendar:
 
 - the value of a start is its mean over seeds >= 1 (seed 0 if there are none);
-- weeks are numbered from the first start of the sample,
-  `week = floor((start_ms - first_start_ms) / 7 days)`, and `W` is the number of weeks the sample spans;
+- weeks are numbered from the first start of the cell's (config_id, coins) in the table, whatever its
+  label: `week = floor((start_ms - first_start_ms) / 7 days)`. `W` is the number of weeks from there through
+  the last start that is complete for H, whatever its label;
 - a block is `L = ceil(H / 7)` consecutive weeks, wrapping around at `W`;
 - one resample draws `ceil(W / L)` block origins uniformly from the `W` weeks and takes the cell's
   complete starts that fall in each block (a start counts once per block that covers it). A resample
   without starts is drawn again;
-- 20,000 resamples, 5th and 95th percentiles of the resample means. The RNG is seeded from the cell's own
+- 20,000 resamples, 5th and 95th percentiles of the resample means (the value at sorted position
+  `round(p * (n - 1))`, counted from 0). The RNG is seeded from the cell's own
   runs, so that two cells with the same runs print the same interval and a cell's interval does not depend
   on what else is reported;
 - in a cell pooled over coins the value of a start is the pair (sum over its runs, number of its runs), and
@@ -309,10 +326,11 @@ independent. The interval is a circular block bootstrap over the calendar:
 The cell's number of independent blocks is the number of distinct `floor(week / L)` among its starts. With
 fewer than 3 the interval is printed as n/a.
 
-8.3 **Comparing two configurations.** Paired by (start, seed) on the starts complete in both: a 4 x 4
-table of class in A against class in B, the number of starts where any seed differs, and the difference of
-doubled, dead and ev with the interval of 8.2 applied to per-start differences. Two unpaired percentages
-are not a comparison.
+8.3 **Comparing two configurations.** Paired by (start, seed) on the starts complete in both and the seeds
+both have, seeds >= 1 where there are any, else seed 0. For single-coin runs the two are compared on the
+same `coins`. The comparison prints a 4 x 4 table of class in A against class in B, the number of starts
+where any of those seeds differs, and the difference of doubled, dead and ev with the interval of 8.2
+applied to per-start differences. Two unpaired percentages are not a comparison.
 
 ## 9. Entries from a trigger file (not yet implemented)
 
