@@ -105,8 +105,8 @@ const SHARED_OVERLAP_MS: u64 = 60 * ONE_MIN_MS;
 /// A shared file this far behind is brought up to date with one REST page, so
 /// that the next start's overlap and gap fit one page too.
 const SHARED_TOP_UP_MS: u64 = 12 * 60 * ONE_MIN_MS;
-/// The top-up runs before the hard-stop decision of its cycle: one symbol per
-/// cycle, this long at most, and a failed one waits before the next try.
+/// A top-up delays the next cycle by this long at most; a failed one waits
+/// before the next try.
 const SHARED_TOP_UP_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 const SHARED_TOP_UP_RETRY_MS: u64 = 10 * ONE_MIN_MS;
 /// Ticker fetches per cycle when a response lacks a symbol with exposure.
@@ -1652,7 +1652,8 @@ impl LiveRunner9 {
     /// otherwise be forward-filled from a close days old. A source without
     /// rows starts from the host's shared closes once their newest hour
     /// matches the exchange's. With shared closes such a source is read from
-    /// REST alone: the candle buffer can hold a bar taken before it settled.
+    /// REST: the candle buffer can hold a bar taken before it settled. It only
+    /// stands in when that read fails.
     async fn refresh_hsl_sources(&mut self, now: u64, positions: &[Position]) -> Result<()> {
         let start = hsl::history_start_ms(&self.cfg, now as i64)?.max(0) as u64;
         let floor = start.saturating_sub(ONE_MIN_MS) / ONE_MIN_MS * ONE_MIN_MS;
@@ -1701,6 +1702,14 @@ impl LiveRunner9 {
                     .collect();
                 fresh.extend(&read);
             }
+            if fetched.is_err() && !shared.is_empty() {
+                // The candle buffer can confirm the file, not refuse it.
+                let m1 = self.candles.get(&symbol).map_or(&[][..], |b| &b.m1[..]);
+                let buffered = minutes_from(m1, since, end);
+                if confirms(&buffered, &shared, since) == Some(true) {
+                    fresh = buffered;
+                }
+            }
             let buf = self.hsl_m1.entry(symbol.clone()).or_default();
             if !shared.is_empty() {
                 // A complete read without a minute the file has contradicts it.
@@ -1745,7 +1754,6 @@ impl LiveRunner9 {
                 self.hsl_failed.insert(symbol, current);
             }
         }
-        self.top_up_shared_closes(now, end).await;
         Ok(())
     }
 
@@ -1772,10 +1780,13 @@ impl LiveRunner9 {
 
     /// Bring one shared file that is `SHARED_TOP_UP_MS` behind up to date, and
     /// log the closes held in memory that the exchange has since corrected.
-    async fn top_up_shared_closes(&mut self, now: u64, end: u64) {
+    /// For the pause between cycles, where no decision waits for it.
+    pub async fn top_up_shared_closes(&mut self) {
         if !self.shared_closes.is_on() {
             return;
         }
+        let now = (self.wall)();
+        let end = now / ONE_MIN_MS * ONE_MIN_MS - ONE_MIN_MS;
         let Some((symbol, since)) = self
             .shared_tails
             .iter()
@@ -1790,9 +1801,14 @@ impl LiveRunner9 {
         };
         let mut rows = Vec::new();
         let deadline = Instant::now() + SHARED_TOP_UP_BUDGET;
-        let fetched = self
-            .fetch_range_into(&mut rows, &symbol, "1m", since, end, ONE_MIN_MS, deadline)
-            .await;
+        // The gate's deadline does not end a request already sent.
+        let fetched = tokio::time::timeout_at(
+            deadline,
+            self.fetch_range_into(&mut rows, &symbol, "1m", since, end, ONE_MIN_MS, deadline),
+        )
+        .await
+        .map_err(anyhow::Error::from)
+        .flatten();
         let read: Vec<_> = finalized(rows, end - ONE_MIN_MS)
             .iter()
             .map(hsl::MinuteClose::from)
@@ -3280,6 +3296,23 @@ mod tests {
         third.refresh_hsl_sources(later, &positions).await.unwrap();
         assert!(third.hsl_m1[symbol].is_empty());
         assert!(!third.hsl_failed[symbol]);
+
+        // The candle buffer can confirm them instead, but not refuse them.
+        let end = later / ONE_MIN_MS * ONE_MIN_MS - ONE_MIN_MS;
+        for (off, confirmed) in [(1.0, false), (0.0, true)] {
+            let m1 = (end / ONE_MIN_MS - 120..=end / ONE_MIN_MS)
+                .map(|m| {
+                    let c = 100.0 + off + (m % 977) as f64 / 7.0;
+                    Candle::new([(m * ONE_MIN_MS) as f64, c, c, c, c, 1.0])
+                })
+                .collect();
+            third.candles.entry(symbol.into()).or_default().m1 = m1;
+            third.refresh_hsl_sources(later, &positions).await.unwrap();
+            assert_eq!(third.hsl_failed[symbol], confirmed);
+            assert_eq!(third.hsl_m1 == first.hsl_m1, confirmed);
+        }
+        third.hsl_m1.clear();
+        third.candles.clear();
         client.down.store(false, Relaxed);
         third.refresh_hsl_sources(later, &positions).await.unwrap();
         assert_eq!(third.hsl_m1, first.hsl_m1);
@@ -3315,8 +3348,10 @@ mod tests {
             served: 0.into(),
             down: false.into(),
         });
-        let mut runner =
-            LiveRunner9::new(cfg.clone(), client.clone(), Arc::new(|| 0), true).unwrap();
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(now));
+        let wall = clock.clone();
+        let wall = Arc::new(move || wall.load(Relaxed));
+        let mut runner = LiveRunner9::new(cfg, client.clone(), wall, true).unwrap();
         runner.share_closes(dir.clone());
         let store = SharedCloses::new(dir);
         let file = |to: u64| store.read(symbol, now - 100 * ONE_MIN_MS, to);
@@ -3333,11 +3368,15 @@ mod tests {
         let soon = now + ONE_MIN_MS;
         client.end_ms.store(soon, Relaxed);
         runner.refresh_hsl_sources(soon, &positions).await.unwrap();
+        clock.store(soon, Relaxed);
+        runner.top_up_shared_closes().await;
         assert_eq!(file(soon).last().unwrap().ts, now - 2 * ONE_MIN_MS);
 
         let due = now + SHARED_TOP_UP_MS;
         client.end_ms.store(due, Relaxed);
         runner.refresh_hsl_sources(due, &positions).await.unwrap();
+        clock.store(due, Relaxed);
+        runner.top_up_shared_closes().await;
         assert!(file(due).iter().all(|c| c.close == truth(c.ts)));
         assert_eq!(file(due).last().unwrap().ts, due - 2 * ONE_MIN_MS);
         assert_eq!(
@@ -3348,13 +3387,14 @@ mod tests {
         // A failed top-up is tried again only after a while.
         let again = due + SHARED_TOP_UP_MS;
         client.end_ms.store(again, Relaxed);
+        clock.store(again, Relaxed);
         client.down.store(true, Relaxed);
-        runner.top_up_shared_closes(again, again - ONE_MIN_MS).await;
+        runner.top_up_shared_closes().await;
         client.down.store(false, Relaxed);
-        runner.top_up_shared_closes(again, again - ONE_MIN_MS).await;
+        runner.top_up_shared_closes().await;
         assert_eq!(file(again).last().unwrap().ts, due - 2 * ONE_MIN_MS);
-        let retry = again + SHARED_TOP_UP_RETRY_MS;
-        runner.top_up_shared_closes(retry, retry - ONE_MIN_MS).await;
+        clock.store(again + SHARED_TOP_UP_RETRY_MS, Relaxed);
+        runner.top_up_shared_closes().await;
         assert!(file(again).last().unwrap().ts >= again - 2 * ONE_MIN_MS);
     }
 }

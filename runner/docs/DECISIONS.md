@@ -2093,8 +2093,11 @@ fill-confirmation state D32 lists is still not ported.
   cause is likely, not proven.
 - Changes D55: a file gets only rows read from REST at least a minute after
   they ended, never the candle buffer's. A start writes what it reads; while
-  the bot runs, a file 12 h behind is brought up to date by one page (one
-  symbol a cycle, 3 s at most, a failed one again after 10 min).
+  the bot runs, a file 12 h behind is brought up to date by one page in the
+  pause after a cycle (one symbol, 3 s at most, a failed one again after 10
+  min).
+- A start confirms a file by REST. When that read fails, the candle buffer can
+  confirm it, but not refuse it.
 - The files have a new name, so those D55 wrote are not read.
 - A top-up also logs each held close that the settled one corrects, and a
   refused file the first minute that differs with both values.

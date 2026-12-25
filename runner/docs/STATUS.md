@@ -13,9 +13,10 @@ on the old build. No add or close came up. Its second start had the hard stop
 ready in 43 s against 123 s, with one file of seven refused, which D56 is
 about. D56 itself: unit tests over a simulated exchange, not run on a bot.
 
-**Next.** A build with D56 on the paper bot: starts without a refused file,
-and no `[closes]` warning that a start would have read. Then the owner decides
-on the live bot.
+**Next.** A build with D56 on the paper bot: no start may log
+"shared file differs from the exchange". "a held close differs from the
+exchange's" is expected at a top-up and counts the early bars. Then the owner
+decides on the live bot.
 
 ## 2026-12-25 -- the first line-9 bot trades a real key
 
