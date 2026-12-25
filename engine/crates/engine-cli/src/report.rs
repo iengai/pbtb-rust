@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use engine_core::usecase::first_passage::{
-    Cell, Interval, Meta, Metric, PAIR_CLASSES, Report, SeedStat, Source, build_report,
-    parse_labels, parse_runs,
+    Cell, Interval, Metric, PAIR_CLASSES, Report, SeedStat, Source, build_report, parse_labels,
 };
 
 /// Text of a file, gunzipped when it ends in `.gz`.
@@ -50,6 +49,7 @@ pub struct ReportArgs<'a> {
     pub configs: &'a [String],
     pub coins: &'a [String],
     pub pairs: &'a [String],
+    pub pool_coins: bool,
     pub json: bool,
     pub boot_seed: u64,
 }
@@ -65,20 +65,19 @@ pub fn report(a: &ReportArgs) -> Result<()> {
             None => meta_path(path)
                 .with_context(|| format!("no meta file beside {}", path.display()))?,
         };
-        let meta = Meta::parse(&read_text(&mp)?).map_err(anyhow::Error::msg)?;
-        let mut runs = parse_runs(&read_text(path)?)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        let mut src = Source::parse(
+            &path.display().to_string(),
+            &read_text(&mp)?,
+            &read_text(path)?,
+        )
+        .map_err(anyhow::Error::msg)?;
         if !a.configs.is_empty() {
-            runs.retain(|r| a.configs.contains(&r.config_id));
+            src.runs.retain(|r| a.configs.contains(&r.config_id));
         }
         if !a.coins.is_empty() {
-            runs.retain(|r| a.coins.contains(&r.coins));
+            src.runs.retain(|r| a.coins.contains(&r.coins));
         }
-        sources.push(Source {
-            name: path.display().to_string(),
-            meta,
-            runs,
-        });
+        sources.push(src);
     }
     let labels = match a.labels {
         Some(p) => parse_labels(&read_text(p)?).map_err(anyhow::Error::msg)?,
@@ -91,8 +90,15 @@ pub fn report(a: &ReportArgs) -> Result<()> {
         };
         pairs.push((x.to_string(), y.to_string()));
     }
-    let out = build_report(&sources, &labels, a.horizons, &pairs, a.boot_seed)
-        .map_err(anyhow::Error::msg)?;
+    let out = build_report(
+        &sources,
+        &labels,
+        a.horizons,
+        &pairs,
+        a.pool_coins,
+        a.boot_seed,
+    )
+    .map_err(anyhow::Error::msg)?;
     if a.json {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
@@ -144,14 +150,30 @@ fn seed_list(seeds: &[u64]) -> String {
         .join(",")
 }
 
-/// The lines under a cell's head: unsettled runs and dropped seeds.
+/// The lines under a cell's head: pooled coins, unsettled runs, doubled
+/// runs of unknown `dead`, and dropped seeds.
 fn notes(cell: &Cell) -> String {
     let mut out = String::new();
+    if !cell.pooled_coins.is_empty() {
+        let _ = write!(
+            out,
+            "\n    pools {} coins: {}",
+            cell.pooled_coins.len(),
+            cell.pooled_coins.join(",")
+        );
+    }
     if cell.unsettled > 0 {
         let _ = write!(
             out,
             "\n    unsettled (ruined or open): {} runs",
             cell.unsettled
+        );
+    }
+    if cell.dead_unknown > 0 {
+        let _ = write!(
+            out,
+            "\n    doubled without the day's equity (dead unknown): {} runs",
+            cell.dead_unknown
         );
     }
     if !cell.seeds_dropped.is_empty() {
@@ -168,7 +190,7 @@ fn text(o: &Report) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "fp1 report; intervals: circular block bootstrap, {} resamples, RNG from each cell's runs and seed {}",
+        "fp1 report; intervals: circular block bootstrap, {} resamples, RNG from H, W and the cell's starts, base seed {}",
         o.resamples, o.bootstrap_seed
     );
     for (n, t) in o.tables.iter().enumerate() {
@@ -188,14 +210,20 @@ fn text(o: &Report) -> String {
             for cell in &c.cells {
                 let _ = writeln!(
                     s,
-                    "{} d{}: {} starts (+{} incomplete){}  provisional runs {}  hourly {}  blocks {}  liquidation dates {} (seed 0) / {}{}",
+                    "{} d{}: {} starts{} (+{} incomplete){}  provisional runs {}  hourly {}  W {}  blocks {}  liquidation dates {} (seed 0) / {}{}",
                     cell.label,
                     cell.horizon,
                     cell.complete,
+                    if cell.pooled_coins.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {} runs", cell.runs)
+                    },
                     cell.incomplete,
                     if cell.provisional { " PROVISIONAL" } else { "" },
-                    pct(Some(cell.provisional_share)),
+                    pct(cell.provisional_share),
                     pct(cell.hourly_share),
+                    opt_count(cell.weeks),
                     opt_count(cell.blocks),
                     opt_count(cell.liq_dates_seed0),
                     opt_count(cell.liq_dates_all),
@@ -234,7 +262,7 @@ fn text(o: &Report) -> String {
         for p in &t.pairs {
             let _ = writeln!(
                 s,
-                "\n## pair {} vs {} on {}, {} d{}: {} pairs over {} starts (seeds {}), {} starts differ",
+                "\n## pair {} vs {} on {}, {} d{}: {} pairs over {} starts (seeds {}), {} starts differ  W {}  blocks {}",
                 p.a,
                 p.b,
                 p.coins,
@@ -242,9 +270,22 @@ fn text(o: &Report) -> String {
                 p.horizon,
                 p.pairs,
                 p.starts,
-                seed_list(&p.seeds),
-                opt_count(p.starts_differing)
+                if p.seeds.is_empty() {
+                    "none".into()
+                } else {
+                    seed_list(&p.seeds)
+                },
+                opt_count(p.starts_differing),
+                opt_count(p.weeks),
+                opt_count(p.blocks),
             );
+            if !p.seeds_dropped.is_empty() {
+                let _ = writeln!(
+                    s,
+                    "    seeds left out (not at every start in both): {}",
+                    seed_list(&p.seeds_dropped)
+                );
+            }
             // The unsettled row and column only when a run is unsettled.
             let k = if p.table[4].iter().sum::<usize>()
                 + p.table.iter().map(|r| r[4]).sum::<usize>()
@@ -294,31 +335,30 @@ mod tests {
 
     #[test]
     fn text_prints_n_a_for_what_the_records_lack() {
-        let meta = Meta::parse(
+        let src = Source::parse(
+            "t",
             r#"{"schema":"fp1","capital":100,"data":{"end_ms":1800000000000},"missing_columns":["t_ruin_ms","eq_d30"]}"#,
+            "schema,config_id,coins,start_ms,seed,provisional,t_liq_ms,t_200_ms,eq_d30\n\
+             fp1,c,ENA,1704672000000,0,0,1704758400000,,\n\
+             fp1,c,ENA,1705276800000,0,0,,,\n",
         )
         .unwrap();
-        let runs = parse_runs(
-            "schema,config_id,coins,start_ms,seed,provisional,t_liq_ms\n\
-             fp1,c,ENA,1704672000000,0,0,1704758400000\n\
-             fp1,c,ENA,1705276800000,0,0,\n",
-        )
-        .unwrap();
-        let src = Source {
-            name: "t".into(),
-            meta,
-            runs,
-        };
-        let out = build_report(&[src], &BTreeMap::new(), &[30], &[], 1).unwrap();
+        let out = build_report(&[src], &BTreeMap::new(), &[30], &[], false, 1).unwrap();
         let t = text(&out);
         assert!(t.contains("## c  variant   coins ENA"), "{t}");
         assert!(t.contains("unsettled (ruined or open): 1 runs"), "{t}");
         assert!(t.contains("liquidated s0  50.0%"), "{t}");
         assert!(t.contains("dipped     s0    n/a"), "{t}");
         assert!(t.contains("open       s0    n/a"), "{t}");
-        assert!(
-            t.contains("note: missing columns: eq_d30, t_ruin_ms"),
-            "{t}"
-        );
+        let missing = t
+            .lines()
+            .find(|l| l.contains("note: missing columns:"))
+            .unwrap();
+        for col in ["eq_d30", "t_ruin_ms", "eq_d90"] {
+            assert!(missing.contains(col), "{missing}");
+        }
+        assert!(!missing.contains("t_liq_ms"), "{missing}");
+        assert!(t.contains("note: slippage not declared"), "{t}");
+        assert!(t.contains("W 2  blocks 1"), "{t}");
     }
 }

@@ -2,6 +2,12 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- fp1 report: pooling over coins, second-round rules
+
+**Changed.** Workspace 0.2.21. `pbtb-bt report --pool-coins` pools the coins of one config id into one cell (shares over runs, ratio-of-sums interval, coins named). The second round of `docs/FIRST_PASSAGE.md` rules: header columns that are absent count as missing; malformed rows, `nan`/`inf` and a malformed `missing_columns` are refused; cells without seed 0 or without complete starts print n/a; the interval RNG depends only on the base seed, H, W and the starts, so A - B and B - A give exactly opposite bounds; pairs count weeks from the first common start and use the seeds every paired start has; W and blocks are printed for cells and pairs; jitter `none` groups as the standard jitter and grouping no longer depends on file order. The sample report's numbers do not change except the interval bounds (new RNG key).
+
+**Next.** Step 2 (minute events in the backtest core).
+
 ## 2026-12-25 -- one report for doubling-before-liquidation
 
 **Changed.** Workspace 0.2.20. `docs/FIRST_PASSAGE.md` (fp1) fixes the definitions and files every first-passage simulator writes: per-run facts in `runs.csv` + `meta.json`, no outcome classes. `engine-core::usecase::first_passage` is the only implementation of the classes (doubled / liquidated / ruined / open, tie = liquidated), dead / dipped / ev, seed ranges, the circular block bootstrap, paired comparisons and the killer list. `pbtb-bt report` reads any simulator's files and never pools files whose definitions differ; `pbtb-bt regime-labels` writes the shared bull/bear file from BTCUSDT daily closes of the day before each start. The backtest itself is unchanged. Why: five simulators had counted the same thing five ways (plan approved by kk 12-25, both steps).
