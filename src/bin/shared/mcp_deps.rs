@@ -12,8 +12,8 @@ use pbtb_rust::infra::client::{
     setup_dynamodb_with_configs, setup_ecs_with_configs, setup_s3_with_configs,
 };
 use pbtb_rust::infra::{
-    DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3ExposureRepository,
-    S3PaperFillRepository, S3ReturnCurveRepository, S3ShowcaseStore, S3TemplateAudienceStore,
+    DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3PaperFillRepository,
+    S3ReturnCurveRepository, S3ShowcaseStore, S3TemplateAudienceStore,
     S3TemplateBacktestRepository, S3TemplateRepository,
 };
 use pbtb_rust::interface::{api, mcp};
@@ -70,15 +70,6 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
                 chart.key_prefix.clone(),
             ));
         Arc::new(GetBotReturnsUseCase::new(curves))
-    });
-
-    let get_bot_exposures_usecase = configs.chart.as_ref().map(|chart| {
-        let exposures: Arc<dyn domain::ExposureRepository> = Arc::new(S3ExposureRepository::new(
-            s3_client.clone(),
-            chart.bucket_name.clone(),
-            chart.key_prefix.clone(),
-        ));
-        Arc::new(GetBotExposuresUseCase::new(exposures))
     });
 
     let clock = Arc::new(SystemClock);
@@ -222,6 +213,5 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         set_bot_leader_url_usecase,
         set_template_audience_usecase,
         get_template_backtests_usecase,
-        get_bot_exposures_usecase,
     })
 }

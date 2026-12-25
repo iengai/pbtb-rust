@@ -13,7 +13,7 @@ module "base" {
 
   # In-VPC so outbound Bybit calls egress via the NAT instance's fixed EIP (the
   # read-only keys are IP-whitelisted). S3/DynamoDB are reached over that same
-  # egress; the volume is small, a few requests per bot every five minutes.
+  # egress; the daily volume is tiny.
   subnet_ids         = var.subnet_ids
   security_group_ids = var.security_group_ids
 
@@ -66,7 +66,7 @@ resource "aws_iam_role_policy" "dynamodb" {
 }
 
 # Read each bot's api-keys.json from the bot-configs bucket; read/write the
-# per-bot series, the exposures, the private incremental state and the private showcase copies
+# per-bot series, the private incremental state and the private showcase copies
 # on the separate chart bucket, write the public showcase artifacts, and
 # remove a showcase artifact under its public prefix when a bot leaves the page.
 resource "aws_iam_role_policy" "s3" {
@@ -185,33 +185,4 @@ resource "aws_lambda_permission" "allow_eventbridge_invoke_archive" {
   function_name = module.base.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.monthly_archive.arn
-}
-
-# What each bot holds right now, on the same function: the constant input marks
-# the job as the archive's does.
-resource "aws_cloudwatch_event_rule" "exposure" {
-  name                = "${var.project}-${var.env}-exposure"
-  description         = "Frequent trigger for the bots' current exposures"
-  schedule_expression = var.exposure_schedule_expression
-
-  tags = var.common_tags
-}
-
-resource "aws_cloudwatch_event_target" "exposure_to_lambda" {
-  rule      = aws_cloudwatch_event_rule.exposure.name
-  target_id = "exposure"
-  arn       = module.base.function_arn
-  input = jsonencode({
-    "detail-type" = "Scheduled Event"
-    source        = "aws.events"
-    detail        = { job = "exposure" }
-  })
-}
-
-resource "aws_lambda_permission" "allow_eventbridge_invoke_exposure" {
-  statement_id  = "AllowExecutionFromEventBridgeExposure"
-  action        = "lambda:InvokeFunction"
-  function_name = module.base.function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.exposure.arn
 }

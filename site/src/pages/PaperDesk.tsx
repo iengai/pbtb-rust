@@ -81,7 +81,7 @@ export function PaperDesk({
             {
               k: t.positionValue,
               v: orDash(a && a.value, fmtUsd),
-              note: a?.value && a.balance > 0 ? t.timesBalance((a.value / a.balance).toFixed(2)) : undefined,
+              note: a?.value && a.equity && a.equity > 0 ? t.timesEquity((a.value / a.equity).toFixed(2)) : undefined,
             },
             { k: t.balance, v: orDash(a && a.balance, fmtUsd) },
           ]}

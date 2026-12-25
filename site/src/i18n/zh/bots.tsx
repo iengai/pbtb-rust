@@ -30,20 +30,16 @@ export const bots: typeof en = {
     addBot: "添加机器人",
     th: {
       bot: "机器人",
-      exposure: "实际敞口",
       trend: "走势",
       ret: "收益率",
       status: "状态",
       config: "配置",
       runtime: "引擎",
     },
-    flat: "无持仓",
-    exposureAt: (time) => `${time} 读取`,
     empty: "还没有机器人，添加一个即可开始。",
     note:
       "“意外停了”是你让它跑、但任务已经停下的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
-      "收益率按时间加权，已剔除出入金。" +
-      "实际敞口是当前持仓价值除以账户余额，余额不含未实现盈亏，多空分开算，约每 5 分钟更新一次。",
+      "收益率按时间加权，已剔除出入金。",
   },
 
   status: {
@@ -134,7 +130,7 @@ export const bots: typeof en = {
     balance: "余额 (USDT)",
     unrealized: "未实现盈亏 (USDT)",
     positionValue: "仓位价值 (USDT)",
-    timesBalance: (times) => `余额的 ${times} 倍`,
+    timesEquity: (times) => `权益的 ${times} 倍`,
     coin: "币种",
     long: "多",
     short: "空",

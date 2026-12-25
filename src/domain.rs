@@ -8,7 +8,6 @@ pub mod engine;
 pub mod entitlement;
 pub mod error;
 pub mod exchange;
-pub mod exposure;
 pub mod identity;
 pub mod messenger;
 pub mod paperfill;
@@ -27,7 +26,6 @@ pub use configswitch::ConfigSwitchRepository;
 pub use configtemplate::ConfigTemplate;
 pub use conversation::{ConversationRepository, InboundUpdateRepository};
 pub use engine::{EngineLine, EngineVersion, Runtime};
-pub use exposure::{Exposure, ExposureRepository};
 pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };

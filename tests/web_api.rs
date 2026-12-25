@@ -9,7 +9,7 @@
 
 mod common;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -23,7 +23,6 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
-use pbtb_rust::domain::exposure::{Exposure, ExposureRepository};
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
 use pbtb_rust::domain::paperfill::{PaperAccount, PaperFill, PaperPosition};
 use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
@@ -636,41 +635,6 @@ async fn the_overview_carries_each_bots_config_and_curve_for_the_caller_alone() 
             && !text.contains("key-of-the-bot"),
         "the overview leaked: {text}"
     );
-}
-
-#[tokio::test]
-async fn the_listings_carry_each_bots_exposure_for_the_caller_alone() {
-    let h = harness!();
-    h.given_bot(a_bot(USER, "abot")).await;
-    h.given_bot(a_bot(USER, "unread")).await;
-    // Another account's bot of the same name must not lend its figure.
-    let theirs = Exposure::new(NOW, 100.0, 900.0, 0.0).unwrap();
-    for (tenant, bot, exposure) in [
-        (
-            USER,
-            "abot",
-            Exposure::new(NOW, 200.0, 300.0, 50.0).unwrap(),
-        ),
-        (SOMEONE_ELSE, "unread", theirs),
-    ] {
-        h.exposures
-            .put(tenant, &HashMap::from([(bot.to_string(), exposure)]))
-            .await
-            .unwrap();
-    }
-    let api = h.http_api(TOKEN);
-
-    for path in ["/bots", "/overview"] {
-        let answer = body(&api.handle(get(path)).await);
-        let rows = answer["bots"].as_array().unwrap();
-        let row = |id: &str| rows.iter().find(|r| r["bot_id"] == id).unwrap();
-        assert_eq!(
-            row("abot")["exposure"],
-            json!({ "ts": NOW, "long": 1.5, "short": 0.25 }),
-            "{path}"
-        );
-        assert_eq!(row("unread")["exposure"], Value::Null, "{path}");
-    }
 }
 
 // ---------------------------------------------------------------- paper fills

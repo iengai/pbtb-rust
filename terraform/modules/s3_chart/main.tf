@@ -1,7 +1,6 @@
 # terraform/modules/s3_chart/main.tf
-# Private bucket for the per-bot return-curve JSON and each tenant's current
-# exposures. No public access: the
-# collector Lambda writes and the API function reads each tenant's objects for
+# Private bucket for the per-bot return-curve JSON. No public access: the
+# collector Lambda writes and the API function reads each tenant's series for
 # its owner, both via their own IAM roles. The one prefix that leaves the
 # bucket is `public/`, the showcase artifacts and the template catalogue's
 # audience overlay, read through the showcase CDN

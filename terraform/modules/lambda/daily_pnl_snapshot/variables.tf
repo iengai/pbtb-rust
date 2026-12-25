@@ -99,9 +99,3 @@ variable "archive_schedule_expression" {
   default     = "cron(0 3 2 * ? *)"
   description = "EventBridge schedule of the raw archive; 03:00 UTC on the 2nd, a day after the month closes so late settlements are in"
 }
-
-variable "exposure_schedule_expression" {
-  type        = string
-  default     = "rate(5 minutes)"
-  description = "EventBridge schedule of the exposure read; the console shows a figure older than three runs as unknown (site/src/data/exposure.ts)"
-}

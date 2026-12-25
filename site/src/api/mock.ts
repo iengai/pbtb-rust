@@ -234,14 +234,6 @@ const engineBacktest: TemplateBacktest = (() => {
   } as unknown as TemplateBacktest;
 })();
 
-// What each bot holds, by bot id: one side, both, nothing; a bot not named here could not be read.
-const held: Record<string, [number, number]> = {
-  "b-dollardigger": [1.27, 0],
-  "b-lowrisk": [0, 0],
-  "b-abot": [2.84, 0.41],
-  "b-papertwo": [0.9, 0.004],
-};
-
 const summary = (b: BotDetail): BotSummary => ({
   bot_id: b.bot_id,
   name: b.name,
@@ -250,7 +242,6 @@ const summary = (b: BotDetail): BotSummary => ({
   runtime: b.runtime,
   paper: b.paper,
   phase: b.phase,
-  exposure: held[b.bot_id] ? { ts: now() - 90, long: held[b.bot_id]![0], short: held[b.bot_id]![1] } : null,
   created_at: b.created_at,
   updated_at: b.updated_at,
 });
