@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- backtest: liquidation before take-profits, first-passage events
+
+**Changed.** Workspace 0.2.22. Inside a bar (1m or 1h) the backtest now fills the adverse path, tests liquidation, then takes profits and applies replay fills: a take-profit in the bar that liquidates no longer rescues the run (`docs/FIRST_PASSAGE.md` 3.5). The report gains the first-passage events at close equity (`t_150`, `t_200`, `t_300`, `t_ruin`, `min_eq_pre200`), the `killer` of a liquidation, and the counters `adds`, `stops`, `time_exits`, `skipped_min_qty`, `held_hours`, `hourly_hours`, `gap_hours`, `no_funding_positions`. `decide()`, the matcher, paper and live are unchanged. Why: step 2 of the doubling-vs-liquidation scorer (kk 12-25).
+
+**Verified.** Unit tests: a take-profit and a liquidating extreme in one bar liquidate on 1h and 1m; multiples and ruin stamped at the closing minute, intrabar extremes ignored; killer; hour counters with a gap and a last bar; resting adds below `min_qty` counted when reached; funding gaps counted once. All earlier backtest tests pass unchanged.
+
+**Next.** The multi-start runner writing fp1 records (fixed warm-up, data-end clip, jitter, 2% fallback rate in meta).
+
 ## 2026-12-26 -- fp1 report: pooling over coins, second-round rules
 
 **Changed.** Workspace 0.2.21. `pbtb-bt report --pool-coins` pools the coins of one config id into one cell (shares over runs, ratio-of-sums interval, coins named). The second round of `docs/FIRST_PASSAGE.md` rules: header columns that are absent count as missing; malformed rows, `nan`/`inf` and a malformed `missing_columns` are refused; cells without seed 0 or without complete starts print n/a; the interval RNG depends only on the base seed, H, W and the starts, so A - B and B - A give exactly opposite bounds; pairs count weeks from the first common start and use the seeds every paired start has; W and blocks are printed for cells and pairs; jitter `none` groups as the standard jitter and grouping no longer depends on file order. Third round: a horizon beyond a file's `horizon_max_days` prints n/a with the reason (`capital` and `horizon_max_days` are required in the meta); a seeded file with jitter `none` gets a table of its own; required columns cannot be listed as missing and a repeated header column is refused; `t_liq_ms` missing replaces the killer list with a note and missing hour columns print hourly n/a; pooled cells name only coins with complete runs and print incomplete runs; pooled pairs pair on (coin, start, seed) and name the coins compared; a comparison without pairs prints n/a; `--config`, `--coins` and `--pair` names that match no run are refused; sums run in key order and tables sort by their key, so row and file order cannot change the output. The sample report's numbers do not change except the interval bounds (new RNG key).
