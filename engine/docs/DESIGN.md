@@ -178,7 +178,12 @@ a liquidation names the position losing most at the extreme (`killer`). The
 report also counts `adds`, `stops`, `time_exits`, `skipped_min_qty` (opening
 orders below `min_qty` when they would have filled), `held_hours`,
 `hourly_hours`, `gap_hours` and `no_funding_positions`, as
-`docs/FIRST_PASSAGE.md` defines them. With `max_leverage`, an opening fill or add that would take
+`docs/FIRST_PASSAGE.md` defines them. With `warmup_ms` the indicators warm
+up only on the bars of that window before the start; `jitter_seed` k >= 1
+moves the fill price of every position's first leg by the 3.9 jitter of
+(k, symbol, open time of the filling 1m bar). `pbtb-bt fp-run` runs one
+config from many starts and seeds this way, each clipped at the end of the
+data, and writes the fp1 `runs.csv` and `meta.json`. With `max_leverage`, an opening fill or add that would take
 the total notional past that multiple of equity is rejected and counted in
 `margin_rejects`; without it nothing bounds the notional. A held symbol with no bar for
 `stale_close_hours` is closed at its last price.

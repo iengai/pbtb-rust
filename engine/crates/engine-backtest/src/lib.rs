@@ -52,6 +52,10 @@ use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger};
 use engine_core::usecase::matching::{BarFill, Liquidity, match_bar};
 use serde::{Deserialize, Serialize};
 
+pub mod first_passage;
+
+pub use first_passage::jitter;
+
 /// Hourly bars per symbol, sorted by `ts`, including history before `start_ms`
 /// for indicator warm-up.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -96,6 +100,14 @@ pub struct SimParams {
     pub stale_close_hours: f64,
     #[serde(default)]
     pub replay: Option<Replay>,
+    /// Indicators warm up on the bars of this window before `start_ms`
+    /// only, so a run does not depend on older bars. None: every bar before
+    /// the start.
+    #[serde(default)]
+    pub warmup_ms: Option<Ms>,
+    /// First-leg price jitter seed ([`jitter`]); 0 leaves prices as they are.
+    #[serde(default)]
+    pub jitter_seed: u64,
 }
 
 /// Recorded fills that stand in for the strategy's own entries (and adds).
@@ -269,6 +281,8 @@ pub enum BacktestError {
     Minutes(String),
     #[error("replay fill {0}: {1}")]
     Replay(usize, &'static str),
+    #[error("a first-passage run needs max_leverage")]
+    NoLeverage,
 }
 
 /// A symbol matched on its hour bar, with the take-profits that wait for
@@ -416,13 +430,15 @@ pub fn run_with(
     let mut last_bar_ts: BTreeMap<&str, Ms> = BTreeMap::new();
     let start = p.start_ms.div_euclid(HOUR_MS) * HOUR_MS;
 
-    // Warm-up: every bar that closes by `start`.
+    // Warm-up: the bars that close by `start`, inside the warm-up window.
+    let warm_from = p.warmup_ms.map_or(Ms::MIN, |w| start - w);
     for (s, bars) in &data.bars {
         let n = bars.partition_point(|b| b.ts + HOUR_MS <= start);
-        for b in &bars[..n] {
+        let from = bars[..n].partition_point(|b| b.ts < warm_from);
+        for b in &bars[from..n] {
             features.on_bar(s, b);
         }
-        if n > 0 {
+        if n > from {
             prices.insert(s.clone(), bars[n - 1].close);
             last_bar_ts.insert(s, bars[n - 1].ts);
         }
@@ -823,6 +839,15 @@ impl Sim<'_> {
         });
     }
 
+    /// `price` with [`SimParams::jitter_seed`]'s jitter when `o` opens a
+    /// position; `key_ms` is the open time of the 1m bar whose price fills it.
+    fn first_leg(&self, o: &Order, key_ms: Ms, price: f64) -> f64 {
+        if o.reduce_only || self.acct.positions.contains_key(&o.symbol) {
+            return price;
+        }
+        price * (1.0 + jitter(self.p.jitter_seed, &o.symbol, key_ms))
+    }
+
     fn slipped(&self, order_side: OrderSide, price: f64) -> f64 {
         match order_side {
             OrderSide::Buy => price * (1.0 + self.p.slippage),
@@ -881,7 +906,7 @@ impl Sim<'_> {
             if qty <= 0.0 {
                 continue;
             }
-            let px = self.slipped(o.order_side, open);
+            let px = self.first_leg(o, t, self.slipped(o.order_side, open));
             if !o.reduce_only && !self.margin_covers(&o.symbol, qty, px) {
                 continue;
             }
@@ -1353,6 +1378,7 @@ impl Sim<'_> {
                 OrderKind::Limit { price } => (price, self.p.maker_fee),
                 _ => (self.slipped(o.order_side, px), self.p.taker_fee),
             };
+            let fill_px = self.first_leg(o, ts, fill_px);
             if !self.margin_covers(&o.symbol, o.qty, fill_px) {
                 continue;
             }

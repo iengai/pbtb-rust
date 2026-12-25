@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- fp1 runner: many starts and seeds into runs.csv
+
+**Changed.** Workspace 0.2.23. `pbtb-bt fp-run` runs one config from every Monday of a range (or a list of starts) and every jitter seed, in parallel, and writes `runs.csv` + `meta.json` in fp1 form (`docs/FIRST_PASSAGE.md` 4.1, 4.2), which `pbtb-bt report` reads. Each run warms up on a fixed `--warmup-days` window (`SimParams::warmup_ms`) and ends at the horizon or the end of the data (`end_reason`). Seeds >= 1 move each first leg's fill price by the 3.9 jitter (`SimParams::jitter_seed`, BLAKE2b-8, identical to the Python reference). Symbols without a tier table use 0.02 and are listed in the meta. `max_leverage` is required. `config_id` hashes the config, `--params` and the warm-up. Spike entries still need the trigger-file path (next PR).
+
+**Verified.** Unit tests: jitter equals Python's `blake2b(digest_size=8)` values; a fixed warm-up ignores older bars (and without it they matter); a record's event times, snapshots, end and provisional flag; written files parse with the report's reader; config id independent of key order.
+
+**Next.** Spike entries from a trigger file (section 9).
+
 ## 2026-12-26 -- backtest: liquidation before take-profits, first-passage events
 
 **Changed.** Workspace 0.2.22. Inside a bar (1m or 1h) the backtest now fills the adverse path, tests liquidation, then takes profits and applies replay fills: a take-profit in the bar that liquidates no longer rescues the run (`docs/FIRST_PASSAGE.md` 3.5). The report gains the first-passage events at close equity (`t_150`, `t_200`, `t_300`, `t_ruin`, `min_eq_pre200`), the `killer` of a liquidation, and the counters `adds`, `stops`, `time_exits`, `skipped_min_qty`, `held_hours`, `hourly_hours`, `gap_hours`, `no_funding_positions`. `decide()`, the matcher, paper and live are unchanged. Why: step 2 of the doubling-vs-liquidation scorer (kk 12-25).

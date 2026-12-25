@@ -67,6 +67,8 @@ fn params(hours: i64, balance: f64) -> SimParams {
         max_leverage: None,
         stale_close_hours: 24.0,
         replay: None,
+        warmup_ms: None,
+        jitter_seed: 0,
     }
 }
 
@@ -1106,4 +1108,98 @@ fn a_band_entry_does_not_reach_back_before_the_exit_of_its_minute() {
         "{:?}",
         reasons(&r)
     );
+}
+
+fn days_data(days: i64, path: impl Fn(i64) -> f64) -> BacktestData {
+    let mut d = data(&[]);
+    let bars = d.bars.get_mut("A").unwrap();
+    for h in 3..3 + days * 24 {
+        let (o, c) = (path(h), path(h + 1));
+        bars.push(bar(h, o, o.max(c), o.min(c), c));
+    }
+    d
+}
+
+#[test]
+fn a_record_holds_event_times_snapshots_and_the_end() {
+    use engine_backtest::first_passage::{RunLabels, header, run_record};
+    use engine_core::domain::market::DAY_MS;
+    let c = cfg(
+        json!({ "initial": { "equity_fraction": 5.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    // Short 5 from 100, falling 1 every 4 hours: 2x at 80 (hour 3 + 80).
+    let d = days_data(40, |h| 100.0 - ((h - 3) / 4) as f64);
+    let mut base = params(1, 100.0);
+    base.max_leverage = Some(10.0);
+    let labels = RunLabels {
+        variant: "v".into(),
+        config_id: "c1".into(),
+        coins: "A".into(),
+        sample: "s".into(),
+        horizon_max_days: 180,
+        data_end_ms: 3 * HOUR_MS + 40 * DAY_MS,
+    };
+    let row = run_record(&c, &d, &base, &labels, 3 * HOUR_MS, 0, None).unwrap();
+    let h = header(180);
+    let cell = |name: &str| row[h.iter().position(|c| *c == name).unwrap()].clone();
+    assert_eq!(row.len(), h.len());
+    assert_eq!(cell("end_reason"), "data_end");
+    assert_eq!(
+        cell("end_ms"),
+        (3 * HOUR_MS + 40 * DAY_MS - MINUTE_MS).to_string()
+    );
+    // Close 80 is first reached at the close of hour 3 + 79.
+    assert_eq!(
+        cell("t_200_ms"),
+        (3 * HOUR_MS + 79 * HOUR_MS + 59 * MINUTE_MS).to_string()
+    );
+    assert_eq!(cell("t_liq_ms"), "");
+    assert!(!cell("eq_d30").is_empty());
+    assert_eq!(cell("eq_d60"), "");
+    assert_eq!(
+        (cell("entries").as_str(), cell("provisional").as_str()),
+        ("1", "1")
+    );
+    assert_eq!(cell("leverage"), "10");
+
+    let mut no_lev = base.clone();
+    no_lev.max_leverage = None;
+    assert!(run_record(&c, &d, &no_lev, &labels, 3 * HOUR_MS, 0, None).is_err());
+}
+
+#[test]
+fn jitter_moves_only_the_first_leg_and_seed_zero_none() {
+    let d = data(&[(100.0, 112.0, 100.0, 108.0)]);
+    let mut p = params(1, 1000.0);
+    let plain = run(&ladder_cfg(), &d, &p).unwrap();
+    p.jitter_seed = 3;
+    let j = run(&ladder_cfg(), &d, &p).unwrap();
+    let e = engine_backtest::jitter(3, "A", 3 * HOUR_MS);
+    assert!((j.fills[0].price - 100.0 * (1.0 + e)).abs() < 1e-9);
+    assert!(e != 0.0 && e.abs() <= 5e-4);
+    assert_eq!(plain.fills[0].price, 100.0);
+    // The add rests at its distance from the jittered average.
+    assert!((j.fills[1].price - j.fills[0].price * 1.1).abs() < 1e-9);
+}
+
+#[test]
+fn a_fixed_warm_up_ignores_older_bars() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    // The rise feature needs 2 hours of bars: a 1-hour warm-up sees only
+    // hour 2, so hour 1's bar changes nothing and no entry is scored.
+    let mut low = data(&[(100.0, 100.0, 100.0, 100.0)]);
+    low.bars.get_mut("A").unwrap()[1] = bar(1, 50.0, 50.0, 50.0, 50.0);
+    let flat = data(&[(100.0, 100.0, 100.0, 100.0)]);
+    let mut p = params(1, 1000.0);
+    p.warmup_ms = Some(HOUR_MS);
+    let a = run(&c, &low, &p).unwrap();
+    let b = run(&c, &flat, &p).unwrap();
+    assert_eq!(reasons(&a), reasons(&b));
+    p.warmup_ms = None;
+    let older = run(&c, &low, &p).unwrap();
+    assert_ne!(reasons(&older), reasons(&b));
 }

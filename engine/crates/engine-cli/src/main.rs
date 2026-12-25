@@ -56,6 +56,7 @@ use engine_data::{
 };
 use serde_json::{Value, json};
 
+mod fp_run;
 mod report;
 
 #[derive(Parser)]
@@ -158,6 +159,48 @@ enum Cmd {
         /// `missing_1m.csv` files (`symbol,hour_ms`) from backtests.
         #[arg(long, required = true)]
         need: Vec<PathBuf>,
+    },
+    /// One config over many starts and seeds, as fp1 run records
+    /// (`<out>/runs.csv`, `<out>/meta.json`).
+    #[command(name = "fp-run")]
+    FpRun {
+        #[arg(long)]
+        config: PathBuf,
+        #[command(flatten)]
+        data: DataArgs,
+        /// The engine's 1m store; hours it lacks are resolved on the 1h bar
+        /// and make the record provisional.
+        #[arg(long)]
+        minutes: PathBuf,
+        /// `FROM..TO` (every Monday 00:00 UTC between) or a comma list.
+        #[arg(long)]
+        starts: String,
+        #[arg(long, default_value = "0")]
+        seeds: String,
+        #[arg(long, default_value_t = 180)]
+        horizon_days: i64,
+        #[arg(long, default_value_t = 100.0)]
+        capital: f64,
+        #[arg(long, default_value_t = 45)]
+        warmup_days: i64,
+        /// Extra `SimParams` fields as JSON or `@<path>`; `max_leverage` is
+        /// required. `maintenance_margin_rate` defaults to 0.02 here.
+        #[arg(long)]
+        params: String,
+        /// The symbol of a single-coin run, else a universe name.
+        #[arg(long)]
+        coins: String,
+        /// Defaults to the config's name.
+        #[arg(long)]
+        variant: Option<String>,
+        #[arg(long, default_value = "mondays")]
+        sample: String,
+        #[arg(long)]
+        funding: Option<PathBuf>,
+        #[arg(long)]
+        risk_limits: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Classes, shares, intervals and pairings from fp1 run records.
     Report {
@@ -263,6 +306,39 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Fill { data, start, end } => fill(&data, parse_time(&start)?, parse_time(&end)?),
+        Cmd::FpRun {
+            config,
+            data,
+            minutes,
+            starts,
+            seeds,
+            horizon_days,
+            capital,
+            warmup_days,
+            params,
+            coins,
+            variant,
+            sample,
+            funding,
+            risk_limits,
+            out,
+        } => fp_run_cmd(&FpRunArgs {
+            config: &config,
+            data: &data,
+            minutes: &minutes,
+            starts: fp_run::parse_starts(&starts, parse_time)?,
+            seeds: parse_seeds(&seeds)?,
+            horizon_days,
+            capital,
+            warmup_days,
+            params: &params,
+            coins,
+            variant,
+            sample,
+            funding: funding.as_deref(),
+            risk_limits: risk_limits.as_deref(),
+            out: &out,
+        }),
         Cmd::Report {
             runs,
             meta,
@@ -304,6 +380,109 @@ fn main() -> Result<()> {
             &need,
         ),
     }
+}
+
+struct FpRunArgs<'a> {
+    config: &'a Path,
+    data: &'a DataArgs,
+    minutes: &'a Path,
+    starts: Vec<Ms>,
+    seeds: Vec<u64>,
+    horizon_days: i64,
+    capital: f64,
+    warmup_days: i64,
+    params: &'a str,
+    coins: String,
+    variant: Option<String>,
+    sample: String,
+    funding: Option<&'a Path>,
+    risk_limits: Option<&'a Path>,
+    out: &'a Path,
+}
+
+fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
+    let text =
+        fs::read_to_string(a.config).with_context(|| format!("read {}", a.config.display()))?;
+    let cfg = StrategyConfig::from_json(&text)?;
+    if cfg.entry.spike.is_some() {
+        bail!("entry.spike needs a trigger file, which fp-run does not read yet");
+    }
+    if a.horizon_days <= 0 || a.warmup_days < 0 || a.capital <= 0.0 {
+        bail!("--horizon-days and --capital must be > 0, --warmup-days >= 0");
+    }
+    let extra: Value = serde_json::from_str(&params_text(a.params)?).context("--params")?;
+    let Some(extra_obj) = extra.as_object() else {
+        bail!("--params must be a JSON object")
+    };
+    for k in [
+        "start_ms",
+        "end_ms",
+        "starting_balance",
+        "warmup_ms",
+        "jitter_seed",
+    ] {
+        if extra_obj.contains_key(k) {
+            bail!("--params may not set {k}; fp-run sets it");
+        }
+    }
+    if !extra_obj.get("max_leverage").is_some_and(Value::is_number) {
+        bail!("--params must set max_leverage (FIRST_PASSAGE 3.7)");
+    }
+    let mut p = json!({
+        "start_ms": 0,
+        "end_ms": 1,
+        "starting_balance": a.capital,
+        "maintenance_margin_rate": fp_run::FALLBACK_RATE,
+        "warmup_ms": a.warmup_days * DAY_MS,
+    });
+    if let Some(o) = p.as_object_mut() {
+        o.extend(extra_obj.clone());
+    }
+    let base: SimParams = serde_json::from_value(p).context("--params")?;
+
+    let (store, src) = open(a.data)?;
+    let (lo, hi) = fp_run::load_window(&a.starts, a.warmup_days, a.horizon_days);
+    let mut instruments = src.instruments()?;
+    if !a.data.symbols.is_empty() {
+        instruments.retain(|i| a.data.symbols.contains(&i.symbol));
+    }
+    let tiers = a.risk_limits.map(load_risk_limits).transpose()?;
+    for i in &mut instruments {
+        i.min_qty = store.meta.min_qty(&i.symbol);
+        i.qty_step = store.meta.qty_step(&i.symbol);
+        if let Some(t) = tiers.as_ref().and_then(|t| t.get(&i.symbol)) {
+            i.margin_tiers = t.clone();
+        }
+    }
+    let bars = load_bars(&src, &instruments, lo, hi)?;
+    instruments.retain(|i| bars.contains_key(&i.symbol));
+    let symbols: Vec<String> = instruments.iter().map(|i| i.symbol.clone()).collect();
+    let funding = match a.funding {
+        Some(dir) => FundingStore::new(dir).load(&symbols, lo, hi)?,
+        None => BTreeMap::new(),
+    };
+    let bt = BacktestData {
+        instruments,
+        bars,
+        funding,
+    };
+    let minute_store = MinuteStore::new(a.minutes);
+    let plan = fp_run::Plan {
+        cfg: &cfg,
+        data: &bt,
+        base,
+        extra: &extra,
+        starts: a.starts.clone(),
+        seeds: a.seeds.clone(),
+        horizon_days: a.horizon_days,
+        warmup_days: a.warmup_days,
+        variant: a.variant.clone().unwrap_or_else(|| cfg.name.clone()),
+        coins: a.coins.clone(),
+        sample: a.sample.clone(),
+        risk_limits: a.risk_limits,
+        funding: a.funding.is_some(),
+    };
+    fp_run::run(&plan, Some(&minute_store), a.out)
 }
 
 /// `regime_labels.csv` for the Mondays from `start` to `end`, from the
