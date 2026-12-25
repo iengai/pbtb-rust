@@ -927,3 +927,24 @@ fn refuses_what_it_cannot_place() {
     let pullback = json!({"entry": {"top_n": 1, "every_minute": true, "pullback": 0.01}});
     assert!(unsupported(&cfg(pullback)).is_some());
 }
+
+#[tokio::test]
+async fn a_stop_the_config_no_longer_places_is_cancelled() {
+    let fake = exchange();
+    let mut t = holding(&fake, json!({})).await;
+    log(&fake);
+    for (n, symbol) in [SYM, "OTHERUSDT"].into_iter().enumerate() {
+        fake.book().stops.push(ex::OpenStop {
+            id: format!("old{n}"),
+            client_id: Some(format!("pbtb1-S-1-{n}")),
+            symbol: symbol.into(),
+            side: ex::Side::Sell,
+            pside: ex::PositionSide::Long,
+            qty: 0.1,
+            trigger: 50.0,
+        });
+    }
+    pass(&mut t, T0 + 5_500).await;
+    assert_eq!(log(&fake), ["cancel ^ 50", "cancel ^ 50"]);
+    assert!(fake.book().stops.is_empty());
+}

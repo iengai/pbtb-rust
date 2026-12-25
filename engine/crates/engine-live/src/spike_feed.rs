@@ -15,7 +15,7 @@ use engine_live::store::{self, ObjectStore};
 
 /// A completed minute is read this long after it closes.
 const SETTLE_MS: Ms = 5_000;
-/// Wait after each answer of the start's minute-bar reads, so they come at
+/// Wait after each answer of the start's hour- and minute-bar reads, so they come at
 /// least this far apart.
 pub const SEED_GAP: Duration = Duration::from_millis(250);
 
@@ -57,7 +57,9 @@ pub async fn start_reads(
     spec: &SpikeEntry,
     symbols: &[String],
     now: impl Fn() -> Ms,
-) {
+) -> bool {
+    let read =
+        !desk.runup.is_read() || (spec.minute_lows_above.is_some() && !desk.watch.is_seeded());
     if !desk.runup.is_read() {
         if let Some(r) = spec.max_runup {
             add_runup_hours(market, desk, symbols, now(), r.span(), SEED_GAP).await;
@@ -77,6 +79,7 @@ pub async fn start_reads(
             "spike watch read the last window of minute bars"
         );
     }
+    read
 }
 
 /// Under `minute_lows_above`, the minute bars of the symbols that far above

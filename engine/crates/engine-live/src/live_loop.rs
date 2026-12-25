@@ -228,7 +228,10 @@ async fn watch_spikes(
     };
     let held: BTreeSet<String> = trader.state.account.positions.keys().cloned().collect();
     let symbols = spike_feed::start_symbols(&spec, &desk.facts, trader.listed(), &held);
-    spike_feed::start_reads(market, desk, &spec, &symbols, now_ms).await;
+    if spike_feed::start_reads(market, desk, &spec, &symbols, now_ms).await {
+        // They take minutes: the account is read again before anything opens.
+        return Ok(false);
+    }
     let tickers = match market.tickers().await {
         Ok(t) => t,
         Err(e) => {

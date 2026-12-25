@@ -274,7 +274,7 @@ Bucket: {project}-{env}-bot-configs
   `runup_low` and `refused` `runup`), or, on paper, once per
   position per run, `stop` (the snapshot that reached the resting stop, with its
   trigger in `stop`) or `time_limit`; each with the price and the ticker's
-  best bid and ask. For comparing paper with a
+  best bid and ask. For comparing the bot with a
   replay of the same trades; nothing reads it back.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`

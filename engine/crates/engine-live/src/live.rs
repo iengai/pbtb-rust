@@ -300,10 +300,11 @@ impl LiveTrader {
         let mut orders = self.exchange.fetch_open_orders().await?;
         // The open orders list conditional ones too; ours are followed apart.
         orders.retain(|o| !o.client_id.as_deref().is_some_and(is_stop_id));
-        let stops = if self.cfg.exit.stop_loss.is_some() {
-            self.exchange.fetch_stops().await?
-        } else {
-            Vec::new()
+        // Read whatever the config: a stop left from an earlier config is
+        // still ours to cancel.
+        let stops = match self.exchange.fetch_stops().await {
+            Err(ExchangeError::NotSupported(_)) if self.cfg.exit.stop_loss.is_none() => Vec::new(),
+            r => r?,
         };
         let from = (self.state.fills_through_ms - FILL_OVERLAP_MS).max(self.state.started_ms);
         let listed = self
@@ -798,7 +799,8 @@ impl LiveTrader {
                 continue;
             }
             let held = self.state.account.positions.contains_key(symbol);
-            if held && !self.prices.contains_key(symbol) {
+            if held && (!self.prices.contains_key(symbol) || self.exits.contains_key(symbol)) {
+                // A forced exit keeps the stop until the position is gone.
                 continue;
             }
             let want = resting
@@ -839,6 +841,11 @@ impl LiveTrader {
             }
             if let (Some(w), false) = (want, kept) {
                 missing.push(w);
+            }
+        }
+        for s in &self.open_stops {
+            if !self.specs.values().any(|spec| spec.symbol == s.symbol) {
+                stale.push((s.id.clone(), s.symbol.clone()));
             }
         }
         (stale, missing)

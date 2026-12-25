@@ -326,7 +326,7 @@ async fn watch_spikes(
     loop {
         let held: BTreeSet<String> = state.account.positions.keys().cloned().collect();
         let symbols = spike_feed::start_symbols(&spec, &trader.desk.facts, trader.listed(), &held);
-        spike_feed::start_reads(market, &mut trader.desk, &spec, &symbols, now_ms).await;
+        let _ = spike_feed::start_reads(market, &mut trader.desk, &spec, &symbols, now_ms).await;
         let tick = (now_ms().div_euclid(every) + 1) * every;
         if tick >= until {
             sleep_until(until).await;
