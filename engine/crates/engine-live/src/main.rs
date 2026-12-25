@@ -322,7 +322,7 @@ async fn load_facts(store: &dyn ObjectStore, trader: &mut PaperTrader) {
     match store::load_symbol_table(store).await {
         Ok(Some(t)) => {
             tracing::info!(symbols = t.symbols.len(), "symbol table");
-            trader.facts = t.symbols;
+            trader.desk.facts = t.symbols;
         }
         Ok(None) => {
             tracing::warn!("no symbol table: rules that need a fact fail, except the all-time high")
@@ -365,12 +365,12 @@ async fn watch_spikes(
                 .listed()
                 .filter(|s| {
                     state.account.positions.contains_key(s.as_str())
-                        || static_refusal(spec, trader.facts.get(s.as_str())).is_none()
+                        || static_refusal(spec, trader.desk.facts.get(s.as_str())).is_none()
                 })
                 .cloned()
                 .collect()
         };
-        if let (Some(spec), false) = (trader.cfg.entry.spike.clone(), trader.runup.is_read()) {
+        if let (Some(spec), false) = (trader.cfg.entry.spike.clone(), trader.desk.runup.is_read()) {
             if let Some(r) = spec.max_runup {
                 let symbols = start_symbols(trader, &spec);
                 add_runup_hours(market, trader, &symbols, now_ms(), r.span(), SEED_GAP).await;
@@ -380,16 +380,16 @@ async fn watch_spikes(
                     "spike watch read the run-up span of hour bars"
                 );
             }
-            trader.runup.mark_read();
+            trader.desk.runup.mark_read();
         }
         if let (Some(_), Some(spec), false) = (
             lows_above,
             trader.cfg.entry.spike.clone(),
-            trader.spike.is_seeded(),
+            trader.desk.watch.is_seeded(),
         ) {
             let symbols = start_symbols(trader, &spec);
             add_minute_lows(market, trader, &symbols, now_ms(), SEED_GAP).await;
-            trader.spike.seed();
+            trader.desk.watch.seed();
             tracing::info!(
                 symbols = symbols.len(),
                 "spike watch read the last window of minute bars"
@@ -420,9 +420,10 @@ async fn watch_spikes(
                         .iter()
                         .filter(|(s, k)| {
                             trader.is_listed(s)
-                                && trader.spike.bars_through(s).is_none_or(|b| b < last)
+                                && trader.desk.watch.bars_through(s).is_none_or(|b| b < last)
                                 && trader
-                                    .spike
+                                    .desk
+                                    .watch
                                     .low(s, now, span)
                                     .is_some_and(|l| k.price >= l * (1.0 + above))
                         })
@@ -431,18 +432,19 @@ async fn watch_spikes(
                                 && refusal(
                                     &spec,
                                     k,
-                                    trader.spike.high(s).unwrap_or(k.price).max(k.price),
+                                    trader.desk.watch.high(s).unwrap_or(k.price).max(k.price),
                                     spec.max_runup.and_then(|r| {
-                                        trader.runup.low_before(
+                                        trader.desk.runup.low_before(
                                             s,
                                             now.div_euclid(MINUTE_MS) * MINUTE_MS,
                                             r.span(),
                                         )
                                     }),
-                                    trader.facts.get(s.as_str()),
+                                    trader.desk.facts.get(s.as_str()),
                                 )
                                 .is_none();
-                            let ratio = k.price / trader.spike.low(s, now, span).unwrap_or(k.price);
+                            let ratio =
+                                k.price / trader.desk.watch.low(s, now, span).unwrap_or(k.price);
                             (open, ratio, s.clone())
                         })
                         .collect();
@@ -469,17 +471,18 @@ async fn watch_spikes(
                     record(store, store::FILLS_LOG, &fills).await;
                     save(store, state).await;
                 }
-                let events = std::mem::take(&mut trader.spike_log);
+                let events = std::mem::take(&mut trader.desk.log);
                 append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
                 // A trigger on a symbol without hour bars (it passed the
                 // table only after the start) has them read before it comes
                 // due, where `max_runup` judges it again.
                 if let Some(r) = trader.cfg.entry.spike.as_ref().and_then(|s| s.max_runup) {
                     let late: Vec<String> = trader
+                        .desk
                         .pending
                         .iter()
                         .map(|p| p.symbol.clone())
-                        .filter(|s| !trader.runup.has_hours(s))
+                        .filter(|s| !trader.desk.runup.has_hours(s))
                         .collect();
                     add_runup_hours(market, trader, &late, now, r.span(), Duration::ZERO).await;
                 }
@@ -510,10 +513,10 @@ async fn add_minute_lows(
         {
             Ok(bars) => {
                 let lows: Vec<(Ms, f64)> = bars.iter().map(|c| (c.ts, c.low)).collect();
-                trader.spike.add_bars(s, &lows);
+                trader.desk.watch.add_bars(s, &lows);
                 if runup {
                     for &(ts, low) in &lows {
-                        trader.runup.add(s, ts, low);
+                        trader.desk.runup.add(s, ts, low);
                     }
                 }
             }
@@ -542,12 +545,12 @@ async fn add_runup_hours(
             Ok(bars) => {
                 for c in bars {
                     if c.ts + HOUR_MS <= now {
-                        trader.runup.add_hour(s, c.ts, c.low);
+                        trader.desk.runup.add_hour(s, c.ts, c.low);
                     } else {
-                        trader.runup.add(s, c.ts, c.low);
+                        trader.desk.runup.add(s, c.ts, c.low);
                     }
                 }
-                trader.runup.mark_hours(s);
+                trader.desk.runup.mark_hours(s);
             }
             Err(e) => tracing::warn!("hour bars {s}: {e}"),
         }
