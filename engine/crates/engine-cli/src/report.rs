@@ -223,7 +223,7 @@ fn text(o: &Report) -> String {
                         k.date,
                         k.runs,
                         k.starts,
-                        k.before_doubling,
+                        opt_count(k.before_doubling),
                         if k.fallback_margin {
                             "  (fallback margin rate)"
                         } else {

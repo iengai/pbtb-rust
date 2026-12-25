@@ -633,6 +633,8 @@ pub struct Cell {
     pub unsettled: usize,
     /// Seeds some complete start lacks, left out of the cell.
     pub seeds_dropped: Vec<u64>,
+    /// `W` of the calendar behind the intervals (section 8.2).
+    pub weeks: Option<usize>,
 }
 
 /// Per start: the values of seeds >= 1, and seed 0's.
@@ -807,6 +809,7 @@ fn cell(
         liq_dates_all: liq_dates(false),
         unsettled,
         seeds_dropped: all_seeds.difference(&common).copied().collect(),
+        weeks: cal.map(|c| c.weeks),
     }
 }
 
@@ -818,7 +821,8 @@ pub struct Killer {
     pub date: String,
     pub runs: usize,
     pub starts: usize,
-    pub before_doubling: usize,
+    /// `None` when a file lacks `t_200_ms`.
+    pub before_doubling: Option<usize>,
     pub fallback_margin: bool,
 }
 
@@ -839,7 +843,7 @@ pub fn date_string(day: Ms) -> String {
 
 /// Every liquidation by (config, killer, date); `fallback` = the symbols
 /// on the flat fallback margin rate.
-fn killers(runs: &[&Run], fallback: &BTreeSet<String>) -> Vec<Killer> {
+fn killers(runs: &[&Run], fallback: &BTreeSet<String>, t200_known: bool) -> Vec<Killer> {
     let mut by: BTreeMap<KillerKey, (usize, BTreeSet<Ms>, usize)> = BTreeMap::new();
     for r in runs {
         let Some(l) = r.t_liq_ms else { continue };
@@ -862,7 +866,7 @@ fn killers(runs: &[&Run], fallback: &BTreeSet<String>) -> Vec<Killer> {
                 date: date_string(day),
                 runs,
                 starts: starts.len(),
-                before_doubling: before,
+                before_doubling: t200_known.then_some(before),
             },
         )
         .collect()
@@ -876,6 +880,8 @@ pub struct Pairing {
     pub coins: String,
     pub label: String,
     pub horizon: u32,
+    /// `W` of the calendar behind the intervals (section 8.2).
+    pub weeks: Option<usize>,
     /// The seeds compared: those >= 1 both sides have, else seed 0.
     pub seeds: Vec<u64>,
     pub pairs: usize,
@@ -984,6 +990,7 @@ fn pair(
         coins: a.first().map(|r| r.0.coins.clone()).unwrap_or_default(),
         label: label.to_string(),
         horizon: h,
+        weeks: cal.map(|c| c.weeks),
         seeds: keys
             .iter()
             .map(|k| k.1)
@@ -1203,7 +1210,12 @@ fn config_report(
         samples: set(|r| &r.sample),
         files,
         cells,
-        killers: killers(&all, &fallback),
+        killers: killers(
+            &all,
+            &fallback,
+            rows.iter()
+                .all(|(_, s)| !s.meta.missing.contains("t_200_ms")),
+        ),
     }
 }
 
@@ -1298,7 +1310,8 @@ pub fn build_report(
                     .copied()
                     .collect();
                 let skip_all = repeats(&order, &both, labels);
-                let union: Vec<Dated> = dated(ra).into_iter().chain(dated(rb)).collect();
+                let (da, db) = (dated(ra), dated(rb));
+                let union: Vec<Dated> = da.iter().chain(db.iter()).copied().collect();
                 for label in &order {
                     if label == "all" && skip_all {
                         continue;
@@ -1308,7 +1321,7 @@ pub fn build_report(
                         continue;
                     }
                     for &h in horizons {
-                        let cal = pair_calendar(&union, &va, &vb, h);
+                        let cal = pair_calendar(&union, &da, &db, h);
                         out_pairs.push(pair(
                             &va,
                             &vb,
@@ -1344,7 +1357,8 @@ pub fn build_report(
 }
 
 /// The calendar of a pairing: weeks from the first start of either
-/// config through the last start complete for `h` in both.
+/// config through the last start complete for `h` in both, whatever its
+/// label (`a`, `b`: every run of each side).
 fn pair_calendar(union: &[Dated], a: &[Dated], b: &[Dated], h: u32) -> Option<Calendar> {
     let first = union.iter().map(|(r, _)| r.start_ms).min()?;
     let done = |side: &[Dated]| -> BTreeSet<Ms> {
@@ -1949,5 +1963,51 @@ mod tests {
             .unwrap()
         };
         assert_eq!(m("100").pool_key(false), m("100.0").pool_key(false));
+    }
+
+    #[test]
+    fn calendars_run_to_the_last_complete_start_whatever_its_label() {
+        let meta = Meta::parse(&format!(
+            r#"{{"schema":"fp1","capital":100,"data":{{"end_ms":{}}},"missing_columns":["t_200_ms"]}}"#,
+            S + 19 * WEEK_MS + 30 * DAY_MS
+        ))
+        .unwrap();
+        let side = |id: &str| -> Vec<Run> {
+            (0..20)
+                .map(|w| {
+                    let mut r = run(0);
+                    r.config_id = id.into();
+                    r.start_ms = S + w * WEEK_MS;
+                    r.t_liq_ms = (w % 3 == 0).then(|| r.start_ms + DAY_MS);
+                    r
+                })
+                .collect()
+        };
+        let src = |id: &str| Source {
+            name: id.into(),
+            meta: meta.clone(),
+            runs: side(id),
+        };
+        let labels: BTreeMap<Ms, String> = (0..20)
+            .map(|w| (S + w * WEEK_MS, if w < 10 { "bull" } else { "bear" }.into()))
+            .collect();
+        let p = [("a".to_string(), "b".to_string())];
+        let rep = build_report(&[src("a"), src("b")], &labels, &[30], &p, 1).unwrap();
+        let t = &rep.tables[0];
+        let bull = t.pairs.iter().find(|p| p.label == "bull").unwrap();
+        assert_eq!(bull.weeks, Some(20));
+        let cell = t.configs[0]
+            .cells
+            .iter()
+            .find(|c| c.label == "bull")
+            .unwrap();
+        assert_eq!(cell.weeks, Some(20));
+        // Without t_200_ms the killer list cannot say what came first.
+        assert!(
+            t.configs[0]
+                .killers
+                .iter()
+                .all(|k| k.before_doubling.is_none())
+        );
     }
 }
