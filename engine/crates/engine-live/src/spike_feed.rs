@@ -1,0 +1,227 @@
+//! What `entry.spike`'s desk reads from the exchange besides the snapshots:
+//! the symbol table, the start's hour and minute bars, the minute bars of
+//! symbols near a jump, and the hour bars of a late symbol. Paper and real
+//! accounts read the same way.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use engine_core::domain::market::{HOUR_MS, MINUTE_MS, Ms};
+use engine_core::domain::spike::{SymbolFacts, Ticker, refusal, static_refusal};
+use engine_core::domain::strategy::SpikeEntry;
+use engine_live::bybit::{BybitPublic, Interval, REQUEST_GAP};
+use engine_live::spike_desk::SpikeDesk;
+use engine_live::store::{self, ObjectStore};
+
+/// A completed minute is read this long after it closes.
+const SETTLE_MS: Ms = 5_000;
+/// Wait after each answer of the start's minute-bar reads, so they come at
+/// least this far apart.
+pub const SEED_GAP: Duration = Duration::from_millis(250);
+
+/// Reloads the symbol table; a missing or unreadable one keeps the last
+/// loaded.
+pub async fn load_facts(store: &dyn ObjectStore, desk: &mut SpikeDesk) {
+    match store::load_symbol_table(store).await {
+        Ok(Some(t)) => {
+            tracing::info!(symbols = t.symbols.len(), "symbol table");
+            desk.facts = t.symbols;
+        }
+        Ok(None) => {
+            tracing::warn!("no symbol table: rules that need a fact fail, except the all-time high")
+        }
+        Err(e) => tracing::error!("symbol table: {e}; keeping the last one"),
+    }
+}
+
+/// The symbols a start reads: those the table lets open, and those held.
+pub fn start_symbols<'a>(
+    spec: &SpikeEntry,
+    facts: &BTreeMap<String, SymbolFacts>,
+    listed: impl Iterator<Item = &'a String>,
+    held: &BTreeSet<String>,
+) -> Vec<String> {
+    listed
+        .filter(|s| held.contains(*s) || static_refusal(spec, facts.get(s.as_str())).is_none())
+        .cloned()
+        .collect()
+}
+
+/// Once per process: `max_runup`'s span of hour bars, then, under
+/// `minute_lows_above`, the last window of minute bars, which seeds the
+/// watch. Each read is followed by `SEED_GAP`: the exchange's limit is per
+/// IP, shared with every bot behind the NAT.
+pub async fn start_reads(
+    market: &BybitPublic,
+    desk: &mut SpikeDesk,
+    spec: &SpikeEntry,
+    symbols: &[String],
+    now: impl Fn() -> Ms,
+) {
+    if !desk.runup.is_read() {
+        if let Some(r) = spec.max_runup {
+            add_runup_hours(market, desk, symbols, now(), r.span(), SEED_GAP).await;
+            tracing::info!(
+                symbols = symbols.len(),
+                days = r.days,
+                "spike watch read the run-up span of hour bars"
+            );
+        }
+        desk.runup.mark_read();
+    }
+    if spec.minute_lows_above.is_some() && !desk.watch.is_seeded() {
+        add_minute_lows(market, desk, spec, symbols, now(), SEED_GAP).await;
+        desk.watch.seed();
+        tracing::info!(
+            symbols = symbols.len(),
+            "spike watch read the last window of minute bars"
+        );
+    }
+}
+
+/// Under `minute_lows_above`, the minute bars of the symbols that far above
+/// their low, read once a minute each and at most as many as one
+/// `check_seconds` leaves time for: symbols a jump could open (listed,
+/// not held, passing the rules) first, then the highest above their low.
+pub async fn read_near_jumps(
+    market: &BybitPublic,
+    desk: &mut SpikeDesk,
+    spec: &SpikeEntry,
+    tickers: &BTreeMap<String, Ticker>,
+    is_listed: &dyn Fn(&str) -> bool,
+    held: &BTreeSet<String>,
+    now: Ms,
+) {
+    let Some(above) = spec.minute_lows_above else {
+        return;
+    };
+    let every = Ms::from(spec.check_seconds) * 1000;
+    let span = Ms::from(spec.window_seconds) * 1000;
+    let last = (now - SETTLE_MS).div_euclid(MINUTE_MS) * MINUTE_MS - MINUTE_MS;
+    let minute = now.div_euclid(MINUTE_MS) * MINUTE_MS;
+    let mut want: Vec<(bool, f64, String)> = tickers
+        .iter()
+        .filter(|(s, k)| {
+            is_listed(s)
+                && desk.watch.bars_through(s).is_none_or(|b| b < last)
+                && desk
+                    .watch
+                    .low(s, now, span)
+                    .is_some_and(|l| k.price >= l * (1.0 + above))
+        })
+        .map(|(s, k)| {
+            let open = !held.contains(s.as_str())
+                && refusal(
+                    spec,
+                    k,
+                    desk.watch.high(s).unwrap_or(k.price).max(k.price),
+                    spec.max_runup
+                        .and_then(|r| desk.runup.low_before(s, minute, r.span())),
+                    desk.facts.get(s.as_str()),
+                )
+                .is_none();
+            let ratio = k.price / desk.watch.low(s, now, span).unwrap_or(k.price);
+            (open, ratio, s.clone())
+        })
+        .collect();
+    want.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+    let fit = (every / REQUEST_GAP.as_millis() as Ms)
+        .saturating_sub(2)
+        .max(1) as usize;
+    if want.len() > fit {
+        tracing::info!(
+            wanted = want.len(),
+            read = fit,
+            "spike minute bars deferred"
+        );
+    }
+    let want: Vec<String> = want.into_iter().take(fit).map(|(_, _, s)| s).collect();
+    add_minute_lows(market, desk, spec, &want, now, Duration::ZERO).await;
+}
+
+/// A jump on a symbol without hour bars (it passed the table only after the
+/// start) has them read before it comes due, where `max_runup` judges it
+/// again.
+pub async fn read_late_runup(
+    market: &BybitPublic,
+    desk: &mut SpikeDesk,
+    spec: &SpikeEntry,
+    now: Ms,
+) {
+    let Some(r) = spec.max_runup else {
+        return;
+    };
+    let late: Vec<String> = desk
+        .pending
+        .iter()
+        .map(|p| p.symbol.clone())
+        .filter(|s| !desk.runup.has_hours(s))
+        .collect();
+    add_runup_hours(market, desk, &late, now, r.span(), Duration::ZERO).await;
+}
+
+/// Gives the watch the completed one-minute bars of its window for
+/// `symbols`; a symbol whose fetch fails keeps what the watch already holds.
+async fn add_minute_lows(
+    market: &BybitPublic,
+    desk: &mut SpikeDesk,
+    spec: &SpikeEntry,
+    symbols: &[String],
+    now: Ms,
+    gap: Duration,
+) {
+    let from = (now - Ms::from(spec.window_seconds) * 1000).div_euclid(MINUTE_MS) * MINUTE_MS;
+    let runup = spec.max_runup.is_some();
+    for s in symbols {
+        match market
+            .klines(s, Interval::Minute, from, now - SETTLE_MS)
+            .await
+        {
+            Ok(bars) => {
+                let lows: Vec<(Ms, f64)> = bars.iter().map(|c| (c.ts, c.low)).collect();
+                desk.watch.add_bars(s, &lows);
+                if runup {
+                    for &(ts, low) in &lows {
+                        desk.runup.add(s, ts, low);
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("minute bars {s}: {e}"),
+        }
+        if !gap.is_zero() {
+            tokio::time::sleep(gap).await;
+        }
+    }
+}
+
+/// Gives `max_runup` the hour bars of the `span` before `now` for
+/// `symbols`, the one still in progress included, each read followed by
+/// `gap`; a symbol whose fetch fails keeps only its snapshots.
+async fn add_runup_hours(
+    market: &BybitPublic,
+    desk: &mut SpikeDesk,
+    symbols: &[String],
+    now: Ms,
+    span: Ms,
+    gap: Duration,
+) {
+    let from = (now - span).div_euclid(HOUR_MS) * HOUR_MS;
+    for s in symbols {
+        match market.klines(s, Interval::Hour, from, now + HOUR_MS).await {
+            Ok(bars) => {
+                for c in bars {
+                    if c.ts + HOUR_MS <= now {
+                        desk.runup.add_hour(s, c.ts, c.low);
+                    } else {
+                        desk.runup.add(s, c.ts, c.low);
+                    }
+                }
+                desk.runup.mark_hours(s);
+            }
+            Err(e) => tracing::warn!("hour bars {s}: {e}"),
+        }
+        if !gap.is_zero() {
+            tokio::time::sleep(gap).await;
+        }
+    }
+}
