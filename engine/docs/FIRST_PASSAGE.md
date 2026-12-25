@@ -168,6 +168,11 @@ same four values. Required in every row: `schema`, `config_id`, `coins`, `start_
 data for that run and replaces `data.end_ms` of the meta file, for files whose coins or segments end at
 different times.
 
+A column that is absent from the header counts as named under `missing_columns`. The report refuses a file
+with a row whose number of cells differs from the header's, with an empty `config_id` or `coins`, with a
+number that is not finite (`nan`, `inf`), or with a header that names a column twice. A required column
+cannot be named under `missing_columns`.
+
 A converter for an older table leaves a column empty when the source lacks it and names the column under
 `missing_columns` in the meta file. A converter that cannot tell whether a run used hourly bars sets
 `provisional = 1`.
@@ -201,10 +206,11 @@ A converter for an older table leaves a column empty when the source lacks it an
 }
 ```
 
-`data.end_ms` is the time up to which the simulator had data. `triggers` is present only when a trigger
-file was used. `missing_columns` names the runs.csv columns that the producer could not fill. The report
+`capital` and `horizon_max_days` are required. `data.end_ms` is the time up to which the simulator had
+data. `triggers` is present only when a trigger file was used. `missing_columns` names the runs.csv columns that the producer could not fill. The report
 prints n/a, never 0, for every value that depends on one of them (for example `dipped` without
-`t_ruin_ms`, or `ev` without `eq_dH`).
+`t_ruin_ms`, or `ev` without `eq_dH`). It is a list of column names of 4.1. Any other form, or a name that
+4.1 does not have, is an error. A listed column is missing even where some of its cells hold values.
 
 Values that mark a file as non-conforming:
 
@@ -216,14 +222,21 @@ Values that mark a file as non-conforming:
 | `checks.intrabar` | `independent` | doubling and liquidation are counted without regard to order |
 | `checks.timed_entry` | `extreme` | a timed entry is tested against the whole bar of its entry minute |
 | `maintenance_margin.kind` | `flat` (with `rate`) | |
+| `maintenance_margin.kind` | `single_tier` (with `rates`, one per symbol) | one rate per symbol (its lowest tier), no higher tiers |
 | `funding` | `none` | |
 | `margin_refusal` | `none` | |
 | `jitter.kind` | anything else, for seeds >= 1 | |
 
 `checks.timed_entry` is `n/a` for a strategy without timed entries, and `jitter.kind` is `none` in a file
-that holds only seed 0. Neither is a deviation, neither prints a footnote, and neither blocks pooling.
-Meta values are compared as numbers where they are numbers (100 equals 100.0). A key that one file has and
-another lacks counts as a difference.
+that holds only seed 0. Neither is a deviation and neither prints a footnote. When files are grouped into
+tables (section 7), `n/a` counts as `after_test` and `none` as the jitter of 3.9, so that such a file sits
+with the conforming ones and the grouping does not depend on the order in which the files are given.
+Whatever jitter a seed-0 file declares plays no part in the grouping. In a file that holds seeds >= 1,
+`none` is a deviation like any other kind: the file keeps its footnote and is not grouped with conforming
+files.
+Meta values are compared as numbers where they are numbers (100 equals 100.0). `null` is the same as an
+absent key. A key that one file has and another lacks counts as a difference. A top-level key of the
+pooling guard that a file lacks is printed as a footnote (for example "slippage not declared").
 
 ### 4.3 `regime_labels.csv`
 
@@ -231,7 +244,8 @@ Columns: `start_ms, date, btc_close_prev, sma200_prev, ratio, label`.
 
 - `btc_close_prev` = close of the last completed UTC daily bar before the start (for a Monday start,
   Sunday's bar). Source: Bybit BTCUSDT linear, from the 1h store and, for days before the store begins,
-  from Bybit's public kline files.
+  from Bybit's public kline files (`pbtb-bt regime-labels` reads the 1h store only; the earlier rows are
+  merged in from those files by hand, not yet implemented).
 - `sma200_prev` = mean of the closes of the 200 consecutive UTC days that end with that bar. If one of
   them is missing, the start gets no row.
 - `ratio = btc_close_prev / sma200_prev`. `label` is `bear` if `ratio < 1`, else `bull`.
@@ -244,6 +258,11 @@ start without a row has no label and appears only under `all`.
 A run is **complete for horizon H** when `data.end_ms >= start_ms + H days` (the run's own `data_end_ms`
 where that column exists). An incomplete run is left out of H whatever happened in it, and is counted as
 incomplete.
+
+A horizon longer than a file's `horizon_max_days` is not reported for that file. Its runs were not
+simulated that far, so events after their last day are unknown, not absent: the cells print n/a for every
+value and say why. This also holds for a snapshot day beyond `horizon_max_days` (`eq_d365` in a 180-day
+file is not a missing column).
 
 ## 6. Classes (report side)
 
@@ -262,9 +281,11 @@ The four are exclusive and exhaustive. Further values per run:
   its capital before any doubling.
 
 Every share is over all complete runs of the cell, never over the settled ones only. A complete run that
-was not liquidated before T needs `eq_dH`. If a cell holds such a run without it, the cell prints n/a for
-ruined, open, dead and ev and says how many runs are unsettled. Doubled and liquidated depend on event
-times only and are still printed.
+was not liquidated before T needs `eq_dH`. Without it, a run that has not doubled is **unsettled** (its
+class is unknown), and a run that has doubled has an unknown `dead`. A cell with unsettled runs prints n/a
+for ruined, open, dead and ev and says how many runs are unsettled. A cell whose runs without `eq_dH` have
+all doubled prints n/a for dead alone and says how many such runs it holds. Doubled and liquidated depend
+on event times only and are still printed.
 
 ## 7. Standard report
 
@@ -275,19 +296,22 @@ cell the report prints:
   `hourly_hours / held_hours`. A cell that contains provisional runs is marked provisional;
 - for doubled, liquidated, ruined, open, dead, dipped and ev: the seed-0 value, then the mean and the
   minimum to maximum over seeds >= 1;
-- a 90% interval for doubled, dead and ev, and the number of independent blocks behind it (8.2);
+- a 90% interval for doubled, dead and ev, with `W` and the number of independent blocks behind it (8.2);
 - the number of distinct UTC dates of `t_liq` among the runs classed liquidated, for seed 0 and over all
   seeds;
 - the coin scope, the sample name and every footnote from the meta file.
 
 Seeds: a cell uses the seeds that every one of its complete starts has, and names the seeds it leaves out.
+A cell without seed 0 prints n/a for the seed-0 values. A cell without complete starts, or without a seed
+common to them, prints n/a for every value. Neither prints 0.
 
 For the high-risk tier, cells whose label equals the label of the latest start in the labels file are
 printed first. The other label is reference only and is never a reason to reject.
 
 Killer list: per (config_id, killer, UTC date of `t_liq`), over every run with a `t_liq` (all seeds,
-complete or not): runs, distinct starts, runs in which the liquidation came before any doubling, and a
-mark if the symbol is on the fallback margin rate.
+complete or not): runs, distinct starts, runs in which the liquidation came before any doubling (n/a when
+`t_200_ms` is missing), and a mark if the symbol is on the fallback margin rate. When `t_liq_ms` is
+missing, a note stands in place of the list.
 
 Pooling guard: runs files appear in one table only if their meta agree on `capital`, `checks`,
 `maintenance_margin` (kind and rates), `fees`, `funding`, `slippage`, `margin_refusal` and `jitter`.
@@ -296,9 +320,19 @@ Otherwise the report prints separate tables, each with its footnotes.
 The report prints text tables and, on request, the same content as JSON. An `all` block that holds the
 same runs as a label block is not printed again.
 
-Pooling over coins (not yet implemented) happens only on request. The report then pools the `coins` values of one `config_id`
+Pooling over coins happens only on request (`--pool-coins`). The report then pools the `coins` values of one `config_id`
 into one cell, states how many coins it pools and names them, and prints the number of runs beside the
-number of distinct starts. A share is taken over runs.
+number of distinct starts. A share is taken over runs. A pooled cell:
+
+- names only the coins that have a complete run in it, and prints incomplete runs beside incomplete starts;
+- uses the seeds that every one of its complete (coin, start) pairs has;
+- numbers its weeks from the first start of any pooled coin;
+- counts liquidation dates as distinct UTC dates, whatever the coin.
+
+The value `pooled` is reserved and cannot be a run's `coins`.
+
+The report refuses a selection (a configuration, a coin, a comparison) that matches no run. Its output does
+not depend on the order of the rows in a file or of the files it is given.
 
 ## 8. Uncertainty
 
@@ -317,20 +351,31 @@ independent. The interval is a circular block bootstrap over the calendar:
   complete starts that fall in each block (a start counts once per block that covers it). A resample
   without starts is drawn again;
 - 20,000 resamples, 5th and 95th percentiles of the resample means (the value at sorted position
-  `round(p * (n - 1))`, counted from 0). The RNG is seeded from the cell's own
-  runs, so that two cells with the same runs print the same interval and a cell's interval does not depend
-  on what else is reported;
-- in a cell pooled over coins (not yet implemented) the value of a start is the pair (sum over its runs, number of its runs), and
+  `round(p * (n - 1))`, counted from 0);
+- the block origins come from an RNG seeded from a base seed (1 unless the caller sets another; the report
+  prints it), H, `W` and the `start_ms` of the cell's complete starts, and from nothing else: no name, no
+  label, no metric. Cells over the same starts therefore draw the same origins whatever the configuration
+  or the coin, so that their intervals differ only through their values; the three metrics of a cell come
+  from the same resamples; and a cell's interval does not depend on what else is reported;
+- in a cell pooled over coins the value of a start is the pair (sum over its runs, number of its runs), and
   a resample's statistic is the ratio of the two sums.
 
 The cell's number of independent blocks is the number of distinct `floor(week / L)` among its starts. With
 fewer than 3 the interval is printed as n/a.
 
-8.3 **Comparing two configurations.** Paired by (start, seed) on the starts complete in both and the seeds
-both have, seeds >= 1 where there are any, else seed 0. For single-coin runs the two are compared on the
-same `coins`. The comparison prints a 4 x 4 table of class in A against class in B, the number of starts
-where any of those seeds differs, and the difference of doubled, dead and ev with the interval of 8.2
-applied to per-start differences. Two unpaired percentages are not a comparison.
+8.3 **Comparing two configurations.** Paired by (start, seed) on the starts complete in both and on the
+seeds that every such start has in both, seeds >= 1 where there are any, else seed 0. The comparison names
+the seeds it leaves out. For single-coin runs the two are compared on the same `coins`. It prints a 4 x 4
+table of class in A against class in B (with a fifth row and column `unsettled` when a pair holds an
+unsettled run), the number of starts where any of those seeds differs, and the difference of doubled, dead
+and ev with the interval of 8.2 applied to per-start differences, with `W` and the number of blocks behind
+it. For that interval, weeks are numbered from the first start that both configurations have, whatever its
+label, and `W` runs through the last start complete in both, whatever its label. Swapping A and B changes
+only the signs. Two unpaired percentages are not a comparison.
+
+Under pooling, runs are paired by (coin, start, seed) on the coins that both configurations have. The
+comparison names those coins, and "a start that both have" means a start that both have on the same coin.
+A comparison without any pair prints n/a for every count and value, never 0.
 
 ## 9. Entries from a trigger file (not yet implemented)
 
@@ -387,7 +432,7 @@ Rules:
 
 ## 10. Scorer (not yet implemented)
 
-The resident mode of `pbtb-bt` speaks the JSONL protocol of `pbtb-bc serve`.
+`pbtb-bt` gains a resident mode that speaks the JSONL protocol of `pbtb-bc serve`.
 
 - Its own spec file fixes: data paths, base config, trigger file, labels file, capital, horizon, leverage,
   slippage, the start ranges of the splits `fit`, `val` and `test`, the seed list of each split, threads,

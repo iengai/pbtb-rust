@@ -182,6 +182,9 @@ enum Cmd {
         /// they share; repeatable.
         #[arg(long)]
         pair: Vec<String>,
+        /// Pool the coins of each config id into one cell (section 7).
+        #[arg(long)]
+        pool_coins: bool,
         #[arg(long)]
         json: bool,
         /// Seed of the bootstrap's random numbers.
@@ -268,6 +271,7 @@ fn main() -> Result<()> {
             configs,
             coins,
             pair,
+            pool_coins,
             json,
             boot_seed,
         } => report::report(&report::ReportArgs {
@@ -278,6 +282,7 @@ fn main() -> Result<()> {
             configs: &configs,
             coins: &coins,
             pairs: &pair,
+            pool_coins,
             json,
             boot_seed,
         }),

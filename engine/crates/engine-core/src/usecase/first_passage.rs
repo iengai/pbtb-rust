@@ -18,6 +18,84 @@ pub const SNAPSHOT_DAYS: [u32; 5] = [30, 60, 90, 180, 365];
 pub const RESAMPLES: usize = 20_000;
 const WEEK_MS: Ms = 7 * DAY_MS;
 
+/// The columns of section 4.1 apart from `provisional` and `data_end_ms`.
+/// One absent from a file's header counts as named under
+/// `missing_columns` (`eq_d365`: see `Source::parse`), except the required
+/// ones, whose absence is an error.
+pub const COLUMNS: [&str; 39] = [
+    "schema",
+    "variant",
+    "config_id",
+    "coins",
+    "sample",
+    "leverage",
+    "start_ms",
+    "seed",
+    "end_ms",
+    "end_reason",
+    "t_150_ms",
+    "t_200_ms",
+    "t_300_ms",
+    "t_ruin_ms",
+    "t_liq_ms",
+    "eq_d30",
+    "eq_d60",
+    "eq_d90",
+    "eq_d180",
+    "eq_d365",
+    "min_eq_pre200",
+    "entries",
+    "adds",
+    "closes",
+    "stops",
+    "time_exits",
+    "stale_closes",
+    "refused_margin",
+    "skipped_min_qty",
+    "fees_paid",
+    "funding_paid",
+    "killer",
+    "killer_entry_ms",
+    "killer_loss",
+    "held_hours",
+    "hourly_hours",
+    "gap_hours",
+    "no_funding_positions",
+    "dropped_triggers",
+];
+/// Text columns of 4.1; every other column holds numbers.
+const TEXT_COLUMNS: [&str; 7] = [
+    "schema",
+    "variant",
+    "config_id",
+    "coins",
+    "sample",
+    "end_reason",
+    "killer",
+];
+/// Columns every row fills; `missing_columns` cannot name them.
+const REQUIRED_COLUMNS: [&str; 6] = [
+    "schema",
+    "config_id",
+    "coins",
+    "start_ms",
+    "seed",
+    "provisional",
+];
+/// Columns of 4.1 outside `COLUMNS`, which `missing_columns` may also name.
+const OPTIONAL_COLUMNS: [&str; 2] = ["provisional", "data_end_ms"];
+/// The meta keys of the pooling guard (section 7).
+const GUARD_KEYS: [&str; 8] = [
+    "capital",
+    "checks",
+    "maintenance_margin",
+    "fees",
+    "funding",
+    "slippage",
+    "margin_refusal",
+    "jitter",
+];
+
 /// One row of `runs.csv`: the facts of one simulated account.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Run {
@@ -54,8 +132,12 @@ pub struct Run {
 pub struct Meta {
     pub raw: Value,
     pub capital: f64,
+    /// The days the runs were simulated for; a longer horizon is not
+    /// reported (section 5).
+    pub horizon_max_days: u32,
     pub data_end_ms: Ms,
-    /// `missing_columns`: runs.csv columns the producer could not fill.
+    /// Columns the producer could not fill (`missing_columns`) or the runs
+    /// header lacks.
     pub missing: BTreeSet<String>,
 }
 
@@ -69,27 +151,43 @@ impl Meta {
             .as_f64()
             .filter(|c| *c > 0.0)
             .ok_or("meta: capital missing")?;
+        let horizon_max_days = raw["horizon_max_days"]
+            .as_f64()
+            .filter(|d| *d > 0.0 && d.fract() == 0.0)
+            .ok_or("meta: horizon_max_days missing")? as u32;
         let data_end_ms = raw["data"]["end_ms"]
             .as_i64()
             .ok_or("meta: data.end_ms missing")?;
-        let missing = raw["missing_columns"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.as_str().map(str::to_string))
-            .collect();
+        let mut missing = BTreeSet::new();
+        match &raw["missing_columns"] {
+            Value::Null => {}
+            Value::Array(names) => {
+                for n in names {
+                    let name = n
+                        .as_str()
+                        .filter(|s| COLUMNS.contains(s) || OPTIONAL_COLUMNS.contains(s))
+                        .filter(|s| !REQUIRED_COLUMNS.contains(s))
+                        .ok_or_else(|| {
+                            format!("meta: missing_columns names {n}, not an optional column")
+                        })?;
+                    missing.insert(name.to_string());
+                }
+            }
+            other => return Err(format!("meta: missing_columns is {other}, not a list")),
+        }
         Ok(Meta {
             raw,
             capital,
+            horizon_max_days,
             data_end_ms,
             missing,
         })
     }
 
-    /// The keys two files must agree on to share a table, and apart from
-    /// them the jitter, which matters only when the file has seeds >= 1
-    /// (`seeded`). `timed_entry = n/a` agrees with `after_test`.
-    pub fn pool_key(&self, seeded: bool) -> (String, Option<String>) {
+    /// The keys two files must agree on to share a table (section 7).
+    /// `timed_entry = n/a` counts as `after_test`; the jitter of a file
+    /// without seeds >= 1 (`seeded`) counts as the jitter of 3.9.
+    pub fn pool_key(&self, seeded: bool) -> String {
         let r = &self.raw;
         let mm = &r["maintenance_margin"];
         let mut checks = r["checks"].clone();
@@ -102,22 +200,40 @@ impl Meta {
             mm["kind"],
             mm["rate"],
             mm["fallback_rate"],
+            mm["rates"],
             r["fees"],
             r["funding"],
             r["slippage"],
             r["margin_refusal"],
         ]))
         .to_string();
-        (key, seeded.then(|| canon(&r["jitter"]).to_string()))
+        let jitter = if seeded {
+            canon(&r["jitter"])
+        } else {
+            canon(&serde_json::json!({
+                "kind": "first_leg_price", "half_width": 0.0005, "hash": "blake2b-8"
+            }))
+        };
+        format!("{key}|{jitter}")
     }
 
-    /// Footnotes: non-conforming values, nonzero slippage, fallback-rate
-    /// symbols, missing columns, then the file's notes. `seeded`: the
+    /// Footnotes: undeclared guard keys, non-conforming values, nonzero
+    /// slippage, fallback-rate symbols, missing columns, then the file's
+    /// notes. `seeded`: the
     /// file has seeds >= 1.
     pub fn footnotes(&self, seeded: bool) -> Vec<String> {
         let r = &self.raw;
-        let mut out = Vec::new();
+        let mut out: Vec<String> = GUARD_KEYS
+            .iter()
+            .filter(|k| r[**k].is_null())
+            .map(|k| format!("{k} not declared"))
+            .collect();
         let mut want = |path: &str, v: &Value, ok: &str| {
+            // An undeclared top-level key has its own footnote.
+            let top = path.split('.').next().unwrap_or(path);
+            if r[top].is_null() {
+                return;
+            }
             if v.as_str() != Some(ok) {
                 out.push(format!("{path} = {v}"));
             }
@@ -145,6 +261,11 @@ impl Meta {
         want("margin_refusal", &r["margin_refusal"], "notional_cap");
         if seeded {
             want("jitter.kind", &r["jitter"]["kind"], "first_leg_price");
+        }
+        if r["maintenance_margin"]["kind"] == "single_tier"
+            && r["maintenance_margin"]["rates"].is_null()
+        {
+            out.push("maintenance_margin.rates not declared".into());
         }
         if r["maintenance_margin"]["kind"] == "flat" {
             out.push(format!("flat rate {}", r["maintenance_margin"]["rate"]));
@@ -178,12 +299,18 @@ impl Meta {
     }
 }
 
-/// `v` with every number as a float, so that 100 and 100.0 compare equal.
+/// `v` with every number as a float, so that 100 and 100.0 compare equal,
+/// and without `null` members, which equal absent keys.
 fn canon(v: &Value) -> Value {
     match v {
         Value::Number(n) => n.as_f64().map_or(Value::Null, Value::from),
         Value::Array(a) => Value::Array(a.iter().map(canon).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), canon(v))).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), canon(v)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -194,6 +321,14 @@ fn opt<T: std::str::FromStr>(cell: &str) -> Result<Option<T>, String> {
         return Ok(None);
     }
     c.parse().map(Some).map_err(|_| format!("bad value {c:?}"))
+}
+
+/// A float cell; `nan` and `inf` are errors.
+fn num(cell: &str) -> Result<Option<f64>, String> {
+    match opt::<f64>(cell)? {
+        Some(v) if !v.is_finite() => Err(format!("not a finite number: {}", cell.trim())),
+        v => Ok(v),
+    }
 }
 
 /// Integer cells written as `123` or `123.0`.
@@ -227,8 +362,9 @@ fn split_csv(line: &str) -> Vec<String> {
     out
 }
 
-/// Parses `runs.csv` text. Columns the report does not use are ignored.
-pub fn parse_runs(text: &str) -> Result<Vec<Run>, String> {
+/// Parses `runs.csv` text, and names the columns of 4.1 its header lacks.
+/// Columns outside 4.1 are ignored.
+pub fn parse_runs(text: &str) -> Result<(Vec<Run>, BTreeSet<String>), String> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header = split_csv(
         lines
@@ -236,26 +372,33 @@ pub fn parse_runs(text: &str) -> Result<Vec<Run>, String> {
             .ok_or("runs: empty file")?
             .trim_start_matches('\u{feff}'),
     );
-    let col: BTreeMap<&str, usize> = header
-        .iter()
-        .enumerate()
-        .map(|(i, h)| (h.trim(), i))
-        .collect();
-    for need in [
-        "schema",
-        "config_id",
-        "coins",
-        "start_ms",
-        "seed",
-        "provisional",
-    ] {
+    let mut col: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, h) in header.iter().enumerate() {
+        if col.insert(h.trim(), i).is_some() {
+            return Err(format!("runs: column {} named twice", h.trim()));
+        }
+    }
+    for need in REQUIRED_COLUMNS {
         if !col.contains_key(need) {
             return Err(format!("runs: column {need} missing"));
         }
     }
+    let absent = COLUMNS
+        .iter()
+        .filter(|k| !col.contains_key(**k))
+        .map(|k| k.to_string())
+        .collect();
     let mut out = Vec::new();
     for (n, line) in lines.enumerate() {
         let cells = split_csv(line);
+        if cells.len() != header.len() {
+            return Err(format!(
+                "runs row {}: {} cells, the header has {}",
+                n + 2,
+                cells.len(),
+                header.len()
+            ));
+        }
         let get = |k: &str| {
             col.get(k)
                 .and_then(|&i| cells.get(i))
@@ -265,9 +408,20 @@ pub fn parse_runs(text: &str) -> Result<Vec<Run>, String> {
         if get("schema") != SCHEMA {
             return Err(at(format!("schema is not {SCHEMA}")));
         }
+        for k in ["config_id", "coins"] {
+            if get(k).trim().is_empty() {
+                return Err(at(format!("{k} empty")));
+            }
+        }
+        if get("coins").trim() == POOLED {
+            return Err(at(format!("coins {POOLED:?} is reserved")));
+        }
+        for k in COLUMNS.iter().filter(|k| !TEXT_COLUMNS.contains(k)) {
+            num(get(k)).map_err(|e| at(format!("{k}: {e}")))?;
+        }
         let mut eq = BTreeMap::new();
         for d in SNAPSHOT_DAYS {
-            if let Some(v) = opt::<f64>(get(&format!("eq_d{d}"))).map_err(at)? {
+            if let Some(v) = num(get(&format!("eq_d{d}"))).map_err(at)? {
                 eq.insert(d, v);
             }
         }
@@ -296,7 +450,7 @@ pub fn parse_runs(text: &str) -> Result<Vec<Run>, String> {
             config_id: get("config_id").to_string(),
             coins: get("coins").to_string(),
             sample: get("sample").to_string(),
-            leverage: opt(get("leverage")).map_err(at)?,
+            leverage: num(get("leverage")).map_err(at)?,
             start_ms,
             seed: seed as u64,
             end_ms: opt_int(get("end_ms")).map_err(at)?,
@@ -307,18 +461,18 @@ pub fn parse_runs(text: &str) -> Result<Vec<Run>, String> {
             t_ruin_ms: opt_int(get("t_ruin_ms")).map_err(at)?,
             t_liq_ms: opt_int(get("t_liq_ms")).map_err(at)?,
             eq,
-            min_eq_pre200: opt(get("min_eq_pre200")).map_err(at)?,
+            min_eq_pre200: num(get("min_eq_pre200")).map_err(at)?,
             entries: uint("entries").map_err(at)?,
             killer: Some(get("killer").to_string()).filter(|s| !s.is_empty()),
             killer_entry_ms: opt_int(get("killer_entry_ms")).map_err(at)?,
-            killer_loss: opt(get("killer_loss")).map_err(at)?,
+            killer_loss: num(get("killer_loss")).map_err(at)?,
             held_hours: uint("held_hours").map_err(at)?,
             hourly_hours: uint("hourly_hours").map_err(at)?,
             provisional,
             data_end_ms: opt_int(get("data_end_ms")).map_err(at)?,
         });
     }
-    Ok(out)
+    Ok((out, absent))
 }
 
 /// The outcome of one run at one horizon (section 6).
@@ -493,11 +647,8 @@ impl Rng {
     pub fn new(seed: u64) -> Rng {
         Rng(seed)
     }
-    /// The stream of one interval: `seed` mixed with a key built from the
-    /// interval's own runs, so equal runs give equal bounds whatever else
-    /// is reported.
+    /// `seed` mixed with the FNV-1a hash of `key`.
     pub fn keyed(seed: u64, key: &str) -> Rng {
-        // FNV-1a.
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in key.bytes() {
             h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
@@ -517,6 +668,27 @@ impl Rng {
     pub fn below(&mut self, n: usize) -> usize {
         ((u128::from(self.next_u64()) * n as u128) >> 64) as usize
     }
+}
+
+/// The stream of an interval (section 8.2): the base seed, `h`, `W` and the
+/// complete starts, and nothing else, so cells over the same starts draw
+/// the same block origins and their intervals differ only by their values.
+fn boot_rng(boot_seed: u64, h: u32, cal: &Calendar, starts: &BTreeSet<Ms>) -> Rng {
+    let starts: Vec<String> = starts.iter().map(|s| s.to_string()).collect();
+    Rng::keyed(
+        boot_seed,
+        &format!("{h}|{}|{}", cal.weeks, starts.join(",")),
+    )
+}
+
+/// Distinct `floor(week / ceil(h / 7))` among `starts`.
+fn block_count(cal: &Calendar, h: u32, starts: &BTreeSet<Ms>) -> usize {
+    let l = h.div_ceil(7).max(1) as usize;
+    starts
+        .iter()
+        .map(|&s| cal.week(s) / l)
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 /// The weeks of a sample (section 8.2): starts are numbered from the first.
@@ -617,20 +789,31 @@ pub struct Cell {
     pub coins: String,
     pub label: String,
     pub horizon: u32,
+    /// Coins pooled into the cell; empty for a cell of one `coins` value.
+    pub pooled_coins: Vec<String>,
+    /// Distinct complete starts, and the runs the cell uses.
     pub complete: usize,
+    pub runs: usize,
     pub incomplete: usize,
-    pub provisional_share: f64,
+    pub incomplete_runs: usize,
+    /// The shortest `horizon_max_days` of the cell's files when the horizon
+    /// exceeds it: every value is then n/a (section 5).
+    pub beyond_horizon: Option<u32>,
+    pub provisional_share: Option<f64>,
     pub hourly_share: Option<f64>,
     pub provisional: bool,
     pub metrics: BTreeMap<Metric, SeedStat>,
     pub intervals: BTreeMap<Metric, Interval>,
     /// Distinct UTC dates of `t_liq` among the runs classed liquidated;
-    /// `None` without event times.
+    /// `None` without runs or event times, the seed-0 count also without
+    /// seed 0.
     pub liq_dates_seed0: Option<usize>,
     pub liq_dates_all: Option<usize>,
     /// Complete runs neither doubled nor liquidated whose equity of the
     /// day is missing: ruined or open.
     pub unsettled: usize,
+    /// Doubled runs without the day's equity: their `dead` is unknown.
+    pub dead_unknown: usize,
     /// Seeds some complete start lacks, left out of the cell.
     pub seeds_dropped: Vec<u64>,
     /// `W` of the calendar behind the intervals (section 8.2).
@@ -639,8 +822,10 @@ pub struct Cell {
     pub blocks: Option<usize>,
 }
 
-/// Per start: the values of seeds >= 1, and seed 0's.
-type BySeed = BTreeMap<Ms, (Vec<f64>, Option<f64>)>;
+/// Per (coins, start): the values of seeds >= 1, and seed 0's.
+type BySeed<'a> = BTreeMap<(&'a str, Ms), (Vec<f64>, Option<f64>)>;
+/// A run within a pairing or a pooled cell: (coins, start, seed).
+type RunKey<'a> = (&'a str, Ms, u64);
 /// (config id, killer symbol, UTC day number) of a liquidation.
 type KillerKey = (String, String, Ms);
 
@@ -648,15 +833,17 @@ fn mean(v: &[f64]) -> Option<f64> {
     (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
 }
 
-/// The value of each start for `m`: its mean over seeds >= 1, or seed 0.
-/// Empty when any run cannot tell.
+/// The value of each (coins, start) for `m`: its mean over seeds >= 1, or
+/// seed 0. A pooled cell's resample statistic, the mean over these, is then
+/// the ratio of its sums over runs, the seeds being common. Empty when any
+/// run cannot tell.
 fn start_values(outs: &[(&Run, Outcome)], m: Metric) -> Vec<(Ms, f64)> {
     let mut by: BySeed = BTreeMap::new();
     for (r, o) in outs {
         let Some(v) = m.of(o) else {
             return Vec::new();
         };
-        let e = by.entry(r.start_ms).or_default();
+        let e = by.entry((r.coins.as_str(), r.start_ms)).or_default();
         if r.seed == 0 {
             e.1 = Some(v);
         } else {
@@ -664,7 +851,7 @@ fn start_values(outs: &[(&Run, Outcome)], m: Metric) -> Vec<(Ms, f64)> {
         }
     }
     by.into_iter()
-        .filter_map(|(s, (seeded, zero))| mean(&seeded).or(zero).map(|v| (s, v)))
+        .filter_map(|((_, s), (seeded, zero))| mean(&seeded).or(zero).map(|v| (s, v)))
         .collect()
 }
 
@@ -698,15 +885,6 @@ fn utc_date(ms: Ms) -> Ms {
 /// A run and its own file's meta.
 pub type Dated<'a> = (&'a Run, &'a Meta);
 
-/// The run keys of `runs`, sorted: the seed of their intervals.
-fn runs_key<'a>(runs: impl Iterator<Item = &'a Run>) -> String {
-    let mut keys: Vec<String> = runs
-        .map(|r| format!("{}|{}|{}|{}", r.config_id, r.coins, r.start_ms, r.seed))
-        .collect();
-    keys.sort();
-    keys.join(";")
-}
-
 /// The calendar of horizon `h` (section 8.2): weeks from the first start
 /// of `rows` through the last start complete for `h`.
 fn calendar(rows: &[Dated], h: u32) -> Option<Calendar> {
@@ -719,32 +897,9 @@ fn calendar(rows: &[Dated], h: u32) -> Option<Calendar> {
     Calendar::of([first, last])
 }
 
-/// One cell over `runs` (already narrowed to one config, coins and
-/// label); `cal` is the calendar of its (config, coins) for `h`.
-/// Intervals draw from `Rng::keyed(boot_seed, <the cell's runs>)`.
-fn cell(
-    runs: &[Dated],
-    capital: f64,
-    cal: Option<&Calendar>,
-    (config_id, coins, label, h): (&str, &str, &str, u32),
-    boot_seed: u64,
-) -> Cell {
-    let mut done = Vec::new();
-    let mut incomplete = BTreeSet::new();
-    for &(r, meta) in runs {
-        if complete(r, h, data_end(r, meta)) {
-            done.push((r, meta));
-        } else {
-            incomplete.insert(r.start_ms);
-        }
-    }
-    // The seeds every complete start has.
-    let mut seeds_of: BTreeMap<Ms, BTreeSet<u64>> = BTreeMap::new();
-    for (r, _) in &done {
-        seeds_of.entry(r.start_ms).or_default().insert(r.seed);
-    }
-    let all_seeds: BTreeSet<u64> = seeds_of.values().flatten().copied().collect();
-    let common: BTreeSet<u64> = seeds_of
+/// The seeds every key of `seeds_of` has.
+fn common_seeds<K>(seeds_of: &BTreeMap<K, BTreeSet<u64>>) -> BTreeSet<u64> {
+    seeds_of
         .values()
         .fold(None, |acc: Option<BTreeSet<u64>>, s| {
             Some(match acc {
@@ -752,22 +907,72 @@ fn cell(
                 Some(a) => a.intersection(s).copied().collect(),
             })
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// One cell over `runs` (already narrowed to one config, label and coins
+/// or pooled coins); `cal` is the calendar of its (config, coins) for `h`.
+fn cell(
+    runs: &[Dated],
+    capital: f64,
+    cal: Option<&Calendar>,
+    (config_id, coins, label, h): (&str, &str, &str, u32),
+    pooled: bool,
+    boot_seed: u64,
+) -> Cell {
+    let beyond_horizon = runs
+        .iter()
+        .map(|(_, m)| m.horizon_max_days)
+        .filter(|&d| d < h)
+        .min();
+    let mut done = Vec::new();
+    let mut incomplete = BTreeSet::new();
+    let mut incomplete_runs = 0;
+    if beyond_horizon.is_none() {
+        for &(r, meta) in runs {
+            if complete(r, h, data_end(r, meta)) {
+                done.push((r, meta));
+            } else {
+                incomplete.insert(r.start_ms);
+                incomplete_runs += 1;
+            }
+        }
+    }
+    // Sums run in key order, so the row order of a file cannot change them.
+    done.sort_by(|a, b| {
+        (&a.0.coins, a.0.start_ms, a.0.seed).cmp(&(&b.0.coins, b.0.start_ms, b.0.seed))
+    });
+    // The seeds every complete (coins, start) has.
+    let mut seeds_of: BTreeMap<(&str, Ms), BTreeSet<u64>> = BTreeMap::new();
+    for (r, _) in &done {
+        seeds_of
+            .entry((r.coins.as_str(), r.start_ms))
+            .or_default()
+            .insert(r.seed);
+    }
+    let all_seeds: BTreeSet<u64> = seeds_of.values().flatten().copied().collect();
+    let common = common_seeds(&seeds_of);
     let outs: Vec<(&Run, Outcome)> = done
         .iter()
         .filter(|(r, _)| common.contains(&r.seed))
         .map(|(r, m)| (*r, outcome(r, h, capital, &m.missing)))
         .collect();
-    let starts: BTreeSet<Ms> = seeds_of.keys().copied().collect();
+    let starts: BTreeSet<Ms> = seeds_of.keys().map(|k| k.1).collect();
     let unsettled = outs
         .iter()
         .filter(|(_, o)| o.events && o.class.is_none())
         .count();
-    let key = runs_key(outs.iter().map(|(r, _)| *r));
-    let n = outs.len().max(1) as f64;
+    let dead_unknown = outs
+        .iter()
+        .filter(|(_, o)| o.class == Some(Class::Doubled) && o.dead.is_none())
+        .count();
     let provisional_runs = outs.iter().filter(|(r, _)| r.provisional).count();
+    let hours_known = done
+        .iter()
+        .all(|(_, m)| !m.missing.contains("hourly_hours") && !m.missing.contains("held_hours"));
     let hourly: Vec<f64> = outs
         .iter()
+        .filter(|_| hours_known)
         .filter_map(|(r, _)| match (r.hourly_hours, r.held_hours) {
             (Some(a), Some(b)) if b > 0 => Some(a as f64 / b as f64),
             _ => None,
@@ -781,13 +986,15 @@ fn cell(
         .iter()
         .filter_map(|&m| {
             let cal = cal?;
-            let mut rng = Rng::keyed(boot_seed, &format!("{h}|{}|{key}", m.name()));
+            let mut rng = boot_rng(boot_seed, h, cal, &starts);
             Some((m, block_interval(&start_values(&outs, m), cal, h, &mut rng)))
         })
         .collect();
-    let events = outs.iter().all(|(_, o)| o.events);
+    let has_runs = !outs.is_empty();
+    let events = has_runs && outs.iter().all(|(_, o)| o.events);
+    let has_seed0 = outs.iter().any(|(r, _)| r.seed == 0);
     let liq_dates = |seed0: bool| {
-        events.then(|| {
+        (events && (!seed0 || has_seed0)).then(|| {
             outs.iter()
                 .filter(|(r, o)| o.class == Some(Class::Liquidated) && (!seed0 || r.seed == 0))
                 .filter_map(|(r, _)| r.t_liq_ms.map(utc_date))
@@ -795,14 +1002,27 @@ fn cell(
                 .len()
         })
     };
+    let pooled_coins = if pooled {
+        outs.iter()
+            .map(|(r, _)| r.coins.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
     Cell {
         config_id: config_id.to_string(),
         coins: coins.to_string(),
         label: label.to_string(),
         horizon: h,
+        pooled_coins,
         complete: starts.len(),
+        runs: outs.len(),
         incomplete: incomplete.difference(&starts).count(),
-        provisional_share: provisional_runs as f64 / n,
+        incomplete_runs,
+        beyond_horizon,
+        provisional_share: has_runs.then(|| provisional_runs as f64 / outs.len() as f64),
         hourly_share: mean(&hourly),
         provisional: provisional_runs > 0,
         metrics,
@@ -810,16 +1030,12 @@ fn cell(
         liq_dates_seed0: liq_dates(true),
         liq_dates_all: liq_dates(false),
         unsettled,
+        dead_unknown,
         seeds_dropped: all_seeds.difference(&common).copied().collect(),
-        weeks: cal.map(|c| c.weeks),
-        blocks: cal.map(|cal| {
-            let l = h.div_ceil(7).max(1) as usize;
-            starts
-                .iter()
-                .map(|&s| cal.week(s) / l)
-                .collect::<BTreeSet<_>>()
-                .len()
-        }),
+        weeks: cal.filter(|_| beyond_horizon.is_none()).map(|c| c.weeks),
+        blocks: cal
+            .filter(|_| beyond_horizon.is_none())
+            .map(|cal| block_count(cal, h, &starts)),
     }
 }
 
@@ -882,7 +1098,7 @@ fn killers(runs: &[&Run], fallback: &BTreeSet<String>, t200_known: bool) -> Vec<
         .collect()
 }
 
-/// Section 8.3: two configurations paired by (start, seed).
+/// Section 8.3: two configurations paired by (coins, start, seed).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Pairing {
     pub a: String,
@@ -892,30 +1108,52 @@ pub struct Pairing {
     pub horizon: u32,
     /// `W` of the calendar behind the intervals (section 8.2).
     pub weeks: Option<usize>,
-    /// The seeds compared: those >= 1 both sides have, else seed 0.
+    /// The seeds compared: those >= 1 that every start complete in both has
+    /// in both, else seed 0.
     pub seeds: Vec<u64>,
-    pub pairs: usize,
-    pub starts: usize,
+    /// Seeds some such start lacks on either side, left out (seed 0 only
+    /// when no seed >= 1 is compared).
+    pub seeds_dropped: Vec<u64>,
+    /// The shortest `horizon_max_days` of either side's files when the
+    /// horizon exceeds it: every count and value is then n/a (section 5).
+    pub beyond_horizon: Option<u32>,
+    /// Independent blocks among the paired starts (section 8.2).
+    pub blocks: Option<usize>,
+    /// The coins compared: those both configurations have.
+    pub compared_coins: Vec<String>,
+    /// `None` (n/a) for a comparison without pairs, as are the rest.
+    pub pairs: Option<usize>,
+    pub starts: Option<usize>,
     /// `table[i][j]`: runs of class `Class::ALL[i]` in A and `Class::ALL[j]`
     /// in B; index 4 = unsettled (ruined or open, or no event times).
-    pub table: [[usize; 5]; 5],
+    pub table: Option<[[usize; 5]; 5]>,
     /// `None` when an unsettled run makes it unknown.
     pub starts_differing: Option<usize>,
     pub diff: BTreeMap<Metric, f64>,
     pub intervals: BTreeMap<Metric, Interval>,
 }
 
-/// The complete runs of one side by (start, seed), with their outcomes.
-fn index<'a>(runs: &[Dated<'a>], h: u32, capital: f64) -> BTreeMap<(Ms, u64), (&'a Run, Outcome)> {
+/// The complete runs of one side by (coins, start, seed), with their
+/// outcomes.
+fn index<'a>(runs: &[Dated<'a>], h: u32, capital: f64) -> BTreeMap<RunKey<'a>, (&'a Run, Outcome)> {
     runs.iter()
         .filter(|(r, m)| complete(r, h, data_end(r, m)))
         .map(|(r, m)| {
             (
-                (r.start_ms, r.seed),
+                (r.coins.as_str(), r.start_ms, r.seed),
                 (*r, outcome(r, h, capital, &m.missing)),
             )
         })
         .collect()
+}
+
+/// The seeds of each (coins, start) of `runs`.
+fn seed_sets<'a, V>(runs: &BTreeMap<RunKey<'a>, V>) -> BTreeMap<(&'a str, Ms), BTreeSet<u64>> {
+    let mut m: BTreeMap<(&str, Ms), BTreeSet<u64>> = BTreeMap::new();
+    for k in runs.keys() {
+        m.entry((k.0, k.1)).or_default().insert(k.2);
+    }
+    m
 }
 
 /// Rows and columns of a pairing table, in `table` order.
@@ -926,51 +1164,75 @@ fn class_index(c: Option<Class>) -> usize {
         .unwrap_or(4)
 }
 
-/// Pairs `a` and `b` (each one config on the same coins, one label) at
-/// horizon `h` over `cal`. A metric either side cannot tell has no
-/// difference.
+/// Pairs `a` and `b` (each one config on `coins`, one label) at horizon
+/// `h` over `cal`, run by run on the same (coins, start, seed). A metric
+/// either side cannot tell has no difference.
 fn pair(
     a: &[Dated],
     b: &[Dated],
     capital: f64,
     cal: Option<&Calendar>,
-    (label, h): (&str, u32),
+    (coins, label, h): (&str, &str, u32),
     boot_seed: u64,
 ) -> Pairing {
-    let (ia, ib) = (index(a, h, capital), index(b, h, capital));
-    let both: Vec<(Ms, u64)> = ia.keys().filter(|k| ib.contains_key(k)).copied().collect();
-    let seeded = both.iter().any(|k| k.1 > 0);
-    let keys: Vec<(Ms, u64)> = both.into_iter().filter(|k| (k.1 > 0) == seeded).collect();
+    let beyond_horizon = a
+        .iter()
+        .chain(b)
+        .map(|(_, m)| m.horizon_max_days)
+        .filter(|&d| d < h)
+        .min();
+    let (ia, ib) = if beyond_horizon.is_none() {
+        (index(a, h, capital), index(b, h, capital))
+    } else {
+        (BTreeMap::new(), BTreeMap::new())
+    };
+    // Every (coins, start) complete on both sides, with the seeds both
+    // have there; one that shares none leaves no common seed.
+    let (sa, sb) = (seed_sets(&ia), seed_sets(&ib));
+    let seeds_of: BTreeMap<(&str, Ms), BTreeSet<u64>> = sa
+        .iter()
+        .filter_map(|(k, s)| {
+            sb.get(k)
+                .map(|t| (*k, s.intersection(t).copied().collect()))
+        })
+        .collect();
+    let seen: BTreeSet<u64> = ia
+        .keys()
+        .chain(ib.keys())
+        .filter(|k| seeds_of.contains_key(&(k.0, k.1)))
+        .map(|k| k.2)
+        .collect();
+    let common = common_seeds(&seeds_of);
+    let seeded = common.iter().any(|&s| s > 0);
+    let used: BTreeSet<u64> = common.into_iter().filter(|&s| (s > 0) == seeded).collect();
+    let keys: Vec<RunKey> = seeds_of
+        .keys()
+        .flat_map(|&(c, s)| used.iter().map(move |&seed| (c, s, seed)))
+        .collect();
     let name = |runs: &[Dated]| {
         runs.first()
             .map(|r| r.0.config_id.clone())
             .unwrap_or_default()
     };
-    let (na, nb) = (name(a), name(b));
-    let key = format!(
-        "{}#{}",
-        runs_key(keys.iter().map(|k| ia[k].0)),
-        runs_key(keys.iter().map(|k| ib[k].0))
-    );
     let mut table = [[0; 5]; 5];
     let mut differ = BTreeSet::new();
     let mut settled = true;
     let mut unknown: BTreeSet<Metric> = BTreeSet::new();
-    let mut per: BTreeMap<Metric, BTreeMap<Ms, Vec<f64>>> = BTreeMap::new();
+    let mut per: BTreeMap<Metric, BTreeMap<(&str, Ms), Vec<f64>>> = BTreeMap::new();
     for k in &keys {
         let (oa, ob) = (ia[k].1, ib[k].1);
         table[class_index(oa.class)][class_index(ob.class)] += 1;
         if oa.class.is_none() || ob.class.is_none() {
             settled = false;
         } else if oa.class != ob.class {
-            differ.insert(k.0);
+            differ.insert(k.1);
         }
         for m in Metric::INTERVAL {
             match (m.of(&oa), m.of(&ob)) {
                 (Some(va), Some(vb)) => per
                     .entry(m)
                     .or_default()
-                    .entry(k.0)
+                    .entry((k.0, k.1))
                     .or_default()
                     .push(va - vb),
                 _ => {
@@ -979,6 +1241,7 @@ fn pair(
             }
         }
     }
+    let starts: BTreeSet<Ms> = keys.iter().map(|k| k.1).collect();
     let mut diff = BTreeMap::new();
     let mut intervals = BTreeMap::new();
     for (m, by_start) in per {
@@ -987,33 +1250,41 @@ fn pair(
         }
         let values: Vec<(Ms, f64)> = by_start
             .into_iter()
-            .filter_map(|(s, d)| mean(&d).map(|v| (s, v)))
+            .filter_map(|((_, s), d)| mean(&d).map(|v| (s, v)))
             .collect();
         let vs: Vec<f64> = values.iter().map(|v| v.1).collect();
         diff.insert(m, mean(&vs).unwrap_or(0.0));
         if let Some(cal) = cal {
-            let mut rng = Rng::keyed(boot_seed, &format!("{h}|{}|{key}", m.name()));
+            let mut rng = boot_rng(boot_seed, h, cal, &starts);
             intervals.insert(m, block_interval(&values, cal, h, &mut rng));
         }
     }
-    let starts: BTreeSet<Ms> = keys.iter().map(|k| k.0).collect();
+    let any = !keys.is_empty();
     Pairing {
-        a: na,
-        b: nb,
-        coins: a.first().map(|r| r.0.coins.clone()).unwrap_or_default(),
+        a: name(a),
+        b: name(b),
+        coins: coins.to_string(),
         label: label.to_string(),
         horizon: h,
-        weeks: cal.map(|c| c.weeks),
-        seeds: keys
-            .iter()
-            .map(|k| k.1)
+        weeks: cal.filter(|_| any).map(|c| c.weeks),
+        seeds: used.iter().copied().collect(),
+        seeds_dropped: seen
+            .difference(&used)
+            .copied()
+            .filter(|&s| s > 0 || !seeded)
+            .collect(),
+        beyond_horizon,
+        blocks: cal.filter(|_| any).map(|cal| block_count(cal, h, &starts)),
+        compared_coins: seeds_of
+            .keys()
+            .map(|k| k.0.to_string())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
-        pairs: keys.len(),
-        starts: starts.len(),
-        table,
-        starts_differing: settled.then_some(differ.len()),
+        pairs: any.then_some(keys.len()),
+        starts: any.then_some(starts.len()),
+        table: any.then_some(table),
+        starts_differing: (any && settled).then_some(differ.len()),
         diff,
         intervals,
     }
@@ -1091,15 +1362,38 @@ pub struct Source {
     pub runs: Vec<Run>,
 }
 
+impl Source {
+    /// A runs file and its meta; the columns its header lacks join the
+    /// meta's missing columns.
+    pub fn parse(name: &str, meta_text: &str, runs_text: &str) -> Result<Source, String> {
+        let mut meta = Meta::parse(meta_text)?;
+        let (runs, mut absent) = parse_runs(runs_text).map_err(|e| format!("{name}: {e}"))?;
+        // A snapshot day beyond the simulated horizon is not a missing
+        // column (section 5).
+        for d in SNAPSHOT_DAYS.iter().filter(|&&d| d > meta.horizon_max_days) {
+            absent.remove(&format!("eq_d{d}"));
+        }
+        meta.missing.extend(absent);
+        Ok(Source {
+            name: name.to_string(),
+            meta,
+            runs,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ConfigReport {
     pub config_id: String,
     pub variants: Vec<String>,
+    /// The coins value, or `POOLED` for coins pooled on request.
     pub coins: String,
+    pub pooled_coins: Vec<String>,
     pub samples: Vec<String>,
     pub files: Vec<String>,
     pub cells: Vec<Cell>,
-    pub killers: Vec<Killer>,
+    /// `None` when a file lacks `t_liq_ms`.
+    pub killers: Option<Vec<Killer>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1166,6 +1460,9 @@ fn dated<'a>(rows: &[(&'a Run, &'a Source)]) -> Vec<Dated<'a>> {
     rows.iter().map(|(r, s)| (*r, &s.meta)).collect()
 }
 
+/// The `coins` of a cell that pools the coins of one config.
+pub const POOLED: &str = "pooled";
+
 fn config_report(
     (id, coins): (&str, &str),
     rows: &[(&Run, &Source)],
@@ -1211,6 +1508,7 @@ fn config_report(
                 capital,
                 cal.as_ref(),
                 (id, coins, label, h),
+                coins == POOLED,
                 boot_seed,
             ));
         }
@@ -1220,32 +1518,40 @@ fn config_report(
         config_id: id.to_string(),
         variants: set(|r| &r.variant),
         coins: coins.to_string(),
+        pooled_coins: if coins == POOLED {
+            set(|r| &r.coins)
+        } else {
+            Vec::new()
+        },
         samples: set(|r| &r.sample),
         files,
         cells,
-        killers: killers(
-            &all,
-            &fallback,
-            rows.iter()
-                .all(|(_, s)| !s.meta.missing.contains("t_200_ms")),
-        ),
+        killers: rows
+            .iter()
+            .all(|(_, s)| !s.meta.missing.contains("t_liq_ms"))
+            .then(|| {
+                killers(
+                    &all,
+                    &fallback,
+                    rows.iter()
+                        .all(|(_, s)| !s.meta.missing.contains("t_200_ms")),
+                )
+            }),
     }
 }
 
-/// A table under construction: its pool key, its jitter once a file with
-/// seeds >= 1 has set it, and its files.
-type Group<'a> = (String, Option<String>, Vec<&'a Source>);
-
 /// The standard report (section 7) and the pairings of section 8.3 over
-/// `sources`. Files share a table only when their pool keys agree (the
-/// jitter only between files with seeds >= 1); a cell is one
-/// (config_id, coins, label, H); a pair must name two configs of one
-/// table and pairs each coins value they share; a run key may appear once.
+/// `sources`. Files share a table only when their pool keys agree; a cell
+/// is one (config_id, coins, label, H), or with `pool_coins` one
+/// (config_id, label, H) over all its coins; a pair must name two configs
+/// of one table and pairs each coins value they share; a run key may
+/// appear once. A file without runs is left out.
 pub fn build_report(
     sources: &[Source],
     labels: &BTreeMap<Ms, String>,
     horizons: &[u32],
     pairs: &[(String, String)],
+    pool_coins: bool,
     boot_seed: u64,
 ) -> Result<Report, String> {
     for h in horizons {
@@ -1257,23 +1563,21 @@ pub fn build_report(
     }
     let (first_label, order) = label_order(labels);
     let seeded = |s: &Source| s.runs.iter().any(|r| r.seed > 0);
-    let mut groups: Vec<Group> = Vec::new();
-    // Files with seeds >= 1 fix each table's jitter before the others join.
-    let ordered = sources
-        .iter()
-        .filter(|s| seeded(s))
-        .chain(sources.iter().filter(|s| !seeded(s)));
-    for s in ordered {
-        let (key, jitter) = s.meta.pool_key(seeded(s));
-        let fits = |g: &Group| g.0 == key && (jitter.is_none() || g.1 == jitter);
-        match groups.iter_mut().find(|g| fits(g)) {
-            Some(g) => g.2.push(s),
-            None => groups.push((key, jitter, vec![s])),
+    let mut groups: Vec<(String, Vec<&Source>)> = Vec::new();
+    for s in sources.iter().filter(|s| !s.runs.is_empty()) {
+        let key = s.meta.pool_key(seeded(s));
+        match groups.iter_mut().find(|g| g.0 == key) {
+            Some(g) => g.1.push(s),
+            None => groups.push((key, vec![s])),
         }
+    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    for g in &mut groups {
+        g.1.sort_by(|a, b| a.name.cmp(&b.name));
     }
     let mut tables = Vec::new();
     let mut paired = BTreeSet::new();
-    for (_, _, group) in &groups {
+    for (_, group) in &groups {
         let mut footnotes: Vec<String> = Vec::new();
         for s in group {
             for f in s.meta.footnotes(seeded(s)) {
@@ -1286,19 +1590,20 @@ pub fn build_report(
         let mut by_config: BTreeMap<(&str, &str), Rows> = BTreeMap::new();
         for s in group {
             for r in &s.runs {
+                let coins = if pool_coins { POOLED } else { &r.coins };
                 by_config
-                    .entry((&r.config_id, &r.coins))
+                    .entry((&r.config_id, coins))
                     .or_default()
                     .push((r, *s));
             }
         }
-        for ((id, coins), rows) in &by_config {
+        for ((id, _), rows) in &by_config {
             let mut seen = BTreeSet::new();
             for (r, _) in rows {
-                if !seen.insert((r.start_ms, r.seed)) {
+                if !seen.insert((&r.coins, r.start_ms, r.seed)) {
                     return Err(format!(
-                        "{id} on {coins}: start {} seed {} appears twice",
-                        r.start_ms, r.seed
+                        "{id} on {}: start {} seed {} appears twice",
+                        r.coins, r.start_ms, r.seed
                     ));
                 }
             }
@@ -1324,7 +1629,6 @@ pub fn build_report(
                     .collect();
                 let skip_all = repeats(&order, &both, labels);
                 let (da, db) = (dated(ra), dated(rb));
-                let union: Vec<Dated> = da.iter().chain(db.iter()).copied().collect();
                 for label in &order {
                     if label == "all" && skip_all {
                         continue;
@@ -1334,13 +1638,13 @@ pub fn build_report(
                         continue;
                     }
                     for &h in horizons {
-                        let cal = pair_calendar(&union, &da, &db, h);
+                        let cal = pair_calendar(&da, &db, h);
                         out_pairs.push(pair(
                             &va,
                             &vb,
                             capital,
                             cal.as_ref(),
-                            (label, h),
+                            (coins, label, h),
                             boot_seed,
                         ));
                     }
@@ -1369,18 +1673,24 @@ pub fn build_report(
     })
 }
 
-/// The calendar of a pairing: weeks from the first start of either
-/// config through the last start complete for `h` in both, whatever its
-/// label (`a`, `b`: every run of each side).
-fn pair_calendar(union: &[Dated], a: &[Dated], b: &[Dated], h: u32) -> Option<Calendar> {
-    let first = union.iter().map(|(r, _)| r.start_ms).min()?;
-    let done = |side: &[Dated]| -> BTreeSet<Ms> {
+/// The calendar of a pairing: weeks from the first start both configs
+/// have on the same coins through the last start complete for `h` in both,
+/// whatever their labels (`a`, `b`: every run of each side).
+fn pair_calendar(a: &[Dated], b: &[Dated], h: u32) -> Option<Calendar> {
+    let starts = |side: &[Dated], done: bool| -> BTreeSet<(String, Ms)> {
         side.iter()
-            .filter(|(r, m)| complete(r, h, data_end(r, m)))
-            .map(|(r, _)| r.start_ms)
+            .filter(|(r, m)| !done || complete(r, h, data_end(r, m)))
+            .map(|(r, _)| (r.coins.clone(), r.start_ms))
             .collect()
     };
-    let last = *done(a).intersection(&done(b)).max()?;
+    let first = starts(a, false)
+        .intersection(&starts(b, false))
+        .map(|k| k.1)
+        .min()?;
+    let last = starts(a, true)
+        .intersection(&starts(b, true))
+        .map(|k| k.1)
+        .max()?;
     Calendar::of([first, last])
 }
 
@@ -1466,6 +1776,7 @@ mod tests {
         Meta {
             raw: Value::Null,
             capital: 100.0,
+            horizon_max_days: 365,
             data_end_ms: end,
             missing: BTreeSet::new(),
         }
@@ -1559,7 +1870,14 @@ mod tests {
         }
         let refs: Vec<Dated> = runs.iter().map(|r| (r, &meta)).collect();
         let cal = Calendar::of(runs.iter().map(|r| r.start_ms)).unwrap();
-        let c = cell(&refs, meta.capital, Some(&cal), ("c", "x", "all", 90), 1);
+        let c = cell(
+            &refs,
+            meta.capital,
+            Some(&cal),
+            ("c", "x", "all", 90),
+            false,
+            1,
+        );
         assert_eq!(c.complete, 40);
         let sum: f64 = Class::ALL
             .iter()
@@ -1571,13 +1889,27 @@ mod tests {
         assert!((sum - 1.0).abs() < 1e-12);
         assert!(c.intervals[&Metric::Doubled].lo.is_some());
         assert_eq!(c.intervals[&Metric::Doubled].blocks, 40usize.div_ceil(13));
-        let again = cell(&refs, meta.capital, Some(&cal), ("c", "x", "bear", 90), 1);
+        let again = cell(
+            &refs,
+            meta.capital,
+            Some(&cal),
+            ("c", "x", "bear", 90),
+            false,
+            1,
+        );
         assert_eq!(c.intervals, again.intervals, "same runs, same interval");
         // A run whose own data stop short is incomplete, whatever the others' end.
         let short_meta = meta_until(S);
         let mut short = refs.clone();
         short[0].1 = &short_meta;
-        let c2 = cell(&short, meta.capital, Some(&cal), ("c", "x", "all", 90), 1);
+        let c2 = cell(
+            &short,
+            meta.capital,
+            Some(&cal),
+            ("c", "x", "all", 90),
+            false,
+            1,
+        );
         assert_eq!(
             (c2.complete, c2.incomplete),
             (40, 0),
@@ -1635,7 +1967,7 @@ mod tests {
     fn rows_parse_with_empty_cells_and_whole_floats() {
         let text = "schema,config_id,coins,start_ms,seed,t_200_ms,eq_d90,provisional,killer,data_end_ms\n\
                     fp1,c,ENA,1704672000000,2,1705000000000.0,,1.0,\"ENA\",1710000000000\n";
-        let r = parse_runs(text).unwrap();
+        let r = parse_runs(text).unwrap().0;
         assert_eq!(r[0].seed, 2);
         assert_eq!(r[0].t_200_ms, Some(1_705_000_000_000));
         assert!(r[0].eq.is_empty() && r[0].provisional);
@@ -1650,7 +1982,7 @@ mod tests {
             "provisional empty"
         );
         assert!(parse_runs(&row("fp1,c,x,1,0,2")).is_err(), "provisional 2");
-        assert!(!parse_runs(&row("fp1,c,x,1,0,0")).unwrap()[0].provisional);
+        assert!(!parse_runs(&row("fp1,c,x,1,0,0")).unwrap().0[0].provisional);
         assert!(
             parse_runs("schema,config_id,start_ms,seed,provisional\nfp1,c,1,0,0\n").is_err(),
             "coins required"
@@ -1677,16 +2009,16 @@ mod tests {
         let ra: Vec<Dated> = a.iter().map(|r| (r, &meta)).collect();
         let mut rb: Vec<Dated> = b.iter().map(|r| (r, &meta)).collect();
         let cal = Calendar::of(a.iter().map(|r| r.start_ms)).unwrap();
-        let p = pair(&ra, &rb, 100.0, Some(&cal), ("all", 90), 1);
-        assert_eq!((p.pairs, p.starts_differing), (10, Some(1)));
-        assert_eq!(p.table[0][0], 9);
-        assert_eq!(p.table[0][1], 1);
+        let p = pair(&ra, &rb, 100.0, Some(&cal), ("", "all", 90), 1);
+        assert_eq!((p.pairs, p.starts_differing), (Some(10), Some(1)));
+        assert_eq!(p.table.unwrap()[0][0], 9);
+        assert_eq!(p.table.unwrap()[0][1], 1);
         assert!((p.diff[&Metric::Doubled] - 0.1).abs() < 1e-12);
         // A start whose B data stop short is not paired.
         let short = meta_until(S);
         rb[3].1 = &short;
-        let p = pair(&ra, &rb, 100.0, Some(&cal), ("all", 90), 1);
-        assert_eq!((p.pairs, p.starts_differing), (9, Some(0)));
+        let p = pair(&ra, &rb, 100.0, Some(&cal), ("", "all", 90), 1);
+        assert_eq!((p.pairs, p.starts_differing), (Some(9), Some(0)));
     }
 
     #[test]
@@ -1727,7 +2059,7 @@ mod tests {
     fn a_report_refuses_repeated_runs_and_cross_table_pairs() {
         let meta = |rate: f64| {
             Meta::parse(&format!(
-                r#"{{"schema":"fp1","capital":100,"data":{{"end_ms":{}}},"maintenance_margin":{{"kind":"tiers","fallback_rate":{rate}}}}}"#,
+                r#"{{"schema":"fp1","capital":100,"horizon_max_days":365,"data":{{"end_ms":{}}},"maintenance_margin":{{"kind":"tiers","fallback_rate":{rate}}}}}"#,
                 S + 400 * DAY_MS
             ))
             .unwrap()
@@ -1744,13 +2076,13 @@ mod tests {
                 .collect(),
         };
         let none = BTreeMap::new();
-        assert!(build_report(&[src("a", 0.02, 2)], &none, &[90], &[], 1).is_err());
+        assert!(build_report(&[src("a", 0.02, 2)], &none, &[90], &[], false, 1).is_err());
         let two = [src("a", 0.02, 1), src("b", 0.03, 1)];
-        let rep = build_report(&two, &none, &[90], &[], 1).unwrap();
+        let rep = build_report(&two, &none, &[90], &[], false, 1).unwrap();
         assert_eq!(rep.tables.len(), 2, "different fallback rates never pool");
         let p = [("a".to_string(), "b".to_string())];
-        assert!(build_report(&two, &none, &[90], &p, 1).is_err());
-        assert!(build_report(&two, &none, &[45], &[], 1).is_err());
+        assert!(build_report(&two, &none, &[90], &p, false, 1).is_err());
+        assert!(build_report(&two, &none, &[45], &[], false, 1).is_err());
     }
 
     #[test]
@@ -1764,7 +2096,7 @@ mod tests {
     fn cells_are_per_coins_and_all_is_not_repeated() {
         let meta = |jitter: &str| {
             Meta::parse(&format!(
-                r#"{{"schema":"fp1","capital":100,"data":{{"end_ms":{}}},"checks":{{"timed_entry":"n/a"}},"jitter":{{"kind":"{jitter}"}}}}"#,
+                r#"{{"schema":"fp1","capital":100,"horizon_max_days":365,"data":{{"end_ms":{}}},"checks":{{"timed_entry":"n/a"}},"jitter":{jitter}}}"#,
                 S + 400 * DAY_MS
             ))
             .unwrap()
@@ -1785,12 +2117,12 @@ mod tests {
         both.extend(runs("HYPE", 1));
         let plain = Source {
             name: "plain".into(),
-            meta: meta("none"),
+            meta: meta(r#"{"kind":"none"}"#),
             runs: both,
         };
         let seeded = Source {
             name: "seeded".into(),
-            meta: meta("first_leg_price"),
+            meta: meta(r#"{"kind":"first_leg_price","half_width":0.0005,"hash":"blake2b-8"}"#),
             runs: runs("SOL", 3)
                 .into_iter()
                 .map(|mut r| {
@@ -1800,7 +2132,7 @@ mod tests {
                 .collect(),
         };
         let bear: BTreeMap<Ms, String> = (0..4).map(|w| (S + w * WEEK_MS, "bear".into())).collect();
-        let rep = build_report(&[plain, seeded], &bear, &[90], &[], 1).unwrap();
+        let rep = build_report(&[plain, seeded], &bear, &[90], &[], false, 1).unwrap();
         assert_eq!(rep.tables.len(), 1, "seed-0 file with jitter none pools");
         let t = &rep.tables[0];
         assert!(
@@ -1833,7 +2165,7 @@ mod tests {
         b.t_liq_ms = Some(b.start_ms + 3 * DAY_MS);
         let refs: Vec<Dated> = vec![(&a, &meta), (&b, &meta)];
         let cal = Calendar::of([a.start_ms, b.start_ms]).unwrap();
-        let c = cell(&refs, 100.0, Some(&cal), ("c", "x", "all", 90), 1);
+        let c = cell(&refs, 100.0, Some(&cal), ("c", "x", "all", 90), false, 1);
         assert_eq!((c.liq_dates_seed0, c.liq_dates_all), (Some(1), Some(1)));
     }
 
@@ -1876,7 +2208,7 @@ mod tests {
             })
             .collect();
         let refs: Vec<Dated> = runs.iter().map(|r| (r, &meta)).collect();
-        let c = cell(&refs, 100.0, None, ("c", "x", "all", 30), 1);
+        let c = cell(&refs, 100.0, None, ("c", "x", "all", 30), false, 1);
         assert_eq!((c.complete, c.unsettled), (10, 8));
         assert_eq!(c.metrics[&Metric::Liquidated].seed0, Some(0.2));
         assert_eq!(c.metrics[&Metric::Doubled].seed0, Some(0.0));
@@ -1903,7 +2235,7 @@ mod tests {
         extra.start_ms = S;
         runs.push(extra);
         let refs: Vec<Dated> = runs.iter().map(|r| (r, &meta)).collect();
-        let c = cell(&refs, 100.0, None, ("c", "x", "all", 90), 1);
+        let c = cell(&refs, 100.0, None, ("c", "x", "all", 90), false, 1);
         let d = c.metrics[&Metric::Doubled];
         assert_eq!(d.seed0, Some(0.0));
         assert_eq!((d.min, d.max, d.mean), (Some(0.5), Some(1.0), Some(0.75)));
@@ -1949,19 +2281,22 @@ mod tests {
         let b = mk("b", &[]);
         let ra: Vec<Dated> = a.iter().map(|r| (r, &meta)).collect();
         let rb: Vec<Dated> = b.iter().map(|r| (r, &meta)).collect();
-        let p = pair(&ra, &rb, 100.0, None, ("all", 90), 1);
+        let p = pair(&ra, &rb, 100.0, None, ("", "all", 90), 1);
         assert_eq!(p.seeds, [1, 2]);
-        assert_eq!((p.pairs, p.starts, p.starts_differing), (8, 4, Some(1)));
+        assert_eq!(
+            (p.pairs, p.starts, p.starts_differing),
+            (Some(8), Some(4), Some(1))
+        );
         assert!((p.diff[&Metric::Doubled] - 0.125).abs() < 1e-12);
         assert!(p.intervals.is_empty(), "no calendar, no interval");
         let mut b2 = b.clone();
         b2[1].eq.clear();
         let rb2: Vec<Dated> = b2.iter().map(|r| (r, &meta)).collect();
-        let p = pair(&ra, &rb2, 100.0, None, ("all", 90), 1);
+        let p = pair(&ra, &rb2, 100.0, None, ("", "all", 90), 1);
         assert_eq!(p.starts_differing, None);
         assert!(!p.diff.contains_key(&Metric::Ev));
         assert_eq!(
-            (p.table[0][4], p.table[3][4]),
+            (p.table.unwrap()[0][4], p.table.unwrap()[3][4]),
             (1, 0),
             "A doubled, B unsettled"
         );
@@ -1971,7 +2306,7 @@ mod tests {
     fn meta_numbers_compare_as_numbers() {
         let m = |cap: &str| {
             Meta::parse(&format!(
-                r#"{{"schema":"fp1","capital":{cap},"data":{{"end_ms":1}}}}"#
+                r#"{{"schema":"fp1","capital":{cap},"horizon_max_days":365,"data":{{"end_ms":1}}}}"#
             ))
             .unwrap()
         };
@@ -1981,7 +2316,7 @@ mod tests {
     #[test]
     fn calendars_run_to_the_last_complete_start_whatever_its_label() {
         let meta = Meta::parse(&format!(
-            r#"{{"schema":"fp1","capital":100,"data":{{"end_ms":{}}},"missing_columns":["t_200_ms"]}}"#,
+            r#"{{"schema":"fp1","capital":100,"horizon_max_days":365,"data":{{"end_ms":{}}},"missing_columns":["t_200_ms"]}}"#,
             S + 19 * WEEK_MS + 30 * DAY_MS
         ))
         .unwrap();
@@ -2005,7 +2340,7 @@ mod tests {
             .map(|w| (S + w * WEEK_MS, if w < 10 { "bull" } else { "bear" }.into()))
             .collect();
         let p = [("a".to_string(), "b".to_string())];
-        let rep = build_report(&[src("a"), src("b")], &labels, &[30], &p, 1).unwrap();
+        let rep = build_report(&[src("a"), src("b")], &labels, &[30], &p, false, 1).unwrap();
         let t = &rep.tables[0];
         let bull = t.pairs.iter().find(|p| p.label == "bull").unwrap();
         assert_eq!(bull.weeks, Some(20));
@@ -2020,8 +2355,492 @@ mod tests {
             t.configs[0]
                 .killers
                 .iter()
+                .flatten()
                 .all(|k| k.before_doubling.is_none())
         );
+    }
+
+    #[test]
+    fn files_name_their_gaps_and_refuse_malformed_rows() {
+        let base = "schema,config_id,coins,start_ms,seed,provisional,t_liq_ms";
+        let (_, absent) = parse_runs(&format!("{base}\nfp1,c,x,1,0,0,\n")).unwrap();
+        assert!(absent.contains("t_ruin_ms") && absent.contains("eq_d90"));
+        assert!(!absent.contains("t_liq_ms") && !absent.contains("data_end_ms"));
+        assert!(
+            parse_runs(&format!("{base}\nfp1,c,x,1,0,0\n")).is_err(),
+            "short row"
+        );
+        assert!(
+            parse_runs(&format!("{base}\nfp1,,x,1,0,0,\n")).is_err(),
+            "empty config_id"
+        );
+        assert!(
+            parse_runs(&format!("{base}\nfp1,c, ,1,0,0,\n")).is_err(),
+            "empty coins"
+        );
+        let eq = "schema,config_id,coins,start_ms,seed,provisional,eq_d90";
+        assert!(parse_runs(&format!("{eq}\nfp1,c,x,1,0,0,nan\n")).is_err());
+        assert!(parse_runs(&format!("{eq}\nfp1,c,x,1,0,0,inf\n")).is_err());
+        assert!(
+            parse_runs(
+                "schema,config_id,coins,start_ms,seed,provisional,fees_paid\nfp1,c,x,1,0,0,nan\n"
+            )
+            .is_err(),
+            "a column the report does not read"
+        );
+        let m = |extra: &str| {
+            Meta::parse(&format!(
+                r#"{{"schema":"fp1","capital":100,"horizon_max_days":365,"data":{{"end_ms":1}}{extra}}}"#
+            ))
+        };
+        assert!(m(r#","missing_columns":"t_liq_ms""#).is_err(), "not a list");
+        assert!(
+            m(r#","missing_columns":["t_liqms"]"#).is_err(),
+            "unknown name"
+        );
+        assert!(m(r#","missing_columns":null"#).is_ok());
+        let src = Source::parse(
+            "s",
+            r#"{"schema":"fp1","capital":100,"horizon_max_days":365,"data":{"end_ms":1}}"#,
+            &format!("{base}\nfp1,c,x,1,0,0,\n"),
+        )
+        .unwrap();
+        assert!(src.meta.missing.contains("t_200_ms"));
+        assert!(src.meta.missing.contains("eq_d365"));
+        let short = Source::parse(
+            "s",
+            r#"{"schema":"fp1","capital":100,"horizon_max_days":180,"data":{"end_ms":1}}"#,
+            &format!("{base}\nfp1,c,x,1,0,0,\n"),
+        )
+        .unwrap();
+        assert!(!short.meta.missing.contains("eq_d365"));
+        let ninety = Source::parse(
+            "s",
+            r#"{"schema":"fp1","capital":100,"horizon_max_days":90,"data":{"end_ms":1}}"#,
+            &format!("{base}\nfp1,c,x,1,0,0,\n"),
+        )
+        .unwrap();
+        assert!(!ninety.meta.missing.contains("eq_d180") && ninety.meta.missing.contains("eq_d90"));
+    }
+
+    #[test]
+    fn tables_do_not_depend_on_file_order_and_null_is_absent() {
+        let m = |jitter: &str, extra: &str| {
+            Meta::parse(&format!(
+                r#"{{"schema":"fp1","capital":100,"horizon_max_days":365,"data":{{"end_ms":{}}},"jitter":{jitter}{extra}}}"#,
+                S + 400 * DAY_MS
+            ))
+            .unwrap()
+        };
+        let standard = r#"{"kind":"first_leg_price","half_width":0.0005,"hash":"blake2b-8"}"#;
+        let odd = r#"{"kind":"first_leg_price","half_width":0.001,"hash":"blake2b-8"}"#;
+        let src = |name: &str, meta: Meta, seeds: u64| Source {
+            name: name.into(),
+            meta,
+            runs: (0..seeds)
+                .map(|s| {
+                    let mut r = run(s);
+                    r.config_id = name.into();
+                    r
+                })
+                .collect(),
+        };
+        let files = || {
+            vec![
+                src("plain", m(r#"{"kind":"none"}"#, ""), 1),
+                src("odd", m(odd, ""), 3),
+                src("std", m(standard, r#","slippage":null"#), 3),
+                src("empty", m(standard, ""), 0),
+            ]
+        };
+        let tables = |v: Vec<Source>| -> BTreeSet<Vec<String>> {
+            build_report(&v, &BTreeMap::new(), &[90], &[], false, 1)
+                .unwrap()
+                .tables
+                .iter()
+                .map(|t| t.configs.iter().map(|c| c.config_id.clone()).collect())
+                .collect()
+        };
+        let forward = tables(files());
+        let mut reversed = files();
+        reversed.reverse();
+        assert_eq!(forward, tables(reversed));
+        assert_eq!(forward.len(), 2, "a file without runs prints no table");
+        assert!(forward.contains(&vec!["plain".to_string(), "std".to_string()]));
+        assert_eq!(
+            m(standard, r#","slippage":null"#).pool_key(true),
+            m(standard, "").pool_key(true)
+        );
+        assert!(
+            m(standard, "")
+                .footnotes(true)
+                .contains(&"slippage not declared".to_string())
+        );
+    }
+
+    #[test]
+    fn a_run_own_data_end_decides_completeness() {
+        let meta = meta_until(day(400));
+        let mut r = run(0);
+        r.data_end_ms = Some(day(89));
+        assert!(!complete(&r, 90, data_end(&r, &meta)));
+        r.data_end_ms = Some(day(90));
+        assert!(complete(&r, 90, data_end(&r, &meta)));
+        let refs = [(&r, &meta)];
+        let c = cell(&refs, 100.0, None, ("c", "x", "all", 180), false, 1);
+        assert_eq!((c.complete, c.incomplete), (0, 1));
+    }
+
+    #[test]
+    fn cells_without_seed_zero_or_starts_print_n_a() {
+        let runs: Vec<Run> = (0..4)
+            .map(|w| {
+                let mut r = run(1);
+                r.start_ms = S + w * WEEK_MS;
+                r.t_liq_ms = Some(r.start_ms + DAY_MS);
+                r
+            })
+            .collect();
+        let meta = meta_until(day(400));
+        let refs: Vec<Dated> = runs.iter().map(|r| (r, &meta)).collect();
+        let c = cell(&refs, 100.0, None, ("c", "x", "all", 90), false, 1);
+        assert_eq!(c.metrics[&Metric::Liquidated].seed0, None);
+        assert_eq!(c.metrics[&Metric::Liquidated].mean, Some(1.0));
+        assert_eq!((c.liq_dates_seed0, c.liq_dates_all), (None, Some(4)));
+        let short = meta_until(day(10));
+        let refs: Vec<Dated> = runs.iter().map(|r| (r, &short)).collect();
+        let c = cell(&refs, 100.0, None, ("c", "x", "all", 90), false, 1);
+        assert_eq!(
+            (c.complete, c.runs, c.provisional_share, c.liq_dates_all),
+            (0, 0, None, None)
+        );
+        assert!(c.metrics.values().all(|s| s.value().is_none()));
+    }
+
+    #[test]
+    fn a_doubled_run_without_the_day_equity_leaves_only_dead_unknown() {
+        let meta = meta_until(day(400));
+        let mut a = run(0);
+        a.t_200_ms = Some(day(5));
+        a.eq.clear();
+        let mut b = run(0);
+        b.start_ms = S + WEEK_MS;
+        let refs = [(&a, &meta), (&b, &meta)];
+        let c = cell(&refs, 100.0, None, ("c", "x", "all", 90), false, 1);
+        assert_eq!((c.unsettled, c.dead_unknown), (0, 1));
+        assert_eq!(c.metrics[&Metric::Dead].seed0, None);
+        assert!((c.metrics[&Metric::Ev].seed0.unwrap() - 1.6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cells_over_the_same_starts_draw_the_same_blocks() {
+        let meta = meta_until(day(400));
+        let mk = |id: &str, coins: &str| -> Vec<Run> {
+            (0..12)
+                .map(|w| {
+                    let mut r = run(0);
+                    r.config_id = id.into();
+                    r.coins = coins.into();
+                    r.start_ms = S + w * WEEK_MS;
+                    if w % 3 == 0 {
+                        r.t_200_ms = Some(r.start_ms + DAY_MS);
+                    }
+                    r
+                })
+                .collect()
+        };
+        let (a, b) = (mk("a", "ENA"), mk("b", "HYPE"));
+        let ra: Vec<Dated> = a.iter().map(|r| (r, &meta)).collect();
+        let rb: Vec<Dated> = b.iter().map(|r| (r, &meta)).collect();
+        let cal = Calendar::of(a.iter().map(|r| r.start_ms)).unwrap();
+        let ca = cell(&ra, 100.0, Some(&cal), ("a", "ENA", "all", 30), false, 1);
+        let cb = cell(&rb, 100.0, Some(&cal), ("b", "HYPE", "bear", 30), false, 1);
+        assert!(ca.intervals[&Metric::Doubled].lo.is_some());
+        assert_eq!(ca.intervals, cb.intervals);
+    }
+
+    #[test]
+    fn a_pair_interval_is_the_range_of_block_differences_and_swapping_flips_signs() {
+        // Three one-week blocks (H = 7) with differences 0, 0 and 1.
+        let meta = meta_until(day(400));
+        let mk = |id: &str, doubled_week: Option<i64>| -> Vec<Run> {
+            (0..3)
+                .map(|w| {
+                    let mut r = run(0);
+                    r.config_id = id.into();
+                    r.start_ms = S + w * WEEK_MS;
+                    if Some(w) == doubled_week {
+                        r.t_200_ms = Some(r.start_ms + DAY_MS);
+                    }
+                    r
+                })
+                .collect()
+        };
+        let (a, b) = (mk("a", Some(2)), mk("b", None));
+        let ra: Vec<Dated> = a.iter().map(|r| (r, &meta)).collect();
+        let rb: Vec<Dated> = b.iter().map(|r| (r, &meta)).collect();
+        let cal = pair_calendar(&ra, &rb, 7).unwrap();
+        assert_eq!(cal.weeks, 3);
+        let ab = pair(&ra, &rb, 100.0, Some(&cal), ("", "all", 7), 1);
+        let ba = pair(&rb, &ra, 100.0, Some(&cal), ("", "all", 7), 1);
+        let (i, j) = (
+            ab.intervals[&Metric::Doubled],
+            ba.intervals[&Metric::Doubled],
+        );
+        assert_eq!(i.lo, Some(0.0));
+        assert!((i.hi.unwrap() - 2.0 / 3.0).abs() < 1e-12);
+        assert_eq!((j.lo, j.hi), (i.hi.map(|x| -x), i.lo.map(|x| -x)));
+        assert_eq!((ab.weeks, ab.blocks), (Some(3), Some(3)));
+    }
+
+    #[test]
+    fn pairs_count_weeks_from_the_first_common_start_and_use_common_seeds() {
+        let meta = meta_until(day(400));
+        let a: Vec<Run> = (0..6)
+            .flat_map(|w| {
+                (0..3).map(move |seed| {
+                    let mut r = run(seed);
+                    r.config_id = "a".into();
+                    r.start_ms = S + w * WEEK_MS;
+                    r
+                })
+            })
+            .collect();
+        let b: Vec<Run> = a
+            .iter()
+            .filter(|r| r.start_ms >= S + 2 * WEEK_MS)
+            .filter(|r| !(r.start_ms == S + 3 * WEEK_MS && r.seed == 2))
+            .cloned()
+            .map(|mut r| {
+                r.config_id = "b".into();
+                r
+            })
+            .collect();
+        let ra: Vec<Dated> = a.iter().map(|r| (r, &meta)).collect();
+        let rb: Vec<Dated> = b.iter().map(|r| (r, &meta)).collect();
+        let cal = pair_calendar(&ra, &rb, 90).unwrap();
+        assert_eq!((cal.first_start_ms, cal.weeks), (S + 2 * WEEK_MS, 4));
+        let p = pair(&ra, &rb, 100.0, Some(&cal), ("", "all", 90), 1);
+        assert_eq!(
+            (p.seeds.as_slice(), p.seeds_dropped.as_slice()),
+            (&[1][..], &[2][..])
+        );
+        assert_eq!((p.pairs, p.starts), (Some(4), Some(4)));
+        // A start complete in both that shares no seed leaves none common.
+        let mut c = b.clone();
+        c.retain(|r| !(r.start_ms == S + 4 * WEEK_MS && r.seed > 0));
+        for r in c.iter_mut().filter(|r| r.start_ms == S + 4 * WEEK_MS) {
+            r.seed = 7;
+        }
+        let rc: Vec<Dated> = c.iter().map(|r| (r, &meta)).collect();
+        let p = pair(&ra, &rc, 100.0, Some(&cal), ("", "all", 90), 1);
+        assert_eq!(
+            (p.pairs, p.starts, p.table, p.seeds.len()),
+            (None, None, None, 0)
+        );
+        assert_eq!((p.weeks, p.blocks), (None, None));
+        let mut short = meta_until(day(400));
+        short.horizon_max_days = 90;
+        let rs: Vec<Dated> = b.iter().map(|r| (r, &short)).collect();
+        let p = pair(&ra, &rs, 100.0, Some(&cal), ("", "all", 180), 1);
+        assert_eq!((p.beyond_horizon, p.pairs, p.weeks), (Some(90), None, None));
+        assert!(p.diff.is_empty() && p.intervals.is_empty());
+    }
+
+    #[test]
+    fn pairs_compare_on_the_same_coins_and_pooling_counts_runs() {
+        let mk = |id: &str, coins: &str, doubled: bool| -> Vec<Run> {
+            (0..4)
+                .map(|w| {
+                    let mut r = run(0);
+                    r.config_id = id.into();
+                    r.coins = coins.into();
+                    r.start_ms = S + w * WEEK_MS;
+                    if doubled {
+                        r.t_200_ms = Some(r.start_ms + DAY_MS);
+                    }
+                    r
+                })
+                .collect()
+        };
+        let mut runs = mk("a", "ENA", true);
+        runs.extend(mk("a", "HYPE", false));
+        runs.extend(mk("a", "SOL", false));
+        runs.extend(mk("b", "ENA", false));
+        runs.extend(mk("b", "HYPE", false));
+        let src = || Source {
+            name: "s".into(),
+            meta: meta_until(day(400)),
+            runs: runs.clone(),
+        };
+        let pairs = vec![("a".to_string(), "b".to_string())];
+        let rep = build_report(&[src()], &BTreeMap::new(), &[90], &pairs, false, 1).unwrap();
+        let ps = &rep.tables[0].pairs;
+        let coins: Vec<&str> = ps.iter().map(|p| p.coins.as_str()).collect();
+        assert_eq!(coins, ["ENA", "HYPE"]);
+        assert_eq!(
+            (ps[0].diff[&Metric::Doubled], ps[1].diff[&Metric::Doubled]),
+            (1.0, 0.0)
+        );
+        let rep = build_report(&[src()], &BTreeMap::new(), &[90], &pairs, true, 1).unwrap();
+        let a = rep.tables[0]
+            .configs
+            .iter()
+            .find(|c| c.config_id == "a")
+            .unwrap();
+        assert_eq!(a.pooled_coins, ["ENA", "HYPE", "SOL"]);
+        let c = &a.cells[0];
+        assert_eq!(c.pooled_coins, ["ENA", "HYPE", "SOL"]);
+        assert_eq!((c.coins.as_str(), c.complete, c.runs), (POOLED, 4, 12));
+        assert!((c.metrics[&Metric::Doubled].seed0.unwrap() - 1.0 / 3.0).abs() < 1e-12);
+        let p = &rep.tables[0].pairs[0];
+        assert_eq!(
+            (p.coins.as_str(), p.pairs, p.starts),
+            (POOLED, Some(8), Some(4))
+        );
+        assert_eq!(p.compared_coins, ["ENA", "HYPE"]);
+        assert!((p.diff[&Metric::Doubled] - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_horizon_beyond_the_simulated_one_prints_n_a() {
+        let mut meta = meta_until(day(400));
+        meta.horizon_max_days = 180;
+        let mut r = run(0);
+        r.t_200_ms = Some(day(5));
+        let refs = [(&r, &meta)];
+        let c = cell(&refs, 100.0, None, ("c", "x", "all", 365), false, 1);
+        assert_eq!(c.beyond_horizon, Some(180));
+        assert_eq!((c.complete, c.incomplete, c.runs), (0, 0, 0));
+        let cal = Calendar::of([S]).unwrap();
+        let c2 = cell(&refs, 100.0, Some(&cal), ("c", "x", "all", 365), false, 1);
+        assert_eq!((c2.weeks, c2.blocks), (None, None));
+        assert!(c.metrics.values().all(|s| s.value().is_none()));
+        let c = cell(&refs, 100.0, None, ("c", "x", "all", 180), false, 1);
+        assert_eq!((c.beyond_horizon, c.complete), (None, 1));
+        let m = |extra: &str| {
+            Meta::parse(&format!(
+                r#"{{"schema":"fp1","capital":100,"data":{{"end_ms":1}}{extra}}}"#
+            ))
+        };
+        assert!(m("").is_err(), "horizon_max_days is required");
+        assert!(m(r#","horizon_max_days":180,"missing_columns":["coins"]"#).is_err());
+    }
+
+    #[test]
+    fn headers_and_coins_are_checked() {
+        assert!(
+            parse_runs("schema,config_id,coins,start_ms,seed,provisional,seed\nfp1,c,x,1,0,0,0\n")
+                .is_err(),
+            "a column named twice"
+        );
+        assert!(
+            parse_runs("schema,config_id,coins,start_ms,seed,provisional\nfp1,c,pooled,1,0,0\n")
+                .is_err(),
+            "pooled is reserved"
+        );
+    }
+
+    #[test]
+    fn a_seeded_file_without_jitter_has_a_table_of_its_own() {
+        let m = |jitter: &str| {
+            Meta::parse(&format!(
+                r#"{{"schema":"fp1","capital":100,"horizon_max_days":365,"data":{{"end_ms":1}},"jitter":{jitter}}}"#
+            ))
+            .unwrap()
+        };
+        let standard = r#"{"kind":"first_leg_price","half_width":0.0005,"hash":"blake2b-8"}"#;
+        let none = r#"{"kind":"none"}"#;
+        assert_ne!(m(none).pool_key(true), m(standard).pool_key(true));
+        assert_eq!(m(none).pool_key(false), m(standard).pool_key(true));
+        assert!(
+            m(none)
+                .footnotes(true)
+                .contains(&r#"jitter.kind = "none""#.to_string())
+        );
+    }
+
+    #[test]
+    fn missing_columns_are_missing_everywhere_and_order_does_not_matter() {
+        let mut meta = meta_until(day(400));
+        meta.missing = BTreeSet::from(["t_liq_ms".to_string(), "hourly_hours".to_string()]);
+        let runs: Vec<Run> = (0..6)
+            .map(|w| {
+                let mut r = run(0);
+                r.start_ms = S + w * WEEK_MS;
+                r.t_liq_ms = Some(r.start_ms + DAY_MS);
+                r.hourly_hours = Some(5);
+                r.held_hours = Some(10);
+                r.eq.insert(90, 100.0 + w as f64 / 7.0);
+                r
+            })
+            .collect();
+        let src = |runs: Vec<Run>| Source {
+            name: "s".into(),
+            meta: meta.clone(),
+            runs,
+        };
+        let rep =
+            build_report(&[src(runs.clone())], &BTreeMap::new(), &[90], &[], false, 1).unwrap();
+        let c = &rep.tables[0].configs[0];
+        assert_eq!(c.killers, None);
+        assert_eq!(c.cells[0].hourly_share, None);
+        let mut reversed = runs.clone();
+        reversed.reverse();
+        let rev = build_report(&[src(reversed)], &BTreeMap::new(), &[90], &[], false, 1).unwrap();
+        assert_eq!(
+            serde_json::to_string(&rep).unwrap(),
+            serde_json::to_string(&rev).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_pooled_cell_names_only_coins_with_complete_runs() {
+        let mk = |coins: &str, end: Option<Ms>| -> Vec<Run> {
+            (0..4)
+                .map(|w| {
+                    let mut r = run(0);
+                    r.coins = coins.into();
+                    r.start_ms = S + w * WEEK_MS;
+                    r.data_end_ms = end;
+                    r
+                })
+                .collect()
+        };
+        let mut runs = mk("ENA", None);
+        runs.extend(mk("HYPE", Some(day(30))));
+        let meta = meta_until(day(400));
+        let refs: Vec<Dated> = runs.iter().map(|r| (r, &meta)).collect();
+        let c = cell(&refs, 100.0, None, ("c", POOLED, "all", 90), true, 1);
+        assert_eq!(c.pooled_coins, ["ENA"]);
+        assert_eq!((c.runs, c.incomplete_runs), (4, 4));
+    }
+
+    #[test]
+    fn a_pooled_pair_counts_weeks_from_a_start_both_have_on_one_coin() {
+        let mk = |id: &str, coins: &str, from: i64| -> Vec<Run> {
+            (from..8)
+                .map(|w| {
+                    let mut r = run(0);
+                    r.config_id = id.into();
+                    r.coins = coins.into();
+                    r.start_ms = S + w * WEEK_MS;
+                    r
+                })
+                .collect()
+        };
+        let mut a = mk("a", "ENA", 0);
+        a.extend(mk("a", "HYPE", 3));
+        let mut b = mk("b", "HYPE", 0);
+        b.extend(mk("b", "SOL", 0));
+        let meta = meta_until(day(400));
+        let ra: Vec<Dated> = a.iter().map(|r| (r, &meta)).collect();
+        let rb: Vec<Dated> = b.iter().map(|r| (r, &meta)).collect();
+        let cal = pair_calendar(&ra, &rb, 90).unwrap();
+        assert_eq!(cal.first_start_ms, S + 3 * WEEK_MS);
+        let p = pair(&ra, &rb, 100.0, Some(&cal), (POOLED, "all", 90), 1);
+        assert_eq!(p.compared_coins, ["HYPE"]);
+        assert_eq!(p.pairs, Some(5));
     }
 
     #[test]
