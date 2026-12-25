@@ -1095,8 +1095,9 @@ pub fn build_report(
     })
 }
 
-/// Days of BTC history `regime_labels` needs before the first start.
-pub const LABEL_LOOKBACK_DAYS: i64 = 201;
+/// Days of BTC history to load before the first start: the 200 closes
+/// `regime_labels` needs, plus room for days without their 23:00 bar.
+pub const LABEL_LOOKBACK_DAYS: i64 = 210;
 
 /// Mondays 00:00 UTC in `[from, to]`: the fp1 starts.
 pub fn mondays(from: Ms, to: Ms) -> Vec<Ms> {
