@@ -18,8 +18,10 @@ pub const SNAPSHOT_DAYS: [u32; 5] = [30, 60, 90, 180, 365];
 pub const RESAMPLES: usize = 20_000;
 const WEEK_MS: Ms = 7 * DAY_MS;
 
-/// The columns of section 4.1. One absent from a file's header counts as
-/// named under `missing_columns`.
+/// The columns of section 4.1 apart from `provisional` and `data_end_ms`.
+/// One absent from a file's header counts as named under
+/// `missing_columns` (`eq_d365`: see `Source::parse`), except the required
+/// ones, whose absence is an error.
 pub const COLUMNS: [&str; 39] = [
     "schema",
     "variant",
@@ -71,7 +73,7 @@ const TEXT_COLUMNS: [&str; 7] = [
     "end_reason",
     "killer",
 ];
-/// Columns of 4.1 whose absence is not a missing fact.
+/// Columns of 4.1 outside `COLUMNS`, which `missing_columns` may also name.
 const OPTIONAL_COLUMNS: [&str; 2] = ["provisional", "data_end_ms"];
 /// The meta keys of the pooling guard (section 7).
 const GUARD_KEYS: [&str; 8] = [
@@ -122,7 +124,8 @@ pub struct Meta {
     pub raw: Value,
     pub capital: f64,
     pub data_end_ms: Ms,
-    /// `missing_columns`: runs.csv columns the producer could not fill.
+    /// Columns the producer could not fill (`missing_columns`) or the runs
+    /// header lacks.
     pub missing: BTreeSet<String>,
 }
 
@@ -193,8 +196,9 @@ impl Meta {
         format!("{key}|{jitter}")
     }
 
-    /// Footnotes: non-conforming values, nonzero slippage, fallback-rate
-    /// symbols, missing columns, then the file's notes. `seeded`: the
+    /// Footnotes: undeclared guard keys, non-conforming values, nonzero
+    /// slippage, fallback-rate symbols, missing columns, then the file's
+    /// notes. `seeded`: the
     /// file has seeds >= 1.
     pub fn footnotes(&self, seeded: bool) -> Vec<String> {
         let r = &self.raw;
@@ -328,7 +332,7 @@ fn split_csv(line: &str) -> Vec<String> {
 }
 
 /// Parses `runs.csv` text, and names the columns of 4.1 its header lacks.
-/// Columns the report does not use are ignored.
+/// Columns outside 4.1 are ignored.
 pub fn parse_runs(text: &str) -> Result<(Vec<Run>, BTreeSet<String>), String> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header = split_csv(
@@ -769,7 +773,8 @@ pub struct Cell {
     pub metrics: BTreeMap<Metric, SeedStat>,
     pub intervals: BTreeMap<Metric, Interval>,
     /// Distinct UTC dates of `t_liq` among the runs classed liquidated;
-    /// `None` without event times.
+    /// `None` without runs or event times, the seed-0 count also without
+    /// seed 0.
     pub liq_dates_seed0: Option<usize>,
     pub liq_dates_all: Option<usize>,
     /// Complete runs neither doubled nor liquidated whose equity of the
@@ -1040,7 +1045,7 @@ fn killers(runs: &[&Run], fallback: &BTreeSet<String>, t200_known: bool) -> Vec<
         .collect()
 }
 
-/// Section 8.3: two configurations paired by (start, seed).
+/// Section 8.3: two configurations paired by (coins, start, seed).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Pairing {
     pub a: String,
@@ -1053,7 +1058,8 @@ pub struct Pairing {
     /// The seeds compared: those >= 1 that every start complete in both has
     /// in both, else seed 0.
     pub seeds: Vec<u64>,
-    /// Seeds >= 1 some such start lacks on either side, left out.
+    /// Seeds some such start lacks on either side, left out (seed 0 only
+    /// when no seed >= 1 is compared).
     pub seeds_dropped: Vec<u64>,
     /// Independent blocks among the paired starts (section 8.2).
     pub blocks: Option<usize>,
