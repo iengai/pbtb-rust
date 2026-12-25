@@ -169,8 +169,9 @@ data for that run and replaces `data.end_ms` of the meta file, for files whose c
 different times.
 
 A column that is absent from the header counts as named under `missing_columns`. The report refuses a file
-with a row whose number of cells differs from the header's, with an empty `config_id` or `coins`, or with a
-number that is not finite (`nan`, `inf`).
+with a row whose number of cells differs from the header's, with an empty `config_id` or `coins`, with a
+number that is not finite (`nan`, `inf`), or with a header that names a column twice. A required column
+cannot be named under `missing_columns`.
 
 A converter for an older table leaves a column empty when the source lacks it and names the column under
 `missing_columns` in the meta file. A converter that cannot tell whether a run used hourly bars sets
@@ -205,8 +206,8 @@ A converter for an older table leaves a column empty when the source lacks it an
 }
 ```
 
-`data.end_ms` is the time up to which the simulator had data. `triggers` is present only when a trigger
-file was used. `missing_columns` names the runs.csv columns that the producer could not fill. The report
+`capital` and `horizon_max_days` are required. `data.end_ms` is the time up to which the simulator had
+data. `triggers` is present only when a trigger file was used. `missing_columns` names the runs.csv columns that the producer could not fill. The report
 prints n/a, never 0, for every value that depends on one of them (for example `dipped` without
 `t_ruin_ms`, or `ev` without `eq_dH`). It is a list of column names of 4.1. Any other form, or a name that
 4.1 does not have, is an error. A listed column is missing even where some of its cells hold values.
@@ -221,7 +222,7 @@ Values that mark a file as non-conforming:
 | `checks.intrabar` | `independent` | doubling and liquidation are counted without regard to order |
 | `checks.timed_entry` | `extreme` | a timed entry is tested against the whole bar of its entry minute |
 | `maintenance_margin.kind` | `flat` (with `rate`) | |
-| `maintenance_margin.kind` | `single_tier` | one rate per symbol (its lowest tier), no higher tiers |
+| `maintenance_margin.kind` | `single_tier` (with `rates`, one per symbol) | one rate per symbol (its lowest tier), no higher tiers |
 | `funding` | `none` | |
 | `margin_refusal` | `none` | |
 | `jitter.kind` | anything else, for seeds >= 1 | |
@@ -230,6 +231,9 @@ Values that mark a file as non-conforming:
 that holds only seed 0. Neither is a deviation and neither prints a footnote. When files are grouped into
 tables (section 7), `n/a` counts as `after_test` and `none` as the jitter of 3.9, so that such a file sits
 with the conforming ones and the grouping does not depend on the order in which the files are given.
+Whatever jitter a seed-0 file declares plays no part in the grouping. In a file that holds seeds >= 1,
+`none` is a deviation like any other kind: the file keeps its footnote and is not grouped with conforming
+files.
 Meta values are compared as numbers where they are numbers (100 equals 100.0). `null` is the same as an
 absent key. A key that one file has and another lacks counts as a difference. A top-level key of the
 pooling guard that a file lacks is printed as a footnote (for example "slippage not declared").
@@ -254,6 +258,11 @@ start without a row has no label and appears only under `all`.
 A run is **complete for horizon H** when `data.end_ms >= start_ms + H days` (the run's own `data_end_ms`
 where that column exists). An incomplete run is left out of H whatever happened in it, and is counted as
 incomplete.
+
+A horizon longer than a file's `horizon_max_days` is not reported for that file. Its runs were not
+simulated that far, so events after their last day are unknown, not absent: the cells print n/a for every
+value and say why. This also holds for a snapshot day beyond `horizon_max_days` (`eq_d365` in a 180-day
+file is not a missing column).
 
 ## 6. Classes (report side)
 
@@ -301,7 +310,8 @@ printed first. The other label is reference only and is never a reason to reject
 
 Killer list: per (config_id, killer, UTC date of `t_liq`), over every run with a `t_liq` (all seeds,
 complete or not): runs, distinct starts, runs in which the liquidation came before any doubling (n/a when
-`t_200_ms` is missing), and a mark if the symbol is on the fallback margin rate.
+`t_200_ms` is missing), and a mark if the symbol is on the fallback margin rate. When `t_liq_ms` is
+missing, a note stands in place of the list.
 
 Pooling guard: runs files appear in one table only if their meta agree on `capital`, `checks`,
 `maintenance_margin` (kind and rates), `fees`, `funding`, `slippage`, `margin_refusal` and `jitter`.
@@ -312,7 +322,17 @@ same runs as a label block is not printed again.
 
 Pooling over coins happens only on request (`--pool-coins`). The report then pools the `coins` values of one `config_id`
 into one cell, states how many coins it pools and names them, and prints the number of runs beside the
-number of distinct starts. A share is taken over runs.
+number of distinct starts. A share is taken over runs. A pooled cell:
+
+- names only the coins that have a complete run in it, and prints incomplete runs beside incomplete starts;
+- uses the seeds that every one of its complete (coin, start) pairs has;
+- numbers its weeks from the first start of any pooled coin;
+- counts liquidation dates as distinct UTC dates, whatever the coin.
+
+The value `pooled` is reserved and cannot be a run's `coins`.
+
+The report refuses a selection (a configuration, a coin, a comparison) that matches no run. Its output does
+not depend on the order of the rows in a file or of the files it is given.
 
 ## 8. Uncertainty
 
@@ -352,6 +372,10 @@ and ev with the interval of 8.2 applied to per-start differences, with `W` and t
 it. For that interval, weeks are numbered from the first start that both configurations have, whatever its
 label, and `W` runs through the last start complete in both, whatever its label. Swapping A and B changes
 only the signs. Two unpaired percentages are not a comparison.
+
+Under pooling, runs are paired by (coin, start, seed) on the coins that both configurations have. The
+comparison names those coins, and "a start that both have" means a start that both have on the same coin.
+A comparison without any pair prints n/a for every count and value, never 0.
 
 ## 9. Entries from a trigger file (not yet implemented)
 

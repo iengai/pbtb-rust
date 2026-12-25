@@ -2,7 +2,7 @@
 //! `docs/FIRST_PASSAGE.md`. The rules live in
 //! `engine_core::usecase::first_passage`; this file reads files and prints.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Read as _;
@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use engine_core::usecase::first_passage::{
-    Cell, Interval, Metric, PAIR_CLASSES, Report, SeedStat, Source, build_report, parse_labels,
+    Cell, Interval, Metric, PAIR_CLASSES, POOLED, Report, SeedStat, Source, build_report,
+    parse_labels,
 };
 
 /// Text of a file, gunzipped when it ends in `.gz`.
@@ -59,6 +60,7 @@ pub fn report(a: &ReportArgs) -> Result<()> {
         bail!("give one --meta per --runs, or none");
     }
     let mut sources = Vec::new();
+    let (mut ids, mut coins) = (BTreeSet::new(), BTreeSet::new());
     for (i, path) in a.runs.iter().enumerate() {
         let mp = match a.metas.get(i) {
             Some(m) => m.clone(),
@@ -71,6 +73,10 @@ pub fn report(a: &ReportArgs) -> Result<()> {
             &read_text(path)?,
         )
         .map_err(anyhow::Error::msg)?;
+        for r in &src.runs {
+            ids.insert(r.config_id.clone());
+            coins.insert(r.coins.clone());
+        }
         if !a.configs.is_empty() {
             src.runs.retain(|r| a.configs.contains(&r.config_id));
         }
@@ -89,6 +95,26 @@ pub fn report(a: &ReportArgs) -> Result<()> {
             bail!("--pair takes A,B");
         };
         pairs.push((x.to_string(), y.to_string()));
+    }
+    // A selection that matches no run is refused (section 7).
+    let unknown = |want: &[String], have: &BTreeSet<String>| -> Vec<String> {
+        want.iter()
+            .filter(|w| !have.contains(*w))
+            .cloned()
+            .collect()
+    };
+    let paired: Vec<String> = pairs
+        .iter()
+        .flat_map(|(x, y)| [x.clone(), y.clone()])
+        .collect();
+    for (what, names) in [
+        ("--config", unknown(a.configs, &ids)),
+        ("--coins", unknown(a.coins, &coins)),
+        ("--pair", unknown(&paired, &ids)),
+    ] {
+        if !names.is_empty() {
+            bail!("{what}: no run has {}", names.join(", "));
+        }
     }
     let out = build_report(
         &sources,
@@ -154,6 +180,13 @@ fn seed_list(seeds: &[u64]) -> String {
 /// runs of unknown `dead`, and dropped seeds.
 fn notes(cell: &Cell) -> String {
     let mut out = String::new();
+    if let Some(d) = cell.beyond_horizon {
+        let _ = write!(
+            out,
+            "\n    n/a: the runs were simulated for {d} days, fewer than {}",
+            cell.horizon
+        );
+    }
     if !cell.pooled_coins.is_empty() {
         let _ = write!(
             out,
@@ -219,7 +252,11 @@ fn text(o: &Report) -> String {
                     } else {
                         format!(", {} runs", cell.runs)
                     },
-                    cell.incomplete,
+                    if cell.pooled_coins.is_empty() {
+                        cell.incomplete.to_string()
+                    } else {
+                        format!("{} starts, {} runs", cell.incomplete, cell.incomplete_runs)
+                    },
                     if cell.provisional { " PROVISIONAL" } else { "" },
                     pct(cell.provisional_share),
                     pct(cell.hourly_share),
@@ -235,28 +272,34 @@ fn text(o: &Report) -> String {
                     }
                 }
             }
-            if !c.killers.is_empty() {
-                let _ = writeln!(s, "  killers (symbol, date: runs / starts / before 2x):");
-                for k in &c.killers {
-                    let _ = writeln!(
-                        s,
-                        "    {} {}: {} / {} / {}{}",
-                        if k.symbol.is_empty() {
-                            "(not recorded)"
-                        } else {
-                            &k.symbol
-                        },
-                        k.date,
-                        k.runs,
-                        k.starts,
-                        opt_count(k.before_doubling),
-                        if k.fallback_margin {
-                            "  (fallback margin rate)"
-                        } else {
-                            ""
-                        }
-                    );
+            match &c.killers {
+                None => {
+                    let _ = writeln!(s, "  killers: n/a (t_liq_ms is missing)");
                 }
+                Some(ks) if !ks.is_empty() => {
+                    let _ = writeln!(s, "  killers (symbol, date: runs / starts / before 2x):");
+                }
+                Some(_) => {}
+            }
+            for k in c.killers.iter().flatten() {
+                let _ = writeln!(
+                    s,
+                    "    {} {}: {} / {} / {}{}",
+                    if k.symbol.is_empty() {
+                        "(not recorded)"
+                    } else {
+                        &k.symbol
+                    },
+                    k.date,
+                    k.runs,
+                    k.starts,
+                    opt_count(k.before_doubling),
+                    if k.fallback_margin {
+                        "  (fallback margin rate)"
+                    } else {
+                        ""
+                    }
+                );
             }
         }
         for p in &t.pairs {
@@ -268,8 +311,8 @@ fn text(o: &Report) -> String {
                 p.coins,
                 p.label,
                 p.horizon,
-                p.pairs,
-                p.starts,
+                opt_count(p.pairs),
+                opt_count(p.starts),
                 if p.seeds.is_empty() {
                     "none".into()
                 } else {
@@ -279,6 +322,9 @@ fn text(o: &Report) -> String {
                 opt_count(p.weeks),
                 opt_count(p.blocks),
             );
+            if p.coins == POOLED {
+                let _ = writeln!(s, "    coins compared: {}", p.compared_coins.join(","));
+            }
             if !p.seeds_dropped.is_empty() {
                 let _ = writeln!(
                     s,
@@ -286,33 +332,35 @@ fn text(o: &Report) -> String {
                     seed_list(&p.seeds_dropped)
                 );
             }
-            // The unsettled row and column only when a run is unsettled.
-            let k = if p.table[4].iter().sum::<usize>()
-                + p.table.iter().map(|r| r[4]).sum::<usize>()
-                > 0
-            {
-                5
-            } else {
-                4
-            };
-            let _ = writeln!(
-                s,
-                "    A \\ B       {}",
-                PAIR_CLASSES[..k]
-                    .iter()
-                    .map(|c| format!("{c:>11}"))
-                    .collect::<String>()
-            );
-            for (i, row) in p.table.iter().take(k).enumerate() {
+            if let Some(table) = &p.table {
+                // The unsettled row and column only when a run is unsettled.
+                let k = if table[4].iter().sum::<usize>()
+                    + table.iter().map(|r| r[4]).sum::<usize>()
+                    > 0
+                {
+                    5
+                } else {
+                    4
+                };
                 let _ = writeln!(
                     s,
-                    "    {:<10} {}",
-                    PAIR_CLASSES[i],
-                    row[..k]
+                    "    A \\ B       {}",
+                    PAIR_CLASSES[..k]
                         .iter()
-                        .map(|n| format!("{n:>11}"))
+                        .map(|c| format!("{c:>11}"))
                         .collect::<String>()
                 );
+                for (i, row) in table.iter().take(k).enumerate() {
+                    let _ = writeln!(
+                        s,
+                        "    {:<10} {}",
+                        PAIR_CLASSES[i],
+                        row[..k]
+                            .iter()
+                            .map(|n| format!("{n:>11}"))
+                            .collect::<String>()
+                    );
+                }
             }
             for m in Metric::INTERVAL {
                 let f = if m == Metric::Ev { num } else { pct };
@@ -337,7 +385,7 @@ mod tests {
     fn text_prints_n_a_for_what_the_records_lack() {
         let src = Source::parse(
             "t",
-            r#"{"schema":"fp1","capital":100,"data":{"end_ms":1800000000000},"missing_columns":["t_ruin_ms","eq_d30"]}"#,
+            r#"{"schema":"fp1","capital":100,"horizon_max_days":365,"data":{"end_ms":1800000000000},"missing_columns":["t_ruin_ms","eq_d30"]}"#,
             "schema,config_id,coins,start_ms,seed,provisional,t_liq_ms,t_200_ms,eq_d30\n\
              fp1,c,ENA,1704672000000,0,0,1704758400000,,\n\
              fp1,c,ENA,1705276800000,0,0,,,\n",
@@ -360,5 +408,64 @@ mod tests {
         assert!(!missing.contains("t_liq_ms"), "{missing}");
         assert!(t.contains("note: slippage not declared"), "{t}");
         assert!(t.contains("W 2  blocks 1"), "{t}");
+    }
+
+    #[test]
+    fn text_prints_intervals_seeds_killers_pairs_and_pooled_cells() {
+        const S: i64 = 1_704_672_000_000;
+        const DAY: i64 = 86_400_000;
+        let mut csv = String::from(
+            "schema,config_id,coins,start_ms,seed,provisional,t_200_ms,t_liq_ms,eq_d30,killer\n",
+        );
+        for (id, coin) in [("a", "ENA"), ("a", "HYPE"), ("b", "ENA"), ("b", "HYPE")] {
+            for w in 0..12i64 {
+                for seed in 0..3i64 {
+                    let s = S + w * 7 * DAY;
+                    let (t200, liq) = match (id, (w * (seed + 1)) % 3) {
+                        ("a", 0) => ((s + DAY).to_string(), String::new()),
+                        (_, 1) => (String::new(), (s + 2 * DAY).to_string()),
+                        _ => (String::new(), String::new()),
+                    };
+                    let eq = if liq.is_empty() { "120" } else { "0" };
+                    csv.push_str(&format!(
+                        "fp1,{id},{coin},{s},{seed},0,{t200},{liq},{eq},{coin}\n"
+                    ));
+                }
+            }
+        }
+        let meta = format!(
+            r#"{{"schema":"fp1","capital":100,"horizon_max_days":180,"data":{{"end_ms":{}}}}}"#,
+            S + 400 * DAY
+        );
+        let src = || Source::parse("t", &meta, &csv).unwrap();
+        let pairs = [("a".to_string(), "b".to_string())];
+        let t = text(&build_report(&[src()], &BTreeMap::new(), &[30], &pairs, false, 1).unwrap());
+        let a = t
+            .lines()
+            .find(|l| l.contains("doubled    s0") && l.contains("90% "))
+            .unwrap_or_else(|| panic!("{t}"));
+        assert!(a.contains("seeds") && a.contains(" .. "), "{a}");
+        assert!(t.contains("W 12  blocks 3"), "{t}");
+        assert!(
+            t.contains("killers (symbol, date: runs / starts / before 2x):"),
+            "{t}"
+        );
+        assert!(t.contains("    ENA 2024-01-17: 1 / 1 / 1"), "{t}");
+        assert!(
+            t.contains("## pair a vs b on ENA, all d30: 24 pairs over 12 starts (seeds 1,2)"),
+            "{t}"
+        );
+        assert!(t.contains("    A \\ B           doubled"), "{t}");
+        assert!(t.contains("    A - B doubled"), "{t}");
+        let t = text(&build_report(&[src()], &BTreeMap::new(), &[30], &pairs, true, 1).unwrap());
+        assert!(
+            t.contains("all d30: 12 starts, 72 runs (+0 starts, 0 runs incomplete)"),
+            "{t}"
+        );
+        assert!(t.contains("pools 2 coins: ENA,HYPE"), "{t}");
+        assert!(t.contains("coins compared: ENA,HYPE"), "{t}");
+        let empty = Source::parse("e", &meta, &csv.replace(",b,", ",c,")).unwrap();
+        let t = text(&build_report(&[empty], &BTreeMap::new(), &[30], &[], false, 1).unwrap());
+        assert!(!t.contains("## pair"), "{t}");
     }
 }
