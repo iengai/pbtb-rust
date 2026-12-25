@@ -26,7 +26,8 @@
 //! replay fills, so a take-profit never rescues a bar that liquidates. An
 //! hour with symbols walked on 1m candles is checked at every minute, so a
 //! position built and closed inside the hour counts too, and at the hour's
-//! extremes only when a held symbol was not walked. Close equity after each
+//! extremes only when a symbol held at the hour's start was matched on its
+//! hour bar. Close equity after each
 //! minute (an hour not walked: after the hour) gives the first-passage
 //! times of [`Report`] (`docs/FIRST_PASSAGE.md`).
 //! [`SimParams::max_leverage`] is the margin an opening order needs: without
