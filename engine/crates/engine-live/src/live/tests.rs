@@ -18,6 +18,8 @@ struct Book {
     balance: f64,
     positions: Vec<ex::Position>,
     orders: Vec<ex::OpenOrder>,
+    /// Conditional stops waiting for their trigger.
+    stops: Vec<ex::OpenStop>,
     fills: Vec<ex::Fill>,
     /// Every create and cancel, in order.
     log: Vec<String>,
@@ -56,6 +58,27 @@ impl Fake {
     }
 }
 
+impl Fake {
+    /// The stop of `pside` triggers and fills whole at `price`.
+    fn trigger(&self, pside: ex::PositionSide, price: f64, ts: Ms) {
+        let mut b = self.book();
+        let i = b.stops.iter().position(|s| s.pside == pside).unwrap();
+        let s = b.stops.remove(i);
+        let o = ex::OpenOrder {
+            id: s.id,
+            client_id: s.client_id,
+            symbol: s.symbol,
+            side: s.side,
+            pside: s.pside,
+            qty: s.qty,
+            price,
+            reduce_only: true,
+            created_ms: None,
+        };
+        b.execute(&o, o.qty, price, ts);
+    }
+}
+
 impl Book {
     fn execute(&mut self, o: &ex::OpenOrder, qty: f64, price: f64, ts: Ms) {
         self.next += 1;
@@ -72,15 +95,19 @@ impl Book {
             is_maker: true,
             timestamp_ms: ts as u64,
         });
-        let signed = if o.side == ex::Side::Buy { qty } else { -qty };
-        match self.positions.first_mut() {
+        let opening = (o.pside == ex::PositionSide::Long) == (o.side == ex::Side::Buy);
+        let signed = if opening { qty } else { -qty };
+        match self.positions.iter_mut().find(|p| p.pside == o.pside) {
             Some(p) => {
                 if signed > 0.0 {
                     p.entry_price = (p.entry_price * p.size + price * qty) / (p.size + qty);
                 }
                 p.size += signed;
             }
-            None => self.positions.push(position(qty, price)),
+            None => self.positions.push(ex::Position {
+                pside: o.pside,
+                ..position(qty, price)
+            }),
         }
         self.positions.retain(|p| p.size > 1e-9);
     }
@@ -129,7 +156,19 @@ impl ExchangeClient for Fake {
         Ok(self.book().positions.clone())
     }
     async fn fetch_open_orders(&self) -> Result<Vec<ex::OpenOrder>, ExchangeError> {
-        let orders = self.book().orders.clone();
+        // As Bybit, the conditional orders too, without a price.
+        let mut orders = self.book().orders.clone();
+        orders.extend(self.book().stops.iter().map(|s| ex::OpenOrder {
+            id: s.id.clone(),
+            client_id: s.client_id.clone(),
+            symbol: s.symbol.clone(),
+            side: s.side,
+            pside: s.pside,
+            qty: s.qty,
+            price: 0.0,
+            reduce_only: true,
+            created_ms: None,
+        }));
         let fill = self.book().after_orders.take();
         if let Some((id, qty, ts)) = fill {
             self.fill(id, qty, ts);
@@ -211,12 +250,41 @@ impl ExchangeClient for Fake {
                     let o = b.orders.remove(i);
                     b.log.push(format!("cancel @ {}", o.price));
                 }
+                let stop = b.stops.iter().position(|o| &o.id == id);
+                if let Some(i) = stop {
+                    let o = b.stops.remove(i);
+                    b.log.push(format!("cancel ^ {}", o.trigger));
+                }
                 Ok(ex::CancelAck {
                     id: id.clone(),
-                    already_gone: found.is_none(),
+                    already_gone: found.is_none() && stop.is_none(),
                 })
             })
             .collect()
+    }
+    async fn create_stops(&self, stops: &[ex::NewStop]) -> Vec<ex::OrderResult<ex::OpenStop>> {
+        let mut b = self.book();
+        stops
+            .iter()
+            .map(|o| {
+                b.log.push(format!("S {} ^ {}", o.qty, o.trigger));
+                b.next += 1;
+                let open = ex::OpenStop {
+                    id: format!("stop{}", b.next),
+                    client_id: Some(o.client_id.clone()),
+                    symbol: o.symbol.clone(),
+                    side: o.side,
+                    pside: o.pside,
+                    qty: o.qty,
+                    trigger: o.trigger,
+                };
+                b.stops.push(open.clone());
+                Ok(open)
+            })
+            .collect()
+    }
+    async fn fetch_stops(&self) -> Result<Vec<ex::OpenStop>, ExchangeError> {
+        Ok(self.book().stops.clone())
     }
     async fn set_hedge_mode(&self) -> Result<(), ExchangeError> {
         self.book().log.push("hedge".into());
@@ -742,11 +810,120 @@ async fn leverage_is_capped_at_the_exchange_maximum() {
     assert_eq!(log(&fake), ["hedge", "leverage 20"]);
 }
 
+/// Mark S.'s rule: shorts a 10% jump with 18% of the balance, closes in
+/// thirds 3% apart, re-adds 2% above, stops at twice the average.
+fn spike_cfg() -> StrategyConfig {
+    let v = json!({
+        "version": 1, "name": "s", "side": "short",
+        "features": {}, "universe": {}, "score": {"terms": []},
+        "entry": {"top_n": 1, "spike": {"rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6}},
+        "ladder": {"initial": {"balance_fraction": 0.18}, "max_legs": 1},
+        "exit": {"scale_out": {"step": 0.03, "parts": 3, "readd": 0.02}, "stop_loss": 1.0, "max_hold_hours": 336},
+        "risk": {"max_positions": 8}
+    });
+    let cfg: StrategyConfig = serde_json::from_value(v).unwrap();
+    cfg.validate().unwrap();
+    cfg
+}
+
+/// A spike trader short 18 at 1.0, its take-profit and stop placed.
+async fn spike_short(fake: &Arc<Fake>) -> LiveTrader {
+    let mut t = LiveTrader::start(spike_cfg(), fake.clone(), None, 3, T0)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(log(fake), ["hedge"], "no symbol is set before it opens");
+    let prices = BTreeMap::from([(SYM.to_string(), 1.0)]);
+    let opened = t
+        .open_spikes(&[SYM.to_string()], &prices, T0)
+        .await
+        .unwrap();
+    assert_eq!(opened, [SYM]);
+    assert_eq!(log(fake), ["leverage 3", "e 18 @ 0"]);
+    fake.book().orders[0].price = 1.0;
+    fake.fill("pbtb1-e", 18.0, T0 + 100);
+    pass(&mut t, T0 + 500).await;
+    t
+}
+
+#[tokio::test]
+async fn a_spike_opens_at_the_market_with_its_parts_and_an_exchange_stop() {
+    let fake = exchange();
+    let mut t = spike_short(&fake).await;
+    let mut l = log(&fake);
+    l.sort();
+    assert_eq!(l, ["S 18 ^ 2", "p 6 @ 0.97"]);
+    pass(&mut t, T0 + 3_500).await;
+    assert!(
+        log(&fake).is_empty(),
+        "the stop listed among the open orders stays"
+    );
+
+    // A part fills: the stop shrinks to what is held, the re-add rests.
+    fake.fill("pbtb1-p", 6.0, T0 + 4_000);
+    pass(&mut t, T0 + 6_500).await;
+    let mut l = log(&fake);
+    l.sort();
+    assert_eq!(l[..3], ["S 12 ^ 2", "a 6 @ 1.02", "cancel ^ 2"]);
+    assert!(l[3].starts_with("p 6 @ 0.94"), "{l:?}");
+
+    // The stop fires: flat, the rest of the orders go.
+    fake.trigger(ex::PositionSide::Short, 2.01, T0 + 7_000);
+    let fills = pass(&mut t, T0 + 9_500).await;
+    assert_eq!(fills[0].reason, Reason::StopLoss);
+    assert!(t.state.account.positions.is_empty());
+    let mut l = log(&fake);
+    l.sort();
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert!(
+        l[0].starts_with("cancel @ 0.94") && l[1] == "cancel @ 1.02",
+        "{l:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_price_past_the_stop_with_the_position_still_held_is_closed_at_the_market() {
+    let fake = exchange();
+    let mut t = spike_short(&fake).await;
+    log(&fake);
+    let past = BTreeMap::from([(SYM.to_string(), 2.1)]);
+    t.on_prices(&past);
+    pass(&mut t, T0 + 3_500).await;
+    assert!(log(&fake).is_empty(), "the exchange's stop gets its moment");
+    pass(&mut t, T0 + 8_500).await;
+    let l = log(&fake);
+    assert!(l.contains(&"s 18 @ 0".to_string()), "{l:?}");
+    assert!(l.contains(&"cancel @ 0.97".to_string()), "{l:?}");
+}
+
+#[tokio::test]
+async fn a_spike_opens_nothing_while_the_exchange_differs() {
+    let fake = exchange();
+    let mut t = LiveTrader::start(spike_cfg(), fake.clone(), None, 3, T0)
+        .await
+        .unwrap();
+    fake.book().positions.push(ex::Position {
+        pside: ex::PositionSide::Short,
+        ..position(1.0, 1.0)
+    });
+    t.sync(T0).await.unwrap();
+    log(&fake);
+    let prices = BTreeMap::from([(SYM.to_string(), 1.0)]);
+    let opened = t
+        .open_spikes(&[SYM.to_string()], &prices, T0)
+        .await
+        .unwrap();
+    assert!(opened.is_empty() && log(&fake).is_empty());
+}
+
 #[test]
 fn refuses_what_it_cannot_place() {
     assert_eq!(unsupported(&cfg(json!({}))), None);
+    assert_eq!(unsupported(&spike_cfg()), None);
     let stop = json!({"exit": {"take_profit": 0.01, "stop_loss": 0.1}});
-    assert!(unsupported(&cfg(stop)).is_some());
+    assert_eq!(unsupported(&cfg(stop)), None);
+    let mut whole = cfg(json!({}));
+    whole.universe.include = None;
+    assert!(unsupported(&whole).is_some());
     let pullback = json!({"entry": {"top_n": 1, "every_minute": true, "pullback": 0.01}});
     assert!(unsupported(&cfg(pullback)).is_some());
 }

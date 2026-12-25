@@ -198,8 +198,17 @@ side) is skipped and counted.
 - A new bot needs a flat account, and a held position must fit the config it
   restarts with. What the exchange does not say (ladder leg, opening time,
   best price and close) is in `engine_live_state.json`.
-- Refused at start: `exit.stop_loss`, `ladder.add_mode: scan`, an entry band
-  or pullback, a strategy that does not name its symbols.
+- `exit.stop_loss` rests on the exchange as a conditional market order
+  (reduce-only, close on trigger, last price) for each held position's whole
+  size at the decided trigger, replaced when the size or average moves. If
+  the price stays past the trigger for 5 s and the position is still held,
+  the bot closes it at the market itself.
+- `entry.spike` watches the whole market as paper does (the same snapshot
+  reads, run-up and minute-bar reads, and `engine_spikes/` lines) and opens
+  due symbols at the market from that pass's prices; leverage and cross
+  margin are set on a symbol when it first opens.
+- Refused at start: `ladder.add_mode: scan`, an entry band or pullback, a
+  strategy that names no symbols and has no `entry.spike`.
 
 Differences from paper: a take-profit moves up to about 3 s after an add
 fills; between a full take-profit and the next pass the remaining adds still

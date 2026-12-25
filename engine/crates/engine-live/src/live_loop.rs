@@ -7,17 +7,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use engine_core::domain::market::{Candle, HOUR_MS, MINUTE_MS, Ms};
+use engine_core::domain::spike::Ticker;
 use engine_live::bybit::{BASE_URL, BybitPublic, Interval};
 use engine_live::envelope::{BotConfig, RealMoney};
 use engine_live::live::{LiveTrader, StartError};
 use engine_live::memory;
+use engine_live::spike_desk::SpikeDesk;
 use engine_live::store::{self, ObjectStore};
 use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
 use pb_exchange_bybit::{ExchangeClient, ExchangeError};
 
+use crate::spike_feed;
 use crate::{
-    EXIT_BAD_CONFIG, EXIT_CANNOT_START, EXIT_KEY_REFUSED, EXIT_WIPED_OUT, HourSink, fail,
-    feed_hours, now_ms, record,
+    EXIT_BAD_CONFIG, EXIT_CANNOT_START, EXIT_KEY_REFUSED, EXIT_WIPED_OUT, HourSink, append_lines,
+    fail, feed_hours, now_ms, record,
 };
 
 /// The pause between two passes: how long a filled add waits for its new
@@ -79,8 +82,13 @@ pub async fn run(
     let warmup = i64::from(cfg.paper.warmup_hours) * HOUR_MS;
     let mut fed_to = 0;
     let mut refusals = 0;
+    let mut desk = SpikeDesk::default();
+    if trader.cfg.entry.spike.is_some() {
+        spike_feed::load_facts(store, &mut desk).await;
+    }
     loop {
-        let pause = match pass(&market, &mut trader, store, warmup, &mut fed_to).await {
+        let pass = pass(&market, &mut trader, &mut desk, store, warmup, &mut fed_to);
+        let pause = match pass.await {
             Ok(pause) => {
                 refusals = 0;
                 pause
@@ -158,6 +166,7 @@ async fn start(
 async fn pass(
     market: &BybitPublic,
     trader: &mut LiveTrader,
+    desk: &mut SpikeDesk,
     store: &dyn ObjectStore,
     warmup: Ms,
     fed_to: &mut Ms,
@@ -174,6 +183,9 @@ async fn pass(
     let hour = closed.div_euclid(HOUR_MS) * HOUR_MS;
     if hour > *fed_to {
         feed_hours(market, trader, hour - warmup, hour).await;
+        if *fed_to > 0 && trader.cfg.entry.spike.is_some() {
+            spike_feed::load_facts(store, desk).await;
+        }
         *fed_to = hour;
         heartbeat(trader);
     }
@@ -197,7 +209,63 @@ async fn pass(
     if minute {
         save(store, trader).await;
     }
-    Ok(if sent { AFTER_MARKET } else { PASS })
+    // After the orders: the start's reads take minutes.
+    let opened = watch_spikes(market, trader, desk, store).await?;
+    Ok(if sent || opened { AFTER_MARKET } else { PASS })
+}
+
+/// `entry.spike`, once per pass: a whole-market snapshot; the held symbols
+/// take its prices, and the jumps due open at the market. The first pass
+/// reads the start's bars first. Returns whether an entry was sent.
+async fn watch_spikes(
+    market: &BybitPublic,
+    trader: &mut LiveTrader,
+    desk: &mut SpikeDesk,
+    store: &dyn ObjectStore,
+) -> Result<bool, ExchangeError> {
+    let Some(spec) = trader.cfg.entry.spike.clone() else {
+        return Ok(false);
+    };
+    let held: BTreeSet<String> = trader.state.account.positions.keys().cloned().collect();
+    let symbols = spike_feed::start_symbols(&spec, &desk.facts, trader.listed(), &held);
+    spike_feed::start_reads(market, desk, &spec, &symbols, now_ms).await;
+    let tickers = match market.tickers().await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!("tickers: {e}");
+            return Ok(false);
+        }
+    };
+    let now = now_ms();
+    let listed: BTreeMap<String, Ticker> = tickers
+        .iter()
+        .filter(|(s, _)| trader.is_listed(s))
+        .map(|(s, t)| (s.clone(), *t))
+        .collect();
+    let prices: BTreeMap<String, f64> = listed.iter().map(|(s, t)| (s.clone(), t.price)).collect();
+    trader.on_prices(&prices);
+    spike_feed::read_near_jumps(
+        market,
+        desk,
+        &spec,
+        &tickers,
+        &|s| listed.contains_key(s),
+        &held,
+        now,
+    )
+    .await;
+    let due = desk.snapshot(&spec, &listed, &held, now);
+    let open: Vec<String> = due
+        .iter()
+        .filter(|d| !d.refused)
+        .map(|d| d.symbol.clone())
+        .collect();
+    let opened = trader.open_spikes(&open, &prices, now).await?;
+    desk.log_due(&due, &listed, &|s| opened.iter().any(|o| o == s), now);
+    let events = std::mem::take(&mut desk.log);
+    append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
+    spike_feed::read_late_runup(market, desk, &spec, now).await;
+    Ok(!opened.is_empty())
 }
 
 /// The `[from, to)` 1m bars of `symbols`, or `None` if one cannot be read
