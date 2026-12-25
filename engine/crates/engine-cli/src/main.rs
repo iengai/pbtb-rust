@@ -47,6 +47,9 @@ use engine_backtest::{BacktestData, Report, SimParams, run_with};
 use engine_core::domain::market::{DAY_MS, Ms};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{HourlySource, IntrabarSource};
+use engine_core::usecase::first_passage::{
+    LABEL_LOOKBACK_DAYS, daily_closes, labels_csv, mondays, regime_labels,
+};
 use engine_data::{
     BybitKlines, FundingStore, MinuteStore, PassivbotCache, fetch_risk_limits, fill_funding,
     fill_minutes, fill_missing, load_bars, load_risk_limits, now_ms, parse_time,
@@ -301,11 +304,16 @@ fn regime_labels_cmd(data: &DataArgs, start: Ms, end: Ms, out: &Path) -> Result<
     if instruments.is_empty() {
         bail!("BTCUSDT is not in the instruments file");
     }
-    let bars = load_bars(&src, &instruments, start - 210 * DAY_MS, end)?;
+    let bars = load_bars(
+        &src,
+        &instruments,
+        start - LABEL_LOOKBACK_DAYS * DAY_MS,
+        end,
+    )?;
     let hourly = bars.get("BTCUSDT").map_or(&[][..], Vec::as_slice);
-    let (daily, skipped) = report::daily_closes(hourly);
-    let starts = report::mondays(start, end);
-    let text = report::labels_csv(&daily, &starts);
+    let (daily, skipped) = daily_closes(hourly);
+    let starts = mondays(start, end);
+    let text = labels_csv(&regime_labels(&daily, &starts));
     let rows = text.lines().count() - 1;
     fs::write(out, &text).with_context(|| format!("write {}", out.display()))?;
     println!(

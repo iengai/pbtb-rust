@@ -2,19 +2,16 @@
 //! `docs/FIRST_PASSAGE.md`. The rules live in
 //! `engine_core::usecase::first_passage`; this file reads files and prints.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use engine_core::domain::market::{DAY_MS, Ms};
 use engine_core::usecase::first_passage::{
-    Calendar, Cell, Class, Dated, Interval, Killer, Meta, Metric, Pairing, Run, SNAPSHOT_DAYS,
-    SeedStat, cell, killers, pair, parse_labels, parse_runs, regime_labels,
+    Class, Interval, Meta, Metric, Report, SeedStat, Source, build_report, parse_labels, parse_runs,
 };
-use serde::Serialize;
 
 /// Text of a file, gunzipped when it ends in `.gz`.
 pub fn read_text(path: &Path) -> Result<String> {
@@ -44,39 +41,6 @@ pub fn meta_path(runs: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-struct Source {
-    path: PathBuf,
-    meta: Meta,
-    runs: Vec<Run>,
-}
-
-#[derive(Serialize)]
-struct ConfigReport {
-    config_id: String,
-    variants: Vec<String>,
-    coins: Vec<String>,
-    samples: Vec<String>,
-    files: Vec<String>,
-    cells: Vec<Cell>,
-    killers: Vec<Killer>,
-}
-
-#[derive(Serialize)]
-struct Table {
-    footnotes: Vec<String>,
-    configs: Vec<ConfigReport>,
-    pairs: Vec<Pairing>,
-}
-
-#[derive(Serialize)]
-struct Output {
-    schema: &'static str,
-    bootstrap_seed: u64,
-    resamples: usize,
-    first_label: Option<String>,
-    tables: Vec<Table>,
-}
-
 pub struct ReportArgs<'a> {
     pub runs: &'a [PathBuf],
     pub metas: &'a [PathBuf],
@@ -89,11 +53,6 @@ pub struct ReportArgs<'a> {
 }
 
 pub fn report(a: &ReportArgs) -> Result<()> {
-    for h in a.horizons {
-        if !SNAPSHOT_DAYS.contains(h) {
-            bail!("horizon {h} is not a snapshot day ({SNAPSHOT_DAYS:?})");
-        }
-    }
     if !a.metas.is_empty() && a.metas.len() != a.runs.len() {
         bail!("give one --meta per --runs, or none");
     }
@@ -111,7 +70,7 @@ pub fn report(a: &ReportArgs) -> Result<()> {
             runs.retain(|r| a.configs.contains(&r.config_id));
         }
         sources.push(Source {
-            path: path.clone(),
+            name: path.display().to_string(),
             meta,
             runs,
         });
@@ -120,177 +79,21 @@ pub fn report(a: &ReportArgs) -> Result<()> {
         Some(p) => parse_labels(&read_text(p)?).map_err(anyhow::Error::msg)?,
         None => BTreeMap::new(),
     };
-    // The label of the latest start leads (the high-risk tier's rule).
-    let first_label = labels.values().next_back().cloned();
-    let mut order: Vec<String> = Vec::new();
-    if let Some(l) = &first_label {
-        order.push(l.clone());
-    }
-    for l in labels.values() {
-        if !order.contains(l) {
-            order.push(l.clone());
-        }
-    }
-    order.push("all".into());
-
-    // Files whose definitions agree share a table.
-    let mut groups: Vec<(String, Vec<&Source>)> = Vec::new();
-    for s in &sources {
-        let key = s.meta.pool_key();
-        match groups.iter_mut().find(|g| g.0 == key) {
-            Some(g) => g.1.push(s),
-            None => groups.push((key, vec![s])),
-        }
-    }
-
-    let mut tables = Vec::new();
-    let mut paired: BTreeSet<&String> = BTreeSet::new();
-    for (_, group) in &groups {
-        let mut footnotes: Vec<String> = Vec::new();
-        for s in group {
-            for f in s.meta.footnotes() {
-                if !footnotes.contains(&f) {
-                    footnotes.push(f);
-                }
-            }
-        }
-        // config -> runs with their file's meta.
-        let mut by_config: BTreeMap<&str, Vec<(&Run, &Source)>> = BTreeMap::new();
-        for s in group {
-            for r in &s.runs {
-                by_config.entry(&r.config_id).or_default().push((r, s));
-            }
-        }
-        let mut configs = Vec::new();
-        for (id, rows) in &by_config {
-            configs.push(config_report(
-                id,
-                rows,
-                &labels,
-                &order,
-                a.horizons,
-                a.boot_seed,
-            )?);
-        }
-        let mut pairs = Vec::new();
-        for spec in a.pairs {
-            let Some((ca, cb)) = spec.split_once(',') else {
-                bail!("--pair takes A,B");
-            };
-            let (Some(ra), Some(rb)) = (by_config.get(ca), by_config.get(cb)) else {
-                continue;
-            };
-            let capital = ra[0].1.meta.capital;
-            paired.insert(spec);
-            let cal = Calendar::of(ra.iter().chain(rb.iter()).map(|(r, _)| r.start_ms))
-                .context("no starts")?;
-            for label in &order {
-                let (va, vb) = (pick(ra, label, &labels), pick(rb, label, &labels));
-                if va.is_empty() || vb.is_empty() {
-                    continue;
-                }
-                for &h in a.horizons {
-                    pairs.push(pair(&va, &vb, capital, &cal, (label, h), a.boot_seed));
-                }
-            }
-        }
-        tables.push(Table {
-            footnotes,
-            configs,
-            pairs,
-        });
-    }
+    let mut pairs = Vec::new();
     for spec in a.pairs {
-        if !paired.contains(spec) {
-            bail!("--pair {spec}: both configs must be in one table (same definitions)");
-        }
+        let Some((x, y)) = spec.split_once(',') else {
+            bail!("--pair takes A,B");
+        };
+        pairs.push((x.to_string(), y.to_string()));
     }
-    let out = Output {
-        schema: "fp1",
-        bootstrap_seed: a.boot_seed,
-        resamples: engine_core::usecase::first_passage::RESAMPLES,
-        first_label,
-        tables,
-    };
+    let out = build_report(&sources, &labels, a.horizons, &pairs, a.boot_seed)
+        .map_err(anyhow::Error::msg)?;
     if a.json {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         print!("{}", text(&out));
     }
     Ok(())
-}
-
-/// The runs of `label`, each with its own file's data end.
-fn pick<'a>(
-    rows: &[(&'a Run, &Source)],
-    label: &str,
-    labels: &BTreeMap<Ms, String>,
-) -> Vec<Dated<'a>> {
-    rows.iter()
-        .filter(|(r, _)| has_label(r, label, labels))
-        .map(|(r, s)| (*r, s.meta.data_end_ms))
-        .collect()
-}
-
-fn has_label(r: &Run, label: &str, labels: &BTreeMap<Ms, String>) -> bool {
-    label == "all" || labels.get(&r.start_ms).is_some_and(|l| l == label)
-}
-
-fn config_report(
-    id: &str,
-    rows: &[(&Run, &Source)],
-    labels: &BTreeMap<Ms, String>,
-    order: &[String],
-    horizons: &[u32],
-    boot_seed: u64,
-) -> Result<ConfigReport> {
-    let set = |f: fn(&Run) -> &String| -> Vec<String> {
-        rows.iter()
-            .map(|(r, _)| f(r).clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    };
-    let files: Vec<String> = rows
-        .iter()
-        .map(|(_, s)| s.path.display().to_string())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    // The pool key makes capital equal across the files of a table.
-    let capital = rows[0].1.meta.capital;
-    let fallback: BTreeSet<String> = rows
-        .iter()
-        .flat_map(|(_, s)| s.meta.fallback_symbols())
-        .collect();
-
-    let cal = Calendar::of(rows.iter().map(|(r, _)| r.start_ms)).context("no starts")?;
-    let mut seen = BTreeSet::new();
-    for (r, _) in rows {
-        if !seen.insert((r.start_ms, r.seed)) {
-            bail!("{id}: start {} seed {} appears twice", r.start_ms, r.seed);
-        }
-    }
-    let mut cells = Vec::new();
-    for label in order {
-        let runs = pick(rows, label, labels);
-        if runs.is_empty() {
-            continue;
-        }
-        for &h in horizons {
-            cells.push(cell(&runs, capital, &cal, (id, label, h), boot_seed));
-        }
-    }
-    let all: Vec<&Run> = rows.iter().map(|(r, _)| *r).collect();
-    Ok(ConfigReport {
-        config_id: id.to_string(),
-        variants: set(|r| &r.variant),
-        coins: set(|r| &r.coins),
-        samples: set(|r| &r.sample),
-        files,
-        cells,
-        killers: killers(&all, &fallback),
-    })
 }
 
 fn pct(v: Option<f64>) -> String {
@@ -324,7 +127,7 @@ fn stat(m: Metric, s: &SeedStat, i: Option<&Interval>) -> String {
     out
 }
 
-fn text(o: &Output) -> String {
+fn text(o: &Report) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
@@ -426,87 +229,4 @@ fn text(o: &Output) -> String {
         }
     }
     s
-}
-
-/// Mondays 00:00 UTC in `[from, to]`.
-pub fn mondays(from: Ms, to: Ms) -> Vec<Ms> {
-    // 1970-01-05 was a Monday.
-    let first = 4 * DAY_MS;
-    let week = 7 * DAY_MS;
-    let mut t = first + (from - first).div_euclid(week) * week;
-    if t < from {
-        t += week;
-    }
-    let mut out = Vec::new();
-    while t <= to {
-        out.push(t);
-        t += week;
-    }
-    out
-}
-
-/// BTC daily closes from hourly candles: a day counts when its 23:00 bar
-/// exists, and its close is that bar's.
-pub fn daily_closes(hourly: &[engine_core::domain::market::Candle]) -> (Vec<(Ms, f64)>, usize) {
-    let mut days: BTreeMap<Ms, (Ms, f64)> = BTreeMap::new();
-    for c in hourly {
-        let d = c.ts.div_euclid(DAY_MS) * DAY_MS;
-        let e = days.entry(d).or_insert((c.ts, c.close));
-        if c.ts >= e.0 {
-            *e = (c.ts, c.close);
-        }
-    }
-    let total = days.len();
-    let out: Vec<(Ms, f64)> = days
-        .into_iter()
-        .filter(|(d, (last, _))| *last == d + DAY_MS - 3_600_000)
-        .map(|(d, (_, c))| (d, c))
-        .collect();
-    let skipped = total - out.len();
-    (out, skipped)
-}
-
-pub fn labels_csv(daily: &[(Ms, f64)], starts: &[Ms]) -> String {
-    let mut s = String::from("start_ms,date,btc_close_prev,sma200_prev,ratio,label\n");
-    for l in regime_labels(daily, starts) {
-        let _ = writeln!(
-            s,
-            "{},{},{},{:.6},{:.6},{}",
-            l.start_ms, l.date, l.btc_close_prev, l.sma200_prev, l.ratio, l.label
-        );
-    }
-    s
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mondays_start_on_or_after_the_first_day() {
-        let jan8 = 1_704_672_000_000;
-        assert_eq!(mondays(jan8, jan8 + 7 * DAY_MS), [jan8, jan8 + 7 * DAY_MS]);
-        assert_eq!(mondays(jan8 + 1, jan8 + 7 * DAY_MS), [jan8 + 7 * DAY_MS]);
-    }
-
-    #[test]
-    fn a_day_without_its_last_hour_is_left_out() {
-        use engine_core::domain::market::Candle;
-        let bar = |ts: Ms, close: f64| Candle {
-            ts,
-            open: close,
-            high: close,
-            low: close,
-            close,
-            turnover: 0.0,
-        };
-        let h = 3_600_000;
-        let rows = vec![
-            bar(0, 1.0),
-            bar(23 * h, 2.0),
-            bar(DAY_MS, 3.0),
-            bar(DAY_MS + 22 * h, 4.0),
-        ];
-        assert_eq!(daily_closes(&rows), (vec![(0, 2.0)], 1));
-    }
 }

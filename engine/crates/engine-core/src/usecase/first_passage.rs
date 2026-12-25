@@ -1,16 +1,15 @@
 //! First-passage scoring (`docs/FIRST_PASSAGE.md`): per-run facts in,
 //! classes, shares, intervals and comparisons out. This is the only
-//! implementation of the class rules; the report command and the scorer
-//! both call it.
+//! implementation of the class rules.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::domain::market::{DAY_MS, Ms};
+use crate::domain::market::{Candle, DAY_MS, Ms};
 
-/// The record schema this module reads and writes.
+/// The record schema this module reads.
 pub const SCHEMA: &str = "fp1";
 /// Days at which a run's equity is recorded, the horizons a class can be
 /// read for.
@@ -95,7 +94,8 @@ impl Meta {
         .to_string()
     }
 
-    /// Every value that marks the file non-conforming, then its notes.
+    /// Footnotes: non-conforming values, nonzero slippage, fallback-rate
+    /// symbols, then the file's notes.
     pub fn footnotes(&self) -> Vec<String> {
         let r = &self.raw;
         let mut out = Vec::new();
@@ -547,7 +547,7 @@ pub struct Cell {
 
 /// Per start: the values of seeds >= 1, and seed 0's.
 type BySeed = BTreeMap<Ms, (Vec<f64>, Option<f64>)>;
-/// Per (config, killer, day): runs, starts, runs liquidated before 2x.
+/// (config id, killer symbol, UTC day number) of a liquidation.
 type KillerKey = (String, String, Ms);
 
 fn mean(v: &[f64]) -> Option<f64> {
@@ -598,7 +598,7 @@ pub type Dated<'a> = (&'a Run, Ms);
 
 /// One cell over `runs` (already narrowed to one config and label).
 /// Intervals draw from `Rng::keyed(boot_seed, ...)`.
-pub fn cell(
+fn cell(
     runs: &[Dated],
     capital: f64,
     cal: &Calendar,
@@ -693,7 +693,7 @@ pub fn date_string(day: Ms) -> String {
 
 /// Every liquidation by (config, killer, date); `fallback` = the symbols
 /// on the flat fallback margin rate.
-pub fn killers(runs: &[&Run], fallback: &BTreeSet<String>) -> Vec<Killer> {
+fn killers(runs: &[&Run], fallback: &BTreeSet<String>) -> Vec<Killer> {
     let mut by: BTreeMap<KillerKey, (usize, BTreeSet<Ms>, usize)> = BTreeMap::new();
     for r in runs {
         let Some(l) = r.t_liq_ms else { continue };
@@ -743,7 +743,7 @@ fn class_index(c: Class) -> usize {
 }
 
 /// Pairs `a` and `b` (each one config, one label) at horizon `h`.
-pub fn pair(
+fn pair(
     a: &[Dated],
     b: &[Dated],
     capital: f64,
@@ -876,6 +876,276 @@ pub fn parse_labels(text: &str) -> Result<BTreeMap<Ms, String>, String> {
         );
     }
     Ok(out)
+}
+
+/// One runs file with its meta; `name` is shown in the report.
+pub struct Source {
+    pub name: String,
+    pub meta: Meta,
+    pub runs: Vec<Run>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ConfigReport {
+    pub config_id: String,
+    pub variants: Vec<String>,
+    pub coins: Vec<String>,
+    pub samples: Vec<String>,
+    pub files: Vec<String>,
+    pub cells: Vec<Cell>,
+    pub killers: Vec<Killer>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Table {
+    pub footnotes: Vec<String>,
+    pub configs: Vec<ConfigReport>,
+    pub pairs: Vec<Pairing>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Report {
+    pub schema: &'static str,
+    pub bootstrap_seed: u64,
+    pub resamples: usize,
+    pub first_label: Option<String>,
+    pub tables: Vec<Table>,
+}
+
+/// Labels in report order: the latest start's label first (the high-risk
+/// tier judges the current regime), then the others, then `all`.
+pub fn label_order(labels: &BTreeMap<Ms, String>) -> (Option<String>, Vec<String>) {
+    let first = labels.values().next_back().cloned();
+    let mut order: Vec<String> = first.iter().cloned().collect();
+    for l in labels.values() {
+        if !order.contains(l) {
+            order.push(l.clone());
+        }
+    }
+    order.push("all".into());
+    (first, order)
+}
+
+fn has_label(r: &Run, label: &str, labels: &BTreeMap<Ms, String>) -> bool {
+    label == "all" || labels.get(&r.start_ms).is_some_and(|l| l == label)
+}
+
+/// The runs of `label`, each with its own file's data end.
+fn pick<'a>(
+    rows: &[(&'a Run, &Source)],
+    label: &str,
+    labels: &BTreeMap<Ms, String>,
+) -> Vec<Dated<'a>> {
+    rows.iter()
+        .filter(|(r, _)| has_label(r, label, labels))
+        .map(|(r, s)| (*r, s.meta.data_end_ms))
+        .collect()
+}
+
+fn config_report(
+    id: &str,
+    rows: &[(&Run, &Source)],
+    labels: &BTreeMap<Ms, String>,
+    order: &[String],
+    horizons: &[u32],
+    boot_seed: u64,
+) -> Result<ConfigReport, String> {
+    let set = |f: fn(&Run) -> &String| -> Vec<String> {
+        rows.iter()
+            .map(|(r, _)| f(r).clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    let files: Vec<String> = rows
+        .iter()
+        .map(|(_, s)| s.name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    // The pool key makes capital equal across the files of a table.
+    let capital = rows[0].1.meta.capital;
+    let fallback: BTreeSet<String> = rows
+        .iter()
+        .flat_map(|(_, s)| s.meta.fallback_symbols())
+        .collect();
+    let cal = Calendar::of(rows.iter().map(|(r, _)| r.start_ms)).ok_or("no starts")?;
+    let mut cells = Vec::new();
+    for label in order {
+        let runs = pick(rows, label, labels);
+        if runs.is_empty() {
+            continue;
+        }
+        for &h in horizons {
+            cells.push(cell(&runs, capital, &cal, (id, label, h), boot_seed));
+        }
+    }
+    let all: Vec<&Run> = rows.iter().map(|(r, _)| *r).collect();
+    Ok(ConfigReport {
+        config_id: id.to_string(),
+        variants: set(|r| &r.variant),
+        coins: set(|r| &r.coins),
+        samples: set(|r| &r.sample),
+        files,
+        cells,
+        killers: killers(&all, &fallback),
+    })
+}
+
+/// The standard report (section 7) and the pairings of section 8.3 over
+/// `sources`. Files share a table only when their pool keys agree; a
+/// pair must name two configs of one table; a (start, seed) may appear
+/// once per config.
+pub fn build_report(
+    sources: &[Source],
+    labels: &BTreeMap<Ms, String>,
+    horizons: &[u32],
+    pairs: &[(String, String)],
+    boot_seed: u64,
+) -> Result<Report, String> {
+    for h in horizons {
+        if !SNAPSHOT_DAYS.contains(h) {
+            return Err(format!(
+                "horizon {h} is not a snapshot day ({SNAPSHOT_DAYS:?})"
+            ));
+        }
+    }
+    let (first_label, order) = label_order(labels);
+    let mut groups: Vec<(String, Vec<&Source>)> = Vec::new();
+    for s in sources {
+        let key = s.meta.pool_key();
+        match groups.iter_mut().find(|g| g.0 == key) {
+            Some(g) => g.1.push(s),
+            None => groups.push((key, vec![s])),
+        }
+    }
+    let mut tables = Vec::new();
+    let mut paired = BTreeSet::new();
+    for (_, group) in &groups {
+        let mut footnotes: Vec<String> = Vec::new();
+        for s in group {
+            for f in s.meta.footnotes() {
+                if !footnotes.contains(&f) {
+                    footnotes.push(f);
+                }
+            }
+        }
+        let mut by_config: BTreeMap<&str, Vec<(&Run, &Source)>> = BTreeMap::new();
+        for s in group {
+            for r in &s.runs {
+                by_config.entry(&r.config_id).or_default().push((r, *s));
+            }
+        }
+        for (id, rows) in &by_config {
+            let mut seen = BTreeSet::new();
+            for (r, _) in rows {
+                if !seen.insert((r.start_ms, r.seed)) {
+                    return Err(format!(
+                        "{id}: start {} seed {} appears twice",
+                        r.start_ms, r.seed
+                    ));
+                }
+            }
+        }
+        let mut configs = Vec::new();
+        for (id, rows) in &by_config {
+            configs.push(config_report(
+                id, rows, labels, &order, horizons, boot_seed,
+            )?);
+        }
+        let mut out_pairs = Vec::new();
+        for (ca, cb) in pairs {
+            let (Some(ra), Some(rb)) = (by_config.get(ca.as_str()), by_config.get(cb.as_str()))
+            else {
+                continue;
+            };
+            paired.insert((ca, cb));
+            let capital = ra[0].1.meta.capital;
+            let cal = Calendar::of(ra.iter().chain(rb.iter()).map(|(r, _)| r.start_ms))
+                .ok_or("no starts")?;
+            for label in &order {
+                let (va, vb) = (pick(ra, label, labels), pick(rb, label, labels));
+                if va.is_empty() || vb.is_empty() {
+                    continue;
+                }
+                for &h in horizons {
+                    out_pairs.push(pair(&va, &vb, capital, &cal, (label, h), boot_seed));
+                }
+            }
+        }
+        tables.push(Table {
+            footnotes,
+            configs,
+            pairs: out_pairs,
+        });
+    }
+    for (ca, cb) in pairs {
+        if !paired.contains(&(ca, cb)) {
+            return Err(format!(
+                "pair {ca},{cb}: both configs must be in one table (same definitions)"
+            ));
+        }
+    }
+    Ok(Report {
+        schema: SCHEMA,
+        bootstrap_seed: boot_seed,
+        resamples: RESAMPLES,
+        first_label,
+        tables,
+    })
+}
+
+/// Days of BTC history `regime_labels` needs before the first start.
+pub const LABEL_LOOKBACK_DAYS: i64 = 201;
+
+/// Mondays 00:00 UTC in `[from, to]`: the fp1 starts.
+pub fn mondays(from: Ms, to: Ms) -> Vec<Ms> {
+    // 1970-01-05 was a Monday.
+    let first = 4 * DAY_MS;
+    let mut t = first + (from - first).div_euclid(WEEK_MS) * WEEK_MS;
+    if t < from {
+        t += WEEK_MS;
+    }
+    let mut out = Vec::new();
+    while t <= to {
+        out.push(t);
+        t += WEEK_MS;
+    }
+    out
+}
+
+/// Daily closes from hourly candles: a day counts when its 23:00 bar
+/// exists, and its close is that bar's. Also returns how many days were
+/// left out.
+pub fn daily_closes(hourly: &[Candle]) -> (Vec<(Ms, f64)>, usize) {
+    let mut days: BTreeMap<Ms, (Ms, f64)> = BTreeMap::new();
+    for c in hourly {
+        let d = c.ts.div_euclid(DAY_MS) * DAY_MS;
+        let e = days.entry(d).or_insert((c.ts, c.close));
+        if c.ts >= e.0 {
+            *e = (c.ts, c.close);
+        }
+    }
+    let total = days.len();
+    let out: Vec<(Ms, f64)> = days
+        .into_iter()
+        .filter(|(d, (last, _))| *last == d + DAY_MS - 3_600_000)
+        .map(|(d, (_, c))| (d, c))
+        .collect();
+    let skipped = total - out.len();
+    (out, skipped)
+}
+
+/// `regime_labels.csv` text; `parse_labels` reads it back.
+pub fn labels_csv(labels: &[Label]) -> String {
+    let mut s = String::from("start_ms,date,btc_close_prev,sma200_prev,ratio,label\n");
+    for l in labels {
+        s.push_str(&format!(
+            "{},{},{},{:.6},{:.6},{}\n",
+            l.start_ms, l.date, l.btc_close_prev, l.sma200_prev, l.ratio, l.label
+        ));
+    }
+    s
 }
 
 #[cfg(test)]
@@ -1082,5 +1352,69 @@ mod tests {
         assert_eq!(date_string(0), "1970-01-01");
         assert_eq!(date_string(utc_date(S)), "2024-01-08");
         assert_eq!(date_string(utc_date(1_709_251_200_000)), "2024-03-01");
+    }
+
+    #[test]
+    fn mondays_start_on_or_after_the_first_day() {
+        let jan8 = 1_704_672_000_000;
+        assert_eq!(mondays(jan8, jan8 + WEEK_MS), [jan8, jan8 + WEEK_MS]);
+        assert_eq!(mondays(jan8 + 1, jan8 + WEEK_MS), [jan8 + WEEK_MS]);
+    }
+
+    #[test]
+    fn a_day_without_its_last_hour_is_left_out() {
+        let bar = |ts: Ms, close: f64| Candle {
+            ts,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            turnover: 0.0,
+        };
+        let h = 3_600_000;
+        let rows = vec![
+            bar(0, 1.0),
+            bar(23 * h, 2.0),
+            bar(DAY_MS, 3.0),
+            bar(DAY_MS + 22 * h, 4.0),
+        ];
+        assert_eq!(daily_closes(&rows), (vec![(0, 2.0)], 1));
+    }
+
+    #[test]
+    fn a_report_refuses_repeated_runs_and_cross_table_pairs() {
+        let meta = |rate: f64| {
+            Meta::parse(&format!(
+                r#"{{"schema":"fp1","capital":100,"data":{{"end_ms":{}}},"maintenance_margin":{{"kind":"tiers","fallback_rate":{rate}}}}}"#,
+                S + 400 * DAY_MS
+            ))
+            .unwrap()
+        };
+        let src = |id: &str, rate: f64, n: usize| Source {
+            name: id.into(),
+            meta: meta(rate),
+            runs: (0..n)
+                .map(|_| {
+                    let mut r = run(0);
+                    r.config_id = id.into();
+                    r
+                })
+                .collect(),
+        };
+        let none = BTreeMap::new();
+        assert!(build_report(&[src("a", 0.02, 2)], &none, &[90], &[], 1).is_err());
+        let two = [src("a", 0.02, 1), src("b", 0.03, 1)];
+        let rep = build_report(&two, &none, &[90], &[], 1).unwrap();
+        assert_eq!(rep.tables.len(), 2, "different fallback rates never pool");
+        let p = [("a".to_string(), "b".to_string())];
+        assert!(build_report(&two, &none, &[90], &p, 1).is_err());
+        assert!(build_report(&two, &none, &[45], &[], 1).is_err());
+    }
+
+    #[test]
+    fn the_latest_start_label_leads() {
+        let l: BTreeMap<Ms, String> =
+            [(1, "bull".into()), (2, "bear".into()), (3, "bull".into())].into();
+        assert_eq!(label_order(&l).1, ["bull", "bear", "all"]);
     }
 }

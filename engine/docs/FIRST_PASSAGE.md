@@ -294,7 +294,7 @@ table of class in A against class in B, the number of starts where any seed diff
 doubled, dead and ev with the interval of 8.2 applied to per-start differences. Two unpaired percentages
 are not a comparison.
 
-## 9. Entries from a trigger file (second step)
+## 9. Entries from a trigger file (not yet implemented)
 
 `entry.spike` reacts to second-level snapshots that the backtest does not have. Its entry events therefore
 come from a trigger file, and the backtest applies the shared filter and entry code to them.
@@ -347,9 +347,9 @@ Rules:
    from trade data at `ts` plus the delay. Facts that the log does not carry come from the symbol table in
    force at that time.
 
-## 10. Scorer (second step)
+## 10. Scorer (not yet implemented)
 
-`pbtb-bt` gains a resident mode that speaks the JSONL protocol of `pbtb-bc serve`.
+The resident mode of `pbtb-bt` speaks the JSONL protocol of `pbtb-bc serve`.
 
 - Its own spec file fixes: data paths, base config, trigger file, labels file, capital, horizon, leverage,
   slippage, the start ranges of the splits `fit`, `val` and `test`, the seed list of each split, threads,
