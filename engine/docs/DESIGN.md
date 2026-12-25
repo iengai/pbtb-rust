@@ -164,7 +164,11 @@ of the positions at those prices (each instrument's risk-limit tiers, or
 `maintenance_margin_rate` of the notional, default 1%, without them). The
 order inside a bar is: adverse fills (adds, stops), the liquidation test,
 take-profits, replay fills, close equity, then what executes at the close; a
-take-profit never rescues a bar that liquidates. An
+take-profit never rescues a bar that liquidates. In a minute, every walked
+symbol's adverse fills come before any symbol's close is taken, so their
+margin checks see the other symbols at the previous minute's close. A symbol
+on its hour bar keeps its start-of-hour position through the minute walk;
+its fills follow the walk. An
 hour with symbols on 1m candles is checked at every minute, so a position
 built and closed inside it can liquidate too; an hour holding a symbol without
 them, at its 1h extremes, stamped with the hour's open. Each minute's close

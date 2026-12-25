@@ -1036,3 +1036,74 @@ fn positions_without_funding_for_eight_hours_are_counted_once() {
     let r = run(&c, &d, &params(12, 1000.0)).unwrap();
     assert_eq!(r.no_funding_positions, 0);
 }
+
+#[test]
+fn hour_bar_adds_stay_out_of_the_minute_walk() {
+    let v = json!({
+        "version": 1, "name": "t", "side": "short",
+        "features": { "rise": { "kind": "rise_from_low", "hours": 2 } },
+        "universe": {},
+        "score": { "terms": [ { "feature": "rise", "weight": 1.0 } ] },
+        "entry": { "top_n": 2 },
+        "ladder": { "initial": { "quote": 100.0 }, "legs": [ { "distance": 0.05, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 },
+        "exit": { "take_profit": 0.5 },
+        "risk": { "max_positions": 2 }
+    });
+    let c = StrategyConfig::from_json(&v.to_string()).unwrap();
+    let mut d = data(&[(100.0, 100.0, 100.0, 100.0)]);
+    let b: Vec<Candle> = (0..3)
+        .map(|h| bar(h, 100.0, 100.0, 100.0, 100.0))
+        .chain([bar(3, 100.0, 106.0, 100.0, 100.0)])
+        .collect();
+    d.bars.insert("B".into(), b);
+    d.instruments.push(Instrument {
+        symbol: "B".into(),
+        listed_ms: 0,
+        min_qty: 0.0,
+        qty_step: 0.0,
+        margin_tiers: Vec::new(),
+    });
+    // B adds at 105 on its hour bar: 2 short at 102.5, worth +5 at the
+    // hour's close of 100. The minutes before it hold B at its open with
+    // the position it started with, so they close at 1000.
+    let m = OnlyA(vec![(100.0, 100.0, 100.0, 100.0); 60]);
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert!(
+        r.fills
+            .iter()
+            .any(|f| f.symbol == "B" && f.reason == Reason::Add && f.ts == 3 * HOUR_MS)
+    );
+    assert_eq!(r.min_eq_pre200, Some(1000.0));
+    assert!((r.final_equity - 1005.0).abs() < 1e-9, "{}", r.final_equity);
+}
+
+#[test]
+fn a_band_entry_does_not_reach_back_before_the_exit_of_its_minute() {
+    let mut v = serde_json::to_value(minute_grid_cfg(None)).unwrap();
+    v["intraday"] = json!({ "bar_minutes": 5 });
+    v["entry"]["band"] = json!({ "length": 1, "offset": -0.02 });
+    v["ladder"]["max_legs"] = json!(1);
+    v["exit"] = json!({ "take_profit": 0.01 });
+    let c = StrategyConfig::from_json(&v.to_string()).unwrap();
+    let d = data(&[(100.0, 100.0, 96.0, 99.0)]);
+    let mut m = vec![(100.0, 100.0, 100.0, 100.0); 5];
+    // Band 98 from :05: entered in minute 5; minute 6 dips to 96, then
+    // takes profit at 98.98. The dip came before the exit, so no band
+    // entry at 98 in minute 6.
+    m.push((99.0, 99.0, 97.5, 98.5));
+    m.push((98.5, 99.5, 96.0, 99.0));
+    m.resize(60, (99.0, 99.0, 99.0, 99.0));
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&Minutes(m))).unwrap();
+    assert_eq!(
+        reasons(&r)[..2],
+        [(Reason::Entry, 98.0), (Reason::TakeProfit, 98.98)]
+    );
+    assert_eq!(r.fills[1].ts, 3 * HOUR_MS + 6 * MINUTE_MS);
+    assert!(
+        r.fills[2..]
+            .iter()
+            .all(|f| f.ts > 3 * HOUR_MS + 7 * MINUTE_MS),
+        "{:?}",
+        reasons(&r)
+    );
+}
