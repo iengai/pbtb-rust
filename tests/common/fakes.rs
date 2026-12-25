@@ -15,6 +15,7 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
+use pbtb_rust::domain::exposure::{Exposure, ExposureRepository};
 use pbtb_rust::domain::paperfill::{
     ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository,
 };
@@ -139,6 +140,37 @@ impl ReturnCurveRepository for InMemoryReturnCurves {
             .unwrap()
             .get(&(user_id.to_string(), bot_id.to_string()))
             .cloned())
+    }
+}
+
+/// Each tenant's exposures by bot id, as the collector's object holds them.
+#[derive(Default)]
+pub struct InMemoryExposures {
+    tenants: Mutex<HashMap<String, HashMap<String, Exposure>>>,
+}
+
+#[async_trait]
+impl ExposureRepository for InMemoryExposures {
+    async fn get(&self, user_id: &str) -> Result<HashMap<String, Exposure>, DomainError> {
+        Ok(self
+            .tenants
+            .lock()
+            .unwrap()
+            .get(user_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn put(
+        &self,
+        user_id: &str,
+        exposures: &HashMap<String, Exposure>,
+    ) -> Result<(), DomainError> {
+        self.tenants
+            .lock()
+            .unwrap()
+            .insert(user_id.to_string(), exposures.clone());
+        Ok(())
     }
 }
 
