@@ -2081,3 +2081,22 @@ fill-confirmation state D32 lists is still not ported.
   reload it; a new host starts with an empty volume. Line 8 does not use it.
 - Evidence: a runner test over a simulated exchange (same rows as a full
   download, one page; refused reads; closes that differ). Not run on a bot.
+
+## D56 (2026-12-25) The shared closes hold only settled minutes
+
+- On the second start with D55, the newest hour of one of seven files (DOGE)
+  differed from Bybit's. The runner takes a minute as final once its clock
+  passes the end, and a REST read a few ms later can beat the stream's
+  confirmed bar. In a probe, REST still served a changing close up to 240 ms
+  after the end of the minute (UNI, 2026-12-25 04:21Z) and nothing in the row
+  says so. Which DOGE minute differed was not logged, so that this is its
+  cause is likely, not proven.
+- Changes D55: a file gets only rows read from REST at least a minute after
+  they ended, never the candle buffer's. A start writes what it reads; while
+  the bot runs, a file 12 h behind is brought up to date by one page (one
+  symbol a cycle, 3 s at most, a failed one again after 10 min).
+- The files have a new name, so those D55 wrote are not read.
+- A top-up also logs each held close that the settled one corrects, and a
+  refused file the first minute that differs with both values.
+- Not changed: the closes and candles a bot holds in memory still take such an
+  early bar until its next start, on every line, as before D55.
