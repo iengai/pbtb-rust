@@ -1702,7 +1702,8 @@ impl LiveRunner9 {
                     .collect();
                 fresh.extend(&read);
             }
-            if fetched.is_err() && !shared.is_empty() {
+            if fetched.is_err() && !shared.is_empty() && confirms(&fresh, &shared, since).is_none()
+            {
                 // The candle buffer can confirm the file, not refuse it.
                 let m1 = self.candles.get(&symbol).map_or(&[][..], |b| &b.m1[..]);
                 let buffered = minutes_from(m1, since, end);
@@ -1780,7 +1781,8 @@ impl LiveRunner9 {
 
     /// Bring one shared file that is `SHARED_TOP_UP_MS` behind up to date, and
     /// log the closes held in memory that the exchange has since corrected.
-    /// For the pause between cycles, where no decision waits for it.
+    /// For the pause between cycles, so that it does not age the account data of
+    /// a decision.
     pub async fn top_up_shared_closes(&mut self) {
         if !self.shared_closes.is_on() {
             return;
