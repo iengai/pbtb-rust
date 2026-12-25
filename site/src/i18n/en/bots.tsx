@@ -36,16 +36,19 @@ export const bots = {
     addBot: "Add bot",
     th: {
       bot: "Bot",
+      exposure: "Max exposure",
       trend: "Trend",
       ret: "Return",
       status: "Status",
       config: "Config",
       runtime: "Engine",
     },
+    noCap: "No cap set",
     empty: "No bots yet. Add one to get started.",
     note:
       "“Down, should be on” is a bot you asked to run whose task is not. It comes back by itself after an " +
-      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits taken out.",
+      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits taken out. " +
+      "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds.",
   },
 
   // A bot's state in one phrase: what was asked for and what the task last

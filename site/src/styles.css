@@ -362,7 +362,11 @@ h2 a { color: inherit; }
 .rows .tr { position: relative; min-height: 64px; padding: 10px 0; border-top: 1px solid var(--line); }
 .rows .tr > * { min-width: 0; }
 .rows.bots .tr:hover, .rows.templates .tr:hover { background: var(--raise); }
-.rows.bots .th, .rows.bots .tr { grid-template-columns: 1.15fr 110px 1fr 1.35fr 1.25fr 116px; }
+.rows.bots .th, .rows.bots .tr { grid-template-columns: 1.15fr 110px 112px 1fr 1.35fr 1.25fr 116px; }
+.rows.bots .caps { font-variant-numeric: tabular-nums; }
+.rows.bots .caps .side { display: block; }
+.rows.bots .caps small { font-size: 13px; color: var(--muted); }
+.rows.bots .caps .label { display: none; }
 .rows.templates .th, .rows.templates .tr { grid-template-columns: 1.9fr 120px 100px 80px 100px 1.4fr; }
 .rows.profile .th, .rows.profile .tr { grid-template-columns: 100px 110px 100px minmax(0, 1fr); }
 .rows.reference .th, .rows.reference .tr { grid-template-columns: minmax(0, 1fr) 110px 100px; }
@@ -631,7 +635,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 .modal .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 6px; }
 
 @media (max-width: 1040px) {
-  .rows.bots .th, .rows.bots .tr { grid-template-columns: 1.3fr 110px 1fr 1.2fr 1.2fr; }
+  .rows.bots .th, .rows.bots .tr { grid-template-columns: 1.3fr 110px 112px 1fr 1.2fr 1.2fr; }
   .rows.bots .th > :last-child, .rows.bots .tr > :last-child { display: none; }
   .rows.paper-fills .th, .rows.paper-fills .tr { grid-template-columns: 1.3fr 1.05fr 1.15fr 1.3fr 1.1fr .9fr .75fr .8fr; }
   .rows.paper-fills .value { display: none; }
@@ -679,7 +683,12 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .hide-sm, .rows .th { display: none; }
   .rows.bots .tr { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; padding: 14px 0; }
   .rows.bots .tr .cfg { grid-column: 1 / -1; }
-  .rows.bots .tr .state { padding-left: 28px; }
+  .rows.bots .tr .fig { text-align: right; }
+  .rows.bots .tr .state { grid-area: 2 / 1; padding-left: 28px; }
+  .rows.bots .tr .caps { grid-area: 2 / 2; max-width: 200px; text-align: right; font-size: 14px; }
+  .rows.bots .tr .caps .label { display: inline; margin-right: 6px; color: var(--muted); }
+  .rows.bots .tr .caps .side { display: inline-block; white-space: nowrap; }
+  .rows.bots .tr .caps .side + .side { margin-left: 8px; }
   .rows.bots .tr .cfg { padding-left: 28px; font-size: 14px; color: var(--muted); }
   .rows.templates .tr { grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 14px; }
   .rows.templates .tr .held { grid-column: 1 / -1; }

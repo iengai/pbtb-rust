@@ -36,6 +36,8 @@ export type ConfigDescription = {
   strategies: { name: string; side: string }[];
   sides: { long: boolean; short: boolean };
   risk: { long: number; short: number } | null;
+  /** The most each traded side may hold, as a multiple of the account; a null limit is a config that sets no cap. */
+  exposure_caps?: { side: "long" | "short"; limit: number | null }[] | null;
   leverage: number | null;
   coins: { long: string[]; short: string[] } | null;
   updated_at: number;
@@ -110,7 +112,7 @@ export type TemplateDescription = {
   version: string | null;
   description: string | null;
   min_vip_level: number;
-} & Partial<Omit<ConfigDescription, "risk" | "leverage" | "updated_at">>;
+} & Partial<Omit<ConfigDescription, "risk" | "exposure_caps" | "leverage" | "updated_at">>;
 
 export type StartStatus = "started" | "already_running" | "already_starting";
 export type StopStatus = "stopped" | "not_running" | "already_stopping";

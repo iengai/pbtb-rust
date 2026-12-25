@@ -43,6 +43,15 @@ impl RiskLevel {
     }
 }
 
+/// The most a config lets one side hold, all of its coins together: position
+/// value over balance on passivbot, over equity on a self-built engine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExposureCap {
+    pub side: &'static str,
+    /// `None` where the config sets no total cap.
+    pub limit: Option<f64>,
+}
+
 /// Leverage value object containing long and short leverage values.
 /// Once constructed it is always within range [1.0, 125.0].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -365,6 +374,32 @@ impl BotConfig {
         let long = self.side_exposure(&LONG_EXPOSURE)?;
         let short = self.side_exposure(&SHORT_EXPOSURE)?;
         RiskLevel::new(long, short)
+    }
+
+    /// The exposure cap of each side the config trades: the risk level on
+    /// passivbot, `strategy.risk.max_total_exposure` on a self-built engine,
+    /// where it is optional. A side that opens nothing new (switched off, or
+    /// capped at zero) is left out.
+    pub fn exposure_caps(&self) -> Result<Vec<ExposureCap>, DomainError> {
+        let caps = if let EngineLine::Pbtb(_) = self.engine_line()? {
+            const CAP: &str = "strategy.risk.max_total_exposure";
+            let limit = at(
+                &self.config_data,
+                &["strategy", "risk", "max_total_exposure"],
+            )
+            .filter(|v| !v.is_null())
+            .map(|v| v.as_f64().ok_or(DomainError::MissingConfigPath(CAP)))
+            .transpose()?;
+            [("long", limit), ("short", limit)]
+        } else {
+            let risk = self.risk_level()?;
+            [("long", Some(risk.long)), ("short", Some(risk.short))]
+        };
+        Ok(caps
+            .into_iter()
+            .filter(|(side, limit)| self.side_enabled(side) && *limit != Some(0.0))
+            .map(|(side, limit)| ExposureCap { side, limit })
+            .collect())
     }
 
     /// Wallet-exposure limit of one side. A `risk` object under `bot.<side>`
@@ -1289,6 +1324,48 @@ mod tests {
             assert!(err.to_string().contains("engine pbtb1"), "{err}");
         }
         assert_eq!(config.config_data, before, "nothing written");
+    }
+
+    fn caps(config: &BotConfig) -> Vec<(&'static str, Option<f64>)> {
+        let caps = config.exposure_caps().unwrap();
+        caps.into_iter().map(|c| (c.side, c.limit)).collect()
+    }
+
+    #[test]
+    fn exposure_caps_name_the_sides_a_passivbot_config_trades() {
+        let mut config = v8_config(0);
+        assert_eq!(
+            caps(&config),
+            [("long", Some(2.0)), ("short", Some(4.0))],
+            "both sides"
+        );
+        config.set_side_enabled("long", false, 1).unwrap();
+        assert_eq!(caps(&config), [("short", Some(4.0))], "long is off");
+        config.config_data["bot"]["short"]["risk"]["total_wallet_exposure_limit"] = json!(0.0);
+        assert_eq!(caps(&config), [], "a side capped at zero holds nothing");
+
+        assert_eq!(caps(&v9_config()), [("long", Some(1.5))]);
+
+        config.config_data["bot"] = json!({});
+        assert!(config.exposure_caps().is_err(), "unread is not uncapped");
+    }
+
+    #[test]
+    fn exposure_caps_of_a_self_built_engine_are_its_total_cap_or_none() {
+        let mut config = sample_config(0);
+        config.config_data = json!({
+            "engine": { "name": "pbtb", "major": 1 },
+            "live": { "real_money": { "leverage": 20 } },
+            "strategy": {
+                "side": "short",
+                "risk": { "max_positions": 25, "max_symbol_exposure": 0.25 }
+            }
+        });
+        assert_eq!(caps(&config), [("short", None)]);
+        config.config_data["strategy"]["risk"]["max_total_exposure"] = json!(1.5);
+        assert_eq!(caps(&config), [("short", Some(1.5))]);
+        config.config_data["strategy"]["risk"]["max_total_exposure"] = json!("1.5");
+        assert!(config.exposure_caps().is_err(), "unread is not uncapped");
     }
 
     #[test]

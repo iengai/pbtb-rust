@@ -541,6 +541,10 @@ async fn the_bot_detail_describes_the_config_without_dumping_it() {
     assert_eq!(detail["config"]["template_name"], json!("v7-template"));
     assert_eq!(detail["config"]["sides"]["long"], json!(true));
     assert_eq!(detail["config"]["coins"]["long"], json!(["XRP"]));
+    assert_eq!(
+        detail["config"]["exposure_caps"],
+        json!([{ "side": "long", "limit": 1.5 }])
+    );
     // The strategy's parameters are the whole value of a template and never
     // leave the server: no `bot` section, no grid or trailing values.
     let text = detail.to_string();
@@ -1145,6 +1149,7 @@ async fn a_template_is_described_never_dumped() {
     let one = body(&one);
     assert_eq!(one["name"], json!("v7-template"));
     assert_eq!(one["description"], json!("a strategy"));
+    assert_eq!(one.get("exposure_caps"), None, "a bot's, not a template's");
     assert_eq!(one["min_vip_level"], json!(0));
     assert_eq!(one["title"], json!("10-coin basket · Balanced · $1k"));
     assert_eq!(one["title_zh"], json!("十币组合 · 平衡 · $1k"));

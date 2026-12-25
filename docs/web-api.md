@@ -34,7 +34,7 @@ shape.
 🔴 **A strategy's parameters.** A template's config is what makes a bot worth
 running, and a caller who can read it can run it anywhere. No route returns a
 config: templates and bots are *described* — name, description, sides, coins,
-risk level, leverage, engine line — and the `bot` section stays on the server.
+risk level, exposure caps, leverage, engine line — and the `bot` section stays on the server.
 `tests/web_api.rs` asserts on the responses rather than trusting review.
 
 Note that the MCP tool `get_bot_config` does return the stored config. It is
@@ -122,6 +122,13 @@ the published backtests it already loads.
 Config changes take effect on a bot's next start or restart. A running task
 keeps the config and the binary it started with; `POST /bots/{id}/restart` is
 how a change is applied to one.
+
+`config.exposure_caps` is the most each side may hold, `[{side, limit}]`:
+position value over balance (equity on the self-built engine), all coins
+together. It is the risk level on
+passivbot and `strategy.risk.max_total_exposure` on the self-built engine, where
+`limit` is `null` if the config sets none. A side switched off or capped at zero
+is left out; the whole field is `null` where the config could not be read.
 
 A bot's risk level (per-side wallet exposure, and the leverage derived from
 it) comes from its template and is not a setting on any surface: there is no
