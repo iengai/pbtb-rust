@@ -138,6 +138,11 @@ impl SpikeWatch {
         tickers: &BTreeMap<String, Ticker>,
     ) -> Vec<Trigger> {
         let span = Ms::from(spec.window_seconds) * 1000;
+        // The delay counts from the snapshot's mark, not from when its
+        // answer came, so a snapshot that answered late is not pushed past
+        // the mark the delay names.
+        let every = Ms::from(spec.check_seconds.max(1)) * 1000;
+        let due = now - now.rem_euclid(every) + Ms::from(spec.delay_seconds) * 1000;
         let first = *self.first.get_or_insert(now);
         self.since = now - span;
         let full = (now - first >= span || self.seeded) && self.observed;
@@ -168,7 +173,7 @@ impl SpikeWatch {
                 out.push(Trigger {
                     symbol: symbol.clone(),
                     ts: now,
-                    due: now + Ms::from(spec.delay_seconds) * 1000,
+                    due,
                     price: t.price,
                     low,
                     high,
@@ -458,6 +463,20 @@ mod tests {
         assert!(w.observe(&s, t, &snap(1.05)).is_empty(), "fell back");
         t += 3_000;
         assert_eq!(w.observe(&s, t, &snap(1.11)).len(), 1, "a new trigger");
+    }
+
+    #[test]
+    fn the_delay_counts_from_the_snapshot_mark() {
+        let s = spec();
+        let mut w = SpikeWatch::default();
+        let mut t = 0;
+        while t <= 600_000 {
+            w.observe(&s, t, &snap(1.0));
+            t += 3_000;
+        }
+        let got = w.observe(&s, t + 91, &snap(1.1));
+        assert_eq!(got[0].due, t + 6_000, "two marks on, whenever it answered");
+        assert_eq!(got[0].ts, t + 91);
     }
 
     #[test]

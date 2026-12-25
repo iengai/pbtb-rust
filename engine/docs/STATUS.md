@@ -2,6 +2,12 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-25 -- spike delay counts from the snapshot mark
+
+**Changed.** Workspace 0.2.19. A trigger is due `delay_seconds` after its `check_seconds` mark, not after the millisecond its snapshot answered. Why: day-1 reconciliation (extraction thread) found that with the answer's own time, a check two marks on came due only if it answered later than the trigger did, so about half the entries waited a third mark (TRUST 8.97 s, INIT 6.05 s). The replay and the live paper then drift apart by a snapshot.
+
+**Verified.** Unit test: a trigger answered 91 ms past its mark is due two marks on.
+
 ## 2026-12-25 -- real accounts take spike entries and exchange-side stops
 
 **Changed.** Workspace 0.2.18. `engine-live` on a real key no longer refuses `entry.spike`, `exit.scale_out` or `exit.stop_loss`. Spike signals run through `SpikeDesk`, shared with paper, so both judge the same snapshots alike. The stop rests on Bybit as a conditional market order per held position; a price past it for 5 s with the position still held closes it at the market. `pb-exchange-bybit` gains `create_stops` / `fetch_stops` (defaults refuse). Still refused live: `add_mode: scan`, band / pullback, no symbols without spike. Why: kk wants the candidate Mark S. rule (marks-h2s-k3-ru) able to run on a real account; whether it gets real money is decided after the 12-30 comparison.

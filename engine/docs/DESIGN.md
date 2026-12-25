@@ -99,7 +99,8 @@ the `days` before the trigger's minute, from hour bars read at the start
 plus the snapshots and minute bars since (`RunupLows`); any other missing
 fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
-opens at the market at the first snapshot `delay_seconds` later, at that
+opens at the market at the first snapshot `delay_seconds` after its
+`check_seconds` mark (a snapshot answers some ms past it), at that
 snapshot's price as taker (on paper; a real account sends a market order;
 `spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
