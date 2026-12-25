@@ -233,6 +233,9 @@ terraform -chdir=terraform/envs/dev apply \
   -target=aws_ssm_parameter.telebot_base_env \
   -target=aws_lambda_function_url.mcp_http \
   -target=aws_lambda_permission.mcp_http_invoke \
+  -target=aws_cloudwatch_event_rule.mcp_http_keep_warm \
+  -target=aws_cloudwatch_event_target.mcp_http_keep_warm \
+  -target=aws_lambda_permission.mcp_http_keep_warm \
   -target=aws_ssm_parameter.mcp_resource_url \
   -target=aws_iam_role_policy.mcp_http_app
 ```

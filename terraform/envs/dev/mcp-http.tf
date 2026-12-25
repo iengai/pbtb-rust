@@ -174,6 +174,52 @@ resource "aws_lambda_permission" "mcp_http_invoke" {
   invoked_via_function_url = true
 }
 
+# Lambda reclaims an instance after some minutes without a request, and the next
+# person then waits out a cold start (SSM, issuer discovery, TLS). A request
+# every five minutes keeps one instance alive; requests that arrive at once can
+# still start more. It carries no credential, so the function's bearer check
+# refuses it with 401 before any store is read.
+resource "aws_cloudwatch_event_rule" "mcp_http_keep_warm" {
+  count = local.mcp_http_enabled
+
+  name                = "${local.mcp_http_name}-keep-warm"
+  description         = "Keeps one mcp-http instance alive between requests"
+  schedule_expression = "rate(5 minutes)"
+
+  tags = var.common_tags
+}
+
+resource "aws_cloudwatch_event_target" "mcp_http_keep_warm" {
+  count = local.mcp_http_enabled
+
+  rule      = aws_cloudwatch_event_rule.mcp_http_keep_warm[0].name
+  target_id = "mcp-http"
+  arn       = module.lambda_mcp_http[0].function_arn
+
+  # The shape of a Function URL request: the runtime rejects EventBridge's own
+  # event before the handler runs.
+  input = jsonencode({
+    version = "2.0"
+    rawPath = "/"
+    requestContext = {
+      http = { method = "POST", path = "/" }
+    }
+    headers         = { "content-type" = "application/json" }
+    body            = "{}"
+    isBase64Encoded = false
+  })
+}
+
+resource "aws_lambda_permission" "mcp_http_keep_warm" {
+  count = local.mcp_http_enabled
+
+  statement_id  = "AllowKeepWarmSchedule"
+  action        = "lambda:InvokeFunction"
+  function_name = module.lambda_mcp_http[0].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.mcp_http_keep_warm[0].arn
+}
+
 # The tools drive the same use cases telebot does, so they need the same access:
 # the bots table (including the CAS start lock), the config bucket, and RunTask;
 # the REST surface adds a read of the chart bucket's per-tenant series, and the

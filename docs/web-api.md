@@ -177,6 +177,12 @@ function is. Code updates go through
 `gh workflow run lambda-deploy.yml --ref main -f target=mcp-http`; the CORS
 policy is a scoped apply of `aws_lambda_function_url.mcp_http`.
 
+A schedule (`mcp_http_keep_warm`) calls the function every five minutes without
+a credential, so its log carries a refused request at that pace and one instance
+stays alive between visits. To stop it, `aws events disable-rule --name
+scalable-cluster-dev-mcp-http-keep-warm`; a later apply that includes
+`aws_cloudwatch_event_rule.mcp_http_keep_warm` turns it back on.
+
 Verify without credentials:
 
 ```bash
