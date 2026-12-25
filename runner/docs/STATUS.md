@@ -14,6 +14,18 @@ container has mounted the volume yet.
 starts of the paper bot: the first fills the files, the second should log
 `[closes] history read` and have its hard stop within half a minute.
 
+## 2026-12-24 -- line 9's HSL evaluation takes a tenth of the CPU
+
+**Changed.** Line 9 is pinned at `022ecde` (D54): the replay keeps its
+bootstrap between evaluations, outputs unchanged.
+
+**Verified.** Engine tests, the recorded `fakev9/hsl3` run and random
+evaluations against `5091ff6`, on x86_64. No bot has run it.
+
+**Next.** A v900 image on the paper bot after the first line-9 real-key bot
+has started on the image its shadow checked. Compare cycle time, CPU and
+plans before any real-key bot gets it.
+
 ## 2026-12-24 -- line 9 can trade a real key
 
 **Changed.** The `9rs` task definition runs with `--live` (D53), and a line-9
