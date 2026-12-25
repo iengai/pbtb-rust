@@ -3,10 +3,10 @@
 //! history here instead of downloading 90 days of it.
 //!
 //! A slot holds the close as a little-endian f32, or 0 for a minute nobody has
-//! written. Every bot writes the finalized minutes it receives; writers put the same finalized
-//! value in a slot, so they need no lock. The files are sparse: only written
-//! minutes take disk. A symbol listed inside the history window has no close at
-//! its start, so its shorter history is downloaded at every start.
+//! written. Every bot writes the finalized minutes it receives; writers put the
+//! same finalized value in a slot, so they need no lock. The files are sparse:
+//! only written minutes take disk. A symbol listed inside the history window has
+//! no close at its start, so its shorter history is downloaded at every start.
 
 use std::fs::{File, OpenOptions};
 use std::io;
