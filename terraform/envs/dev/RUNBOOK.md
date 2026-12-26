@@ -463,15 +463,20 @@ rather than silently launching the Python image.
 A paper bot (API key `paper`) on a line before 9 is routed apart: it runs on
 `rs` and launches only from the line's `<major>rs-paper` entry, never from
 `8rs`, whose `v810` tag live bots re-pull on every start. With no such entry it
-is refused at the same three places. That entry pins an immutable
-`v810-<git sha>` tag: to ship a paper build, run `runner-image` without
-`promote`, set the tag in `terraform.tfvars` and in `pb_runner.protected_tags`,
-then apply as in step 4 with `module.passivbot_task["8rs-paper"]` and
+is refused at the same three places. From line 9 on, and on the self-built
+engine's lines, the paper entry (`9rs-paper`, `pbtb1-paper`) is optional: with
+one, paper bots launch from it and never follow the tag live bots pull;
+without, they share the line's entry. A paper entry pins an immutable
+`<line tag>-<git sha>` tag: to ship a paper build, run `runner-image`
+(`engine-image` for `pbtb1-paper`) without `promote`, set the tag in
+`terraform.tfvars` and in `pb_runner.protected_tags`, then apply as in step 4
+with the entry's `module.passivbot_task["<key>"]` and
 `module.ecr.aws_ecr_lifecycle_policy.this["pb_runner"]`, and run step 5.
 
 Table key syntax: `<major>[rs]` -- `8` is the Python image of line 8, `8rs`
 the pb-runner image of line 8; `<major>rs-paper` -- its image for paper bots;
-`pbtb<major>` -- the self-built engine's line. `var.passivbot_engines` keys are the table keys.
+`pbtb<major>` -- the self-built engine's line, `pbtb<major>-paper` its
+image for paper bots. `var.passivbot_engines` keys are the table keys.
 
 1. Build + push the image: add the line to the `runner-image` workflow's
    `line` choice and its resolve step, then run it from `main` (`gh workflow

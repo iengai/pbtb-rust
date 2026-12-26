@@ -31,7 +31,7 @@
 #
 # Deliberately NOT part of var.passivbot_engines: that map is the engine table
 # handed to telebot and the lambda, whose parser accepts only `<major>[rs]`,
-# `<major>rs-paper` and `pbtb<major>` keys. A shadow is not an engine line, and
+# `<major>rs-paper` and `pbtb<major>[-paper]` keys. A shadow is not an engine line, and
 # adding it there would reshape a table that a running lambda binary must be
 # able to parse.
 # ---------------------------------------------------------------------------

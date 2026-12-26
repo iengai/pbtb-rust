@@ -69,7 +69,7 @@ variable "max_size" {
 }
 
 variable "passivbot_engines" {
-  description = "One task definition per ENGINE LINE (and runtime) a bot may launch on, keyed by the config's config_version major plus an optional runtime suffix: \"7\", \"8\" are the Python passivbot image of that line, \"8rs\" the pb-runner (Rust) image of line 8, \"8rs-paper\" the pb-runner image only line 8's paper bots launch on, \"pbtb<major>\" a line of the self-built engine (engine/), launched for a config with a top-level engine object whatever the bot's runtime. A passivbot bot launches on the entry matching its config's line and its own runtime attribute (py default / rs), so a strategy validated on v7 keeps running the v7 image after v8 is rolled out, and only bots explicitly moved to rs use pb-runner. image_tag: tag in the image_repo ECR repo. image_repo: module.ecr key of the repo the image lives in (default the passivbot-live repo; \"pb_runner\" for rs entries). command: container command override (pb-runner takes \"--live\" to trade; without it it only plans and logs, except on a paper account, which always trades its simulated account); null leaves the image's own entrypoint. shared_closes: mount the host volume of 1m closes the line-9 rs bots share. memory: the task's hard limit in MiB, sized per entry. cpu: CPU units (1024 = one vCPU), a hard cap on EC2 from 128 up, only reserved below that. environment: extra container env for the line. family_suffix: defaults to \"-v<key>\"; the line that inherited the original, unsuffixed family sets \"\" so its running tasks and log group are untouched."
+  description = "One task definition per ENGINE LINE (and runtime) a bot may launch on, keyed by the config's config_version major plus an optional runtime suffix: \"7\", \"8\" are the Python passivbot image of that line, \"8rs\" the pb-runner (Rust) image of line 8, \"8rs-paper\" the pb-runner image only line 8's paper bots launch on, \"pbtb<major>\" a line of the self-built engine (engine/), launched for a config with a top-level engine object whatever the bot's runtime, \"pbtb<major>-paper\" the image only its paper bots launch on. From line 9 on and for the self-built engine a paper entry is optional: without it paper bots share the line's entry. A passivbot bot launches on the entry matching its config's line and its own runtime attribute (py default / rs), so a strategy validated on v7 keeps running the v7 image after v8 is rolled out, and only bots explicitly moved to rs use pb-runner. image_tag: tag in the image_repo ECR repo. image_repo: module.ecr key of the repo the image lives in (default the passivbot-live repo; \"pb_runner\" for rs entries). command: container command override (pb-runner takes \"--live\" to trade; without it it only plans and logs, except on a paper account, which always trades its simulated account); null leaves the image's own entrypoint. shared_closes: mount the host volume of 1m closes the line-9 rs bots share. memory: the task's hard limit in MiB, sized per entry. cpu: CPU units (1024 = one vCPU), a hard cap on EC2 from 128 up, only reserved below that. environment: extra container env for the line. family_suffix: defaults to \"-v<key>\"; the line that inherited the original, unsuffixed family sets \"\" so its running tasks and log group are untouched."
   type = map(object({
     image_tag     = string
     memory        = optional(number, 400)
@@ -83,12 +83,12 @@ variable "passivbot_engines" {
 
   # The keys are parsed verbatim by the telebot and the lambda
   # (`EngineTaskDefinitions::parse`); a key outside `<major>[rs]`,
-  # `<major>rs-paper` (lines before 9) and `pbtb<major>` would pass
+  # `<major>rs-paper` and `pbtb<major>[-paper]` would pass
   # `terraform validate` and only fail at their config load, taking the
   # auto-restart lambda down. Reject it at plan time instead.
   validation {
-    condition     = alltrue([for k in keys(var.passivbot_engines) : can(regex("^([0-9]+(rs)?|[0-8]rs-paper|pbtb[1-9][0-9]*)$", k))])
-    error_message = "passivbot_engines keys must be <major>[rs] (e.g. \"7\", \"8\", \"8rs\"), <major>rs-paper for a line before 9 (e.g. \"8rs-paper\") or pbtb<major> (e.g. \"pbtb1\"); the telebot and lambda parse the table with exactly that syntax."
+    condition     = alltrue([for k in keys(var.passivbot_engines) : can(regex("^([0-9]+(rs(-paper)?)?|pbtb[1-9][0-9]*(-paper)?)$", k))])
+    error_message = "passivbot_engines keys must be <major>[rs] (e.g. \"7\", \"8\", \"8rs\"), <major>rs-paper (e.g. \"8rs-paper\") or pbtb<major>[-paper] (e.g. \"pbtb1\", \"pbtb1-paper\"); the telebot and lambda parse the table with exactly that syntax."
   }
 
   validation {

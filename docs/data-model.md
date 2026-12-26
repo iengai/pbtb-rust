@@ -228,7 +228,8 @@ Bucket: {project}-{env}-bot-configs
   A Bybit entry whose `key` is `paper` is a paper bot (no exchange account;
   the `secret` is its starting balance, matched trimmed and case-insensitive),
   which the v9 image and the rs runner of lines 8 and 9 run; on line 8 it
-  launches only from the engine table's `8rs-paper` entry. The v8 Python
+  launches only from the engine table's `8rs-paper` entry, elsewhere from
+  `9rs-paper` / `pbtb1-paper` where the table has them. The v8 Python
   image has no paper account: it would sign Bybit requests with the key `paper`.
 - `{user_id}/{bot_id}/paper_state.json` — a paper bot's simulated account
   (balance, positions, resting orders, fills), written by the v9 task's

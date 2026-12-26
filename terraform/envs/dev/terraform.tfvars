@@ -117,7 +117,11 @@ passivbot_engines = {
   # bot with a real key trades it, while a paper bot (API key `paper`) trades
   # its simulated account regardless (runner D35, D53). 384 MiB is about twice
   # what a live bot's shadow peaked at (174 MB with 17 coins, 2026-12-24).
+  # Paper bots launch here only while there is no `9rs-paper` entry.
   "9rs" = { image_tag = "v900", memory = 384, shared_closes = true, family_suffix = "-v9-rs", image_repo = "pb_runner", command = ["--live"] }
+  # The build line 9's rs paper bots launch on, pinned like `8rs-paper`, so an
+  # update for them never moves `v900`. It mounts the same shared closes.
+  "9rs-paper" = { image_tag = "v900-88eb836c66c8820c647f62413c4a2702e8e53278", memory = 384, shared_closes = true, family_suffix = "-v9-rs-paper", image_repo = "pb_runner" }
   # The self-built engine's line 1 (engine/crates/engine-live, built by the
   # engine-image workflow into the pb-runner repo under the moving tag
   # `pbtb1`). Launched for a config with `engine: {name: "pbtb", major: 1}`,
@@ -132,6 +136,9 @@ passivbot_engines = {
   # at the default 128, 16 such tasks reserve all of a t4g.medium's CPU and
   # 768 MiB of its memory.
   "pbtb1" = { image_tag = "pbtb1", memory = 48, cpu = 32, family_suffix = "-pbtb1", image_repo = "pb_runner" }
+  # The build the line's paper bots launch on, pinned like `8rs-paper`, so an
+  # update for them never moves `pbtb1`.
+  "pbtb1-paper" = { image_tag = "pbtb1-88eb836c66c8820c647f62413c4a2702e8e53278", memory = 48, cpu = 32, family_suffix = "-pbtb1-paper", image_repo = "pb_runner" }
 }
 
 # pb-runner shadow runs (P5.2): dry-run tasks watching a live bot's account,

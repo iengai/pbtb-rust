@@ -192,7 +192,8 @@ def family_engine(family: str, prefix: str):
     '…-passivbot' -> '7' (the line that inherited the unsuffixed family),
     '…-passivbot-v8' -> '8', '…-passivbot-v8-rs' -> '8rs',
     '…-passivbot-v8-rs-paper' -> '8rs-paper' (line 8's paper bots),
-    '…-passivbot-pbtb1' -> 'pbtb1' (the self-built engine).
+    '…-passivbot-pbtb1' -> 'pbtb1' (the self-built engine),
+    '…-passivbot-pbtb1-paper' -> 'pbtb1-paper' (its paper bots).
 
     Returned as the key string rather than a number because that string is the
     contract: it is what var.passivbot_engines is keyed by and what the telebot
@@ -202,7 +203,7 @@ def family_engine(family: str, prefix: str):
     suffix = family[len(prefix):]
     if suffix == "":
         return "7"
-    if m := re.fullmatch(r"-(pbtb[1-9]\d*)", suffix):
+    if m := re.fullmatch(r"-(pbtb[1-9]\d*(?:-paper)?)", suffix):
         return m.group(1)
     m = re.fullmatch(r"-v(\d+)(?:-(rs(?:-paper)?))?", suffix)
     return f"{m.group(1)}{m.group(2) or ''}" if m else None
@@ -220,9 +221,9 @@ def is_shadow_family(family: str, prefix: str) -> bool:
 
 def engine_key_line(key) -> int | str | None:
     """The line a key runs, dropping the runtime half: '8rs' and '8rs-paper' -> 8; a
-    self-built engine key is its own line: 'pbtb1' -> 'pbtb1'."""
-    if re.fullmatch(r"pbtb[1-9]\d*", str(key or "")):
-        return key
+    self-built engine key is its own line: 'pbtb1' and 'pbtb1-paper' -> 'pbtb1'."""
+    if m := re.fullmatch(r"(pbtb[1-9]\d*)(-paper)?", str(key or "")):
+        return m.group(1)
     m = re.fullmatch(r"(\d+)(rs(-paper)?)?", str(key or ""))
     return int(m.group(1)) if m else None
 

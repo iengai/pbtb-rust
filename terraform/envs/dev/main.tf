@@ -117,10 +117,16 @@ module "ecr" {
       keep_last_images           = 20
       expire_untagged_after_days = 7
       # The moving tags of passivbot_engines' `rs` and `pbtb` lines: unpromoted builds
-      # can push the live image past the newest 20. The `8rs-paper` line pins
-      # an immutable tag instead, protected here under the same name. `rec` is
+      # can push the live image past the newest 20. The paper-only lines
+      # (`8rs-paper`, `9rs-paper`, `pbtb1-paper`) pin immutable tags instead,
+      # protected here under the same names. `rec` is
       # the market recorder's moving tag (market-recorder.tf).
-      protected_tags = ["v810", "v900", "pbtb1", "v810-88eb836c66c8820c647f62413c4a2702e8e53278", "rec"]
+      protected_tags = [
+        "v810", "v900", "pbtb1", "rec",
+        "v810-88eb836c66c8820c647f62413c4a2702e8e53278",
+        "v900-88eb836c66c8820c647f62413c4a2702e8e53278",
+        "pbtb1-88eb836c66c8820c647f62413c4a2702e8e53278",
+      ]
     }
   }
 }
@@ -156,7 +162,7 @@ module "passivbot_task" {
 locals {
   # "7=<arn>,8=<arn>,8rs=<arn>" -- what APP__ECS__TD_PASSIVBOT_BY_ENGINE carries;
   # the map key IS the table key (`<major>[rs]`, `<major>rs-paper` or
-  # `pbtb<major>`). HCL iterates a map in key order, so the string is stable
+  # `pbtb<major>[-paper]`). HCL iterates a map in key order, so the string is stable
   # across applies.
   td_passivbot_by_engine = join(",", [
     for key, td in module.passivbot_task : "${key}=${td.task_definition_arn}"
