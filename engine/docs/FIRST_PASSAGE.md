@@ -26,6 +26,10 @@ file (4.2). Its numbers are footnoted and are never pooled with conforming ones.
 - All times are UTC, in milliseconds since the epoch. A 1m bar is identified by its open time.
   "Day N" is `start_ms + N * 86_400_000`.
 - Prices are Bybit linear last-trade prices from 1m bars. Mark price is not used (section 11).
+- A minute in which a symbol did not trade is a bar at the last trade price before it, with no range and no
+  volume, as in the exchange's own klines. It is never filled from a later trade. It is a bar like any
+  other: an order that was already passed when it was placed fills in it (3.6), and a time limit can end
+  in it.
 
 ## 3. Simulation rules
 
@@ -68,6 +72,9 @@ account is liquidated: `t_liq` is the open time of that minute, equity is 0 from
 
 A take-profit never rescues a minute that liquidates.
 
+Within a step the symbols are taken in the order of their names. A fill is booked at once, so a later symbol
+of the same minute sees the wallet and the positions as the earlier fills left them.
+
 3.6 **Costs and fills.**
 
 - Fees: maker 0.0002 and taker 0.00055 of the fill's notional. A resting limit order fills at its limit
@@ -78,7 +85,14 @@ A take-profit never rescues a minute that liquidates.
   had a fill or a refused add or in which a timed exit moves. An order is placed at the price of that
   moment: the minute's close, or the previous hour's close at the start of an hour. An add, a stop or a
   take-profit whose level that price is strictly beyond fills at that price as taker, in the first bar the
-  order meets.
+  order meets, also when that bar is a minute without trades: such an order trades against the book the
+  moment it is placed.
+- Time limit: a position is closed at the first decision at or after its opening fill time plus
+  `max_hold_hours`. The opening fill time of a timed entry is its `due_ts`, and an add does not move it. For
+  a symbol that has its minutes in that hour, the decision is the close of the first minute that ends at or
+  after that instant, and the position is closed at that close. For a symbol on its hour bar (3.8) it is
+  the start of the first hour at or after that instant: the position is closed at that hour's open (at its
+  last close when the hour has no bar), and the hour bar in which the limit falls is matched whole before.
 - Slippage: one rate applied to every taker fill. The fp1 default is 0. It is declared in the meta file.
 - Funding: Bybit's funding history, booked at each settlement time on the positions held at that instant,
   on the notional at the last price. A position that goes more than 8 hours without a funding record for
@@ -93,8 +107,12 @@ order's notional exceeds equity times `L`. The check is made when the order woul
 each symbol's latest close at that step: the closes of the previous minute for a fill on the adverse path,
 the closes of its own minute for a timed entry, and the previous hour's close for a symbol on its hour bar
 (3.8). The order's own symbol is taken at the order's fill price, and equity is valued at the same prices.
+A position that an earlier fill of the same minute changed is valued at its symbol's previous close like
+the others. No price of the minute in which an adverse fill is tested takes part in its check.
 A refused order is not resized and is not a fill (step 3 of 3.5). It may be tried again later, and
-`refused_margin` counts refused attempts. A simulator may add the taker fee to the requirement.
+`refused_margin` counts refused attempts. An order is tried once in a bar: one that was refused as a taker
+fill at its placement price is not tried again at its level in that bar. It is decided again at the bar's
+close (3.6). A simulator may add the taker fee to the requirement.
 
 3.8 **Bars.** Positions are simulated on 1m bars. An hour of a held symbol is complete when it has all 60
 1m bars. In an incomplete hour the symbol is resolved on its 1h bar:
@@ -129,12 +147,20 @@ the 1m bar whose price fills the first leg. Only that fill price changes. The av
 levels follow from it. Adds, exits and stops are not perturbed directly. The quantity may be sized at the
 unperturbed or at the perturbed price (the difference is at most 5 bp of the quantity).
 
-3.10 **Symbols that stop trading.** A symbol whose last bar lies before the end of the data has stopped
-trading, and the exchange settles open positions when it delists a contract. A position in such a symbol is
-closed at the close of its last bar, at the start of the first hour after that bar, with the taker fee. A
-held symbol that has later bars but has had no bar for `stale_close_hours` (24) is closed in the same way at
-its last close: the time is counted from the end of its last 1h bar and checked at the start of each hour,
-so that close can come up to an hour later than the setting says. Both are counted in `stale_closes`.
+3.10 **Symbols that stop trading.** A symbol whose last 1h bar ends more than `stale_close_hours` (24)
+before the end of the data has stopped trading, and the exchange settles open positions when it delists a
+contract. A position in such a symbol is closed at the close of that bar, at the start of the first hour
+after it, with the taker fee and the slippage of 3.6. Bars of another resolution that lie after that bar are
+not used. A symbol whose last 1h bar ends within `stale_close_hours` of the end of the data is not treated
+as stopped: its store may only lag. A held symbol that has later bars but has had no bar for
+`stale_close_hours` is closed in the same way at its last close: the time is counted from the end of its
+last 1h bar and checked at the start of each hour, so that close can come up to an hour later than the
+setting says. Both are counted in `stale_closes`.
+
+The end of the data is the end of the latest 1h bar of any loaded symbol. The meta file lists every symbol
+treated as stopped with the open time of its last 1h bar (`ended_symbols`). The data build confirms each of
+them against the exchange's public archive (no trade file after the day of that bar): a symbol that still
+trades there has a broken store, not a delisting, and the build fails.
 
 3.11 **Warm-up.** Indicators are warmed up on a fixed number of days of bars before the start
 (`warmup_days`, declared). A run's result does not depend on older bars, on other runs, or on the order in
@@ -218,6 +244,7 @@ A converter for an older table leaves a column empty when the source lacks it an
   "warmup_days": 45,
   "jitter": {"kind": "first_leg_price", "half_width": 0.0005, "hash": "blake2b-8"},
   "data": {"source": "bybit-linear", "end_ms": 0, "hash": "..."},
+  "ended_symbols": [["SYMBOL", 0]],
   "triggers": {"file_sha256": "...", "runup_checks_without_minutes": 0},
   "missing_columns": [],
   "notes": []
@@ -225,7 +252,8 @@ A converter for an older table leaves a column empty when the source lacks it an
 ```
 
 `capital` and `horizon_max_days` are required. `data.end_ms` is the time up to which the simulator had
-data. `triggers` is present only when a trigger file was used. `missing_columns` names the runs.csv columns that the producer could not fill. The report
+data. `triggers` is present only when a trigger file was used. `ended_symbols` holds one pair per symbol
+that 3.10 treats as stopped: the symbol and the open time of its last 1h bar. `missing_columns` names the runs.csv columns that the producer could not fill. The report
 prints n/a, never 0, for every value that depends on one of them (for example `dipped` without
 `t_ruin_ms`, or `ev` without `eq_dH`). It is a list of column names of 4.1. Any other form, or a name that
 4.1 does not have, is an error. A listed column is missing even where some of its cells hold values.
@@ -393,7 +421,8 @@ only the signs. Two unpaired percentages are not a comparison.
 
 Under pooling, runs are paired by (coin, start, seed) on the coins that both configurations have. The
 comparison names those coins, and "a start that both have" means a start that both have on the same coin.
-A comparison without any pair prints n/a for every count and value, never 0.
+A comparison without any pair prints n/a for every count and value, never 0, and leaves out the class
+table.
 
 ## 9. Entries from a trigger file
 
@@ -447,7 +476,9 @@ Rules:
    candles opens after the hour, with the account at the hour's end. The run-up is not checked again at the
    due time: the backtest's bars are complete when the trigger is judged, so the live desk's second check
    would read the same window. Then the shared entry function decides (flat check, slots, gates, cooldown,
-   caps, sizing). An entry that is not taken then is dropped. It is not tried again.
+   caps, sizing). Entries that fall due at the same instant are decided together, as the live desk releases
+   them: they are sized on the same equity, and a slot given to one that margin or the minimum quantity then
+   refuses is not passed on. An entry that is not taken then is dropped. It is not tried again.
 7. The entry fills at `due_price` with the taker fee, the slippage of 3.6 and the jitter factor of 3.9.
    Exits start with the next minute.
 8. A trigger whose symbol has no bar in the hour of `due_ts` is dropped and counted in `dropped_triggers`.
@@ -522,7 +553,12 @@ Rules:
 9. Hours without 1m data are resolved on 1h bars. Such runs are provisional. In such an hour a symbol's
    orders are decided once, its fills are booked after the other symbols' minutes, and the extra
    liquidation test puts every position at its extreme of the whole hour, so a liquidation comes earlier
-   than a test minute by minute would find it.
+   than a test minute by minute would find it, and often where there is none: in 13 such hours checked on
+   the acceptance sets, 48 of the 59 runs that this test ended survived the hour once the real minutes of
+   the held symbols were put in, and 25 of them changed their class at day 180. The opposite rule, which
+   leaves a symbol on its hour bar at its last close until the hour ends (the reference engine's), did not
+   see the liquidation of the other 11 in that hour and never saw it in 9 of them. Results on hour bars
+   are therefore not used for conclusions: the minutes of every held symbol are fetched first.
 10. A funding gap shorter than 8 hours is not detected.
 11. Trigger detection is outside the backtest. A backtest is only as good as the trigger file's match with
     the live watch. The backtest's run-up low uses full 1m lows, the live desk uses snapshots and the 1m
@@ -538,12 +574,16 @@ Rules:
     parts of a scale-out while this limit stands.
 14. Inside a minute, events follow the order of 3.5 and not their true times. A timed entry can take a slot
     or margin that a take-profit of the same minute freed, even when the entry was due first, and a trigger
-    is judged with the account of the minute's start.
+    is judged with the account of the minute's start. A time-limit exit is booked at the minute's close,
+    after a timed entry of the same minute, so that entry cannot use the slot the exit frees. Symbols are
+    taken in the order of their names, which has no meaning on the exchange.
 15. A resting order fills as soon as the price touches its level. The queue at that price is not modelled,
-    so a take-profit can fill here on a touch that would not have filled it on the exchange.
-16. A delisted contract is settled at its last close. The exchange settles at the average index price of
-    the last 30 minutes before the delisting and charges the trading fee. The contract can be entered here
-    until its last bar, although the exchange may stop new positions earlier.
+    so a take-profit can fill here on a touch that would not have filled it on the exchange. For the same
+    reason a resting order whose level equals the price of a minute without trades fills in that minute.
+16. A delisted contract is settled at the close of its last 1h bar in the store. The exchange settles at
+    the average index price of the last 30 minutes before the delisting and charges the trading fee, and
+    the store may lack the last, partial hour. The contract can be entered here until its last bar,
+    although the exchange may stop new positions earlier.
 
 ## 12. Differences from the reference engine
 
@@ -578,15 +618,20 @@ before; class changes at day 90 and day 180):
 | 7 | 1.0000 | 2 / 1 / 137 | 0, 0 |
 | 8 (approximation) | 1.0000 | 0 / 0 / 140 | 0, 1 |
 
-Closing run, backtest against the reference engine with rows 2 to 7 and 10 aligned:
+Closing run, backtest against the reference engine with rows 1 to 7, 10 and 11 aligned (row 1 on the
+reference side: a stopped symbol closes at the first minute after the last 1h bar of the backtest's store):
 
-- same class at day 90 in 192 of 194 complete runs (one difference from row 1, one from row 8), and at
-  day 180 in 181 of 181;
-- equity at day 90, 140 runs alive in both: median ratio 1.0000, 71 higher and 69 lower;
-- the 71 starts whose fills are identical over the first 90 days have the same equity at day 90 to within
-  2e-5;
-- of 115 liquidations in both, 108 fall in the same minute or in the hour whose open the backtest stamps
+- same class at day 90 in 193 of 194 complete runs (the difference is from row 8), and at day 180 in 181 of
+  181;
+- equity at day 90, 140 runs alive in both: median ratio 1.0000, 81 higher and 59 lower (sign test p 0.076);
+- the 120 runs whose fills are identical and that end together book the same funding to within 0.001 U, and
+  the 150 runs that end together book funding within 0.1% of each other;
+- of 115 liquidations in both, 114 fall in the same minute or in the hour whose open the backtest stamps
   (with the row 8 approximation on the reference side);
-- of the starts whose fills differ within 180 days, every first differing fill has a cause: row 1, row 8, a
-  level touched within 1e-6 (rounding), or the reference engine valuing symbols at the current minute's
-  close inside a minute.
+- the 108 starts whose fills are identical over the first 90 days have the same equity at day 90 to within
+  1e-4;
+- of the 55 starts whose fills differ within 180 days, every first differing fill has a cause: row 8, the
+  price of a delisting close inside the partial last hour, a minute without trades, a level touched within
+  1e-7 (rounding), the reference engine's margin at the limit, or its valuation at the current minute's
+  close inside a minute. The causes outside rows 1 to 11 are the reference engine's, and the hour-bar
+  results of row 8 are not used (11).

@@ -127,9 +127,8 @@ impl Sim<'_> {
     /// accepts, in (`due_ts`, `ts`, symbol) order, at their due price as
     /// taker with slippage and the first-leg jitter keyed by the trigger's
     /// time; returns the symbols opened. The others stay pending. A trigger
-    /// whose symbol has 1h bars but none in its due hour is dropped and
-    /// counted; one on a symbol without any bars is dropped uncounted, since
-    /// the run could never trade it. `prices` are the latest prices, which
+    /// whose symbol has no 1h bar in its due hour, or no bars at all, is
+    /// dropped and counted. `prices` are the latest prices, which
     /// value the account; each due symbol is priced and sized at its
     /// `due_price`.
     pub(crate) fn execute_due(
@@ -160,8 +159,7 @@ impl Sim<'_> {
                 let hour = r.due_ts.div_euclid(HOUR_MS) * HOUR_MS;
                 match self.bars.get(&r.symbol) {
                     Some(b) if b.binary_search_by_key(&hour, |c| c.ts).is_ok() => listed.push(r),
-                    Some(_) => self.report.dropped_triggers += 1,
-                    None => {}
+                    _ => self.report.dropped_triggers += 1,
                 }
             }
             if listed.is_empty() {

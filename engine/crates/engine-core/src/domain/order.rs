@@ -28,6 +28,9 @@ pub enum Reason {
     StopLoss,
     TimeExit,
     RiskClose,
+    /// The backtest closed a symbol that stopped trading or had no bar for
+    /// its stale limit (`docs/FIRST_PASSAGE.md` 3.10).
+    StaleClose,
     /// The account fell to its maintenance margin and everything was closed.
     Liquidation,
 }

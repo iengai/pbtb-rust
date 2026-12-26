@@ -165,6 +165,28 @@ fn default_maintenance_margin_rate() -> f64 {
     0.01
 }
 
+/// The symbols that stopped trading (`docs/FIRST_PASSAGE.md` 3.10), with
+/// the open time of their last 1h bar: that bar ends more than
+/// `stale_close_hours` before the end of the latest bar of any symbol. One
+/// ending closer to it is not counted, as its store may only lag.
+pub fn ended_symbols(data: &BacktestData, stale_close_hours: f64) -> Vec<(&str, Ms)> {
+    let limit = (stale_close_hours * HOUR_MS as f64) as Ms;
+    let Some(data_end) = data
+        .bars
+        .values()
+        .filter_map(|b| b.last())
+        .map(|b| b.ts)
+        .max()
+    else {
+        return Vec::new();
+    };
+    data.bars
+        .iter()
+        .filter_map(|(s, b)| Some((s.as_str(), b.last()?.ts)))
+        .filter(|&(_, ts)| data_end - ts > limit)
+        .collect()
+}
+
 fn default_stale_hours() -> f64 {
     24.0
 }
@@ -470,18 +492,8 @@ pub fn run_with(
     let mut cursor: BTreeMap<&str, usize> = BTreeMap::new();
     let mut prices: BTreeMap<String, f64> = BTreeMap::new();
     let mut last_bar_ts: BTreeMap<&str, Ms> = BTreeMap::new();
-    // A symbol whose bars end before the data does has stopped trading.
-    let data_end = data
-        .bars
-        .values()
-        .filter_map(|b| b.last())
-        .map(|b| b.ts)
-        .max();
-    let final_bar_ts: BTreeMap<&str, Ms> = data
-        .bars
-        .iter()
-        .filter_map(|(s, b)| Some((s.as_str(), b.last()?.ts)))
-        .filter(|&(_, ts)| Some(ts) < data_end)
+    let final_bar_ts: BTreeMap<&str, Ms> = ended_symbols(data, p.stale_close_hours)
+        .into_iter()
         .collect();
     let start = p.start_ms.div_euclid(HOUR_MS) * HOUR_MS;
 
@@ -1590,8 +1602,9 @@ impl Sim<'_> {
                 qty: pos.qty,
                 kind: OrderKind::Market,
                 reduce_only: true,
-                reason: Reason::RiskClose,
+                reason: Reason::StaleClose,
             };
+            let px = self.slipped(o.order_side, px);
             self.fill(&o, pos.qty, px, self.p.taker_fee, t);
             self.report.stale_closes += 1;
         }

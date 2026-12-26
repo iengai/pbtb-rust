@@ -299,6 +299,7 @@ fn meta(plan: &Plan, data_end_ms: Ms, runup_checks_without_minutes: u64) -> Resu
         "warmup_days": plan.warmup_days,
         "jitter": jitter,
         "data": {"source": "bybit-linear", "end_ms": data_end_ms},
+        "ended_symbols": engine_backtest::ended_symbols(plan.data, p.stale_close_hours),
         "missing_columns": [],
         "notes": notes,
     });
@@ -447,6 +448,7 @@ mod tests {
         let m: Value = serde_json::from_str(&meta).unwrap();
         assert_eq!(m["jitter"]["kind"], "first_leg_price");
         assert_eq!(m["maintenance_margin"]["rate"], FALLBACK_RATE);
+        assert_eq!(m["ended_symbols"], json!([]));
     }
 
     #[test]

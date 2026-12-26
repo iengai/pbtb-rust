@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use engine_backtest::{
-    BacktestData, BacktestError, Replay, ReplayBlocks, ReplayFill, SimParams, run, run_with,
+    BacktestData, BacktestError, Replay, ReplayBlocks, ReplayFill, SimParams, ended_symbols, run,
+    run_with,
 };
 use engine_core::domain::market::{
     Candle, HOUR_MS, Instrument, MINUTE_MS, MarginTier, Ms, OrderSide, Side,
@@ -274,22 +275,43 @@ fn a_symbol_whose_bars_end_before_the_data_is_closed_at_the_next_hour() {
         json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
         json!({}),
     );
-    // A stops after hour 3; B trades on, so A has stopped, not the data.
-    let mut d = data(&[(100.0, 101.0, 99.0, 90.0)]);
-    let b: Vec<Candle> = (0..10).map(|h| bar(h, 50.0, 50.0, 50.0, 50.0)).collect();
-    d.bars.insert("B".into(), b);
-    let mut other = d.instruments[0].clone();
-    other.symbol = "B".into();
-    d.instruments.push(other);
-    let r = run(&c, &d, &params(6, 1000.0)).unwrap();
+    // A stops after hour 3; B trades on for more than the stale limit
+    // after it, so A has stopped, not the data.
+    let with_b = |hours: i64| {
+        let mut d = data(&[(100.0, 101.0, 99.0, 90.0)]);
+        let b: Vec<Candle> = (0..hours).map(|h| bar(h, 50.0, 50.0, 50.0, 50.0)).collect();
+        d.bars.insert("B".into(), b);
+        let mut other = d.instruments[0].clone();
+        other.symbol = "B".into();
+        d.instruments.push(other);
+        d
+    };
+    let mut p = params(6, 1000.0);
+    p.taker_fee = 0.001;
+    p.slippage = 0.01;
+    let d = with_b(40);
+    assert_eq!(
+        ended_symbols(&d, p.stale_close_hours),
+        vec![("A", 3 * HOUR_MS)]
+    );
+    let r = run(&c, &d, &p).unwrap();
     let close = r
         .fills
         .iter()
-        .find(|f| f.symbol == "A" && f.reason == Reason::RiskClose)
+        .find(|f| f.symbol == "A" && f.reason == Reason::StaleClose)
         .expect("A is closed");
     assert_eq!(close.ts, 4 * HOUR_MS);
-    assert!((close.price - 90.0).abs() < 1e-9);
-    assert!(r.stale_closes >= 1);
+    // The short buys back at the last close, slipped, with the taker fee.
+    assert!((close.price - 90.0 * 1.01).abs() < 1e-9);
+    assert!((close.fee - close.qty * close.price * 0.001).abs() < 1e-9);
+    assert_eq!(r.stale_closes, 1);
+
+    // Data that runs on for less than the stale limit after A's last bar
+    // may only lag: A is not treated as stopped.
+    let d = with_b(20);
+    assert!(ended_symbols(&d, p.stale_close_hours).is_empty());
+    let r = run(&c, &d, &p).unwrap();
+    assert_eq!(r.stale_closes, 0);
 }
 
 #[test]
@@ -1347,6 +1369,12 @@ fn triggers_without_minutes_or_bars_are_counted() {
     let r = run(&c, &d, &params(3, 1000.0)).unwrap();
     assert!(r.fills.is_empty());
     assert_eq!(r.dropped_triggers, 1);
+    // So does a symbol without any bars.
+    d.triggers[0].due_ts = trig(5, 110.0, 110.0).due_ts;
+    d.triggers[0].symbol = "Z".into();
+    let r = run(&c, &d, &params(1, 1000.0)).unwrap();
+    assert!(r.fills.is_empty());
+    assert_eq!(r.dropped_triggers, 1);
 
     let plain = cfg(
         json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
@@ -1452,6 +1480,43 @@ fn a_trigger_after_an_earlier_one_fell_due_is_not_pending() {
             ("A", Reason::Entry, a2.due_ts),
         ]
     );
+}
+
+#[test]
+fn a_trigger_at_or_before_an_earlier_ones_due_time_is_pending() {
+    let c = spike_cfg(json!({}), json!({ "take_profit": 0.05 }));
+    let mut d = data(&[(100.0, 100.0, 95.0, 100.0)]);
+    let mut b = d.instruments[0].clone();
+    b.symbol = "B".into();
+    d.instruments.push(b);
+    let bars = d.bars["A"].clone();
+    d.bars.insert("B".into(), bars);
+    // As above, but A's second trigger fires at the first one's due time
+    // (pending, skipped) or a millisecond after it (judged), and falls due
+    // in minute 6, after B's take-profit frees the slot.
+    let mut tb = trig(1, 110.0, 100.0);
+    tb.symbol = "B".into();
+    let a1 = trig(5, 110.0, 100.0);
+    let mut b_min = vec![(100.0, 100.0, 100.0, 100.0); 60];
+    b_min[6] = (100.0, 100.0, 95.0, 100.0);
+    let m = MinutesOf(BTreeMap::from([
+        ("A", vec![(100.0, 100.0, 100.0, 100.0); 60]),
+        ("B", b_min),
+    ]));
+    let a_entries = |after: Ms| {
+        let mut d = d.clone();
+        let mut a2 = a1.clone();
+        a2.ts = a1.due_ts + after;
+        a2.due_ts = 3 * HOUR_MS + 6 * MINUTE_MS + 3_000;
+        d.triggers = vec![tb.clone(), a1.clone(), a2];
+        let r = run_with(&c, &d, &params(1, 1000.0), Some(&m)).unwrap();
+        r.fills
+            .iter()
+            .filter(|f| f.symbol == "A" && f.reason == Reason::Entry)
+            .count()
+    };
+    assert_eq!(a_entries(0), 0, "due_ts == ts is still pending");
+    assert_eq!(a_entries(1), 1);
 }
 
 #[test]
