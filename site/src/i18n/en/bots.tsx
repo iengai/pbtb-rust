@@ -178,7 +178,7 @@ export const bots = {
     hint: "Priced at Bybit's live mark price, before closing fees. Percentages are against the entry value, without leverage.",
   },
 
-  // --- BotDetail: a paper bot's simulated trades ---
+  // --- BotDetail: a real account's trades ---
   liveFills: {
     title: "Trade history",
     hint: (time: string) =>
@@ -187,6 +187,8 @@ export const bots = {
     none: "No trades in the last two years.",
     unread: "Nothing has been read from the exchange yet. A new account takes a few minutes; Hyperliquid accounts are not supported yet.",
   },
+
+  // --- BotDetail: a paper bot's simulated trades ---
   paperFills: {
     hint: "Simulated fills and funding: they never reach the exchange, so this is the only record of them. Press a coin to see it alone, and again for all of them.",
     loading: "trade history",

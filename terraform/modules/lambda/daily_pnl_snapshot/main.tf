@@ -13,7 +13,7 @@ module "base" {
 
   # In-VPC so outbound Bybit calls egress via the NAT instance's fixed EIP (the
   # read-only keys are IP-whitelisted). S3/DynamoDB are reached over that same
-  # egress; the daily volume is tiny.
+  # egress; the volume is small, the five-minute trade refresh included.
   subnet_ids         = var.subnet_ids
   security_group_ids = var.security_group_ids
 
@@ -66,7 +66,7 @@ resource "aws_iam_role_policy" "dynamodb" {
 }
 
 # Read each bot's api-keys.json from the bot-configs bucket; read/write the
-# per-bot series, the private incremental state and the private showcase copies
+# per-bot series, the recorded trades, the private incremental state and the private showcase copies
 # on the separate chart bucket, write the public showcase artifacts, and
 # remove a showcase artifact under its public prefix when a bot leaves the page.
 resource "aws_iam_role_policy" "s3" {
