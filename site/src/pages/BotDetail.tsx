@@ -113,7 +113,7 @@ function BotPage({ id }: { id: string }) {
 
   const d = bot.data;
   const head = d ?? listed;
-  const series = fetched === undefined ? (listed?.returns ?? undefined) : fetched;
+  const series = fetched ?? listed?.returns ?? fetched;
   const win = useMemo<ChartWindow | null>(() => (series ? selectWindow(series, range) : null), [series, range]);
   const ok = win?.kind === "ok" ? win : null;
   const label = rangeLabel(ok ? ok.stats.label : { kind: "range", k: RANGES[range]!.k });

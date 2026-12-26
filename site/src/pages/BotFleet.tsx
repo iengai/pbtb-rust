@@ -52,6 +52,11 @@ export function BotFleet() {
     have.current = null;
     reload();
   }, [reload]);
+  // An id is the bot's name, so a later bot may take it: it is held back only
+  // until an answer without it has come.
+  useEffect(() => {
+    if (gone && data && !data.some((b) => b.bot_id === gone)) setGone(null);
+  }, [data, gone]);
   const bots = useMemo(() => data?.filter((b) => b.bot_id !== gone) ?? null, [data, gone]);
   const fleet: Fleet = { data: bots, error, loading, reload, refresh, drop: setGone, range, setRange };
   return <Outlet context={fleet} />;
@@ -78,7 +83,7 @@ export function BotRail({ id }: { id: string }) {
     [data, range],
   );
 
-  const ready = bots != null;
+  const listed = bots?.some((b) => b.bot_id === id);
   useEffect(() => {
     const rail = box.current;
     const here = rail?.querySelector('[aria-current="page"]')?.getBoundingClientRect();
@@ -86,7 +91,7 @@ export function BotRail({ id }: { id: string }) {
     const view = rail.getBoundingClientRect();
     if (here.left < view.left || here.right > view.right) rail.scrollLeft += here.left - view.left - (view.width - here.width) / 2;
     if (here.top < view.top || here.bottom > view.bottom) rail.scrollTop += here.top - view.top - (view.height - here.height) / 2;
-  }, [id, ready]);
+  }, [id, listed]);
 
   // The open tab goes along, so one zone can be compared from bot to bot.
   const tab = query.get("tab");
@@ -119,7 +124,10 @@ export function BotRail({ id }: { id: string }) {
                         to={{ pathname: `/bots/${encodeURIComponent(b.bot_id)}`, search }}
                         className={({ isActive }) => (isActive ? "on" : "")}
                         title={`${b.name} · ${t.bots.status[b.status]}`}
-                        onClick={() => window.scrollTo(0, 0)}
+                        onClick={(e) => {
+                          // A press that opens a new tab leaves this page where it is.
+                          if (!(e.metaKey || e.ctrlKey || e.shiftKey)) window.scrollTo(0, 0);
+                        }}
                       >
                         <StatusSign status={b.status} />
                         <span className="ellipsis">{b.name}</span>
