@@ -10,3 +10,4 @@ engine-core = { path = "../engine-core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+blake2 = "0.10"
