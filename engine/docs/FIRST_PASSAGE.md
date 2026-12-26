@@ -26,6 +26,9 @@ file (4.2). Its numbers are footnoted and are never pooled with conforming ones.
 - All times are UTC, in milliseconds since the epoch. A 1m bar is identified by its open time.
   "Day N" is `start_ms + N * 86_400_000`.
 - Prices are Bybit linear last-trade prices from 1m bars. Mark price is not used (section 11).
+- The 1m bars are built from the exchange's public trade records. A trade belongs to the minute that
+  contains its timestamp, which is not rounded, and a traded minute opens at its first trade. The
+  exchange's own klines open at the previous close instead and include it in their range.
 - A minute in which a symbol did not trade is a bar at the last trade price before it, with no range and no
   volume, as in the exchange's own klines. It is never filled from a later trade. It is a bar like any
   other: an order that was already passed when it was placed fills in it (3.6), and a time limit can end
@@ -99,7 +102,8 @@ of the same minute sees the wallet and the positions as the earlier fills left t
   its symbol adds 1 to `no_funding_positions`, once.
 - No minimum order notional is modelled. The instrument's minimum quantity is: an opening order below it
   is skipped and counted in `skipped_min_qty`. Quantities are rounded to the quantity step. Prices are not
-  rounded to the tick size.
+  rounded to the tick size: a level is compared with the bar's extreme as the decision code computes it,
+  in double precision and without a tolerance (limit 8).
 
 3.7 **Leverage and margin.** The account leverage `L` is a required input and is recorded per run. An
 order that opens or adds to a position is refused when the open notional at current prices plus the
@@ -130,7 +134,8 @@ close (3.6). A simulator may add the taker fee to the requirement.
   its orders rest from the next hour.
 
 Counters, in (symbol, hour) pairs with an open position: `held_hours` counts all of them, `hourly_hours`
-those resolved on the 1h bar, `gap_hours` those with no bar at all although the symbol has later bars. The
+those resolved on the 1h bar, `gap_hours` those with no bar at all in a symbol that has later bars or that
+is not treated as stopped (3.10: a store that ends within `stale_close_hours` of the end of the data). The
 hour of a symbol's first bar and the hour of its last bar (listing, delisting) are not counted in
 `hourly_hours`, because their missing minutes never existed.
 
@@ -549,7 +554,12 @@ Rules:
 6. A timed entry is not tested in its entry minute. This hides at most one minute of adverse move on a new
    position.
 7. Market entries fill at the last trade price. The spread is modelled only through `slippage`.
-8. Prices are not rounded to the tick size.
+8. Prices are not rounded to the tick size. A live bot rounds a limit price to the nearest tick. Here the
+   unrounded level is compared, so an order whose tick price the bar only just reaches can stay unfilled:
+   the level lies a fraction of a tick beyond that price, or equals it up to the last binary digit of the
+   multiplication. In the six acceptance sets this was the first difference from the reference engine,
+   which fills within 1e-7 of a level, at 6 events (4 of them exact touches). The order filled 1 to 10
+   minutes later at the same price every time.
 9. Hours without 1m data are resolved on 1h bars. Such runs are provisional. In such an hour a symbol's
    orders are decided once, its fills are booked after the other symbols' minutes, and the extra
    liquidation test puts every position at its extreme of the whole hour, so a liquidation comes earlier
@@ -575,15 +585,22 @@ Rules:
 14. Inside a minute, events follow the order of 3.5 and not their true times. A timed entry can take a slot
     or margin that a take-profit of the same minute freed, even when the entry was due first, and a trigger
     is judged with the account of the minute's start. A time-limit exit is booked at the minute's close,
-    after a timed entry of the same minute, so that entry cannot use the slot the exit frees. Symbols are
-    taken in the order of their names, which has no meaning on the exchange.
+    after a timed entry of the same minute, so that entry cannot use the slot the exit frees. The live loop
+    has the same order: it decides a time limit on closed minutes, so its exit goes out a few seconds after the
+    close of the minute in which the limit falls. An add is tested before the take-profits and the time
+    exits of its minute, so it cannot use the margin they free and fills a bar later. Symbols are taken in
+    the order of their names, which has no meaning on the exchange: when two adds of one minute compete for
+    the last margin, the name decides. In the six acceptance sets these were the first difference from the
+    reference engine at 4, 5 and 1 events.
 15. A resting order fills as soon as the price touches its level. The queue at that price is not modelled,
     so a take-profit can fill here on a touch that would not have filled it on the exchange. For the same
     reason a resting order whose level equals the price of a minute without trades fills in that minute.
 16. A delisted contract is settled at the close of its last 1h bar in the store. The exchange settles at
     the average index price of the last 30 minutes before the delisting and charges the trading fee, and
     the store may lack the last, partial hour. The contract can be entered here until its last bar,
-    although the exchange may stop new positions earlier.
+    although the exchange may stop new positions earlier. In the acceptance sets the archive's last trade
+    lies at most 1.1 hours before such a close (2 minutes at the median), and where it has trades after
+    the store's last bar (4 symbols) the last one is within 0.22% of that bar's close.
 
 ## 12. Differences from the reference engine
 
@@ -618,20 +635,20 @@ before; class changes at day 90 and day 180):
 | 7 | 1.0000 | 2 / 1 / 137 | 0, 0 |
 | 8 (approximation) | 1.0000 | 0 / 0 / 140 | 0, 1 |
 
-Closing run, backtest against the reference engine with rows 1 to 7, 10 and 11 aligned (row 1 on the
-reference side: a stopped symbol closes at the first minute after the last 1h bar of the backtest's store):
+Closing run: six acceptance sets of 204 weekly starts each (acceptance set A and five more configurations),
+every held coin-day on 1m bars built from the exchange's trade records, the backtest against the reference
+engine with rows 1 to 7, 10 and 11 aligned and its minutes taken from the backtest's bars:
 
-- same class at day 90 in 193 of 194 complete runs (the difference is from row 8), and at day 180 in 181 of
-  181;
-- equity at day 90, 140 runs alive in both: median ratio 1.0000, 81 higher and 59 lower (sign test p 0.076);
-- the 120 runs whose fills are identical and that end together book the same funding to within 0.001 U, and
-  the 150 runs that end together book funding within 0.1% of each other;
-- of 115 liquidations in both, 114 fall in the same minute or in the hour whose open the backtest stamps
-  (with the row 8 approximation on the reference side);
-- the 108 starts whose fills are identical over the first 90 days have the same equity at day 90 to within
-  1e-4;
-- of the 55 starts whose fills differ within 180 days, every first differing fill has a cause: row 8, the
-  price of a delisting close inside the partial last hour, a minute without trades, a level touched within
-  1e-7 (rounding), the reference engine's margin at the limit, or its valuation at the current minute's
-  close inside a minute. The causes outside rows 1 to 11 are the reference engine's, and the hour-bar
-  results of row 8 are not used (11).
+- same class in 1,164 of 1,164 comparisons at day 90 and in 1,086 of 1,086 at day 180;
+- 226 of the 1,224 starts differ somewhere in their fills, and they begin at 16 distinct events, each in a
+  class declared before the run: a level within 1e-7 of the bar's extreme (6, limit 8), a time-limit exit
+  and an entry in the same minute (4, limit 14), an exit that frees margin for an add of the same minute
+  (5, limit 14), two adds for the last margin taken in name order (1, limit 14). No other cause;
+- equity at day 90 of the runs whose fills differ: the largest median ratio by event is 1.00006;
+- the runs whose fills are identical book the same funding to within 0.0002% and the same entries, and the
+  runs identical over the first 90 days have the same equity at day 90 to within 1e-4;
+- of the liquidations in both, all fall in the same minute in five sets and 59 of 61 in the sixth (two
+  entries of one instant sized apart);
+- `hourly_hours`, `gap_hours`, `dropped_triggers` and `provisional` are 0 in every run.
+
+The runs use the reference engine's flat 2% maintenance margin; they are acceptance runs, not results.

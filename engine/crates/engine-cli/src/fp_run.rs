@@ -388,16 +388,27 @@ mod tests {
                 }
             })
             .collect();
+        // BUSDT stopped trading before the warm-up of either start.
+        let ended_at = monday - 6 * DAY_MS;
+        let b_bars: Vec<Candle> = bars
+            .iter()
+            .filter(|b| b.ts <= ended_at)
+            .copied()
+            .collect();
+        let instrument = |symbol: &str| Instrument {
+            symbol: symbol.into(),
+            listed_ms: 0,
+            min_qty: 0.0,
+            qty_step: 0.0,
+            margin_tiers: Vec::new(),
+        };
         let data = BacktestData {
             triggers: Vec::new(),
-            instruments: vec![Instrument {
-                symbol: "AUSDT".into(),
-                listed_ms: 0,
-                min_qty: 0.0,
-                qty_step: 0.0,
-                margin_tiers: Vec::new(),
-            }],
-            bars: BTreeMap::from([("AUSDT".to_string(), bars)]),
+            instruments: vec![instrument("AUSDT"), instrument("BUSDT")],
+            bars: BTreeMap::from([
+                ("AUSDT".to_string(), bars),
+                ("BUSDT".to_string(), b_bars),
+            ]),
             funding: BTreeMap::new(),
         };
         let base: SimParams = serde_json::from_value(json!({
@@ -448,7 +459,7 @@ mod tests {
         let m: Value = serde_json::from_str(&meta).unwrap();
         assert_eq!(m["jitter"]["kind"], "first_leg_price");
         assert_eq!(m["maintenance_margin"]["rate"], FALLBACK_RATE);
-        assert_eq!(m["ended_symbols"], json!([]));
+        assert_eq!(m["ended_symbols"], json!([["BUSDT", ended_at]]));
     }
 
     #[test]

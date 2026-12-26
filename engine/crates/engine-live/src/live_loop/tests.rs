@@ -161,12 +161,12 @@ async fn a_fill_during_the_starts_reads_gets_its_stop_before_they_end() {
         "version": 1, "name": "s", "side": "short",
         "features": {}, "universe": {}, "score": {"terms": []},
         "entry": {"top_n": 1, "spike": {
-            "rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6, "minute_lows_above": 0.05,
-            "max_runup": {"days": 14, "limit": 0.6}
+            "rise": 0.12, "window_seconds": 540, "check_seconds": 2, "delay_seconds": 4, "minute_lows_above": 0.04,
+            "max_runup": {"days": 10, "limit": 0.7}
         }},
-        "ladder": {"initial": {"balance_fraction": 0.18}, "max_legs": 1},
-        "exit": {"scale_out": {"step": 0.03, "parts": 3, "readd": 0.02}, "stop_loss": 1.0},
-        "risk": {"max_positions": 8}
+        "ladder": {"initial": {"balance_fraction": 0.15}, "max_legs": 1},
+        "exit": {"scale_out": {"step": 0.025, "parts": 2, "readd": 0.015}, "stop_loss": 0.9},
+        "risk": {"max_positions": 6}
     }))
     .unwrap();
     let fake = Arc::new(Fake::default());
