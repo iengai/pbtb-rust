@@ -13,7 +13,9 @@
 //! way a live runner does, so a take-profit follows the new average at once.
 //! Decisions on entries stay hourly, except for `entry.every_minute`
 //! symbols, which are walked every hour and may open at any minute's close
-//! (a pullback or band reached inside the minute: there, `entry_trigger`).
+//! (a pullback or band reached inside the minute: there, `entry_trigger`),
+//! and `entry.spike` triggers from [`BacktestData::triggers`], judged at the
+//! start of their minute and opened in the minute of their `due_ts`.
 //! Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
 //!
@@ -48,13 +50,15 @@ use engine_core::domain::market::{
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Fill, IntrabarSource};
-use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger};
+use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
 use engine_core::usecase::matching::{BarFill, Liquidity, match_bar};
 use serde::{Deserialize, Serialize};
 
 pub mod first_passage;
+mod triggers;
 
 pub use first_passage::jitter;
+pub use triggers::{SpikePlan, TriggerRow};
 
 /// Hourly bars per symbol, sorted by `ts`, including history before `start_ms`
 /// for indicator warm-up.
@@ -66,6 +70,10 @@ pub struct BacktestData {
     /// symbol without any pays none.
     #[serde(default)]
     pub funding: BTreeMap<String, Vec<(Ms, f64)>>,
+    /// `entry.spike`'s jumps from a trigger file, sorted by (`ts`,
+    /// `symbol`); a spike config without them never enters.
+    #[serde(default)]
+    pub triggers: Vec<TriggerRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -252,6 +260,13 @@ pub struct Report {
     /// for their symbol, each counted once.
     #[serde(default)]
     pub no_funding_positions: u64,
+    /// Triggers whose symbol had no 1h bar in the hour of their due time.
+    #[serde(default)]
+    pub dropped_triggers: u64,
+    /// `max_runup` checks made without the 1m candles of the trigger's
+    /// hour, which leave that hour out of the low.
+    #[serde(default)]
+    pub runup_checks_without_minutes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -283,6 +298,8 @@ pub enum BacktestError {
     Replay(usize, &'static str),
     #[error("a first-passage run needs max_leverage")]
     NoLeverage,
+    #[error("trigger {0}: {1}")]
+    Trigger(usize, &'static str),
 }
 
 /// A symbol matched on its hour bar, with the take-profits that wait for
@@ -352,6 +369,11 @@ struct Sim<'a> {
     /// (symbol, legs held) already in `skipped_min_qty`; a symbol's entries
     /// are cleared when it opens or closes a position.
     min_qty_counted: Vec<(String, u32)>,
+    triggers: &'a [TriggerRow],
+    /// The first trigger not yet judged.
+    trigger_next: usize,
+    /// Triggers that passed, waiting for their due time.
+    pending: Vec<TriggerRow>,
 }
 
 /// The plan at `now` with the given latest prices; every walked symbol takes
@@ -424,6 +446,22 @@ pub fn run_with(
         }
     }
     replay.sort_by_key(|f| f.ts);
+    if !data.triggers.is_empty() && cfg.entry.spike.is_none() {
+        return Err(BacktestError::Trigger(0, "triggers need entry.spike"));
+    }
+    for (i, w) in data.triggers.windows(2).enumerate() {
+        if (w[0].ts, &w[0].symbol) > (w[1].ts, &w[1].symbol) {
+            return Err(BacktestError::Trigger(i + 1, "not sorted by (ts, symbol)"));
+        }
+    }
+    for (i, r) in data.triggers.iter().enumerate() {
+        if r.due_ts < r.ts || !(r.price > 0.0 && r.due_price > 0.0) {
+            return Err(BacktestError::Trigger(
+                i,
+                "due_ts before ts, or a price not > 0",
+            ));
+        }
+    }
     let mut features = FeatureStore::new(&cfg.features);
     let mut cursor: BTreeMap<&str, usize> = BTreeMap::new();
     let mut prices: BTreeMap<String, f64> = BTreeMap::new();
@@ -481,6 +519,9 @@ pub fn run_with(
         last_funding: BTreeMap::new(),
         funding_gap_counted: Vec::new(),
         min_qty_counted: Vec::new(),
+        triggers: &data.triggers,
+        trigger_next: data.triggers.partition_point(|r| r.ts < p.start_ms),
+        pending: Vec::new(),
     };
     let mut t = start;
     while t < p.end_ms {
@@ -557,11 +598,24 @@ pub fn run_with(
                 },
             )
         };
+        let spike = |acct: &Account, prices: &BTreeMap<String, f64>, now: Ms, due: &[String]| {
+            spike_entries(
+                cfg,
+                &DecisionInput {
+                    now,
+                    instruments: &data.instruments,
+                    prices,
+                    features: &features,
+                    account: acct,
+                },
+                due,
+            )
+        };
         let Resting {
             walked,
             hourly,
             hour_bar_held,
-        } = sim.match_resting(&plan, t, &live, &bar_at, intrabar, &replan)?;
+        } = sim.match_resting(&plan, t, &live, &bar_at, intrabar, &replan, &spike)?;
         if sim.report.liquidated_at.is_some() {
             sim.record_hour(t, 0.0, 0.0, 0.0);
             break;
@@ -601,6 +655,9 @@ pub fn run_with(
         // Every fill has a bar at its hour, so the paths above take them
         // all; this keeps any left from carrying into a later hour.
         sim.apply_replay(t + HOUR_MS, None);
+        // Entries due in an hour without a minute walk; a position they
+        // open has no resting orders until the next hour.
+        sim.execute_due(t + HOUR_MS, &prices, &spike, &|_| true);
 
         for (s, bars) in &data.bars {
             let Some(i) = cursor.get_mut(s.as_str()) else {
@@ -930,6 +987,7 @@ impl Sim<'_> {
     /// minute by minute, the others on their hour bar, whose adverse fills
     /// follow the walk. The hour-bar symbols come back with their
     /// take-profits not yet applied, for after the hour's liquidation test.
+    #[allow(clippy::too_many_arguments)]
     fn match_resting(
         &mut self,
         plan: &Plan,
@@ -938,6 +996,7 @@ impl Sim<'_> {
         bar_at: &dyn Fn(&str) -> Option<Candle>,
         intrabar: Option<&dyn IntrabarSource>,
         replan: &Replan,
+        spike: &SpikePlan,
     ) -> Result<Resting, BacktestError> {
         let mut by_symbol: BTreeMap<&str, Vec<Order>> = BTreeMap::new();
         for o in &plan.resting {
@@ -953,10 +1012,11 @@ impl Sim<'_> {
         // Every held symbol is walked, with or without resting orders, so
         // its extremes and closes reach the re-plans as they do in paper.
         // Resting orders of a symbol not held never fill.
-        // Symbols a replay fill opens this hour are walked too.
+        // Symbols a replay fill or a trigger may open this hour are walked too.
         let mut held: Vec<String> = self.acct.positions.keys().cloned().collect();
         held.extend(self.replay_symbols(t + HOUR_MS));
         held.extend(self.minute_entries.iter().cloned());
+        held.extend(self.trigger_symbols(t, t + HOUR_MS));
         held.sort();
         held.dedup();
         for symbol in held.iter().map(String::as_str) {
@@ -1031,8 +1091,10 @@ impl Sim<'_> {
         // Whole-hour fills come after the walk, so no minute's re-plan sees
         // them. Nothing in the walk touches an hour-bar symbol's position,
         // so its fills, matched on the position at the hour's start, hold.
-        if !walk.is_empty() {
-            self.match_minutes(t, live, walk, replan, hour_bar_held);
+        if walk.is_empty() {
+            self.judge_triggers(t + HOUR_MS, &|_| None);
+        } else {
+            self.match_minutes(t, live, walk, replan, spike, hour_bar_held);
             if self.report.liquidated_at.is_some() {
                 return Ok(Resting {
                     walked,
@@ -1191,10 +1253,12 @@ impl Sim<'_> {
     /// Walks the hour minute by minute across every symbol at once, as
     /// paper trading does, so no decision sees a later minute of another
     /// symbol (hour-bar symbols keep their position from the hour's start
-    /// until it ends). Each minute: every symbol's adverse-path fills (adds, stops);
+    /// until it ends). Each minute: the triggers of the minute are judged;
+    /// every symbol's adverse-path fills (adds, stops);
     /// the liquidation test at the minute's extremes, which ends the walk
     /// when it liquidates; the take-profits of symbols without an adverse
-    /// fill; replay fills inside the minute; the minute's close equity; then
+    /// fill; replay fills inside the minute; due trigger entries of walked
+    /// symbols; the minute's close equity; then
     /// one plan at the close: every walked symbol's reduce-only market
     /// orders (stops, risk closes, trailing exits) execute there, and
     /// symbols that filled, or whose timed exits may move there, take its
@@ -1205,6 +1269,7 @@ impl Sim<'_> {
         live: &BTreeMap<String, f64>,
         mut walk: Vec<Walk>,
         replan: &Replan,
+        spike: &SpikePlan,
         hour_close_follows: bool,
     ) {
         let mut prices = live.clone();
@@ -1212,6 +1277,14 @@ impl Sim<'_> {
         let mut ts = t;
         while ts < t + HOUR_MS {
             let close_ts = ts + MINUTE_MS;
+            {
+                let minutes_of = |s: &str| {
+                    walk.iter()
+                        .find(|w| w.symbol == s)
+                        .map(|w| w.minutes.clone())
+                };
+                self.judge_triggers(close_ts, &minutes_of);
+            }
             let mut filled = Vec::new();
             let mut favourable: Vec<(usize, Vec<BarFill>)> = Vec::new();
             let held_at_open: Vec<bool> = walk
@@ -1277,6 +1350,16 @@ impl Sim<'_> {
                 // liquidation test, since the candle may hold prices from
                 // before it, and before the re-plan at the close.
                 if self.apply_replay(close_ts, Some(&w.symbol)) {
+                    filled.push(k);
+                }
+            }
+            // Trigger entries due in this minute, after its liquidation test;
+            // their exits rest from the close.
+            // A symbol not walked opens after the hour instead, so that
+            // the walk never values a position it has no candles for.
+            let walked = |s: &str| walk.iter().any(|w| w.symbol == s);
+            for s in self.execute_due(close_ts, &prices, spike, &walked) {
+                if let Some(k) = walk.iter().position(|w| w.symbol == s) {
                     filled.push(k);
                 }
             }

@@ -212,7 +212,7 @@ impl<'a> Scorer<'a> {
         }
         let mut cfg = StrategyConfig::from_json(&cfg_json.to_string())?;
         if cfg.entry.spike.is_some() {
-            anyhow::bail!("entry.spike runs on paper only: the backtest has no ticker snapshots");
+            anyhow::bail!("entry.spike needs a trigger file: use pbtb-bt fp-run --triggers");
         }
         if let (Some(k), Some(s)) = (t.seed, cfg.entry.sessions.as_mut()) {
             s.seed = k;
@@ -597,6 +597,7 @@ mod tests {
             base,
             leader,
             data: BacktestData {
+                triggers: Vec::new(),
                 instruments: vec![Instrument {
                     symbol: "A".into(),
                     listed_ms: 0,

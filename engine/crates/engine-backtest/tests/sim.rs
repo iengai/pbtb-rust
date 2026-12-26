@@ -42,6 +42,7 @@ fn data(path: &[(f64, f64, f64, f64)]) -> BacktestData {
         bars.push(bar(3 + i as i64, o, hi, lo, c));
     }
     BacktestData {
+        triggers: Vec::new(),
         instruments: vec![Instrument {
             symbol: "A".into(),
             listed_ms: 0,
@@ -1140,7 +1141,9 @@ fn a_record_holds_event_times_snapshots_and_the_end() {
         horizon_max_days: 180,
         data_end_ms: 3 * HOUR_MS + 40 * DAY_MS,
     };
-    let row = run_record(&c, &d, &base, &labels, 3 * HOUR_MS, 0, None).unwrap();
+    let row = run_record(&c, &d, &base, &labels, 3 * HOUR_MS, 0, None)
+        .unwrap()
+        .cells;
     let h = header(180);
     let cell = |name: &str| row[h.iter().position(|c| *c == name).unwrap()].clone();
     assert_eq!(row.len(), h.len());
@@ -1202,4 +1205,161 @@ fn a_fixed_warm_up_ignores_older_bars() {
     p.warmup_ms = None;
     let older = run(&c, &low, &p).unwrap();
     assert_ne!(reasons(&older), reasons(&b));
+}
+
+fn spike_cfg(spike: serde_json::Value, exit: serde_json::Value) -> StrategyConfig {
+    let mut s =
+        json!({ "rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6 });
+    s.as_object_mut()
+        .unwrap()
+        .extend(spike.as_object().unwrap().clone());
+    let v = json!({
+        "version": 1, "name": "t", "side": "short",
+        "features": { "rise": { "kind": "rise_from_low", "hours": 2 } },
+        "universe": {},
+        "score": { "terms": [ { "feature": "rise", "weight": 1.0 } ] },
+        "entry": { "top_n": 1, "spike": s },
+        "ladder": { "initial": { "quote": 110.0 }, "max_legs": 1 },
+        "exit": exit,
+        "risk": { "max_positions": 1 }
+    });
+    StrategyConfig::from_json(&v.to_string()).unwrap()
+}
+
+fn trig(minute: i64, price: f64, due_price: f64) -> engine_backtest::TriggerRow {
+    let ts = 3 * HOUR_MS + minute * MINUTE_MS + 20_000;
+    engine_backtest::TriggerRow {
+        ts,
+        symbol: "A".into(),
+        price,
+        change_24h: Some(0.3),
+        facts: Default::default(),
+        due_ts: ts + 6_000,
+        due_price,
+    }
+}
+
+/// Hour 3 in minutes: flat at 100 to minute 4, 110 in minute 5 (low 100),
+/// then falling to 104 in minute 6.
+fn spike_minutes() -> Minutes {
+    let mut m = vec![(100.0, 100.0, 100.0, 100.0); 5];
+    m.push((100.0, 111.0, 100.0, 110.0));
+    m.push((110.0, 110.0, 104.0, 104.0));
+    m.resize(60, (104.0, 104.0, 104.0, 104.0));
+    Minutes(m)
+}
+
+#[test]
+fn a_trigger_enters_at_its_due_price_and_exits_from_the_next_minute() {
+    let c = spike_cfg(json!({}), json!({ "take_profit": 0.05 }));
+    let mut d = data(&[(100.0, 111.0, 100.0, 104.0)]);
+    // A second trigger on the same symbol while the first is pending is skipped.
+    d.triggers = vec![trig(5, 110.0, 110.0), trig(5, 110.0, 110.0)];
+    d.triggers[1].ts += 1_000;
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&spike_minutes())).unwrap();
+    // Short 1 at 110; minute 5's low of 100 came before the entry, so the
+    // take-profit at 104.5 waits for minute 6.
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 110.0), (Reason::TakeProfit, 104.5)]
+    );
+    assert_eq!(r.fills[0].ts, d.triggers[0].due_ts);
+    assert_eq!(r.fills[1].ts, 3 * HOUR_MS + 6 * MINUTE_MS);
+    assert_eq!(r.positions_opened, 1);
+
+    // Seed 2 moves the entry by the jitter keyed by the trigger's time.
+    let mut p = params(1, 1000.0);
+    p.jitter_seed = 2;
+    let j = run_with(&c, &d, &p, Some(&spike_minutes())).unwrap();
+    let e = engine_backtest::jitter(2, "A", d.triggers[0].ts);
+    assert!((j.fills[0].price - 110.0 * (1.0 + e)).abs() < 1e-9);
+}
+
+#[test]
+fn the_shared_filter_refuses_triggers() {
+    let d0 = data(&[(100.0, 111.0, 100.0, 104.0)]);
+    let run_one = |c: &StrategyConfig, t: engine_backtest::TriggerRow| {
+        let mut d = d0.clone();
+        d.triggers = vec![t];
+        run_with(c, &d, &params(1, 1000.0), Some(&spike_minutes())).unwrap()
+    };
+    let c = spike_cfg(json!({ "min_change_24h": 0.5 }), json!({}));
+    assert!(run_one(&c, trig(5, 110.0, 110.0)).fills.is_empty());
+    let mut unknown = trig(5, 110.0, 110.0);
+    unknown.change_24h = None;
+    let c = spike_cfg(json!({ "min_change_24h": 0.1 }), json!({}));
+    assert!(run_one(&c, unknown).fills.is_empty());
+    assert_eq!(run_one(&c, trig(5, 110.0, 110.0)).fills.len(), 1);
+    // Up 10% from the lowest bar of the last day: refused at a 5% limit.
+    let c = spike_cfg(
+        json!({ "max_runup": { "days": 1, "limit": 0.05 } }),
+        json!({}),
+    );
+    let r = run_one(&c, trig(5, 110.0, 110.0));
+    assert!(r.fills.is_empty());
+    assert_eq!(r.runup_checks_without_minutes, 0);
+    let c = spike_cfg(
+        json!({ "max_runup": { "days": 1, "limit": 0.2 } }),
+        json!({}),
+    );
+    assert_eq!(run_one(&c, trig(5, 110.0, 110.0)).fills.len(), 1);
+}
+
+#[test]
+fn triggers_without_minutes_or_bars_are_counted() {
+    let c = spike_cfg(
+        json!({ "max_runup": { "days": 1, "limit": 0.2 } }),
+        json!({}),
+    );
+    let mut d = data(&[(100.0, 111.0, 100.0, 104.0)]);
+    d.triggers = vec![trig(5, 110.0, 110.0)];
+    // On the hour bar: the run-up check leaves the trigger's hour out, and
+    // the entry fills at its due price after the hour.
+    let r = run(&c, &d, &params(1, 1000.0)).unwrap();
+    assert_eq!(reasons(&r), vec![(Reason::Entry, 110.0)]);
+    assert_eq!(r.runup_checks_without_minutes, 1);
+    // A due hour without a bar drops the trigger.
+    d.triggers[0].due_ts = 5 * HOUR_MS;
+    let r = run(&c, &d, &params(3, 1000.0)).unwrap();
+    assert!(r.fills.is_empty());
+    assert_eq!(r.dropped_triggers, 1);
+
+    let plain = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    assert!(run(&plain, &d, &params(1, 1000.0)).is_err());
+}
+
+#[test]
+fn a_trigger_on_a_symbol_not_walked_opens_after_the_hour() {
+    let c = spike_cfg(
+        json!({ "min_change_24h": 0.1 }),
+        json!({ "take_profit": 0.5 }),
+    );
+    let c = StrategyConfig::from_json(
+        &serde_json::to_string(&c)
+            .unwrap()
+            .replace("\"quote\":110.0", "\"quote\":1100.0"),
+    )
+    .unwrap();
+    let mut d = data(&[(100.0, 111.0, 100.0, 104.0)]);
+    let mut b = d.instruments[0].clone();
+    b.symbol = "B".into();
+    d.instruments.push(b);
+    let mut bars = d.bars["A"].clone();
+    bars[3] = bar(3, 100.0, 111.0, 100.0, 110.0);
+    d.bars.insert("B".into(), bars);
+    // A's trigger is refused (no 24h change) but walks A this hour; B has
+    // no minutes, so its entry waits for the hour's end instead of being
+    // valued at the previous close for the rest of the walk.
+    let mut a = trig(50, 104.0, 104.0);
+    a.change_24h = None;
+    let mut bt = trig(5, 110.0, 110.0);
+    bt.symbol = "B".into();
+    d.triggers = vec![bt, a];
+    let r = run_with(&c, &d, &params(1, 100.0), Some(&spike_minutes())).unwrap();
+    assert_eq!(reasons(&r), vec![(Reason::Entry, 110.0)]);
+    assert_eq!(r.fills[0].symbol, "B");
+    assert_eq!(r.t_200, None);
 }

@@ -377,7 +377,7 @@ Under pooling, runs are paired by (coin, start, seed) on the coins that both con
 comparison names those coins, and "a start that both have" means a start that both have on the same coin.
 A comparison without any pair prints n/a for every count and value, never 0.
 
-## 9. Entries from a trigger file (not yet implemented)
+## 9. Entries from a trigger file
 
 `entry.spike` reacts to second-level snapshots that the backtest does not have. Its entry events therefore
 come from a trigger file, and the backtest applies the shared filter and entry code to them.
@@ -414,13 +414,17 @@ Rules:
    definition: completed 1h bars and 1m bars before the trigger minute, within the configured number of
    days. Where the trigger hour has no 1m bars, the current hour is left out and the check is counted in
    `runup_checks_without_minutes`.
-4. The config's watch parameters must equal those in the file's meta. The backtest refuses otherwise, and
+4. The config's watch parameters must equal those in the file's meta (`watch.rise`,
+   `watch.window_seconds`, `watch.check_seconds`, `watch.delay_seconds`, and `watch.minute_lows_above`,
+   absent on both sides when not used). The backtest refuses otherwise, and
    a search does not vary them.
 5. A trigger is judged at the start of the minute that contains `ts`, with the account as it stands after
    the previous minute. It is skipped if its symbol is held or already pending. Otherwise the shared
    filter decides, with the file's facts and the run-up low.
 6. A pending entry is executed in the minute that contains `due_ts`, at step 4 of 3.5. Pending entries are
-   taken in the order (`due_ts`, `ts`, `symbol`). The run-up is checked again as the live desk does. Then
+   taken in the order (`due_ts`, `ts`, `symbol`), except that an entry on a symbol without the hour's 1m
+   candles opens after the hour, with the account at the hour's end. The run-up is not checked again at the due time: the backtest's bars are complete when the trigger
+   is judged, so the live desk's second check would read the same window. Then
    the shared entry function decides (flat check, slots, gates, cooldown, caps, sizing).
 7. The entry fills at `due_price` with the taker fee, the slippage of 3.6 and the jitter factor of 3.9.
    Exits start with the next minute.

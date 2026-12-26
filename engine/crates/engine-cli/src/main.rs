@@ -59,6 +59,7 @@ use sha2::{Digest, Sha256};
 
 mod fp_run;
 mod report;
+mod triggers;
 
 #[derive(Parser)]
 #[command(
@@ -200,6 +201,10 @@ enum Cmd {
         funding: Option<PathBuf>,
         #[arg(long)]
         risk_limits: Option<PathBuf>,
+        /// `triggers.csv` (`.gz` allowed) for an `entry.spike` config, with
+        /// `triggers.meta.json` beside it (FIRST_PASSAGE section 9).
+        #[arg(long)]
+        triggers: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -322,6 +327,7 @@ fn main() -> Result<()> {
             sample,
             funding,
             risk_limits,
+            triggers,
             out,
         } => fp_run_cmd(&FpRunArgs {
             config: &config,
@@ -343,6 +349,7 @@ fn main() -> Result<()> {
             sample,
             funding: funding.as_deref(),
             risk_limits: risk_limits.as_deref(),
+            triggers: triggers.as_deref(),
             out: &out,
         }),
         Cmd::Report {
@@ -403,6 +410,7 @@ struct FpRunArgs<'a> {
     sample: String,
     funding: Option<&'a Path>,
     risk_limits: Option<&'a Path>,
+    triggers: Option<&'a Path>,
     out: &'a Path,
 }
 
@@ -410,9 +418,12 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
     let text =
         fs::read_to_string(a.config).with_context(|| format!("read {}", a.config.display()))?;
     let cfg = StrategyConfig::from_json(&text)?;
-    if cfg.entry.spike.is_some() {
-        bail!("entry.spike needs a trigger file, which fp-run does not read yet");
-    }
+    let triggers = match (cfg.entry.spike.as_ref(), a.triggers) {
+        (Some(spec), Some(path)) => Some(triggers::load(path, spec)?),
+        (None, None) => None,
+        (Some(_), None) => bail!("an entry.spike config needs --triggers"),
+        (None, Some(_)) => bail!("--triggers needs an entry.spike config"),
+    };
     if a.horizon_days <= 0 || a.warmup_days < 0 || a.capital <= 0.0 {
         bail!("--horizon-days and --capital must be > 0, --warmup-days >= 0");
     }
@@ -482,6 +493,10 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
         None => BTreeMap::new(),
     };
     let bt = BacktestData {
+        triggers: triggers
+            .as_ref()
+            .map(|t| t.rows.clone())
+            .unwrap_or_default(),
         instruments,
         bars,
         funding,
@@ -499,6 +514,7 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
         coins: a.coins.clone(),
         sample: a.sample.clone(),
         risk_limits_sha,
+        triggers_sha: triggers.as_ref().map(|t| t.sha256.clone()),
         funding: a.funding.is_some(),
     };
     fp_run::run(&plan, Some(&minute_store), a.out)
@@ -587,7 +603,7 @@ fn backtest(
     let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
     let cfg = StrategyConfig::from_json(&text)?;
     if cfg.entry.spike.is_some() {
-        bail!("entry.spike runs on paper only: the backtest has no ticker snapshots");
+        bail!("entry.spike needs a trigger file: use pbtb-bt fp-run --triggers");
     }
     if seeds.is_some() && cfg.entry.sessions.is_none() {
         bail!("--seeds needs entry.sessions in the config");
@@ -626,6 +642,7 @@ fn backtest(
         None => BTreeMap::new(),
     };
     let bt = BacktestData {
+        triggers: Vec::new(),
         instruments,
         bars,
         funding,
