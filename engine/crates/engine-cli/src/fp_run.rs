@@ -7,13 +7,14 @@ use std::path::Path;
 use std::thread;
 
 use anyhow::{Context, Result, bail};
-use engine_backtest::first_passage::{RunLabels, blake2b8, csv_cell, header, run_record};
+use engine_backtest::first_passage::{
+    JITTER_HALF_WIDTH, RunLabels, blake2b8, csv_cell, header, run_record,
+};
 use engine_backtest::{BacktestData, SimParams};
 use engine_core::domain::market::{DAY_MS, HOUR_MS, Ms};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::IntrabarSource;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 /// The maintenance margin rate of symbols without a tier table (3.4).
 pub const FALLBACK_RATE: f64 = 0.02;
@@ -23,8 +24,6 @@ pub struct Plan<'a> {
     pub cfg: &'a StrategyConfig,
     pub data: &'a BacktestData,
     pub base: SimParams,
-    /// `--params` as given, part of the config id.
-    pub extra: &'a Value,
     pub starts: Vec<Ms>,
     pub seeds: Vec<u64>,
     pub horizon_days: i64,
@@ -32,14 +31,32 @@ pub struct Plan<'a> {
     pub variant: String,
     pub coins: String,
     pub sample: String,
-    pub risk_limits: Option<&'a Path>,
+    /// SHA-256 of the risk-limit file, when tiers were loaded.
+    pub risk_limits_sha: Option<String>,
     pub funding: bool,
 }
 
-/// An opaque id equal for equal (config, simulation parameters, warm-up).
-pub fn config_id(cfg: &StrategyConfig, extra: &Value, warmup_days: i64) -> Result<String> {
-    let key =
-        json!({"config": serde_json::to_value(cfg)?, "params": extra, "warmup_days": warmup_days});
+/// An opaque id of the config and the simulation as it runs: every
+/// [`SimParams`] value apart from the start, end and seed (capital and
+/// warm-up included), the risk-limit file and whether funding is booked.
+pub fn config_id(
+    cfg: &StrategyConfig,
+    base: &SimParams,
+    risk_limits_sha: Option<&str>,
+    funding: bool,
+) -> Result<String> {
+    let params = SimParams {
+        start_ms: 0,
+        end_ms: 0,
+        jitter_seed: 0,
+        ..base.clone()
+    };
+    let key = json!({
+        "config": serde_json::to_value(cfg)?,
+        "params": serde_json::to_value(&params)?,
+        "risk_limits": risk_limits_sha,
+        "funding": funding,
+    });
     Ok(format!(
         "{:016x}",
         blake2b8(serde_json::to_string(&key)?.as_bytes())
@@ -57,11 +74,16 @@ pub fn data_end(data: &BacktestData) -> Ms {
 }
 
 /// Runs every (start, seed) in parallel and writes `<out>/runs.csv` and
-/// `<out>/meta.json`. Starts at or after the end of the data are left out
-/// and printed.
+/// `<out>/meta.json`. Starts at or after the end of the data are left out,
+/// and their count is printed to stderr.
 pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Result<()> {
     let end = data_end(plan.data);
-    let config_id = config_id(plan.cfg, plan.extra, plan.warmup_days)?;
+    let config_id = config_id(
+        plan.cfg,
+        &plan.base,
+        plan.risk_limits_sha.as_deref(),
+        plan.funding,
+    )?;
     let labels = RunLabels {
         variant: plan.variant.clone(),
         config_id: config_id.clone(),
@@ -130,9 +152,8 @@ pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Re
 
 fn meta(plan: &Plan, data_end_ms: Ms) -> Result<Value> {
     let p = &plan.base;
-    let margin = match plan.risk_limits {
-        Some(path) => {
-            let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let margin = match &plan.risk_limits_sha {
+        Some(sha) => {
             let fallback: Vec<&str> = plan
                 .data
                 .instruments
@@ -142,7 +163,7 @@ fn meta(plan: &Plan, data_end_ms: Ms) -> Result<Value> {
                 .collect();
             json!({
                 "kind": "tiers",
-                "file_sha256": format!("{:x}", Sha256::digest(&bytes)),
+                "file_sha256": sha,
                 "fallback_rate": p.maintenance_margin_rate,
                 "fallback_symbols": fallback,
             })
@@ -152,7 +173,7 @@ fn meta(plan: &Plan, data_end_ms: Ms) -> Result<Value> {
     let jitter = if plan.seeds.iter().all(|&s| s == 0) {
         json!({"kind": "none"})
     } else {
-        json!({"kind": "first_leg_price", "half_width": 0.0005, "hash": "blake2b-8"})
+        json!({"kind": "first_leg_price", "half_width": JITTER_HALF_WIDTH, "hash": "blake2b-8"})
     };
     let mut notes = Vec::new();
     if p.maintenance_margin_rate != FALLBACK_RATE {
@@ -187,9 +208,9 @@ fn meta(plan: &Plan, data_end_ms: Ms) -> Result<Value> {
 }
 
 /// `--starts`: `FROM..TO` for every Monday from FROM to TO, or a comma list
-/// of times.
+/// of Mondays 00:00 UTC; sorted, each once.
 pub fn parse_starts(s: &str, parse_time: impl Fn(&str) -> Result<Ms>) -> Result<Vec<Ms>> {
-    let out = match s.split_once("..") {
+    let mut out = match s.split_once("..") {
         Some((a, b)) => {
             engine_core::usecase::first_passage::mondays(parse_time(a)?, parse_time(b)?)
         }
@@ -203,15 +224,21 @@ pub fn parse_starts(s: &str, parse_time: impl Fn(&str) -> Result<Ms>) -> Result<
     if out.is_empty() {
         bail!("--starts names no start");
     }
+    // 1970-01-05 was a Monday.
+    if let Some(t) = out
+        .iter()
+        .find(|&&t| (t - 4 * DAY_MS).rem_euclid(7 * DAY_MS) != 0)
+    {
+        bail!("start {t} is not a Monday 00:00 UTC");
+    }
+    out.sort_unstable();
+    out.dedup();
     Ok(out)
 }
 
-/// The days of bars a run set needs: warm-up before the first start to
-/// the horizon after the last.
-pub fn load_window(starts: &[Ms], warmup_days: i64, horizon_days: i64) -> (Ms, Ms) {
-    let first = starts.iter().min().copied().unwrap_or(0);
-    let last = starts.iter().max().copied().unwrap_or(0);
-    (first - warmup_days * DAY_MS, last + horizon_days * DAY_MS)
+/// The first bar a run set needs: the warm-up before its first start.
+pub fn warmup_from(starts: &[Ms], warmup_days: i64) -> Ms {
+    starts.iter().min().copied().unwrap_or(0) - warmup_days * DAY_MS
 }
 
 #[cfg(test)]
@@ -240,7 +267,7 @@ mod tests {
         use engine_core::domain::market::{Candle, Instrument};
         use engine_core::usecase::first_passage::Source;
         use std::collections::BTreeMap;
-        // Two Monday starts on 60 days of a coin falling 1% a day.
+        // Two Monday starts on 80 days of a coin falling 1% a day.
         let monday = 4 * DAY_MS + 2800 * 7 * DAY_MS;
         let bars: Vec<Candle> = (0..80 * 24)
             .map(|h| {
@@ -267,7 +294,6 @@ mod tests {
             bars: BTreeMap::from([("AUSDT".to_string(), bars)]),
             funding: BTreeMap::new(),
         };
-        let extra = json!({"max_leverage": 10});
         let base: SimParams = serde_json::from_value(json!({
             "start_ms": 0, "end_ms": 1, "starting_balance": 100.0,
             "maintenance_margin_rate": FALLBACK_RATE, "warmup_ms": 3 * DAY_MS,
@@ -279,7 +305,6 @@ mod tests {
             cfg: &cfg,
             data: &data,
             base,
-            extra: &extra,
             starts: vec![monday, monday + 7 * DAY_MS],
             seeds: vec![0, 1],
             horizon_days: 180,
@@ -287,7 +312,7 @@ mod tests {
             variant: "t".into(),
             coins: "AUSDT".into(),
             sample: "test".into(),
-            risk_limits: None,
+            risk_limits_sha: None,
             funding: false,
         };
         let out = std::env::temp_dir().join(format!("pbtb-fp-run-{}", std::process::id()));
@@ -316,40 +341,40 @@ mod tests {
             parse_starts(&range, t).unwrap(),
             vec![from, from + week, from + 2 * week]
         );
-        assert_eq!(parse_starts("5, 9", t).unwrap(), vec![5, 9]);
+        let list = format!("{}, {from}, {from}", from + week);
+        assert_eq!(parse_starts(&list, t).unwrap(), vec![from, from + week]);
+        assert!(parse_starts(&(from + 1).to_string(), t).is_err());
         assert!(parse_starts("", t).is_err());
     }
 
     #[test]
-    fn config_id_changes_with_params_but_not_with_order() {
-        let cfg = StrategyConfig::from_json(
-            &json!({
-                "version": 1, "name": "t", "side": "short",
-                "features": { "rise": { "kind": "rise_from_low", "hours": 2 } },
-                "universe": {},
-                "score": { "terms": [ { "feature": "rise", "weight": 1.0 } ] },
-                "entry": { "top_n": 1 },
-                "ladder": { "initial": { "quote": 100.0 }, "max_legs": 1 },
-                "exit": {},
-                "risk": { "max_positions": 1 }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let a: Value = serde_json::from_str(r#"{"max_leverage": 5, "slippage": 0}"#).unwrap();
-        let b: Value = serde_json::from_str(r#"{"slippage": 0, "max_leverage": 5}"#).unwrap();
-        let c: Value = serde_json::from_str(r#"{"max_leverage": 3, "slippage": 0}"#).unwrap();
-        assert_eq!(
-            config_id(&cfg, &a, 45).unwrap(),
-            config_id(&cfg, &b, 45).unwrap()
-        );
-        assert_ne!(
-            config_id(&cfg, &a, 45).unwrap(),
-            config_id(&cfg, &c, 45).unwrap()
-        );
-        assert_ne!(
-            config_id(&cfg, &a, 45).unwrap(),
-            config_id(&cfg, &a, 30).unwrap()
-        );
+    fn config_id_follows_the_simulation_not_the_spelling() {
+        let cfg = short_cfg();
+        let p = |v: Value| -> SimParams {
+            let mut base = json!({"start_ms": 0, "end_ms": 1, "starting_balance": 100.0});
+            base.as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            serde_json::from_value(base).unwrap()
+        };
+        let id = |b: &SimParams| config_id(&cfg, b, None, false).unwrap();
+        let a = p(json!({"max_leverage": 5, "maintenance_margin_rate": 0.01}));
+        let same = p(json!({"max_leverage": 5.0}));
+        assert_eq!(id(&a), id(&same));
+        assert_ne!(id(&a), id(&p(json!({"max_leverage": 3}))));
+        let later = SimParams {
+            start_ms: 9,
+            end_ms: 99,
+            jitter_seed: 4,
+            ..a.clone()
+        };
+        assert_eq!(id(&a), id(&later));
+        assert_ne!(id(&a), config_id(&cfg, &a, Some("x"), false).unwrap());
+        assert_ne!(id(&a), config_id(&cfg, &a, None, true).unwrap());
+        let richer = SimParams {
+            starting_balance: 300.0,
+            ..a.clone()
+        };
+        assert_ne!(id(&a), id(&richer));
     }
 }

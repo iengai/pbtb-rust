@@ -55,6 +55,7 @@ use engine_data::{
     fill_minutes, fill_missing, load_bars, load_risk_limits, now_ms, parse_time,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 mod fp_run;
 mod report;
@@ -327,7 +328,12 @@ fn main() -> Result<()> {
             data: &data,
             minutes: &minutes,
             starts: fp_run::parse_starts(&starts, parse_time)?,
-            seeds: parse_seeds(&seeds)?,
+            seeds: {
+                let mut s = parse_seeds(&seeds)?;
+                s.sort_unstable();
+                s.dedup();
+                s
+            },
             horizon_days,
             capital,
             warmup_days,
@@ -425,6 +431,10 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
             bail!("--params may not set {k}; fp-run sets it");
         }
     }
+    // Replay fills keep their recorded prices, so the declared jitter would not hold.
+    if extra_obj.contains_key("replay") {
+        bail!("fp-run does not take replay fills");
+    }
     if !extra_obj.get("max_leverage").is_some_and(Value::is_number) {
         bail!("--params must set max_leverage (FIRST_PASSAGE 3.7)");
     }
@@ -441,12 +451,22 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
     let base: SimParams = serde_json::from_value(p).context("--params")?;
 
     let (store, src) = open(a.data)?;
-    let (lo, hi) = fp_run::load_window(&a.starts, a.warmup_days, a.horizon_days);
+    // Bars to the end of the store, so a run's last-bar and gap counts do
+    // not depend on the latest start of the set.
+    let lo = fp_run::warmup_from(&a.starts, a.warmup_days);
+    let hi = now_ms();
     let mut instruments = src.instruments()?;
     if !a.data.symbols.is_empty() {
         instruments.retain(|i| a.data.symbols.contains(&i.symbol));
     }
     let tiers = a.risk_limits.map(load_risk_limits).transpose()?;
+    let risk_limits_sha = a
+        .risk_limits
+        .map(|p| -> Result<String> {
+            let bytes = fs::read(p).with_context(|| format!("read {}", p.display()))?;
+            Ok(format!("{:x}", Sha256::digest(&bytes)))
+        })
+        .transpose()?;
     for i in &mut instruments {
         i.min_qty = store.meta.min_qty(&i.symbol);
         i.qty_step = store.meta.qty_step(&i.symbol);
@@ -471,7 +491,6 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
         cfg: &cfg,
         data: &bt,
         base,
-        extra: &extra,
         starts: a.starts.clone(),
         seeds: a.seeds.clone(),
         horizon_days: a.horizon_days,
@@ -479,7 +498,7 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
         variant: a.variant.clone().unwrap_or_else(|| cfg.name.clone()),
         coins: a.coins.clone(),
         sample: a.sample.clone(),
-        risk_limits: a.risk_limits,
+        risk_limits_sha,
         funding: a.funding.is_some(),
     };
     fp_run::run(&plan, Some(&minute_store), a.out)

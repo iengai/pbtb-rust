@@ -11,7 +11,7 @@ use engine_core::usecase::first_passage::COLUMNS;
 use crate::{BacktestData, BacktestError, Report, SimParams, run_with};
 
 /// Half the width of the first-leg jitter (3.9).
-const JITTER_HALF_WIDTH: f64 = 5e-4;
+pub const JITTER_HALF_WIDTH: f64 = 5e-4;
 
 /// The days whose close equity a record holds (`eq_d<N>`).
 const SNAPSHOT_DAYS: [i64; 5] = [30, 60, 90, 180, 365];
@@ -85,7 +85,6 @@ pub fn run_record(
         ..base.clone()
     };
     let r = run_with(cfg, data, &p, intrabar)?;
-    let capital = p.starting_balance;
     let ms = |t: Option<Ms>| t.map_or(String::new(), |t| t.to_string());
     let (end_ms, end_reason) = match r.liquidated_at {
         Some(t) => (t, "liquidated"),
@@ -155,7 +154,6 @@ pub fn run_record(
             u8::from(r.hourly_hours > 0 || r.gap_hours > 0).to_string(),
         ),
     ]);
-    debug_assert!(capital > 0.0);
     Ok(header(labels.horizon_max_days)
         .iter()
         .map(|c| {
