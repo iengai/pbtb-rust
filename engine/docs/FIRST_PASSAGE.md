@@ -422,7 +422,8 @@ Rules:
    the previous minute. It is skipped if its symbol is held or already pending. Otherwise the shared
    filter decides, with the file's facts and the run-up low.
 6. A pending entry is executed in the minute that contains `due_ts`, at step 4 of 3.5. Pending entries are
-   taken in the order (`due_ts`, `ts`, `symbol`). The run-up is not checked again at the due time: the backtest's bars are complete when the trigger
+   taken in the order (`due_ts`, `ts`, `symbol`), except that an entry on a symbol without the hour's 1m
+   candles opens after the hour, with the account at the hour's end. The run-up is not checked again at the due time: the backtest's bars are complete when the trigger
    is judged, so the live desk's second check would read the same window. Then
    the shared entry function decides (flat check, slots, gates, cooldown, caps, sizing).
 7. The entry fills at `due_price` with the taker fee, the slippage of 3.6 and the jitter factor of 3.9.
