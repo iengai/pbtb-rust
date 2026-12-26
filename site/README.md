@@ -13,7 +13,7 @@ No UI kit and no chart library: the charts are dependency-free SVG in
 Every page opens with the same picture (`components/Sea.tsx`): 0% is the
 surface of the water, a gain stands above it and a loss sinks below. A bot's
 line or bead is solid when it trades real money, dashed or hollow when its
-fills are simulated; coral is a loss or an alarm. A paper bot's open positions and trade list alone take an
+fills are simulated; coral is a loss or an alarm. A paper bot's open positions and the trade lists alone take an
 exchange's colours, green for a buy, a long or a gain and red for a sell, a short or a loss. A paper bot's page keeps the account's worth in view and
 puts positions, trades, returns and configuration in tabs under it; a real bot's page has no tabs. On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
@@ -158,7 +158,7 @@ showcase's, by each public file's latest switch, for everyone but the operator
 /overview`. Every other page requires a token; `/bots` opens with one `GET /overview` (bots, configs and
 curves: concurrent requests to an idle API each wait out a cold start) and then polls `GET /bots` every
 15 s; `/bots/:id` shares that list for its rail, and polls its bot and a paper bot's
-`GET /bots/{id}/paper-account` as often. The prices of a paper bot's positions come to the browser from
+`GET /bots/{id}/paper-account` as often. A real bot's trades (`GET /bots/{id}/live-fills`) are asked for every minute, though the collector reads the exchange only every five. The prices of a paper bot's positions come to the browser from
 Bybit's public WebSocket stream, not from the API. Return curves (`/returns`, and the chart on `/bots/:id`) come
 from `GET /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
 return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`,

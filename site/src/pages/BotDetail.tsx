@@ -36,8 +36,8 @@ import { useLang, useT } from "../i18n/locale";
 import { BotRail, useFleet } from "./BotFleet";
 import { GoLiveDialog } from "./GoLive";
 import { PaperDesk } from "./PaperDesk";
-import { PaperFillsCard } from "./PaperFills";
-import { loadPaperAccount, loadPaperFills, loadReturns } from "./returnsApi";
+import { LiveFillsCard, PaperFillsCard } from "./PaperFills";
+import { loadLiveFills, loadPaperAccount, loadPaperFills, loadReturns } from "./returnsApi";
 import { statusOf } from "../data/status";
 
 const POLL_MS = 15_000;
@@ -64,9 +64,11 @@ function BotPage({ id }: { id: string }) {
   const navigate = useNavigate();
   const bot = useLoad(() => api.getBot(id), `bot:${id}`, POLL_MS);
   // Asked for beside the bot rather than after it, so a slow connection waits
-  // once. Whether the bot is paper is only known from its own answer: a real
-  // one is refused with 409, and is not asked about again.
+  // once. Whether the bot is paper is only known from its own answer: the
+  // records of the other kind are refused with 409, and not asked for again.
   const real = bot.data?.paper === false;
+  const paper = bot.data?.paper === true;
+  const trades = useLoad(() => (paper ? Promise.resolve(null) : loadLiveFills(id)), `live-fills:${id}`, FILLS_POLL_MS);
   const fills = useLoad(() => (real ? Promise.resolve(null) : loadPaperFills(id)), `paper-fills:${id}`, FILLS_POLL_MS);
   const account = useLoad(() => (real ? Promise.resolve(null) : loadPaperAccount(id)), `paper-account:${id}`, POLL_MS);
   // The published backtests' index: the bot's template links to its page when
@@ -356,6 +358,12 @@ function BotPage({ id }: { id: string }) {
                   {buttons}
                 </div>
                 {strip}
+                {(trades.data || trades.loading || trades.error) && (
+                  <section>
+                    <h2>{t.bots.liveFills.title}</h2>
+                    <LiveFillsCard botId={id} fills={trades} />
+                  </section>
+                )}
                 <div className="two-col">
                   {configuration}
                   {series && <Months series={series} />}

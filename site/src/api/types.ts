@@ -184,3 +184,9 @@ export type PaperFills = {
   realized_pnl: number | null;
   fills: PaperFill[];
 };
+
+/** A real account's trades as the collector last read them from the exchange, its rows shaped as a paper bot's. */
+export type LiveFills = PaperFills & {
+  /** Up to when the exchange was read; null before the first read. */
+  through_ms: number | null;
+};

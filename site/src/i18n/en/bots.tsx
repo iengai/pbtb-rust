@@ -179,6 +179,14 @@ export const bots = {
   },
 
   // --- BotDetail: a paper bot's simulated trades ---
+  liveFills: {
+    title: "Trade history",
+    hint: (time: string) =>
+      `This account's fills and funding on Bybit, refreshed about every 5 minutes, read up to ${time}. Press a coin to see it alone, and again for all of them.`,
+    hintUnread: "This account's fills and funding on Bybit, refreshed about every 5 minutes.",
+    none: "No trades in the last two years.",
+    unread: "Nothing has been read from the exchange yet. A new account takes a few minutes; Hyperliquid accounts are not supported yet.",
+  },
   paperFills: {
     hint: "Simulated fills and funding: they never reach the exchange, so this is the only record of them. Press a coin to see it alone, and again for all of them.",
     loading: "trade history",
