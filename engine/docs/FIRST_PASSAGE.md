@@ -635,7 +635,7 @@ before; class changes at day 90 and day 180):
 | 7 | 1.0000 | 2 / 1 / 137 | 0, 0 |
 | 8 (approximation) | 1.0000 | 0 / 0 / 140 | 0, 1 |
 
-Closing run: six acceptance sets of 204 weekly starts each (acceptance set A and five more configurations),
+Closing run, at engine 0.2.29: six acceptance sets of 204 weekly starts each (acceptance set A and five more configurations),
 every held coin-day on 1m bars built from the exchange's trade records, the backtest against the reference
 engine with rows 1 to 7, 10 and 11 aligned and its minutes taken from the backtest's bars:
 

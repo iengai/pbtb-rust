@@ -4,7 +4,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-26 -- fp1 sixth round: gap hours after a lagging store's end
 
-**Changed.** Workspace 0.2.30. A held hour with no bar counts in `gap_hours` also after the last bar of a symbol that is not in `ended_symbols` (a store that may only lag), so such a run is provisional (`docs/FIRST_PASSAGE.md` 3.8). FIRST_PASSAGE sections 2 (1m bars from trade records), 3.6 (a level is compared as computed), 3.8 and limits 8, 14 and 16 take the sixth round, section 12 the closing run on complete minutes. Test fixtures of the spike entry carry made-up values, and older entries below no longer name the copied programs. Why: the gate-2 closing ruling.
+**Changed.** Workspace 0.2.30. A held hour with no bar counts in `gap_hours` also after the last bar of a symbol that is not in `ended_symbols` (a store that may only lag), so such a run is provisional (`docs/FIRST_PASSAGE.md` 3.8). FIRST_PASSAGE sections 2 (1m bars from trade records), 3.6 (a level is compared as computed), 3.8 and limits 8, 14 and 16 take the sixth round, section 12 the closing run on complete minutes. Three spike-entry test fixtures carry made-up values, and older entries below no longer name the copied short and long programs. Why: the gate-2 closing ruling.
 
 **Verified.** Sim tests: hours after a lagging symbol's last bar are gaps, none after a stopped one's; a last bar that ends exactly `stale_close_hours` before the data end is not stopped, one an hour earlier is. fp-run test: `ended_symbols` lists a symbol that stopped before the starts. Engine gate green.
 
@@ -38,7 +38,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** Workspace 0.2.26. A trigger is pending only while an earlier accepted trigger of its symbol is not yet due (`due_ts >= ts`), whatever the slots (`docs/FIRST_PASSAGE.md` 9.5). A held symbol whose bars end before the data does is closed at its last close at the start of the next hour (3.10), as the exchange settles a delisted contract; `stale_close_hours` covers gaps only. A bar whose adverse fills are all margin-rejected openings is matched again without them, so its take-profits fill (3.5, 3.7), in the minute walk and on hour bars. `pbtb-bt fp-run --fills <dir>` writes every run's fills. `FIRST_PASSAGE.md` gains the fourth-round rules and section 12 (differences from the reference engine).
 
-**Verified.** Three new sim tests and the fp-run test; engine gate green. No bar of acceptance set A took a profit after a rejected add. The acceptance closed at 0.2.29 on complete minutes: same class 1,164/1,164 at day 90 and 1,086/1,086 at day 180 over six sets (`FIRST_PASSAGE.md` 12).
+**Verified.** Three new sim tests and the fp-run test; engine gate green. Acceptance set A closing run (204 Mondays) against the aligned reference engine: same class 192/194 at day 90 and 181/181 at day 180; no bar of set A took a profit after a rejected add. The acceptance closed later, at 0.2.29 on complete minutes (`FIRST_PASSAGE.md` 12).
 
 **Next.** The other acceptance sets at the same step.
 
