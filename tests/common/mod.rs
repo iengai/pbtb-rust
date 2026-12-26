@@ -33,9 +33,9 @@ use teloxide::prelude::*;
 use teloxide::types::Me;
 
 use fakes::{
-    FixedClock, InMemoryApiKeys, InMemoryBotConfigs, InMemoryPaperFills, InMemoryReturnCurves,
-    InMemoryShowcasePublisher, InMemoryTemplateAudiencePublisher, InMemoryTemplateBacktests,
-    InMemoryTemplates, RecordingEcs,
+    FixedClock, InMemoryApiKeys, InMemoryBotConfigs, InMemoryLiveFills, InMemoryPaperFills,
+    InMemoryReturnCurves, InMemoryShowcasePublisher, InMemoryTemplateAudiencePublisher,
+    InMemoryTemplateBacktests, InMemoryTemplates, RecordingEcs,
 };
 use telegram::FakeTelegram;
 
@@ -68,6 +68,7 @@ pub struct Harness {
     pub backtests: Arc<InMemoryTemplateBacktests>,
     pub curves: Arc<InMemoryReturnCurves>,
     pub paper_fills: Arc<InMemoryPaperFills>,
+    pub live_fills: Arc<InMemoryLiveFills>,
     pub showcase: Arc<InMemoryShowcasePublisher>,
     pub template_audiences: Arc<InMemoryTemplateAudiencePublisher>,
     schema: teloxide::dispatching::UpdateHandler<DependencyMap>,
@@ -130,6 +131,7 @@ impl Harness {
             backtests: Arc::new(InMemoryTemplateBacktests::default()),
             curves: Arc::new(InMemoryReturnCurves::default()),
             paper_fills: Arc::new(InMemoryPaperFills::default()),
+            live_fills: Arc::new(InMemoryLiveFills::default()),
             showcase: Arc::new(InMemoryShowcasePublisher::default()),
             template_audiences: Arc::new(InMemoryTemplateAudiencePublisher::default()),
             schema: router::schema(SITE_URL.to_string()),
@@ -337,6 +339,10 @@ impl Harness {
                 Arc::new(FixedClock(NOW)),
                 Some(self.template_audiences.clone()),
             )),
+            get_live_fills_usecase: Some(Arc::new(GetLiveFillsUseCase::new(
+                self.bots.clone(),
+                self.live_fills.clone(),
+            ))),
             get_template_backtests_usecase: Arc::new(GetTemplateBacktestsUseCase::new(
                 self.templates.clone(),
                 self.backtests.clone(),

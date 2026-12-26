@@ -1,0 +1,185 @@
+//! The trade list of every real Bybit account, refreshed every few minutes for
+//! the console.
+//!
+//! The API function cannot read it from Bybit itself: the keys are bound to
+//! the NAT's address, which only this in-VPC function leaves through. Each run
+//! reads what is new since the last one. An account's first runs walk the
+//! history Bybit still serves a month at a time; a run that has used its time
+//! stops between months and the next carries on.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result};
+use lambda_runtime::tracing;
+
+use pbtb_rust::domain::Bot;
+use pbtb_rust::domain::exchange::Exchange;
+use pbtb_rust::infra::livefillstore::{LiveFillIndex, LiveFillRow, S3LiveFillStore};
+
+use crate::archive::Month;
+use crate::{AppState, bybit, wall_ms};
+
+/// The `detail.job` of the rule's event.
+pub const JOB: &str = "live-fills";
+
+const DAY_MS: i64 = 86_400_000;
+
+/// How far behind the last read the next one starts, for entries Bybit lists
+/// late.
+const OVERLAP_MS: i64 = 3_600_000;
+
+/// How long a run may start new reads for. With the busiest month's read on
+/// top it still ends before the rule fires again, so two runs do not write the
+/// same account at once.
+const BUDGET_MS: i64 = 120_000;
+
+/// Whether an event is this job's.
+pub fn is_fills_event(detail: &serde_json::Value) -> bool {
+    detail.get("job").and_then(|j| j.as_str()) == Some(JOB)
+}
+
+/// Where an account's next read starts.
+fn resume_from(index: &LiveFillIndex, horizon_ms: i64) -> i64 {
+    (index.through_ms - OVERLAP_MS).max(horizon_ms)
+}
+
+fn by_month(rows: Vec<LiveFillRow>) -> BTreeMap<String, Vec<LiveFillRow>> {
+    let mut months: BTreeMap<String, Vec<LiveFillRow>> = BTreeMap::new();
+    for row in rows {
+        months
+            .entry(Month::from_ms(row.ts_ms).label())
+            .or_default()
+            .push(row);
+    }
+    months
+}
+
+/// Bring every real Bybit account's trade list up to date.
+pub async fn run(state: &AppState) -> Result<()> {
+    let started_ms = wall_ms();
+    let store = S3LiveFillStore::new(
+        state.s3.clone(),
+        state.configs.chart.bucket_name.clone(),
+        state.configs.chart.key_prefix.clone(),
+    );
+    let bots = state.bots.find_all().await.context("list bots")?;
+    let (mut added, mut failed) = (0, 0u32);
+
+    let mut accounts = Vec::new();
+    for bot in bots
+        .iter()
+        .filter(|b| b.exchange == Exchange::Bybit && !b.is_paper())
+    {
+        match store.index(&bot.user_id, &bot.id).await {
+            Ok(index) => accounts.push((bot, index.unwrap_or_default())),
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(bot_id = %bot.id, "reading the recorded trades failed: {e:#}");
+            }
+        }
+    }
+    // Accounts already up to date first: a new one's long history must not
+    // hold back the rest.
+    accounts.sort_by_key(|(_, index)| std::cmp::Reverse(index.through_ms));
+
+    for (bot, index) in &mut accounts {
+        match refresh(state, &store, bot, index, started_ms + BUDGET_MS).await {
+            Ok(n) => added += n,
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(bot_id = %bot.id, "refreshing the trades failed: {e:#}");
+            }
+        }
+    }
+    tracing::info!(
+        accounts = accounts.len(),
+        added,
+        failed,
+        "live trades refreshed"
+    );
+    Ok(())
+}
+
+async fn refresh(
+    state: &AppState,
+    store: &S3LiveFillStore,
+    bot: &Bot,
+    index: &mut LiveFillIndex,
+    stop_ms: i64,
+) -> Result<usize> {
+    let cfg = &state.configs.bybit;
+    let now_ms = wall_ms();
+    let mut from_ms = resume_from(index, now_ms - cfg.backfill_days * DAY_MS);
+    if now_ms >= stop_ms {
+        return Ok(0);
+    }
+    let Some(creds) = state
+        .api_keys
+        .get(&bot.user_id, &bot.id)
+        .await
+        .context("read api keys")?
+    else {
+        return Ok(0);
+    };
+    let query = format!(
+        "accountType=UNIFIED&category=linear&currency={}&limit=50",
+        cfg.settle_coin
+    );
+    let mut added = 0;
+    while from_ms < now_ms && wall_ms() < stop_ms {
+        let to_ms = Month::from_ms(from_ms).next().start_ms().min(now_ms);
+        let raw = bybit::fetch_raw_rows(
+            &state.http,
+            cfg,
+            &creds.key,
+            &creds.secret,
+            "/v5/account/transaction-log",
+            &query,
+            from_ms,
+            to_ms,
+        )
+        .await
+        .context("fetch transaction log")?;
+        let mut rows = Vec::new();
+        for r in &raw {
+            // One entry of an unknown shape costs that entry, not the list.
+            match bybit::live_fill(r.get()) {
+                Ok(row) => rows.extend(row),
+                Err(e) => tracing::warn!(bot_id = %bot.id, "a trade was left out: {e:#}"),
+            }
+        }
+        added += store
+            .record(&bot.user_id, &bot.id, index, by_month(rows), to_ms)
+            .await
+            .context("record trades")?;
+        from_ms = to_ms;
+    }
+    Ok(added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_fills_job_is_recognised() {
+        assert!(is_fills_event(&json!({"job": "live-fills"})));
+        assert!(!is_fills_event(&json!({"job": "raw-archive"})));
+        assert!(!is_fills_event(&json!({})));
+    }
+
+    #[test]
+    fn a_new_account_starts_at_the_horizon_and_a_known_one_a_little_back() {
+        let horizon = 10 * DAY_MS;
+        let index = |through_ms| LiveFillIndex {
+            through_ms,
+            ..Default::default()
+        };
+        assert_eq!(resume_from(&index(0), horizon), horizon);
+        assert_eq!(
+            resume_from(&index(20 * DAY_MS), horizon),
+            20 * DAY_MS - OVERLAP_MS
+        );
+    }
+}

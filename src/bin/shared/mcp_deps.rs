@@ -12,8 +12,8 @@ use pbtb_rust::infra::client::{
     setup_dynamodb_with_configs, setup_ecs_with_configs, setup_s3_with_configs,
 };
 use pbtb_rust::infra::{
-    DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3PaperFillRepository,
-    S3ReturnCurveRepository, S3ShowcaseStore, S3TemplateAudienceStore,
+    DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3LiveFillStore,
+    S3PaperFillRepository, S3ReturnCurveRepository, S3ShowcaseStore, S3TemplateAudienceStore,
     S3TemplateBacktestRepository, S3TemplateRepository,
 };
 use pbtb_rust::interface::{api, mcp};
@@ -72,6 +72,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         Arc::new(GetBotReturnsUseCase::new(curves))
     });
 
+    let live_fills_client = s3_client.clone();
     let clock = Arc::new(SystemClock);
     // The template switch and the showcase switch publish to the same chart
     // bucket; where none is configured each saves its choice alone.
@@ -85,6 +86,14 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     });
     let bots: Arc<dyn domain::BotRepository> = bot_repository.clone();
     let runtimes: Arc<dyn domain::BotRuntimeRepository> = bot_repository.clone();
+    let get_live_fills_usecase = configs.chart.as_ref().map(|chart| {
+        let fills: Arc<dyn domain::LiveFillRepository> = Arc::new(S3LiveFillStore::new(
+            live_fills_client,
+            chart.bucket_name.clone(),
+            chart.key_prefix.clone(),
+        ));
+        Arc::new(GetLiveFillsUseCase::new(bots.clone(), fills))
+    });
     let start_locks: Arc<dyn domain::StartLockRepository> = bot_repository.clone();
     let config_switches: Arc<dyn domain::ConfigSwitchRepository> = bot_repository.clone();
 
@@ -213,5 +222,6 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         set_bot_leader_url_usecase,
         set_template_audience_usecase,
         get_template_backtests_usecase,
+        get_live_fills_usecase,
     })
 }

@@ -19,9 +19,9 @@ use crate::domain::user::Role;
 use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, LiveBotRequest, LiveTarget, PaperAccountOutcome, PaperFillsOutcome,
-    PromoteOutcome, RestartOutcome, SetAudienceOutcome, SetLeaderUrlOutcome, SetRuntimeOutcome,
-    SetShowcaseOutcome, StartOutcome, StopOutcome,
+    AddOutcome, DeleteOutcome, LiveBotRequest, LiveFillsOutcome, LiveTarget, PaperAccountOutcome,
+    PaperFillsOutcome, PromoteOutcome, RestartOutcome, SetAudienceOutcome, SetLeaderUrlOutcome,
+    SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome, StopOutcome,
 };
 
 pub(super) struct Handlers<'a> {
@@ -706,6 +706,30 @@ impl Handlers<'_> {
             .map_err(|e| ApiError::from_domain("reading the return curve", e))?
             .ok_or(ApiError::NotFound)?;
         Self::ok(series)
+    }
+
+    /// The exchange trades of a bot on a real key, oldest first, as the
+    /// collector last read them. A paper bot answers 409 `paper`: its trades
+    /// reach no exchange.
+    pub async fn live_fills(&self, bot_id: &str) -> ApiResult {
+        require(self.principal, READ)?;
+        let Some(live) = &self.deps.get_live_fills_usecase else {
+            return Err(ApiError::NotAvailable);
+        };
+        let outcome = live
+            .execute(self.user_id(), bot_id, describe::API_PAPER_FILLS)
+            .await
+            .map_err(|e| ApiError::from_domain("reading the live trades", e))?;
+        match outcome {
+            LiveFillsOutcome::NotFound => Err(ApiError::NotFound),
+            LiveFillsOutcome::Paper => Err(ApiError::Conflict(json!({
+                "error": "paper",
+                "message": "this bot trades a simulated account; its trades reach no exchange",
+            }))),
+            LiveFillsOutcome::History(history) => {
+                Self::ok(describe::live_fills(bot_id, history.as_ref()))
+            }
+        }
     }
 
     /// A paper bot's simulated trades, oldest first. They reach no exchange,

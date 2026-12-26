@@ -73,16 +73,16 @@ pub struct Month {
 }
 
 impl Month {
-    fn from_ms(ms: i64) -> Self {
+    pub fn from_ms(ms: i64) -> Self {
         let (year, month, _) = civil_from_days(ms.div_euclid(DAY_MS));
         Month { year, month }
     }
 
-    fn start_ms(self) -> i64 {
+    pub fn start_ms(self) -> i64 {
         days_from_civil(self.year, self.month, 1) * DAY_MS
     }
 
-    fn next(self) -> Self {
+    pub fn next(self) -> Self {
         if self.month == 12 {
             Month {
                 year: self.year + 1,
@@ -96,7 +96,7 @@ impl Month {
         }
     }
 
-    fn label(self) -> String {
+    pub fn label(self) -> String {
         format!("{:04}-{:02}", self.year, self.month)
     }
 }

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::domain::bot::Bot;
 use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
 use crate::domain::configtemplate::Audience;
+use crate::domain::livefill::LiveHistory;
 use crate::domain::paperfill::{PaperAccount, PaperFill, PaperTotals};
 use crate::usecase::{TaskImage, TemplateListing, TemplatePreview};
 
@@ -161,6 +162,28 @@ pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Valu
         "funding": totals.funding,
         "realized_pnl": totals.realized_pnl,
         "fills": shown,
+    })
+}
+
+/// A real account's trades in the shape of [`paper_fills`], with
+/// `through_ms`, when the exchange was last read: `null`, over an empty list,
+/// before the first read.
+pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>) -> Value {
+    let Some(h) = history else {
+        let mut empty = paper_fills(bot_id, &[], 0);
+        empty["through_ms"] = Value::Null;
+        return empty;
+    };
+    json!({
+        "bot_id": bot_id,
+        "through_ms": h.through_ms,
+        "total": h.total,
+        "truncated": h.fills.len() < h.total,
+        "trades": h.totals.trades,
+        "fees": h.totals.fees,
+        "funding": h.totals.funding,
+        "realized_pnl": h.totals.realized_pnl,
+        "fills": h.fills,
     })
 }
 

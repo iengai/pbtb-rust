@@ -24,7 +24,8 @@ use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
-use pbtb_rust::domain::paperfill::{PaperAccount, PaperFill, PaperPosition};
+use pbtb_rust::domain::livefill::LiveHistory;
+use pbtb_rust::domain::paperfill::{PaperAccount, PaperFill, PaperPosition, PaperTotals};
 use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
 use pbtb_rust::domain::user::Role;
 use pbtb_rust::interface::mcp::{AuthError, Principal, TokenVerifier};
@@ -1030,6 +1031,50 @@ async fn paper_fills_are_read_for_the_callers_own_paper_bot_only() {
         StatusCode::NOT_FOUND,
         "another tenant's paper bot is indistinguishable from none"
     );
+}
+
+#[tokio::test]
+async fn live_fills_are_read_for_the_callers_own_real_bot_only() {
+    let h = harness!();
+    h.given_bot(a_bot(USER, "real")).await;
+    h.given_bot(a_bot(USER, "fresh")).await;
+    h.given_bot(a_paper_bot(USER, "pp")).await;
+    h.given_bot(a_bot(SOMEONE_ELSE, "theirs")).await;
+    let history = LiveHistory {
+        through_ms: 5,
+        total: 3,
+        totals: PaperTotals {
+            trades: 3,
+            fees: 1.5,
+            realized_pnl: Some(12.0),
+            funding: 0.0,
+        },
+        fills: vec![a_fill(1, 0.0, 0.5), a_fill(2, 10.0, 0.5)],
+    };
+    h.live_fills.put(USER, "real", history.clone());
+    h.live_fills.put(SOMEONE_ELSE, "theirs", history);
+    let api = h.http_api(TOKEN);
+
+    let mine = api.handle(get("/bots/real/live-fills")).await;
+    assert_eq!(mine.status(), StatusCode::OK);
+    let mine = body(&mine);
+    assert_eq!(mine["through_ms"], json!(5));
+    assert_eq!(mine["total"], json!(3));
+    assert_eq!(mine["truncated"], json!(true));
+    assert_eq!(mine["realized_pnl"], json!(12.0));
+    assert_eq!(mine["fills"].as_array().unwrap().len(), 2);
+
+    let fresh = api.handle(get("/bots/fresh/live-fills")).await;
+    assert_eq!(fresh.status(), StatusCode::OK, "not read yet is no fault");
+    assert_eq!(body(&fresh)["through_ms"], Value::Null);
+    assert_eq!(body(&fresh)["fills"], json!([]));
+
+    let paper = api.handle(get("/bots/pp/live-fills")).await;
+    assert_eq!(paper.status(), StatusCode::CONFLICT);
+    assert_eq!(body(&paper)["error"], json!("paper"));
+
+    let not_mine = api.handle(get("/bots/theirs/live-fills")).await;
+    assert_eq!(not_mine.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
