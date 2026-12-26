@@ -189,4 +189,17 @@ export type PaperFills = {
 export type LiveFills = PaperFills & {
   /** Up to when the exchange was read; null before the first read. */
   through_ms: number | null;
+  /**
+   * The totals of the bot's present config alone: from its last recorded config switch on (`switched`), or with none
+   * recorded from when the bot was added. Null before the first read, absent from an API that predates it.
+   */
+  current?: {
+    since_ms: number;
+    switched: boolean;
+    total: number;
+    trades: number;
+    fees: number;
+    funding: number;
+    realized_pnl: number | null;
+  } | null;
 };

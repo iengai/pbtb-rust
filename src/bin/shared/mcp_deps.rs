@@ -92,7 +92,11 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
             chart.bucket_name.clone(),
             chart.key_prefix.clone(),
         ));
-        Arc::new(GetLiveFillsUseCase::new(bots.clone(), fills))
+        Arc::new(GetLiveFillsUseCase::new(
+            bots.clone(),
+            fills,
+            bot_repository.clone(),
+        ))
     });
     let start_locks: Arc<dyn domain::StartLockRepository> = bot_repository.clone();
     let config_switches: Arc<dyn domain::ConfigSwitchRepository> = bot_repository.clone();

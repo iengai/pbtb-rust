@@ -388,6 +388,7 @@ h2 a { color: inherit; }
 .rows.templates .th, .rows.templates .tr { grid-template-columns: 1.9fr 120px 100px 80px 100px 1.4fr; }
 .rows.profile .th, .rows.profile .tr { grid-template-columns: 100px 110px 100px minmax(0, 1fr); }
 .rows.reference .th, .rows.reference .tr { grid-template-columns: minmax(0, 1fr) 110px 100px; }
+.fills-period { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 14px; }
 .fill-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 24px 0 14px; }
 .fill-filters > .btn { min-height: 40px; margin-left: auto; padding: 0 16px; border-radius: 12px; font-size: 14px; }
 /* The select covers the whole pill, so a press anywhere but the clear button opens it. */

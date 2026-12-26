@@ -477,7 +477,20 @@ export function installMock(): void {
       if (b.paper) return Promise.reject(new ApiError(409, { error: "paper" }, "paper"));
       const made = fakeFills(id);
       const fills = made.fills.map((f) => ({ ...f, source: "bybit", maker: null }));
-      return delay({ ...made, fills, through_ms: Date.now() - 140_000 });
+      const since_ms = (now() - 86400 * 2) * 1000;
+      const mine = fills.filter((f) => f.ts_ms >= since_ms);
+      const trades = mine.filter((f) => f.reason !== "funding");
+      const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+      const current = {
+        since_ms,
+        switched: true,
+        total: mine.length,
+        trades: trades.length,
+        fees: sum(trades.map((f) => f.fee)),
+        funding: sum(mine.filter((f) => f.reason === "funding").map((f) => f.pnl ?? 0)),
+        realized_pnl: sum(trades.map((f) => f.pnl ?? 0)),
+      };
+      return delay({ ...made, fills, current, through_ms: Date.now() - 140_000 });
     },
     paperAccount: (id: string) => {
       const b = find(id);

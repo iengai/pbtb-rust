@@ -29,7 +29,8 @@ impl ConfigSwitchKind {
 
 /// A point-in-time record that a bot switched to a named config. Events are
 /// appended, never overwritten, so together they form the timeline the
-/// return-curve chart annotates. `applied_at` is the same timestamp stamped on
+/// return-curve chart annotates and a real account's trade totals open at.
+/// `applied_at` is the same timestamp stamped on
 /// the saved config, in Unix seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigSwitchEvent {
@@ -70,7 +71,8 @@ pub trait ConfigSwitchRepository: Send + Sync {
     async fn record(&self, event: &ConfigSwitchEvent) -> Result<(), DomainError>;
 
     /// The bot's switch timeline, oldest first. Consumed by the return-curve
-    /// collector to mark on the chart when each config took effect.
+    /// collector to mark on the chart when each config was chosen, and by the
+    /// live trades use case, whose totals open at the last one.
     async fn list_for_bot(
         &self,
         user_id: &str,

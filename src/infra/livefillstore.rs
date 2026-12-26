@@ -10,13 +10,13 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::domain::error::DomainError;
-use crate::domain::livefill::{BYBIT, LiveFillRepository, LiveHistory};
+use crate::domain::livefill::{BYBIT, LiveFillRepository, LiveHistory, PeriodTotals};
 use crate::domain::paperfill::{PaperFill, PaperTotals};
 use crate::infra::aws_error::{repo_err, sdk_err};
 use crate::infra::paperfillrepository::order_type;
 use async_trait::async_trait;
 use aws_sdk_s3::Client;
-use aws_sdk_s3::primitives::ByteStream;
+use aws_sdk_s3::primitives::{ByteStream, DateTime, DateTimeFormat};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +90,57 @@ impl MonthTotals {
             funding: t.funding,
             realized_pnl: t.realized_pnl.unwrap_or(0.0),
         }
+    }
+
+    fn sum<'a>(months: impl Iterator<Item = &'a MonthTotals>) -> Self {
+        months.fold(Self::default(), |sum, m| Self {
+            rows: sum.rows + m.rows,
+            trades: sum.trades + m.trades,
+            fees: sum.fees + m.fees,
+            funding: sum.funding + m.funding,
+            realized_pnl: sum.realized_pnl + m.realized_pnl,
+        })
+    }
+
+    fn totals(&self) -> PaperTotals {
+        PaperTotals {
+            trades: self.trades,
+            fees: self.fees,
+            realized_pnl: Some(self.realized_pnl),
+            funding: self.funding,
+        }
+    }
+}
+
+/// The `YYYY-MM` a moment falls in, UTC.
+fn month_of(ms: i64) -> String {
+    let mut text = DateTime::from_millis(ms)
+        .fmt(DateTimeFormat::DateTime)
+        .unwrap_or_default();
+    text.truncate(7);
+    text
+}
+
+/// What an account made from `since_ms` on: the months after that moment's own
+/// by their totals, and of its own the rows not before it.
+fn period(index: &LiveFillIndex, since_ms: i64, own_month: &[LiveFillRow]) -> PeriodTotals {
+    let month = month_of(since_ms);
+    let rest: Vec<LiveFillRow> = own_month
+        .iter()
+        .filter(|r| r.ts_ms >= since_ms)
+        .cloned()
+        .collect();
+    let first = MonthTotals::of(&rest);
+    let later = index
+        .months
+        .iter()
+        .filter(|(label, _)| **label > month)
+        .map(|(_, totals)| totals);
+    let sum = MonthTotals::sum(std::iter::once(&first).chain(later));
+    PeriodTotals {
+        since_ms,
+        total: sum.rows,
+        totals: sum.totals(),
     }
 }
 
@@ -270,10 +321,13 @@ impl LiveFillRepository for S3LiveFillStore {
         user_id: &str,
         bot_id: &str,
         cap: usize,
+        since_ms: i64,
     ) -> Result<Option<LiveHistory>, DomainError> {
         let Some(index) = self.index(user_id, bot_id).await? else {
             return Ok(None);
         };
+        let start = month_of(since_ms);
+        let mut own_month = None;
         let mut months = Vec::new();
         let mut held = 0;
         for month in index.months.keys().rev() {
@@ -284,9 +338,20 @@ impl LiveFillRepository for S3LiveFillStore {
                 .get(&self.key(user_id, bot_id, month))
                 .await?
                 .unwrap_or_default();
+            if *month == start {
+                own_month = Some(rows.clone());
+            }
             held += rows.len();
             months.push(rows);
         }
+        let own_month = match own_month {
+            Some(rows) => rows,
+            None if index.months.contains_key(&start) => self
+                .get(&self.key(user_id, bot_id, &start))
+                .await?
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
         let fills: Vec<PaperFill> = months
             .into_iter()
             .rev()
@@ -294,16 +359,12 @@ impl LiveFillRepository for S3LiveFillStore {
             .skip(held.saturating_sub(cap))
             .map(PaperFill::from)
             .collect();
-        let sum = |f: fn(&MonthTotals) -> f64| index.months.values().map(f).sum::<f64>();
+        let sum = MonthTotals::sum(index.months.values());
         Ok(Some(LiveHistory {
             through_ms: index.through_ms,
-            total: index.months.values().map(|t| t.rows).sum(),
-            totals: PaperTotals {
-                trades: index.months.values().map(|t| t.trades).sum(),
-                fees: sum(|t| t.fees),
-                realized_pnl: Some(sum(|t| t.realized_pnl)),
-                funding: sum(|t| t.funding),
-            },
+            total: sum.rows,
+            totals: sum.totals(),
+            period: period(&index, since_ms, &own_month),
             fills,
         }))
     }
@@ -368,6 +429,31 @@ mod tests {
         ]);
         assert_eq!((t.rows, t.trades), (3, 2));
         assert_eq!((t.fees, t.funding, t.realized_pnl), (1.0, -0.25, 4.0));
+    }
+
+    #[test]
+    fn a_period_opens_inside_a_month_and_takes_the_later_ones_whole() {
+        // 2026-11-30T00:00:00Z, the last day of its month.
+        let since_ms = 1_795_996_800_000;
+        let november = [
+            row("a", since_ms - 1, "take_profit", 100.0),
+            row("b", since_ms, "take_profit", 4.0),
+        ];
+        let december = [row("c", since_ms + 86_400_000, "stop_loss", -1.0)];
+        let index = LiveFillIndex {
+            through_ms: 0,
+            months: BTreeMap::from([
+                (month_of(november[0].ts_ms), MonthTotals::of(&november)),
+                (month_of(december[0].ts_ms), MonthTotals::of(&december)),
+            ]),
+        };
+        assert_eq!(index.months.len(), 2);
+        let p = period(&index, since_ms, &november);
+        assert_eq!((p.total, p.totals.trades), (2, 2));
+        assert_eq!(p.totals.realized_pnl, Some(3.0));
+        assert_eq!(p.totals.fees, 1.0);
+        let later = period(&index, since_ms + 40 * 86_400_000, &[]);
+        assert_eq!(later.total, 0);
     }
 
     #[test]

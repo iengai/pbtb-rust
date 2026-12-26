@@ -8,6 +8,16 @@ use async_trait::async_trait;
 /// The [`PaperFill::source`] of a trade read from Bybit.
 pub const BYBIT: &str = "bybit";
 
+/// The part of a history from one moment on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeriodTotals {
+    /// Unix milliseconds (UTC); a row of this very moment is inside.
+    pub since_ms: i64,
+    /// Rows, fills and funding settlements.
+    pub total: usize,
+    pub totals: PaperTotals,
+}
+
 /// A real account's recorded history, newest part in full. A row has the shape
 /// of a paper one, so both kinds of bot list their trades alike.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,6 +28,8 @@ pub struct LiveHistory {
     pub total: usize,
     /// Over every recorded row, not only `fills`.
     pub totals: PaperTotals,
+    /// The same from the asked-for moment on, also over rows not in `fills`.
+    pub period: PeriodTotals,
     /// The newest rows, oldest first.
     pub fills: Vec<PaperFill>,
 }
@@ -26,12 +38,13 @@ pub struct LiveHistory {
 /// bot.
 #[async_trait]
 pub trait LiveFillRepository: Send + Sync {
-    /// The history with its newest `cap` rows; `None` before the collector's
-    /// first read of the account.
+    /// The history with its newest `cap` rows and its totals from `since_ms`
+    /// on; `None` before the collector's first read of the account.
     async fn newest(
         &self,
         user_id: &str,
         bot_id: &str,
         cap: usize,
+        since_ms: i64,
     ) -> Result<Option<LiveHistory>, DomainError>;
 }

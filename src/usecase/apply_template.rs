@@ -60,9 +60,11 @@ impl ApplyTemplateUseCase {
         // 3. Append a config-switch event to the bot's timeline so the return-curve
         //    chart can mark when this config took effect. `applied_at` reuses the
         //    timestamp already stamped on the saved config, so the mark lines up
-        //    with the config. The switch itself has already succeeded above, so a
-        //    failure to record this annotation is logged (never with the
-        //    key/secret) and swallowed rather than failing the user's action.
+        //    with the config. A real account's trade totals open at it too: with
+        //    the event lost they still count the config before. The switch itself
+        //    has already succeeded above, so a failure to record it is logged
+        //    (never with the key/secret) and swallowed rather than failing the
+        //    user's action.
         let event = ConfigSwitchEvent::template(
             user_id.to_string(),
             bot_id.to_string(),

@@ -726,8 +726,8 @@ impl Handlers<'_> {
                 "error": "paper",
                 "message": "this bot trades a simulated account; its trades reach no exchange",
             }))),
-            LiveFillsOutcome::History(history) => {
-                Self::ok(describe::live_fills(bot_id, history.as_ref()))
+            LiveFillsOutcome::History(history, start) => {
+                Self::ok(describe::live_fills(bot_id, history.as_ref(), start))
             }
         }
     }
