@@ -276,9 +276,9 @@ impl Handlers<'_> {
         Self::ok(json!({ "bots": out }))
     }
 
-    /// What each of the caller's bots holds and has made, for the list to price
-    /// in the browser. Apart from [`Self::overview`], so the page does not
-    /// wait for it and can ask again without the curves.
+    /// What each of the caller's bots holds and has made, for the list and a
+    /// real bot's page to price in the browser. Apart from [`Self::overview`],
+    /// so the list does not wait for it and can ask again without the curves.
     pub async fn accounts(&self) -> ApiResult {
         require(self.principal, READ)?;
         let accounts = self

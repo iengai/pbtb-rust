@@ -111,7 +111,6 @@ export const bots = {
     monthlyNote: "Each month against the close before it.",
     noReturnData: "No return data for this bot yet.",
     noReturnDataHint: "The daily collector publishes a series once the bot has traded.",
-    configuration: "Configuration",
     template: "Template",
     tunedOn: "Backtested on",
     tunedOnValue: (source: string) => `${source} data`,
@@ -169,7 +168,7 @@ export const bots = {
     created: (name: string) => `${name} is created and switched off. Run it to start trading real money.`,
   },
 
-  // --- BotDetail: a paper bot's account, tabs and open positions ---
+  // --- BotDetail: a bot's account, tabs and open positions ---
   paperAccount: {
     tabs: { positions: "Positions", trades: "Trades", returns: "Returns", config: "Configuration" },
     loading: "open positions",
@@ -190,12 +189,15 @@ export const bots = {
     pnl: "Unrealized PnL",
     none: "No open positions.",
     noAccount: "No account saved yet. It shows here once the bot places its first order.",
+    noRealAccount: "No account figures right now. A new account takes a few minutes to be read; Hyperliquid accounts are not supported yet.",
+    readAt: (time: string) => `Read at ${time}`,
+    readHint: (time: string) =>
+      `The balance and positions are read from Bybit about every 5 minutes, last at ${time}. A fill since then shows after the next read.`,
     hint: "Priced at Bybit's live mark price, before closing fees. Percentages are against the entry value, without leverage.",
   },
 
   // --- BotDetail: a real account's trades ---
   liveFills: {
-    title: "Trade history",
     hint: (time: string) =>
       `This account's fills and funding on Bybit, refreshed about every 5 minutes, read up to ${time}. Press a coin to see it alone, and again for all of them.`,
     hintUnread: "This account's fills and funding on Bybit, refreshed about every 5 minutes.",

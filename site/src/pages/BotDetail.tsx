@@ -33,15 +33,16 @@ import { exchangeLabel, exchangeLink } from "../data/exchange";
 import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
+import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
 import { GoLiveDialog } from "./GoLive";
-import { PaperDesk } from "./PaperDesk";
 import { LiveFillsCard, PaperFillsCard } from "./PaperFills";
-import { loadLiveFills, loadPaperAccount, loadPaperFills, loadReturns } from "./returnsApi";
+import { loadLiveFills, loadPaperAccount, loadPaperFills, loadRealAccount, loadReturns } from "./returnsApi";
 import { statusOf } from "../data/status";
 
 const POLL_MS = 15_000;
 const FILLS_POLL_MS = 60_000;
+const REAL_ACCOUNT_POLL_MS = 60_000;
 
 type Dialog = "stop" | "restart" | "goLive" | "delete" | "template" | "sides" | "runtime" | "leader" | null;
 
@@ -71,6 +72,8 @@ function BotPage({ id }: { id: string }) {
   const trades = useLoad(() => (paper ? Promise.resolve(null) : loadLiveFills(id)), `live-fills:${id}`, FILLS_POLL_MS);
   const fills = useLoad(() => (real ? Promise.resolve(null) : loadPaperFills(id)), `paper-fills:${id}`, FILLS_POLL_MS);
   const account = useLoad(() => (real ? Promise.resolve(null) : loadPaperAccount(id)), `paper-account:${id}`, POLL_MS);
+  // This one reads all of the caller's bots, so it waits until the bot is known to need it.
+  const held = useLoad(() => (real ? loadRealAccount(id) : Promise.resolve(null)), `account:${id}:${real}`, REAL_ACCOUNT_POLL_MS);
   // The published backtests' index: the bot's template links to its page when
   // the index holds one.
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
@@ -181,7 +184,6 @@ function BotPage({ id }: { id: string }) {
   );
   const configuration = d && (
     <section>
-      {!d.paper && <h2>{t.bots.detail.configuration}</h2>}
       {config ? (
         <>
           <div className="cfg-name" title={config.template_name}>
@@ -330,47 +332,27 @@ function BotPage({ id }: { id: string }) {
                 </button>
               </div>
             )}
-            {d.paper ? (
-              <PaperDesk
-                account={account}
-                buttons={buttons}
-                zones={{
-                  trades: <PaperFillsCard botId={id} fills={fills} />,
-                  returns: (
-                    <>
-                      {performance}
-                      {strip}
-                      {series && <Months series={series} />}
-                    </>
-                  ),
-                  config: (
-                    <>
-                      {configuration}
-                      {housekeeping}
-                    </>
-                  ),
-                }}
-              />
-            ) : (
-              <>
-                <div className="facts-row">
-                  {performance}
-                  {buttons}
-                </div>
-                {strip}
-                {(trades.data || trades.loading || trades.error) && (
-                  <section>
-                    <h2>{t.bots.liveFills.title}</h2>
-                    <LiveFillsCard botId={id} fills={trades} />
-                  </section>
-                )}
-                <div className="two-col">
-                  {configuration}
-                  {series && <Months series={series} />}
-                </div>
-                {housekeeping}
-              </>
-            )}
+            <AccountDesk
+              account={d.paper ? account : held}
+              real={!d.paper}
+              buttons={buttons}
+              zones={{
+                trades: d.paper ? <PaperFillsCard botId={id} fills={fills} /> : <LiveFillsCard botId={id} fills={trades} />,
+                returns: (
+                  <>
+                    {performance}
+                    {strip}
+                    {series && <Months series={series} />}
+                  </>
+                ),
+                config: (
+                  <>
+                    {configuration}
+                    {housekeeping}
+                  </>
+                ),
+              }}
+            />
 
             {dialog === "stop" && (
               <Modal title={t.bots.stopModal.title} onClose={close}>

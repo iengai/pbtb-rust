@@ -127,7 +127,7 @@ export const api = {
 
   /** Every bot with its config and return series in one request: what a page opens with. */
   overview: () => request<{ bots: BotOverview[] }>("GET", "/overview"),
-  /** What every bot holds and has made, for the list to price. */
+  /** What every bot holds and has made, for the list and a real bot's page to price. */
   accounts: () => request<{ accounts: BotAccount[] }>("GET", "/accounts"),
   listBots: () => request<{ bots: BotSummary[] }>("GET", "/bots"),
   getBot: (id: string) => request<BotDetail>("GET", `/bots/${encodeURIComponent(id)}`),
