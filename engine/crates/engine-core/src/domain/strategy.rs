@@ -1200,6 +1200,49 @@ impl StrategyConfig {
 #[error("invalid strategy config: {0}")]
 pub struct ConfigError(pub String);
 
+/// Sets `ptr` (a JSON pointer) in a config's JSON, creating objects along
+/// the way: how a searcher's parameters patch a base config.
+pub fn set_pointer(
+    v: &mut serde_json::Value,
+    ptr: &str,
+    new: serde_json::Value,
+) -> Result<(), String> {
+    let Some(rest) = ptr.strip_prefix('/') else {
+        return Err(format!("param {ptr} is not a JSON pointer"));
+    };
+    let parts: Vec<String> = rest
+        .split('/')
+        .map(|p| p.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    let mut cur = v;
+    for (i, p) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        cur = match cur {
+            serde_json::Value::Object(m) => {
+                if last {
+                    m.insert(p.clone(), new);
+                    return Ok(());
+                }
+                m.entry(p.clone())
+                    .or_insert_with(|| serde_json::Value::Object(Default::default()))
+            }
+            serde_json::Value::Array(a) => {
+                let k: usize = p.parse().map_err(|_| format!("param {ptr}: index {p}"))?;
+                let Some(slot) = a.get_mut(k) else {
+                    return Err(format!("param {ptr}: index {k} out of range"));
+                };
+                if last {
+                    *slot = new;
+                    return Ok(());
+                }
+                slot
+            }
+            _ => return Err(format!("param {ptr}: {p} is inside a non-container")),
+        };
+    }
+    Err(format!("param {ptr} is empty"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

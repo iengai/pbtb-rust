@@ -134,6 +134,8 @@ pbtb-bt fetch-risk-limits --out <risk_limits.json>
 pbtb-bt fp-run --config <cfg.json> --store <1h store> --instruments <instruments.json> --minutes <1m store> \
     --starts 2024-07-01..2026-11-30 --seeds 0-9 --coins ENAUSDT --params '{"max_leverage": 5}' \
     [--funding F] [--risk-limits P] [--triggers <triggers.csv>] --out <dir>   # --triggers for entry.spike
+# Resident first-passage scorer for pbtb-opt: JSONL trials on stdin (FIRST_PASSAGE section 10):
+pbtb-bt fp-serve --spec <fp_spec.json>
 # Doubling-vs-liquidation report over fp1 run records (docs/FIRST_PASSAGE.md):
 pbtb-bt report --runs <runs.csv.gz> [--runs <more>] --labels <regime_labels.csv> [--config ids] [--coins c] [--pair A,B] [--pool-coins] [--json]
 pbtb-bt regime-labels --store <1h store> --instruments <instruments.json> --start 2022-01-03 --end <last Monday> \

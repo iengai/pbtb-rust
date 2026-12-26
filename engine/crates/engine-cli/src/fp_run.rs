@@ -36,6 +36,17 @@ pub struct Plan<'a> {
     /// SHA-256 of the risk-limit file, when tiers were loaded.
     pub risk_limits_sha: Option<String>,
     pub funding: bool,
+    /// Runs simulated at once; `None` for every core.
+    pub threads: Option<usize>,
+}
+
+/// A runs file and its meta, as written.
+pub struct Records {
+    pub config_id: String,
+    pub runs_csv: String,
+    pub meta: Value,
+    pub runs: usize,
+    pub starts: usize,
 }
 
 /// An opaque id of the config and the simulation as it runs: every
@@ -82,6 +93,27 @@ pub fn data_end(data: &BacktestData) -> Ms {
 /// `<out>/meta.json`. Starts at or after the end of the data are left out,
 /// and their count is printed to stderr.
 pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Result<()> {
+    let r = records(plan, intrabar)?;
+    fs::create_dir_all(out)?;
+    fs::write(out.join("runs.csv"), &r.runs_csv)?;
+    fs::write(
+        out.join("meta.json"),
+        serde_json::to_string_pretty(&r.meta)?,
+    )?;
+    println!(
+        "{} runs ({} starts x {} seeds), config_id {} -> {}",
+        r.runs,
+        r.starts,
+        plan.seeds.len(),
+        r.config_id,
+        out.display()
+    );
+    Ok(())
+}
+
+/// Runs every (start, seed) in parallel, in memory. Starts at or after the
+/// end of the data are left out, and their count is printed to stderr.
+pub fn records(plan: &Plan, intrabar: Option<&dyn IntrabarSource>) -> Result<Records> {
     let end = data_end(plan.data);
     let config_id = config_id(
         plan.cfg,
@@ -109,7 +141,10 @@ pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Re
         .iter()
         .flat_map(|&s| plan.seeds.iter().map(move |&k| (s, k)))
         .collect();
-    let workers = thread::available_parallelism().map_or(4, |n| n.get());
+    let workers = plan
+        .threads
+        .unwrap_or_else(|| thread::available_parallelism().map_or(4, |n| n.get()))
+        .max(1);
     let mut rows: Vec<(Ms, u64, Record)> = Vec::with_capacity(jobs.len());
     for batch in jobs.chunks(workers) {
         let done: Vec<Result<(Ms, u64, Record)>> = thread::scope(|sc| {
@@ -142,19 +177,14 @@ pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Re
         let cells: Vec<String> = row.cells.iter().map(|c| csv_cell(c)).collect();
         writeln!(text, "{}", cells.join(","))?;
     }
-    fs::create_dir_all(out)?;
-    fs::write(out.join("runs.csv"), text)?;
     let runup_without: u64 = rows.iter().map(|r| r.2.runup_checks_without_minutes).sum();
-    let meta = meta(plan, end, runup_without)?;
-    fs::write(out.join("meta.json"), serde_json::to_string_pretty(&meta)?)?;
-    println!(
-        "{} runs ({} starts x {} seeds), config_id {config_id} -> {}",
-        rows.len(),
-        starts.len(),
-        plan.seeds.len(),
-        out.display()
-    );
-    Ok(())
+    Ok(Records {
+        config_id,
+        runs_csv: text,
+        meta: meta(plan, end, runup_without)?,
+        runs: rows.len(),
+        starts: starts.len(),
+    })
 }
 
 fn meta(plan: &Plan, data_end_ms: Ms, runup_checks_without_minutes: u64) -> Result<Value> {
@@ -330,6 +360,7 @@ mod tests {
             risk_limits_sha: None,
             triggers_sha: None,
             funding: false,
+            threads: None,
         };
         let out = std::env::temp_dir().join(format!("pbtb-fp-run-{}", std::process::id()));
         run(&plan, None, &out).unwrap();
