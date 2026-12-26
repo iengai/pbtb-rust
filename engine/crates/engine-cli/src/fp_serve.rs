@@ -263,6 +263,7 @@ impl Scorer {
             triggers_sha: self.triggers.as_ref().map(|t| t.sha256.clone()),
             funding: self.spec.funding.is_some(),
             threads: self.spec.threads,
+            keep_fills: false,
         };
         let rec = fp_run::records(&plan, Some(&self.minutes))?;
         let stem = format!("{}_{}_{}", t.split, rec.config_id, file_part(&t.trial_id));

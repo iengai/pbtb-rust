@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- fp1 corrections from acceptance set A
+
+**Changed.** Workspace 0.2.26. A trigger is pending only while an earlier accepted trigger of its symbol is not yet due (`due_ts >= ts`), whatever the slots (`docs/FIRST_PASSAGE.md` 9.5). A held symbol whose bars end before the data does is closed at its last close at the start of the next hour (3.10), as the exchange settles a delisted contract; `stale_close_hours` covers gaps only. A bar whose adverse fills are all margin-rejected openings is matched again without them, so its take-profits fill (3.5, 3.7), in the minute walk and on hour bars. `pbtb-bt fp-run --fills <dir>` writes every run's fills. `FIRST_PASSAGE.md` gains the fourth-round rules and section 12 (differences from the reference engine).
+
+**Verified.** Two new sim tests and the fp-run test; engine gate green. Acceptance set A closing run (204 Mondays) against the aligned reference engine: same class 192/194 at day 90 and 181/181 at day 180; no bar of set A took a profit after a rejected add.
+
+**Next.** The other acceptance sets at the same step.
+
 ## 2026-12-26 -- resident first-passage scorer for pbtb-opt
 
 **Changed.** Workspace 0.2.25. `pbtb-bt fp-serve --spec <spec.json>` (`docs/FIRST_PASSAGE.md` section 10) loads the data once and answers JSONL trials as `pbtb-bc serve` does: `params` (JSON pointers into the base config) run over the split's starts and seeds through the same code as `fp-run`, the records go to the spec's directory, and the reply carries `objectives.fp.<label>.d<H>.<metric>` from the report code (`build_report`, coins pooled), `n_events` (first-leg entries), `provisional_runs`, `wall_ms`, `data_hash` and `code_version`. The spec is refused when a split's last start plus the horizon passes the next split's first start; a trial is refused when it changes a watch parameter of the trigger file or turns on a rule whose column the file lacks. `set_pointer` moved to `engine-core` (`domain::strategy`) so both scorers patch configs the same way; `fp-run`'s parameter and data loading are shared with the scorer.

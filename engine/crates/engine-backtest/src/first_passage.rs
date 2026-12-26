@@ -5,7 +5,7 @@ use blake2::Blake2bVar;
 use blake2::digest::{Update, VariableOutput};
 use engine_core::domain::market::{DAY_MS, MINUTE_MS, Ms};
 use engine_core::domain::strategy::StrategyConfig;
-use engine_core::ports::IntrabarSource;
+use engine_core::ports::{Fill, IntrabarSource};
 use engine_core::usecase::first_passage::COLUMNS;
 
 use crate::{BacktestData, BacktestError, Report, SimParams, run_with};
@@ -42,6 +42,8 @@ pub fn jitter(seed: u64, symbol: &str, key_ms: Ms) -> f64 {
 pub struct Record {
     pub cells: Vec<String>,
     pub runup_checks_without_minutes: u64,
+    pub take_profits_after_refused_adds: u64,
+    pub fills: Vec<Fill>,
 }
 
 /// What a runs file says about every run of it.
@@ -173,6 +175,8 @@ pub fn run_record(
     Ok(Record {
         cells,
         runup_checks_without_minutes: r.runup_checks_without_minutes,
+        take_profits_after_refused_adds: r.take_profits_after_refused_adds,
+        fills: r.fills,
     })
 }
 

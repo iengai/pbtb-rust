@@ -208,6 +208,9 @@ enum Cmd {
         triggers: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
+        /// Also write every run's fills to `<dir>/<start_ms>_<seed>.csv`.
+        #[arg(long)]
+        fills: Option<PathBuf>,
     },
     /// The resident first-passage scorer: trials as JSONL on stdin,
     /// objectives on stdout (FIRST_PASSAGE section 10).
@@ -337,6 +340,7 @@ fn main() -> Result<()> {
             risk_limits,
             triggers,
             out,
+            fills,
         } => fp_run_cmd(&FpRunArgs {
             config: &config,
             data: &data,
@@ -359,6 +363,7 @@ fn main() -> Result<()> {
             risk_limits: risk_limits.as_deref(),
             triggers: triggers.as_deref(),
             out: &out,
+            fills: fills.as_deref(),
         }),
         Cmd::FpServe { spec } => fp_serve::serve(&spec),
         Cmd::Report {
@@ -421,6 +426,7 @@ struct FpRunArgs<'a> {
     risk_limits: Option<&'a Path>,
     triggers: Option<&'a Path>,
     out: &'a Path,
+    fills: Option<&'a Path>,
 }
 
 fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
@@ -462,8 +468,9 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
         triggers_sha: triggers.as_ref().map(|t| t.sha256.clone()),
         funding: a.funding.is_some(),
         threads: None,
+        keep_fills: a.fills.is_some(),
     };
-    fp_run::run(&plan, Some(&minute_store), a.out)
+    fp_run::run(&plan, Some(&minute_store), a.out, a.fills)
 }
 
 /// The `SimParams` of fp1 runs: `extra` (an object; `max_leverage`

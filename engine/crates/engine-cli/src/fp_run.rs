@@ -13,7 +13,7 @@ use engine_backtest::first_passage::{
 use engine_backtest::{BacktestData, SimParams};
 use engine_core::domain::market::{DAY_MS, HOUR_MS, Ms};
 use engine_core::domain::strategy::StrategyConfig;
-use engine_core::ports::IntrabarSource;
+use engine_core::ports::{Fill, IntrabarSource};
 use serde_json::{Value, json};
 
 /// The maintenance margin rate of symbols without a tier table (3.4).
@@ -38,6 +38,8 @@ pub struct Plan<'a> {
     pub funding: bool,
     /// Runs simulated at once; `None` for every core.
     pub threads: Option<usize>,
+    /// Keep every run's fills in [`Records::fills`].
+    pub keep_fills: bool,
 }
 
 /// The contents of a runs file and its meta, before they are written.
@@ -47,6 +49,10 @@ pub struct Records {
     pub meta: Value,
     pub runs: usize,
     pub starts: usize,
+    /// Summed over the runs (`Report::take_profits_after_refused_adds`).
+    pub take_profits_after_refused_adds: u64,
+    /// Every run's fills, by (start, seed).
+    pub fills: Vec<(Ms, u64, Vec<Fill>)>,
 }
 
 /// An opaque id of the config and the simulation as it runs: every
@@ -92,9 +98,21 @@ pub fn data_end(data: &BacktestData) -> Ms {
 /// Runs every (start, seed) in parallel and writes `<out>/runs.csv` and
 /// `<out>/meta.json`. Starts at or after the end of the data are left out,
 /// and their count is printed to stderr.
-pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Result<()> {
+/// With `fills`, every run's fills also go to `<fills>/<start_ms>_<seed>.csv`.
+pub fn run(
+    plan: &Plan,
+    intrabar: Option<&dyn IntrabarSource>,
+    out: &Path,
+    fills: Option<&Path>,
+) -> Result<()> {
     let r = records(plan, intrabar)?;
     fs::create_dir_all(out)?;
+    if let Some(dir) = fills {
+        fs::create_dir_all(dir)?;
+        for (start, seed, f) in &r.fills {
+            fs::write(dir.join(format!("{start}_{seed}.csv")), fills_csv(f)?)?;
+        }
+    }
     fs::write(out.join("runs.csv"), &r.runs_csv)?;
     fs::write(
         out.join("meta.json"),
@@ -108,7 +126,34 @@ pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Re
         r.config_id,
         out.display()
     );
+    if r.take_profits_after_refused_adds > 0 {
+        println!(
+            "{} bars took profit after a refused add",
+            r.take_profits_after_refused_adds
+        );
+    }
     Ok(())
+}
+
+/// One fill per row: `ts,symbol,reason,side,order_side,qty,price,fee`.
+fn fills_csv(fills: &[Fill]) -> Result<String> {
+    let name = |v: Value| v.as_str().unwrap_or_default().to_string();
+    let mut text = String::from("ts,symbol,reason,side,order_side,qty,price,fee\n");
+    for f in fills {
+        writeln!(
+            text,
+            "{},{},{},{},{},{},{},{}",
+            f.ts,
+            csv_cell(&f.symbol),
+            name(serde_json::to_value(f.reason)?),
+            name(serde_json::to_value(f.side)?),
+            name(serde_json::to_value(f.order_side)?),
+            f.qty,
+            f.price,
+            f.fee
+        )?;
+    }
+    Ok(text)
 }
 
 /// Runs every (start, seed) in parallel, in memory. Starts at or after the
@@ -153,10 +198,13 @@ pub fn records(plan: &Plan, intrabar: Option<&dyn IntrabarSource>) -> Result<Rec
                 .map(|&(start, seed)| {
                     let labels = &labels;
                     sc.spawn(move || -> Result<(Ms, u64, Record)> {
-                        let row = run_record(
+                        let mut row = run_record(
                             plan.cfg, plan.data, &plan.base, labels, start, seed, intrabar,
                         )
                         .with_context(|| format!("start {start} seed {seed}"))?;
+                        if !plan.keep_fills {
+                            row.fills = Vec::new();
+                        }
                         Ok((start, seed, row))
                     })
                 })
@@ -178,12 +226,24 @@ pub fn records(plan: &Plan, intrabar: Option<&dyn IntrabarSource>) -> Result<Rec
         writeln!(text, "{}", cells.join(","))?;
     }
     let runup_without: u64 = rows.iter().map(|r| r.2.runup_checks_without_minutes).sum();
+    let refused_adds = rows
+        .iter()
+        .map(|r| r.2.take_profits_after_refused_adds)
+        .sum();
+    let meta = meta(plan, end, runup_without)?;
+    let runs = rows.len();
     Ok(Records {
         config_id,
         runs_csv: text,
-        meta: meta(plan, end, runup_without)?,
-        runs: rows.len(),
+        meta,
+        runs,
         starts: starts.len(),
+        take_profits_after_refused_adds: refused_adds,
+        fills: if plan.keep_fills {
+            rows.into_iter().map(|(s, k, r)| (s, k, r.fills)).collect()
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -361,12 +421,24 @@ mod tests {
             triggers_sha: None,
             funding: false,
             threads: None,
+            keep_fills: true,
         };
         let out = std::env::temp_dir().join(format!("pbtb-fp-run-{}", std::process::id()));
-        run(&plan, None, &out).unwrap();
+        let fills_dir = out.join("fills");
+        run(&plan, None, &out, Some(&fills_dir)).unwrap();
         let runs = fs::read_to_string(out.join("runs.csv")).unwrap();
         let meta = fs::read_to_string(out.join("meta.json")).unwrap();
+        let fills = fs::read_to_string(fills_dir.join(format!("{monday}_1.csv"))).unwrap();
+        let fill_files = fs::read_dir(&fills_dir).unwrap().count();
         fs::remove_dir_all(&out).unwrap();
+        assert_eq!(fill_files, 4);
+        let mut rows = fills.lines();
+        assert_eq!(
+            rows.next(),
+            Some("ts,symbol,reason,side,order_side,qty,price,fee")
+        );
+        let first: Vec<&str> = rows.next().unwrap().split(',').collect();
+        assert_eq!(&first[1..5], &["AUSDT", "entry", "short", "sell"]);
         assert_eq!(runs.lines().count(), 5, "{runs}");
         let src = Source::parse("runs.csv", &meta, &runs).unwrap();
         assert_eq!(src.runs.len(), 4);

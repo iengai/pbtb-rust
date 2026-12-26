@@ -183,6 +183,10 @@ pub struct Report {
     /// Opening fills rejected by [`SimParams::max_leverage`].
     #[serde(default)]
     pub margin_rejects: u64,
+    /// Bars whose adverse fills were all openings the margin refused, and
+    /// whose take-profits were matched instead.
+    #[serde(default)]
+    pub take_profits_after_refused_adds: u64,
     pub liquidated_at: Option<Ms>,
     pub positions_opened: u64,
     pub positions_closed: u64,
@@ -466,6 +470,19 @@ pub fn run_with(
     let mut cursor: BTreeMap<&str, usize> = BTreeMap::new();
     let mut prices: BTreeMap<String, f64> = BTreeMap::new();
     let mut last_bar_ts: BTreeMap<&str, Ms> = BTreeMap::new();
+    // A symbol whose bars end before the data does has stopped trading.
+    let data_end = data
+        .bars
+        .values()
+        .filter_map(|b| b.last())
+        .map(|b| b.ts)
+        .max();
+    let final_bar_ts: BTreeMap<&str, Ms> = data
+        .bars
+        .iter()
+        .filter_map(|(s, b)| Some((s.as_str(), b.last()?.ts)))
+        .filter(|&(_, ts)| Some(ts) < data_end)
+        .collect();
     let start = p.start_ms.div_euclid(HOUR_MS) * HOUR_MS;
 
     // Warm-up: the bars that close by `start`, inside the warm-up window.
@@ -534,7 +551,7 @@ pub fn run_with(
         sim.minute_low = f64::INFINITY;
         sim.settle_funding(t, &data.funding, &mut funding_cursor, &prices);
         sim.count_funding_gaps(t);
-        sim.close_stale(t, &prices, &last_bar_ts);
+        sim.close_stale(t, &prices, &last_bar_ts, &final_bar_ts);
         // A symbol without the bar that closed at `t` (delisted or gapped)
         // cannot be entered this hour; held ones stay so they keep exits.
         let live: BTreeMap<String, f64> = prices
@@ -1103,8 +1120,18 @@ impl Sim<'_> {
                 });
             }
         }
-        for (h, fills) in hourly.iter().zip(&adverse) {
-            self.apply_fills(&h.orders, &h.symbol, fills, t);
+        for (h, fills) in hourly.iter_mut().zip(&adverse) {
+            let refused = self.apply_fills(&h.orders, &h.symbol, fills, t);
+            let Some(bar) = bar_at(&h.symbol) else {
+                continue;
+            };
+            let placed_at = live.get(&h.symbol).copied();
+            if let Some((rest, again)) =
+                self.take_profits_without(&h.orders, &refused, fills, &h.symbol, &bar, placed_at)
+            {
+                h.orders = rest;
+                h.favourable = again;
+            }
         }
         Ok(Resting {
             walked,
@@ -1226,8 +1253,15 @@ impl Sim<'_> {
     }
 
     /// Books `fills` of `orders` at `ts`, refusing openings the margin does
-    /// not cover.
-    fn apply_fills(&mut self, orders: &[Order], symbol: &str, fills: &[BarFill], ts: Ms) {
+    /// not cover; returns the indices of the refused orders.
+    fn apply_fills(
+        &mut self,
+        orders: &[Order],
+        symbol: &str,
+        fills: &[BarFill],
+        ts: Ms,
+    ) -> Vec<usize> {
+        let mut refused = Vec::new();
         for f in fills {
             let o = &orders[f.order];
             let (px, rate) = match f.liquidity {
@@ -1242,12 +1276,44 @@ impl Sim<'_> {
             } else if self.margin_covers(symbol, f.qty, px) {
                 f.qty
             } else {
+                refused.push(f.order);
                 0.0
             };
             if qty > 0.0 {
                 self.fill(o, qty, px, rate, ts);
             }
         }
+        refused
+    }
+
+    /// After a bar whose adverse fills were all refused openings: an
+    /// opening the margin refuses is not a fill, so the bar is matched again
+    /// without the refused orders. Returns those orders and their fills when
+    /// that reaches a take-profit (3.5, 3.7).
+    fn take_profits_without(
+        &mut self,
+        orders: &[Order],
+        refused: &[usize],
+        fills: &[BarFill],
+        symbol: &str,
+        bar: &Candle,
+        placed_at: Option<f64>,
+    ) -> Option<(Vec<Order>, Vec<BarFill>)> {
+        if refused.is_empty() || refused.len() < fills.len() {
+            return None;
+        }
+        let rest: Vec<Order> = orders
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !refused.contains(i))
+            .map(|(_, o)| o.clone())
+            .collect();
+        let again = self.bar_fills(&rest, symbol, bar, placed_at);
+        if !takes_profit(&rest, &again) {
+            return None;
+        }
+        self.report.take_profits_after_refused_adds += 1;
+        Some((rest, again))
     }
 
     /// Walks the hour minute by minute across every symbol at once, as
@@ -1304,7 +1370,13 @@ impl Sim<'_> {
                 if takes_profit(&w.orders, &fills) {
                     favourable.push((k, fills));
                 } else if !fills.is_empty() {
-                    self.apply_fills(&w.orders, &w.symbol, &fills, m.ts);
+                    let refused = self.apply_fills(&w.orders, &w.symbol, &fills, m.ts);
+                    if let Some((rest, again)) = self
+                        .take_profits_without(&w.orders, &refused, &fills, &w.symbol, &m, placed_at)
+                    {
+                        w.orders = rest;
+                        favourable.push((k, again));
+                    }
                     filled.push(k);
                 }
             }
@@ -1489,6 +1561,7 @@ impl Sim<'_> {
         t: Ms,
         prices: &BTreeMap<String, f64>,
         last_bar_ts: &BTreeMap<&str, Ms>,
+        final_bar_ts: &BTreeMap<&str, Ms>,
     ) {
         let limit = (self.p.stale_close_hours * HOUR_MS as f64) as Ms;
         let stale: Vec<String> = self
@@ -1496,9 +1569,12 @@ impl Sim<'_> {
             .positions
             .keys()
             .filter(|s| {
-                last_bar_ts
-                    .get(s.as_str())
-                    .is_none_or(|&ts| t - (ts + HOUR_MS) >= limit)
+                last_bar_ts.get(s.as_str()).is_none_or(|&ts| {
+                    // After its final bar a symbol is closed at the next hour,
+                    // as the exchange closes positions at a delisting.
+                    let ended = final_bar_ts.get(s.as_str()) == Some(&ts);
+                    t - (ts + HOUR_MS) >= if ended { 0 } else { limit }
+                })
             })
             .cloned()
             .collect();
