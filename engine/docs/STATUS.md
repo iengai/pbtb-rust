@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- resident first-passage scorer for pbtb-opt
+
+**Changed.** Workspace 0.2.25. `pbtb-bt fp-serve --spec <spec.json>` (`docs/FIRST_PASSAGE.md` section 10) loads the data once and answers JSONL trials as `pbtb-bc serve` does: `params` (JSON pointers into the base config) run over the split's starts and seeds through the same code as `fp-run`, the records go to the spec's directory, and the reply carries `objectives.fp.<label>.d<H>.<metric>` from the report code (`build_report`, coins pooled), `n_events` (first-leg entries), `provisional_runs`, `wall_ms`, `data_hash` and `code_version`. The spec is refused when a split's last start plus the horizon passes the next split's first start; a trial is refused when it changes a watch parameter of the trigger file or turns on a rule whose column the file lacks. `set_pointer` moved to `engine-core` (`domain::strategy`) so both scorers patch configs the same way; `fp-run`'s parameter and data loading are shared with the scorer.
+
+**Verified.** Unit tests: a trial over two starts and two seeds answers `fp.bear.d30` and `fp.all.d30` (doubled 1, n 2), leaves out the 90-day cell the data cannot complete, counts entries and provisional runs, and writes its runs file and meta; an unknown split and a bad pointer are errors; overlapping splits and an unknown split name are refused.
+
+**Next.** Mark S. data (tiers, funding, trigger file) on the PC and the acceptance runs against the old simulators; differences a declared definition does not explain go to Fable.
+
 ## 2026-12-26 -- spike entries from a trigger file in the backtest
 
 **Changed.** Workspace 0.2.24. The backtest takes `entry.spike` jumps from a trigger file (`docs/FIRST_PASSAGE.md` section 9): `pbtb-bt fp-run --triggers <triggers.csv>` with `triggers.meta.json` beside it. A row is judged at the start of its minute by the shared `refusal` (held or pending symbols skipped; run-up low from the backtest's own 1h bars and the trigger hour's 1m candles, counted in `runup_checks_without_minutes` when the hour has none) and opens in its due minute after the liquidation test, through `spike_entries` at `due_price` (taker, slippage, jitter keyed by the trigger's time); exits rest from that minute's close. A trigger whose due hour has no 1h bar is dropped and counted (`dropped_triggers`, which makes the record provisional). fp-run refuses a file whose `watch` parameters differ from the config's, or that lacks a column a turned-on rule needs; the meta gets `triggers` (sha256, run-up checks without minutes) and `checks.timed_entry = after_test`. `pbtb-bt backtest` still refuses spike configs. Paper and live are unchanged.

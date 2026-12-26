@@ -434,18 +434,33 @@ Rules:
    from trade data at `ts` plus the delay. Facts that the log does not carry come from the symbol table in
    force at that time.
 
-## 10. Scorer (not yet implemented)
+## 10. Scorer
 
-`pbtb-bt` gains a resident mode that speaks the JSONL protocol of `pbtb-bc serve`.
+`pbtb-bt fp-serve --spec <spec.json>` is a resident mode that speaks the JSONL protocol of `pbtb-bc serve`.
 
 - Its own spec file fixes: data paths, base config, trigger file, labels file, capital, horizon, leverage,
   slippage, the start ranges of the splits `fit`, `val` and `test`, the seed list of each split, threads,
-  and a directory for run records.
+  and a directory for run records. As JSON:
+
+  ```
+  {"store", "instruments", "passivbot_root"?, "symbols"?, "minutes", "funding"?, "risk_limits"?,
+   "triggers"?, "labels", "base_config", "capital", "horizon_days", "warmup_days"? (45),
+   "max_leverage", "slippage", "sim"? (further SimParams fields, such as fees), "coins",
+   "sample"? ("mondays"), "variant"? (the config's name),
+   "splits": {"fit": {"starts": "2024-07-01..2025-06-30", "seeds": "0-9"}, "val": {...}, "test": {...}},
+   "threads"?, "records", "bootstrap_seed"? (1)}
+  ```
+
+  `starts` and `seeds` are written as `fp-run --starts` and `--seeds`; `horizon_days` becomes the records'
+  `horizon_max_days`. Unknown fields are refused. Without `threads` a scorer runs on every core, so a
+  `pbtb-opt` study sets it so that `workers` times `threads` stays under the PC's CPU limit.
 - The last start of a split plus `horizon_max_days` is not later than the first start of the next split.
   The scorer refuses a spec that violates this.
 - Request: `trial_id`, `params`, `split`, and optionally `stage`, `fidelity` and `seed`, which are accepted
-  and ignored. Every trial runs the spec's seed list. Parameters that the trigger file fixes (rule 4 of
-  section 9) are refused.
+  and ignored. `params` maps JSON pointers into the base config to values, as in `pbtb-bc`. Every trial
+  runs the spec's seed list. Parameters that the trigger file fixes (rule 4 of section 9), and rules whose
+  column the file lacks (rule 2), are refused, and so is a pointer under `/universe`: the spec's `coins`
+  labels the records.
 - Reply: `trial_id`, `split`, `objectives`, `n_events`, `provisional_runs`, `wall_ms`, `data_hash`,
   `code_version`; or `trial_id` and `error`. The reply carries no liquidation veto: liquidations are in the
   objectives.
@@ -454,11 +469,18 @@ Rules:
   Metrics: `doubled`, `liquidated`, `ruined`, `open`, `dead`, `dipped`, `ev` (mean over seeds >= 1 of the
   per-seed value; seed 0 if it is the only seed), `doubled_min`, `doubled_max`, `dead_min`, `dead_max`
   (range over seeds >= 1), `doubled_lo`, `doubled_hi`, `dead_lo`, `dead_hi`, `ev_lo`, `ev_hi` (the interval
-  of 8.2), `blocks`, and `n` (complete starts). A cell without complete starts is left out.
+  of 8.2), `blocks`, and `n` (complete starts). A cell without complete starts, or with a horizon beyond
+  `horizon_max_days`, is left out. A value the records cannot tell is `null`. Coins are pooled (section 7).
+  `all` is always given, also when one label holds every start of the split and the report would leave it
+  out as a repeat.
 - `n_events` = first-leg entries summed over the trial's runs. `provisional_runs` = runs with
-  `provisional = 1`.
-- Run records go to the records directory, one runs file per trial named by split, `config_id` and
-  `trial_id`, with one meta file per scorer start. They are not part of the reply.
+  `provisional = 1`. To count only trials with complete 1m matching, a study sets `pbtb-opt`'s
+  `"require": {"provisional_runs": 0}`.
+- Run records go to the records directory, one runs file per trial named `<split>_<config_id>_<trial_id>.csv`,
+  with its meta beside it (`.meta.json`), since the meta's `triggers` block counts that trial's run-up
+  checks. `pbtb-bt report --runs` reads them. They are not part of the reply.
+- `data_hash` covers the end of the 1h data, the symbols, the risk-limit, trigger and labels files and
+  whether funding is booked.
 - Objective values are computed by the code of sections 5 to 8.
 
 ## 11. Known limits

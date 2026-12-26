@@ -17,10 +17,21 @@ const REQUIRED: [&str; 5] = ["ts", "symbol", "price", "due_ts", "due_price"];
 /// The watch parameters a config must share with the file.
 const WATCH: [&str; 4] = ["rise", "window_seconds", "check_seconds", "delay_seconds"];
 
-/// A trigger file read for one config.
+/// A trigger file with its meta.
 pub struct Triggers {
     pub rows: Vec<TriggerRow>,
     pub sha256: String,
+    meta: Value,
+    columns: Vec<String>,
+}
+
+impl Triggers {
+    /// Refuses `spec` when its watch parameters differ from the meta's, or
+    /// when it turns on a rule whose column the file lacks.
+    pub fn admits(&self, spec: &SpikeEntry) -> Result<()> {
+        check_watch(&self.meta, spec)?;
+        check_columns(&self.columns, spec)
+    }
 }
 
 /// `triggers.meta.json` beside `path` (for `x.csv` or `x.csv.gz`: `x.meta.json`).
@@ -34,9 +45,7 @@ pub fn meta_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{stem}.meta.json"))
 }
 
-/// Reads the file for `spec`: refused when the meta's watch parameters
-/// differ from the config's, or when the config turns on a rule whose
-/// column the file lacks.
+/// Reads the file for `spec`; see [`Triggers::admits`] for what is refused.
 pub fn load(path: &Path, spec: &SpikeEntry) -> Result<Triggers> {
     let meta_file = meta_path(path);
     let meta: Value = serde_json::from_str(
@@ -44,6 +53,19 @@ pub fn load(path: &Path, spec: &SpikeEntry) -> Result<Triggers> {
             .with_context(|| format!("read {}", meta_file.display()))?,
     )
     .with_context(|| format!("parse {}", meta_file.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let (columns, rows) = read_rows(&read_text(path)?)?;
+    let t = Triggers {
+        rows,
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        meta,
+        columns,
+    };
+    t.admits(spec)?;
+    Ok(t)
+}
+
+fn check_watch(meta: &Value, spec: &SpikeEntry) -> Result<()> {
     let ours = serde_json::to_value(spec)?;
     for k in WATCH {
         let (a, b) = (meta["watch"][k].as_f64(), ours[k].as_f64());
@@ -65,33 +87,10 @@ pub fn load(path: &Path, spec: &SpikeEntry) -> Result<Triggers> {
             "trigger meta watch.minute_lows_above is {a:?}, the config's {b:?}: they must be equal"
         );
     }
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let text = read_text(path)?;
-    let rows = parse(&text, spec)?;
-    Ok(Triggers {
-        rows,
-        sha256: format!("{:x}", Sha256::digest(&bytes)),
-    })
+    Ok(())
 }
 
-/// The rows of a trigger file; see [`load`] for what is refused.
-pub fn parse(text: &str, spec: &SpikeEntry) -> Result<Vec<TriggerRow>> {
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header: Vec<&str> = lines
-        .next()
-        .context("trigger file is empty")?
-        .split(',')
-        .map(str::trim)
-        .collect();
-    let col: BTreeMap<&str, usize> = header.iter().enumerate().map(|(i, c)| (*c, i)).collect();
-    if col.len() != header.len() {
-        bail!("trigger header names a column twice");
-    }
-    for c in REQUIRED {
-        if !col.contains_key(c) {
-            bail!("trigger file lacks column {c}");
-        }
-    }
+fn check_columns(columns: &[String], spec: &SpikeEntry) -> Result<()> {
     let needs = [
         (spec.min_change_24h.is_some(), "change_24h"),
         (spec.min_below_ath.is_some(), "ath"),
@@ -106,8 +105,37 @@ pub fn parse(text: &str, spec: &SpikeEntry) -> Result<Vec<TriggerRow>> {
         (spec.crypto_only, "crypto"),
     ];
     for (on, c) in needs {
-        if on && !col.contains_key(c) {
+        if on && !columns.iter().any(|h| h == c) {
             bail!("the config's spike rules need column {c}, which the trigger file lacks");
+        }
+    }
+    Ok(())
+}
+
+/// The rows of a trigger file for `spec`, refused as [`check_columns`] does.
+#[cfg(test)]
+fn parse(text: &str, spec: &SpikeEntry) -> Result<Vec<TriggerRow>> {
+    let (columns, rows) = read_rows(text)?;
+    check_columns(&columns, spec)?;
+    Ok(rows)
+}
+
+/// The header and rows of a trigger file.
+fn read_rows(text: &str) -> Result<(Vec<String>, Vec<TriggerRow>)> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header: Vec<&str> = lines
+        .next()
+        .context("trigger file is empty")?
+        .split(',')
+        .map(str::trim)
+        .collect();
+    let col: BTreeMap<&str, usize> = header.iter().enumerate().map(|(i, c)| (*c, i)).collect();
+    if col.len() != header.len() {
+        bail!("trigger header names a column twice");
+    }
+    for c in REQUIRED {
+        if !col.contains_key(c) {
+            bail!("trigger file lacks column {c}");
         }
     }
     let mut rows = Vec::new();
@@ -167,7 +195,7 @@ pub fn parse(text: &str, spec: &SpikeEntry) -> Result<Vec<TriggerRow>> {
             due_price: need(num("due_price")?, "due_price")?,
         });
     }
-    Ok(rows)
+    Ok((header.iter().map(|h| h.to_string()).collect(), rows))
 }
 
 #[cfg(test)]

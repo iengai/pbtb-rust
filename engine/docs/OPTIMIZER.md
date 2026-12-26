@@ -4,7 +4,9 @@
 *scorer*, which is a resident process that loads its data once and scores
 one parameter set per request. The driver knows nothing about strategies.
 The engine backtest and the behaviour-cloning scorer each plug in through a
-small adapter.
+small adapter; `pbtb-bt fp-serve` scores doubling against liquidation
+(`docs/FIRST_PASSAGE.md` section 10, objectives such as
+`fp.bear.d90.doubled`).
 
 The search runs on CPU cores. The candidates (path-dependent backtests and
 the BC overlap scorer) are branchy, stateful, per-symbol walks, and a GPU

@@ -504,41 +504,7 @@ fn entries(ev: &[TradeEvent]) -> impl Iterator<Item = &TradeEvent> {
 
 /// Sets `ptr` (a JSON pointer) in `v`, creating objects along the way.
 pub fn set_pointer(v: &mut Value, ptr: &str, new: Value) -> Result<()> {
-    let Some(rest) = ptr.strip_prefix('/') else {
-        bail!("param {ptr} is not a JSON pointer");
-    };
-    let parts: Vec<String> = rest
-        .split('/')
-        .map(|p| p.replace("~1", "/").replace("~0", "~"))
-        .collect();
-    let mut cur = v;
-    for (i, p) in parts.iter().enumerate() {
-        let last = i + 1 == parts.len();
-        cur = match cur {
-            Value::Object(m) => {
-                if last {
-                    m.insert(p.clone(), new);
-                    return Ok(());
-                }
-                m.entry(p.clone()).or_insert_with(|| json!({}))
-            }
-            Value::Array(a) => {
-                let k: usize = p
-                    .parse()
-                    .with_context(|| format!("param {ptr}: index {p}"))?;
-                let Some(slot) = a.get_mut(k) else {
-                    bail!("param {ptr}: index {k} out of range");
-                };
-                if last {
-                    *slot = new;
-                    return Ok(());
-                }
-                slot
-            }
-            _ => bail!("param {ptr}: {p} is inside a non-container"),
-        };
-    }
-    bail!("param {ptr} is empty")
+    engine_core::domain::strategy::set_pointer(v, ptr, new).map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]
