@@ -13,6 +13,7 @@ const HEADER = [
   "reason",
   "maker",
   "source",
+  "funding_rate",
 ];
 
 // A field with a comma, a quote or a line break is quoted, its quotes doubled (RFC 4180).
@@ -38,6 +39,7 @@ export function paperFillsCsv(fills: PaperFill[]): string {
       f.reason,
       f.maker,
       f.source,
+      f.funding_rate ?? null,
     ]
       .map(cell)
       .join(","),

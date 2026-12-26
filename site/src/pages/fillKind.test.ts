@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fillAction, fillKind } from "./fillKind";
+import type { PaperFill } from "../api/types";
+import { fillAction, fillKind, filterChoices, filterFills } from "./fillKind";
 
 describe("fillKind", () => {
   it.each([
@@ -20,6 +21,8 @@ describe("fillKind", () => {
     ["stop_loss", "stopLoss"],
     ["time_exit", "timed"],
     ["risk_close", "risk"],
+    ["funding", "funding"],
+    ["liquidation", "liquidation"],
   ])("reads %s as %s", (reason, kind) => {
     expect(fillKind({ reason, pnl: 1 })).toBe(kind);
   });
@@ -43,5 +46,27 @@ describe("fillAction", () => {
     expect(fillAction({ side: "sell", position_side: "short" })).toBe("openShort");
     expect(fillAction({ side: "buy", position_side: "short" })).toBe("closeShort");
     expect(fillAction({ side: "sell", position_side: "" })).toBe("sell");
+  });
+});
+
+describe("filters", () => {
+  const row = (symbol: string, reason: string, pnl = 0) => ({ symbol, reason, pnl }) as PaperFill;
+  const rows = [
+    row("SOL/USDT:USDT", "entry_initial_normal_long"),
+    row("ENAUSDT", "funding", 0.1),
+    row("ENA/USDT:USDT", "funding", -0.1),
+    row("ENA/USDT:USDT", "mystery"),
+  ];
+
+  it("offers only what the history holds", () => {
+    expect(filterChoices(rows)).toEqual({ coins: ["ENA", "SOL"], kinds: ["first", "funding", "other"] });
+  });
+
+  it("keeps the rows both filters accept", () => {
+    expect(filterFills(rows, { coin: null, kind: null })).toHaveLength(4);
+    expect(filterFills(rows, { coin: "ENA", kind: null })).toHaveLength(3);
+    expect(filterFills(rows, { coin: "ENA", kind: "funding" })).toEqual([rows[1], rows[2]]);
+    expect(filterFills(rows, { coin: "SOL", kind: "funding" })).toEqual([]);
+    expect(filterFills(rows, { coin: null, kind: "other" })).toEqual([rows[3]]);
   });
 });

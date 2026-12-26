@@ -8,9 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine_core::domain::account::{Account, Execution};
+use engine_core::domain::account::{Account, Execution, Position};
 use engine_core::domain::features::FeatureStore;
-use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide};
+use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide, Side};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::spike::Ticker;
 use engine_core::domain::strategy::StrategyConfig;
@@ -22,7 +22,7 @@ use crate::envelope::PaperParams;
 use crate::intraday;
 use crate::spike_desk::SpikeDesk;
 pub use crate::spike_desk::SpikeEvent;
-use crate::store::PaperState;
+use crate::store::{FundingRow, PaperState};
 
 /// A [`Broker`] over the paper account. Market orders fill at the price the
 /// trader last set for the symbol, as taker with slippage; a limit among them
@@ -338,22 +338,90 @@ impl PaperTrader {
     }
 
     /// Pays `symbol`'s settlements on its position at the latest price;
-    /// returns what it paid (negative when it received).
-    pub fn settle_funding(&self, state: &mut PaperState, symbol: &str, rates: &[(Ms, f64)]) -> f64 {
-        let Some(px) = self
-            .prices
+    /// returns one row per settlement, none when nothing is held.
+    pub fn settle_funding(
+        &self,
+        state: &mut PaperState,
+        symbol: &str,
+        rates: &[(Ms, f64)],
+    ) -> Vec<FundingRow> {
+        let Some((side, qty, avg)) = state
+            .account
+            .positions
             .get(symbol)
-            .copied()
-            .or_else(|| state.account.positions.get(symbol).map(|p| p.avg_price))
+            .map(|p| (p.side, p.qty, p.avg_price))
         else {
-            return 0.0;
+            return Vec::new();
         };
-        let paid: f64 = rates
+        let price = self.prices.get(symbol).copied().unwrap_or(avg);
+        let rows: Vec<FundingRow> = rates
             .iter()
-            .filter_map(|&(_, rate)| state.account.apply_funding(symbol, px, rate))
-            .sum();
-        state.funding_paid += paid;
-        paid
+            .filter_map(|&(ts, rate)| {
+                Some(FundingRow {
+                    ts,
+                    symbol: symbol.to_string(),
+                    side,
+                    qty,
+                    price,
+                    rate,
+                    paid: state.account.apply_funding(symbol, price, rate)?,
+                })
+            })
+            .collect();
+        state.funding_paid += rows.iter().map(|r| r.paid).sum::<f64>();
+        rows
+    }
+
+    /// Closes every position of an account that no longer covers its
+    /// maintenance margin, at prices that leave nothing: what it is worth is
+    /// taken from the positions in proportion to their notional. Empty while
+    /// the account stands.
+    pub fn liquidate(&self, state: &mut PaperState, now: Ms) -> Vec<Fill> {
+        let equity = state.account.equity(|s| self.prices.get(s).copied());
+        if equity > self.maintenance_margin(state) {
+            return Vec::new();
+        }
+        let held: Vec<(String, Position, f64)> = state
+            .account
+            .positions
+            .iter()
+            .map(|(s, p)| {
+                let px = self.prices.get(s).copied().unwrap_or(p.avg_price);
+                (s.clone(), p.clone(), px)
+            })
+            .collect();
+        let notional: f64 = held.iter().map(|(_, p, px)| p.notional(*px)).sum();
+        let mut broker = PaperBroker {
+            state: &mut *state,
+            params: &self.params,
+            prices: &self.prices,
+            min_qty: &self.min_qty,
+        };
+        let taker = self.params.taker_fee;
+        let mut fills = Vec::new();
+        for (symbol, p, px) in held {
+            // What the close nets per unit, realized less its fee.
+            let net = p.side.sign() * (px - p.avg_price) - equity * px / notional;
+            let (order_side, price) = match p.side {
+                Side::Long => (OrderSide::Sell, (p.avg_price + net) / (1.0 - taker)),
+                Side::Short => (OrderSide::Buy, (p.avg_price - net) / (1.0 + taker)),
+            };
+            let order = Order {
+                symbol,
+                side: p.side,
+                order_side,
+                qty: p.qty,
+                kind: OrderKind::Market,
+                reduce_only: true,
+                reason: Reason::Liquidation,
+            };
+            fills.push(broker.execute(&order, p.qty, price, taker, now));
+        }
+        if !fills.is_empty() {
+            state.account.balance = 0.0;
+            state.resting.clear();
+        }
+        fills
     }
 
     /// Maintenance margin of the open positions at the latest prices.
@@ -886,14 +954,61 @@ mod tests {
         let qty = state.account.positions[&sym].qty;
         t.prices.insert(sym.clone(), 100.0);
         let before = state.account.balance;
-        let paid = t.settle_funding(&mut state, &sym, &[(1, 0.001), (2, -0.003)]);
+        let rows = t.settle_funding(&mut state, &sym, &[(1, 0.001), (2, -0.003)]);
+        assert_eq!(rows.iter().map(|r| r.ts).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(rows.iter().all(|r| r.qty == qty && r.price == 100.0));
+        let paid: f64 = rows.iter().map(|r| r.paid).sum();
         // A short receives a positive rate and pays a negative one.
         assert!((paid - qty * 100.0 * 0.002).abs() < 1e-9);
         assert!((state.account.balance - (before - paid)).abs() < 1e-9);
         assert!((state.funding_paid - paid).abs() < 1e-12);
-        assert_eq!(t.settle_funding(&mut state, "NOPE", &[(1, 0.1)]), 0.0);
+        assert!(t.settle_funding(&mut state, "NOPE", &[(1, 0.1)]).is_empty());
         let mm = t.maintenance_margin(&state);
         assert!((mm - qty * 100.0 * 0.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_liquidation_closes_everything_and_leaves_nothing() {
+        let cfg: StrategyConfig =
+            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+        let mut state = PaperState::new(100.0, 0);
+        let mut t = PaperTrader::new(cfg, params());
+        t.prices = BTreeMap::from([("A".to_string(), 100.0), ("B".to_string(), 100.0)]);
+        let plan = Plan {
+            market: vec![
+                order("A", OrderSide::Sell, 5.0, OrderKind::Market, false),
+                order("B", OrderSide::Sell, 2.0, OrderKind::Market, false),
+            ],
+            resting: vec![],
+        };
+        let (p, prices) = (params(), t.prices.clone());
+        let mut broker = PaperBroker {
+            state: &mut state,
+            params: &p,
+            prices: &prices,
+            min_qty: &BTreeMap::new(),
+        };
+        broker.submit(&plan, 1).unwrap();
+        t.prices.insert("A".into(), 110.0);
+        assert!(t.liquidate(&mut state, 2).is_empty());
+        let before = state.account.balance;
+        t.prices.insert("A".into(), 119.0);
+        let entries: BTreeMap<String, f64> = state
+            .account
+            .positions
+            .iter()
+            .map(|(s, p)| (s.clone(), p.avg_price))
+            .collect();
+        let fills = t.liquidate(&mut state, 3);
+        assert_eq!(fills.len(), 2);
+        assert!(fills.iter().all(|f| f.reason == Reason::Liquidation));
+        let net: f64 = fills
+            .iter()
+            .map(|f| (entries[&f.symbol] - f.price) * f.qty - f.fee)
+            .sum();
+        assert!((before + net).abs() < 1e-9, "{net}");
+        assert!(state.account.positions.is_empty());
+        assert_eq!(state.account.balance, 0.0);
     }
 
     #[test]

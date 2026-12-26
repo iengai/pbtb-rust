@@ -5,13 +5,22 @@ use crate::domain::error::DomainError;
 use async_trait::async_trait;
 use serde::Serialize;
 
-/// One simulated fill, in one shape whichever runtime traded it.
+/// The [`PaperFill::reason`] of a funding settlement.
+pub const FUNDING: &str = "funding";
+/// The [`PaperFill::reason`] of a fill that closed a liquidated account.
+pub const LIQUIDATION: &str = "liquidation";
+
+/// One simulated fill, in one shape whichever runtime traded it; or, with the
+/// reason [`FUNDING`], one funding settlement, which moves the balance as a
+/// fill does but trades nothing: `qty` is the position it was paid on,
+/// `price` the price that valued it, and `pnl` what the position received,
+/// negative when it paid.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PaperFill {
     /// Fill time, Unix milliseconds (UTC).
     pub ts_ms: i64,
     pub symbol: String,
-    /// The order's side: `buy` or `sell`.
+    /// The order's side: `buy` or `sell`; empty on a funding settlement.
     pub side: String,
     /// The position it trades: `long` or `short`.
     pub position_side: String,
@@ -22,9 +31,12 @@ pub struct PaperFill {
     /// Realized PnL of a closing fill, before the fee; zero on an opening
     /// one. `None` where it cannot be told.
     pub pnl: Option<f64>,
+    /// The rate of a funding settlement; `None` on a fill.
+    pub funding_rate: Option<f64>,
     /// Why the order was placed: passivbot's order type (`entry_grid_normal_long`,
     /// `close_unstuck_short`, ...) or the self-built engine's reason
-    /// (`entry`, `take_profit`, ...); `unknown` when it cannot be told.
+    /// (`entry`, `take_profit`, ...), [`FUNDING`] or [`LIQUIDATION`] on both;
+    /// `unknown` when it cannot be told.
     pub reason: String,
     /// Resting order filled as maker (`true`) or crossing order as taker.
     /// `None` where the runtime does not record it.
@@ -34,13 +46,53 @@ pub struct PaperFill {
     pub source: &'static str,
 }
 
+impl PaperFill {
+    pub fn is_funding(&self) -> bool {
+        self.reason == FUNDING
+    }
+}
+
+/// Sums over an account's history. Funding is in `funding` alone: it is
+/// neither a trade nor realized PnL.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaperTotals {
+    pub trades: usize,
+    pub fees: f64,
+    /// Before fees; `None` when any fill lacks its PnL, so it is never a
+    /// partial sum.
+    pub realized_pnl: Option<f64>,
+    /// Net funding received; negative when the account paid.
+    pub funding: f64,
+}
+
+impl PaperTotals {
+    pub fn of(fills: &[PaperFill]) -> Self {
+        let mut totals = Self {
+            trades: 0,
+            fees: 0.0,
+            realized_pnl: Some(0.0),
+            funding: 0.0,
+        };
+        for f in fills {
+            if f.is_funding() {
+                totals.funding += f.pnl.unwrap_or(0.0);
+                continue;
+            }
+            totals.trades += 1;
+            totals.fees += f.fee;
+            totals.realized_pnl = totals.realized_pnl.zip(f.pnl).map(|(sum, pnl)| sum + pnl);
+        }
+        totals
+    }
+}
+
 /// A simulated account that was closed when the bot was started over, kept
 /// for its history. Its money has nothing to do with the running account's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosedPaperAccount {
     pub started_ms: i64,
     pub starting_balance: f64,
-    /// Every fill it recorded, oldest first.
+    /// Every fill and funding settlement it recorded, oldest first.
     pub fills: Vec<PaperFill>,
 }
 
@@ -51,7 +103,7 @@ pub struct PaperAccount {
     /// When the runtime last saved it, Unix milliseconds (UTC).
     pub saved_ms: i64,
     /// Realized balance in the settlement coin (USDT): the starting balance
-    /// plus realized PnL less fees and, on `pbtb1`, net funding paid.
+    /// plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid.
     pub balance: f64,
     pub positions: Vec<PaperPosition>,
     /// The runtime that keeps it, as in [`PaperFill::source`].
@@ -74,7 +126,7 @@ pub struct PaperPosition {
 /// fills, balance and open positions), keyed by tenant and bot.
 #[async_trait]
 pub trait PaperFillRepository: Send + Sync {
-    /// Every recorded fill, oldest first. Empty when the bot has not traded.
+    /// Every recorded fill and funding settlement, oldest first. Empty when the bot has not traded.
     async fn list(&self, user_id: &str, bot_id: &str) -> Result<Vec<PaperFill>, DomainError>;
 
     /// The running account: of a bot that was moved between runtimes, the one

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::domain::bot::Bot;
 use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
 use crate::domain::configtemplate::Audience;
-use crate::domain::paperfill::{PaperAccount, PaperFill};
+use crate::domain::paperfill::{PaperAccount, PaperFill, PaperTotals};
 use crate::usecase::{TaskImage, TemplateListing, TemplatePreview};
 
 /// A bot as every listing shows it. No `api_key` or `secret_key`: they are
@@ -147,19 +147,19 @@ pub(crate) const API_PAPER_FILLS: usize = 10_000;
 /// because a tool result lands in a model's context.
 pub(crate) const MCP_PAPER_FILLS: usize = 1_000;
 
-/// A paper bot's simulated trades, the newest `cap` oldest first, with totals
-/// over every recorded fill. `realized_pnl` is `null` when any fill lacks
-/// its PnL, so it is never a partial sum.
+/// A paper bot's simulated trades and funding settlements, the newest `cap`
+/// oldest first, with the [`PaperTotals`] of every recorded one.
 pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Value {
-    let fees: f64 = fills.iter().map(|f| f.fee).sum();
-    let realized: Option<f64> = fills.iter().map(|f| f.pnl).sum();
+    let totals = PaperTotals::of(fills);
     let shown = &fills[fills.len().saturating_sub(cap)..];
     json!({
         "bot_id": bot_id,
         "total": fills.len(),
         "truncated": shown.len() < fills.len(),
-        "fees": fees,
-        "realized_pnl": realized,
+        "trades": totals.trades,
+        "fees": totals.fees,
+        "funding": totals.funding,
+        "realized_pnl": totals.realized_pnl,
         "fills": shown,
     })
 }
@@ -197,6 +197,7 @@ mod tests {
             price: 1.0,
             fee: 0.25,
             pnl,
+            funding_rate: None,
             reason: "entry".into(),
             maker: None,
             source: "pbtb1",
@@ -218,6 +219,19 @@ mod tests {
             .map(|f| f["ts_ms"].as_i64().unwrap())
             .collect();
         assert_eq!(ts, vec![4, 5]);
+    }
+
+    #[test]
+    fn funding_is_totalled_apart_from_the_trades() {
+        let paid = PaperFill {
+            reason: "funding".into(),
+            fee: 0.0,
+            ..fill(2, Some(-0.5))
+        };
+        let out = paper_fills("b", &[fill(1, Some(1.0)), paid], 10);
+        assert_eq!((&out["total"], &out["trades"]), (&json!(2), &json!(1)));
+        assert_eq!(out["realized_pnl"], json!(1.0));
+        assert_eq!(out["funding"], json!(-0.5));
     }
 
     #[test]

@@ -4,11 +4,11 @@ import type { PaperFill, PaperFills } from "../api/types";
 import { ErrorBanner, Loading } from "../components/ui";
 import { Facts } from "../components/Sea";
 import { useT } from "../i18n/locale";
-import { fillAction, fillKind } from "./fillKind";
+import { fillAction, fillKind, filterChoices, filterFills, type KindChoice } from "./fillKind";
 import { paperFillsCsv } from "./paperFillsCsv";
-import { coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone } from "./paperFormat";
+import { coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone } from "./paperFormat";
 
-// How many rows the page lists at first and adds per press; the export carries every fill the API returned.
+// How many rows the page lists at first and adds per press; the export carries every row the filters keep.
 const PAGE = 20;
 
 const two = (n: number) => String(n).padStart(2, "0");
@@ -28,24 +28,33 @@ function download(name: string, text: string) {
   URL.revokeObjectURL(url);
 }
 
-/** One trade: the order in its side's colour, what it did to the position in its result's. */
+/** One trade or funding settlement: the order in its side's colour, what it did to the position in its result's. */
 function FillRow({ fill: f }: { fill: PaperFill }) {
   const p = useT().bots.paperFills;
   const kind = fillKind(f);
+  const funding = kind === "funding";
   const action = fillAction(f);
   // An opening fill realizes nothing, so its zero reads as no result.
-  const result = action === "closeLong" || action === "closeShort" || f.pnl ? f.pnl : null;
+  const result = funding || action === "closeLong" || action === "closeShort" || f.pnl ? f.pnl : null;
   return (
     <div className="tr">
       <div className="when">{when(f.ts_ms)}</div>
       <div className="what">
         <b>{coinOf(f.symbol)}</b>
         <span>
-          <span className={`tag solid ${f.side === "buy" ? "buy" : "sell"}`}>{p.action[action]}</span>
+          {funding ? (
+            f.pnl ? (
+              <span className={`tag${pnlTone(f.pnl)}`}>{f.pnl > 0 ? p.received : p.paid}</span>
+            ) : (
+              <span className="muted">—</span>
+            )
+          ) : (
+            <span className={`tag solid ${f.side === "buy" ? "buy" : "sell"}`}>{p.action[action]}</span>
+          )}
         </span>
         <span title={f.reason}>
           {kind ? (
-            <span className={`tag${pnlTone(f.pnl)}`}>{p.kinds[kind]}</span>
+            <span className={`tag${funding ? "" : pnlTone(f.pnl)}`}>{p.kinds[kind]}</span>
           ) : (
             <span className="muted">{f.reason === "unknown" ? "—" : f.reason}</span>
           )}
@@ -61,10 +70,10 @@ function FillRow({ fill: f }: { fill: PaperFill }) {
         {fmtUsd(f.price * f.qty)}
       </div>
       <div className="num cell" data-label={p.fee}>
-        {f.fee.toFixed(4)}
+        {funding ? "—" : f.fee.toFixed(4)}
       </div>
       <div className={`num pnl fill${pnlTone(result)}${result == null ? " none" : ""}`}>
-        {result == null ? "—" : fmtPnl(result)}
+        {result == null ? "—" : funding ? fmtFunding(result) : fmtPnl(result)}
       </div>
     </div>
   );
@@ -75,8 +84,15 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
   const t = useT();
   const p = t.bots.paperFills;
   const [shown, setShown] = useState(PAGE);
+  const [coin, setCoin] = useState<string | null>(null);
+  const [kind, setKind] = useState<KindChoice | null>(null);
   const d = fills.data;
-  const newestFirst: PaperFill[] = d ? [...d.fills].reverse().slice(0, shown) : [];
+  const choices = filterChoices(d?.fills ?? []);
+  const filtered = coin != null || kind != null;
+  const kept = d ? filterFills(d.fills, { coin, kind }) : [];
+  const newestFirst = [...kept].reverse().slice(0, shown);
+  const keptPnl = kept.reduce<number | null>((sum, f) => (sum == null || f.pnl == null ? null : sum + f.pnl), 0);
+  const file = [botId, "paper-fills", coin, kind].filter(Boolean).join("-");
 
   return (
     <section>
@@ -85,10 +101,10 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
         <button
           type="button"
           className="btn"
-          disabled={!d || d.fills.length === 0}
-          onClick={() => d && download(`${botId}-paper-fills.csv`, paperFillsCsv(d.fills))}
+          disabled={kept.length === 0}
+          onClick={() => download(`${file}.csv`, paperFillsCsv(kept))}
         >
-          {p.exportCsv}
+          {filtered ? p.exportFiltered : p.exportCsv}
         </button>
       </div>
       <ErrorBanner error={fills.error} onRetry={fills.reload} />
@@ -97,7 +113,7 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
         <>
           <Facts
             items={[
-              { k: p.trades, v: d.total },
+              { k: p.trades, v: d.trades ?? d.total },
               { k: p.fees, v: fmtUsd(d.fees) },
               {
                 k: p.realizedPnl,
@@ -108,13 +124,56 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
                     <span className={`fill${pnlTone(d.realized_pnl)}`}>{fmtPnl(d.realized_pnl)}</span>
                   ),
               },
+              ...(d.funding == null
+                ? []
+                : [
+                    {
+                      k: p.funding,
+                      v: <span className={`fill${pnlTone(d.funding)}`}>{fmtFunding(d.funding)}</span>,
+                    },
+                  ]),
             ]}
           />
           {d.fills.length === 0 ? (
             <div className="msg">{p.none}</div>
           ) : (
             <>
-              <div className="rows paper-fills" style={{ marginTop: 20 }}>
+              <div className="controls fill-filters">
+                <select
+                  className="pillbtn frost"
+                  aria-label={p.coin}
+                  value={coin ?? ""}
+                  onChange={(e) => {
+                    setCoin(e.target.value || null);
+                    setShown(PAGE);
+                  }}
+                >
+                  <option value="">{p.allCoins}</option>
+                  {choices.coins.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="pillbtn frost"
+                  aria-label={p.kind}
+                  value={kind ?? ""}
+                  onChange={(e) => {
+                    setKind((e.target.value || null) as KindChoice | null);
+                    setShown(PAGE);
+                  }}
+                >
+                  <option value="">{p.allKinds}</option>
+                  {choices.kinds.map((k) => (
+                    <option key={k} value={k}>
+                      {p.kinds[k]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {kept.length === 0 && <div className="msg">{p.noMatch}</div>}
+              <div className="rows paper-fills" hidden={kept.length === 0}>
                 <div className="th">
                   <div>{p.time}</div>
                   <div>{p.coin}</div>
@@ -130,13 +189,14 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
                   <FillRow fill={f} key={`${f.ts_ms}-${i}`} />
                 ))}
               </div>
-              {d.fills.length > newestFirst.length && (
+              {kept.length > newestFirst.length && (
                 <button type="button" className="btn more" onClick={() => setShown((n) => n + PAGE)}>
                   {p.more}
                 </button>
               )}
               <div className="hint" style={{ marginTop: 8 }}>
-                {p.showing(newestFirst.length, d.total)}
+                {p.showing(newestFirst.length, filtered ? kept.length : d.total)}
+                {filtered && keptPnl != null && kept.length > 0 && ` ${p.matching(fmtFunding(keptPnl))}`}
                 {d.truncated && ` ${p.truncated(d.fills.length)}`}
               </div>
             </>

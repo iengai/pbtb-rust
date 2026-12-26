@@ -33,6 +33,8 @@ pub const ENGINE_MAJOR: u32 = 9;
 /// `main()` leaves its loop with exit 0 there; 30 makes the reason visible
 /// in ECS / CloudWatch).
 pub const EXIT_RESTARTS_EXCEEDED: i32 = 30;
+/// Exit code when a paper account was liquidated; it is never relaunched.
+pub const EXIT_PAPER_LIQUIDATED: i32 = 32;
 /// `cooldown_secs = 60` (passivbot.py:22688).
 pub const RESTART_COOLDOWN_S: u64 = 60;
 
@@ -592,7 +594,7 @@ async fn connect(
         broker_id = %if bybit_cfg.broker_id.is_empty() { "<none>" } else { &bybit_cfg.broker_id },
         "[config] broker attribution"
     );
-    let bybit: Arc<dyn pb_exchange_bybit::ExchangeClient> = Arc::new(BybitClient::new(bybit_cfg)?);
+    let bybit = Arc::new(BybitClient::new(bybit_cfg)?);
     Ok(match paper {
         None => (bybit, None),
         Some(balance) => {
@@ -602,13 +604,23 @@ async fn connect(
     })
 }
 
+/// End the task: a liquidated account has nothing left to trade with.
+#[cfg(any(feature = "engine-v8", feature = "engine-v9"))]
+fn exit_liquidated() {
+    tracing::error!(
+        exit = EXIT_PAPER_LIQUIDATED,
+        "[paper] the account was liquidated; move its paper_state_rs.json away to start a new one"
+    );
+    std::process::exit(EXIT_PAPER_LIQUIDATED);
+}
+
 /// A paper account (API key `paper`, secret = start balance) over Bybit's
 /// public data. On ECS it is kept at `<user_id>/<bot_id>/paper_state_rs.json`
 /// in the bot bucket, beside the config; a local run keeps it in memory.
 #[cfg(any(feature = "engine-v8", feature = "engine-v9"))]
 async fn paper_exchange(
     config: &serde_json::Value,
-    public: std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
+    public: std::sync::Arc<pb_exchange_bybit::bybit::BybitClient>,
     balance: f64,
 ) -> Result<(
     std::sync::Arc<dyn pb_exchange_bybit::ExchangeClient>,
@@ -638,6 +650,7 @@ async fn paper_exchange(
         .and_then(serde_json::Value::as_f64)
         .unwrap_or(0.0);
     let exchange = PaperExchange::open(
+        public.clone(),
         public,
         store,
         balance,
@@ -645,7 +658,11 @@ async fn paper_exchange(
         Arc::new(pb_runner::startup::now_ms),
     )
     .await
-    .context("paper account")?;
+    .context("paper account")?
+    .on_liquidated(exit_liquidated);
+    if exchange.state().await.liquidated_ms.is_some() {
+        exit_liquidated();
+    }
     tracing::info!(
         balance,
         buffer,

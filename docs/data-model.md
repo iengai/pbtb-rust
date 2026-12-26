@@ -172,9 +172,10 @@ Bucket: {project}-{env}-bot-configs
         ├── engine_live_state.json # The same bot's memory when it trades a real key
         ├── engine_live_fills/  # Its fills on the real account, one object per UTC day
         ├── engine_fills/       # Its fills, one YYYY-MM-DD.jsonl per UTC day
+        ├── engine_funding/     # Its funding settlements, the same way
         ├── symbol_table.json   # Per-coin facts an engine bot's spike entries read
         ├── engine_spikes/      # That bot's price jumps and what it did, one YYYY-MM-DD.jsonl per UTC day
-        └── closed_accounts/{name}/ # engine_state.json + engine_fills/ of a paper account started over
+        └── closed_accounts/{name}/ # engine_state.json, engine_fills/, engine_funding/ of a paper account started over
 ```
 
 - `predefined/` — reusable configuration templates. The key is the template's
@@ -235,7 +236,7 @@ Bucket: {project}-{env}-bot-configs
   the task restarts. Deleting the bot leaves it behind; delete it to start the
   account over.
 - The paper records `paper_state.json`,
-  `paper_state_rs.json` and `engine_fills/` are also read by the web/MCP Lambda
+  `paper_state_rs.json`, `engine_fills/` and `engine_funding/` are also read by the web/MCP Lambda
   (`S3PaperFillRepository`) for a paper bot's trade history
   (`GET /bots/{id}/paper-fills`, `get_paper_fills`), and by the collector
   Lambda (`daily_pnl_snapshot`, the same reader) for its return curve. The
@@ -243,7 +244,9 @@ Bucket: {project}-{env}-bot-configs
   records and `engine_state.json`, whichever was written last
   (`GET /bots/{id}/paper-account`, `get_paper_account`).
 - `{user_id}/{bot_id}/paper_state_rs.json` — the same for a paper bot on the
-  rs runner (`runner/crates/runner/src/paper.rs`, saved after every change).
+  rs runner (`runner/crates/runner/src/paper.rs`, saved after every change),
+  its funding settlements beside its fills. An account without them (saved by a
+  build that charged none) is charged from its first fill at its next start.
   The two runtimes keep separate accounts and neither reads the other's, so a
   bot moved between them starts a new paper account; deleting the bot leaves
   both behind.
@@ -252,8 +255,10 @@ Bucket: {project}-{env}-bot-configs
   orders, how far the 1h decisions, 1m matching and funding payments have
   got, and the net funding paid, saved after
   every pass and read back when the task restarts. Deleting the bot leaves it
-  behind. To start the account over, stop the bot and move this file and
-  `engine_fills/` together to `closed_accounts/<YYYYMMDD>/`: the collector draws
+  behind. Each funding settlement is also a row of `engine_funding/`
+  (`{ts, symbol, side, qty, price, rate, paid}`), which is what the trade
+  history and the curve read. To start the account over, stop the bot and move
+  this file, `engine_fills/` and `engine_funding/` together to `closed_accounts/<YYYYMMDD>/`: the collector draws
   each account kept there as an earlier curve ahead of the reset.
 - `{user_id}/{bot_id}/symbol_table.json` — facts per contract that a
   self-built engine bot with `entry.spike` reads at its start and every hour
@@ -299,7 +304,7 @@ The exchange-archive bucket (`{project}-{env}-exchange-archive`, private, versio
 
 ## S3 (return curves)
 
-The collector reads each exchange its own way into one neutral ledger: Bybit's signed transaction log, which carries the balance after every entry, and on Hyperliquid the public `info` queries keyed by the account address (fills' closed PnL net of fees, funding, the non-funding ledger's transfers), with the balance walked back from the account's cash at the time of the read. A paper bot reaches no exchange: its ledger is its simulated account's fills (the same reader as `GET /bots/{id}/paper-fills`), realized PnL less fees walked forward from the starting balance its secret stores, recomputed whole each run with no `_state/` file; the curve is realized-only (open positions do not move it, and a self-built engine bot's paper funding, kept only in `engine_state.json`, is left out) and follows the account of the newest fill when the bot moved between runtimes. The accounts under `closed_accounts/` go beside it as `earlier_accounts[{points}]`, each with its own index from its own starting balance and in none of the totals. Money fields named `usdt` hold the exchange's quote coin: USDC on Hyperliquid.
+The collector reads each exchange its own way into one neutral ledger: Bybit's signed transaction log, which carries the balance after every entry, and on Hyperliquid the public `info` queries keyed by the account address (fills' closed PnL net of fees, funding, the non-funding ledger's transfers), with the balance walked back from the account's cash at the time of the read. A paper bot reaches no exchange: its ledger is its simulated account's fills and funding settlements (the same reader as `GET /bots/{id}/paper-fills`), realized PnL less fees and funding paid walked forward from the starting balance its secret stores, recomputed whole each run with no `_state/` file; the curve is realized-only (open positions do not move it) and follows the account of the newest fill when the bot moved between runtimes. The accounts under `closed_accounts/` go beside it as `earlier_accounts[{points}]`, each with its own index from its own starting balance and in none of the totals. Money fields named `usdt` hold the exchange's quote coin: USDC on Hyperliquid.
 
 The chart bucket (`{project}-{env}-return-charts`) is the daily collector's, keyed by tenant like the config bucket: `charts/{user_id}/{bot_id}.json` is the series the API serves to the bot's owner (`GET /api/v1/bots/{id}/returns`, `GET /api/v1/overview`), `_state/{user_id}/{bot_id}.json` the accumulated ledger only the collector reads. The prefix is one Terraform local shared by the collector and the API function. The console reads a tenant's curves through the API after sign-in.
 

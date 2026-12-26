@@ -129,10 +129,14 @@ export type StopStatus = "stopped" | "not_running" | "already_stopping";
 /** `restarting`: the task stops and the reconcile Lambda relaunches it; `started`: nothing was running. */
 export type RestartStatus = "restarting" | "started";
 
-/** One simulated fill of a paper bot (`GET /bots/{id}/paper-fills`). */
+/**
+ * One simulated fill of a paper bot (`GET /bots/{id}/paper-fills`), or with `reason` `funding` one funding
+ * settlement: `qty` the position it was paid on, `price` the price that valued it, `pnl` received (negative: paid).
+ */
 export type PaperFill = {
   ts_ms: number;
   symbol: string;
+  /** Empty on a funding settlement. */
   side: "buy" | "sell" | string;
   position_side: "long" | "short" | string;
   qty: number;
@@ -140,7 +144,9 @@ export type PaperFill = {
   fee: number;
   /** Realized PnL of a closing fill before the fee; null where the runtime records none. */
   pnl: number | null;
-  /** passivbot's order type (`entry_grid_normal_long`) or the engine's reason (`take_profit`). */
+  /** The rate of a funding settlement; null on a fill, absent from an API that predates it. */
+  funding_rate?: number | null;
+  /** passivbot's order type (`entry_grid_normal_long`) or the engine's reason (`take_profit`), `funding` or `liquidation`. */
   reason: string;
   maker: boolean | null;
   /** The runtime whose simulated account made it: `rs`, `py` or `pbtb1`. */
@@ -158,18 +164,23 @@ export type PaperPosition = {
 /** A paper bot's account as its runtime last saved it (`GET /bots/{id}/paper-account`); it holds no market price. */
 export type PaperAccount = {
   saved_ms: number;
-  /** Starting balance plus realized PnL less fees and, on `pbtb1`, net funding paid. */
+  /** Starting balance plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid. */
   balance: number;
   positions: PaperPosition[];
   source: string;
 };
 
-/** The newest fills oldest first; `total`, `fees` and `realized_pnl` cover every recorded fill. */
+/**
+ * The newest rows oldest first; the totals cover every recorded one. `total` counts rows, `trades` fills only;
+ * `funding` is the net received (negative: paid), in no other total. An API that predates them sends neither.
+ */
 export type PaperFills = {
   bot_id: string;
   total: number;
+  trades?: number;
   truncated: boolean;
   fees: number;
+  funding?: number;
   realized_pnl: number | null;
   fills: PaperFill[];
 };

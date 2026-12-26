@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use engine_core::domain::account::Account;
-use engine_core::domain::market::Ms;
+use engine_core::domain::market::{Ms, Side};
 use engine_core::domain::order::Order;
 use engine_core::domain::spike::SymbolFacts;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,10 @@ pub struct PaperState {
     /// Funding paid, net of funding received.
     #[serde(default)]
     pub funding_paid: f64,
+    /// Settlements paid whose rows are not known to be in [`FUNDING_LOG`]
+    /// yet; a row may be written twice, and its reader counts it once.
+    #[serde(default)]
+    pub funding_unlogged: Vec<FundingRow>,
 }
 
 impl PaperState {
@@ -56,6 +60,7 @@ impl PaperState {
             funding_through: BTreeMap::new(),
             funding_since_ms: now,
             funding_paid: 0.0,
+            funding_unlogged: Vec::new(),
         }
     }
 
@@ -66,6 +71,21 @@ impl PaperState {
         let paid = self.funding_through.get(symbol).copied().unwrap_or(0);
         paid.max(opened_ms).max(self.funding_since_ms)
     }
+}
+
+/// One funding settlement paid on a paper position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FundingRow {
+    /// Settlement time.
+    pub ts: Ms,
+    pub symbol: String,
+    pub side: Side,
+    pub qty: f64,
+    /// The price that valued the position.
+    pub price: f64,
+    pub rate: f64,
+    /// What the position paid; negative when it received.
+    pub paid: f64,
 }
 
 /// What a live bot must remember between tasks. The exchange holds the money
@@ -205,6 +225,8 @@ pub const LIVE_STATE_OBJECT: &str = "engine_live_state.json";
 /// console replays the paper one from an empty account.
 pub const FILLS_LOG: &str = "engine_fills";
 pub const LIVE_FILLS_LOG: &str = "engine_live_fills";
+/// The paper account's funding settlements, a [`FundingRow`] each.
+pub const FUNDING_LOG: &str = "engine_funding";
 /// A spike bot's jumps and what it did with them, one UTC day per object.
 pub const SPIKES_LOG: &str = "engine_spikes";
 

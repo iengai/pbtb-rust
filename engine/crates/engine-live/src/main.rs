@@ -7,7 +7,7 @@
 //! download failed, 22 an empty file, 23 a config this build cannot run,
 //! 24 a real exchange key under a config without `live.real_money`, 25 the
 //! exchange refuses the key, 26 a live bot cannot start (its strategy or its
-//! account), 30 the account is wiped out. The platform relaunches none of
+//! account), 30 a live account is wiped out, 32 a paper account is liquidated. The platform relaunches none of
 //! these exits, so each leaves the bot stopped.
 //!
 //! Without the three variables it runs locally:
@@ -38,6 +38,8 @@ const EXIT_LIVE_KEY: i32 = 24;
 const EXIT_KEY_REFUSED: i32 = 25;
 const EXIT_CANNOT_START: i32 = 26;
 const EXIT_WIPED_OUT: i32 = 30;
+/// A paper account was liquidated; pb-runner exits with the same code.
+const EXIT_PAPER_LIQUIDATED: i32 = 32;
 
 /// Concurrent public requests: well under Bybit's per-IP limit, which the
 /// NAT's one address shares with every other bot.
@@ -235,13 +237,15 @@ async fn record(store: &dyn ObjectStore, log: &str, fills: &[Fill]) {
     append_lines(store, log, fills, |f| f.ts).await;
 }
 
-/// Appends each row as one JSON line to its UTC day's object of `log`.
+/// Appends each row as one JSON line to its UTC day's object of `log`. True
+/// when every row is written.
 async fn append_lines<T: serde::Serialize>(
     store: &dyn ObjectStore,
     log: &str,
     rows: &[T],
     ts: impl Fn(&T) -> Ms,
-) {
+) -> bool {
+    let mut written = true;
     let mut by_day: BTreeMap<String, Vec<&T>> = BTreeMap::new();
     for r in rows {
         by_day.entry(store::utc_day(ts(r))).or_default().push(r);
@@ -255,6 +259,7 @@ async fn append_lines<T: serde::Serialize>(
             Ok(t) => t.unwrap_or_default(),
             Err(e) => {
                 tracing::error!("log {name}: {e}; these rows are only in the task log");
+                written = false;
                 continue;
             }
         };
@@ -264,8 +269,10 @@ async fn append_lines<T: serde::Serialize>(
         }
         if let Err(e) = store.put(&name, text).await {
             tracing::error!("log {name}: {e}; these rows are only in the task log");
+            written = false;
         }
     }
+    written
 }
 
 /// Pays every held symbol's funding settled after its last paid settlement
@@ -301,8 +308,10 @@ async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut Pap
         let Some(&(last, _)) = rates.last() else {
             continue;
         };
-        let paid = trader.settle_funding(state, s, rates);
+        let rows = trader.settle_funding(state, s, rates);
+        let paid: f64 = rows.iter().map(|r| r.paid).sum();
         tracing::info!(symbol = %s, settlements = rates.len(), paid, "funding");
+        state.funding_unlogged.extend(rows);
         state.funding_through.insert(s.clone(), last);
     }
     let held = &state.account.positions;
@@ -523,6 +532,11 @@ async fn main() {
             let fills = trader.on_hour(&mut state, hour, &tickers, placed, now);
             record(store, store::FILLS_LOG, &fills).await;
             save(store, &state).await;
+            // After the save: a row never tells of a payment the account lost.
+            let rows = &state.funding_unlogged;
+            if append_lines(store, store::FUNDING_LOG, rows, |f| f.ts).await {
+                state.funding_unlogged.clear();
+            }
             let equity = state.account.equity(|s| trader.prices.get(s).copied());
             let (rss_mib, peak_rss_mib) = memory::resident_mib().unzip();
             tracing::info!(
@@ -538,8 +552,11 @@ async fn main() {
                 "[heartbeat]"
             );
             if equity <= trader.maintenance_margin(&state) {
+                let fills = trader.liquidate(&mut state, now_ms());
+                record(store, store::FILLS_LOG, &fills).await;
+                save(store, &state).await;
                 fail(
-                    EXIT_WIPED_OUT,
+                    EXIT_PAPER_LIQUIDATED,
                     "the paper account fell to its maintenance margin (liquidated)",
                 );
             }

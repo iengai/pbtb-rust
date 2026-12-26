@@ -28,6 +28,8 @@ pub enum Reason {
     StopLoss,
     TimeExit,
     RiskClose,
+    /// The account fell to its maintenance margin and everything was closed.
+    Liquidation,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

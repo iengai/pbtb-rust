@@ -23,11 +23,18 @@ const EXIT_RESTART_LIMIT: i32 = 30;
 /// (iengai/passivbot `live/plan_watchdog.py`) and pb-runner's
 /// (`runner/crates/runner/src/watchdog.rs`).
 const EXIT_PLAN_STALLED: i32 = 31;
+/// A paper account was liquidated: pb-runner's exit (`runner/docs/CONTRACT.md`)
+/// and the self-built engine's (`engine/crates/engine-live`).
+const EXIT_PAPER_LIQUIDATED: i32 = 32;
 
 impl StopInfo {
     /// The runner gave up after its daily restart limit.
     pub fn hit_restart_limit(&self) -> bool {
         self.exit_code == EXIT_RESTART_LIMIT
+    }
+    /// The bot's simulated account was liquidated.
+    pub fn is_paper_liquidated(&self) -> bool {
+        self.exit_code == EXIT_PAPER_LIQUIDATED
     }
     /// The bot ended itself after planning stalled; the reconcile relaunches it.
     pub fn is_plan_stalled(&self) -> bool {

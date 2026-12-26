@@ -152,11 +152,12 @@ export const bots: typeof en = {
 
   // --- BotDetail：虚拟盘成交记录 ---
   paperFills: {
-    hint: "模拟成交，不会发到交易所，所以交易所里查不到，只记录在这里。",
+    hint: "模拟成交和资金费，不会发到交易所，所以交易所里查不到，只记录在这里。",
     loading: "交易记录",
     none: "还没有成交。",
     trades: "成交笔数",
     fees: "手续费",
+    funding: "资金费（收为正）",
     realizedPnl: "已实现盈亏",
     time: "时间（本地）",
     coin: "币种",
@@ -175,6 +176,8 @@ export const bots: typeof en = {
       buy: "买入",
       sell: "卖出",
     },
+    received: "收取",
+    paid: "支付",
     kinds: {
       first: "首仓",
       add: "加仓",
@@ -187,12 +190,20 @@ export const bots: typeof en = {
       timed: "到时平仓",
       signal: "信号平仓",
       risk: "风控平仓",
+      liquidation: "爆仓",
+      funding: "资金费",
       close: "平仓",
+      other: "其他",
     },
     more: "显示更多",
     exportCsv: "导出 CSV",
-    showing: (shown, total) => `显示最新 ${shown} 笔，共 ${total} 笔。`,
-    truncated: (kept) => `只列出并导出最新的 ${kept} 笔。`,
+    exportFiltered: "导出筛选结果",
+    allCoins: "全部币种",
+    allKinds: "全部类型",
+    noMatch: "没有符合筛选的记录。",
+    showing: (shown, total) => `显示最新 ${shown} 条，共 ${total} 条。`,
+    matching: (sum) => `筛选结果的盈亏合计 ${sum} USDT（未减手续费）。`,
+    truncated: (kept) => `只列出并导出最新的 ${kept} 条。`,
   },
 
   // --- BotDetail：停止确认 ---
