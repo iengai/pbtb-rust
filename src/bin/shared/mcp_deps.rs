@@ -86,18 +86,26 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     });
     let bots: Arc<dyn domain::BotRepository> = bot_repository.clone();
     let runtimes: Arc<dyn domain::BotRuntimeRepository> = bot_repository.clone();
-    let get_live_fills_usecase = configs.chart.as_ref().map(|chart| {
-        let fills: Arc<dyn domain::LiveFillRepository> = Arc::new(S3LiveFillStore::new(
+    let live_fills = configs.chart.as_ref().map(|chart| {
+        Arc::new(S3LiveFillStore::new(
             live_fills_client,
             chart.bucket_name.clone(),
             chart.key_prefix.clone(),
-        ));
+        )) as Arc<dyn domain::LiveFillRepository>
+    });
+    let get_live_fills_usecase = live_fills.clone().map(|fills| {
         Arc::new(GetLiveFillsUseCase::new(
             bots.clone(),
             fills,
             bot_repository.clone(),
         ))
     });
+    let get_bot_accounts_usecase = Arc::new(GetBotAccountsUseCase::new(
+        bots.clone(),
+        paper_fills.clone(),
+        live_fills,
+        bot_repository.clone(),
+    ));
     let start_locks: Arc<dyn domain::StartLockRepository> = bot_repository.clone();
     let config_switches: Arc<dyn domain::ConfigSwitchRepository> = bot_repository.clone();
 
@@ -227,5 +235,6 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         set_template_audience_usecase,
         get_template_backtests_usecase,
         get_live_fills_usecase,
+        get_bot_accounts_usecase,
     })
 }

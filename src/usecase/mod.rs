@@ -3,6 +3,7 @@ mod apply_template;
 mod bind_telegram;
 mod delete_bot;
 mod engine_routing;
+mod get_bot_accounts;
 mod get_bot_config;
 mod get_bot_returns;
 mod get_bot_runtime;
@@ -45,10 +46,11 @@ pub use delete_bot::{DeleteBotUseCase, DeleteOutcome};
 pub use engine_routing::{
     EngineRoutedResolver, EngineTaskDefinitions, LaunchTarget, LaunchTargetResolver,
 };
+pub use get_bot_accounts::{BotAccount, GetBotAccountsUseCase};
 pub use get_bot_config::GetBotConfigUseCase;
 pub use get_bot_returns::GetBotReturnsUseCase;
 pub use get_bot_runtime::GetBotRuntimeUseCase;
-pub use get_live_fills::{ConfigStart, GetLiveFillsUseCase, LiveFillsOutcome};
+pub use get_live_fills::{GetLiveFillsUseCase, LiveFillsOutcome};
 pub use get_paper_fills::{GetPaperFillsUseCase, PaperAccountOutcome, PaperFillsOutcome};
 pub use get_task_image::GetTaskImageUseCase;
 pub use get_template::{GetTemplateUseCase, TemplatePreview};

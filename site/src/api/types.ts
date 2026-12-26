@@ -153,7 +153,7 @@ export type PaperFill = {
   source: string;
 };
 
-/** One open position of a paper bot's simulated account. */
+/** One open position of an account. */
 export type PaperPosition = {
   symbol: string;
   position_side: "long" | "short" | string;
@@ -161,10 +161,10 @@ export type PaperPosition = {
   entry_price: number;
 };
 
-/** A paper bot's account as its runtime last saved it (`GET /bots/{id}/paper-account`); it holds no market price. */
+/** A bot's account: a paper one as its runtime last saved it (`GET /bots/{id}/paper-account`), a real one as the collector last read it (`GET /accounts` alone). It holds no market price. */
 export type PaperAccount = {
   saved_ms: number;
-  /** Starting balance plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid. */
+  /** Starting balance plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid; of a real account, its equity less the open PnL. */
   balance: number;
   positions: PaperPosition[];
   source: string;
@@ -202,4 +202,13 @@ export type LiveFills = PaperFills & {
     funding: number;
     realized_pnl: number | null;
   } | null;
+};
+
+/** One row of `GET /accounts`: what a bot holds and has made. */
+export type BotAccount = {
+  bot_id: string;
+  /** Null before the first read, on an exchange that is not read, or when the read failed. */
+  account: PaperAccount | null;
+  /** Realized PnL after fees and funding: a real bot's since `since_ms`, as `LiveFills.current` counts it, a paper bot's over its whole account (`since_ms` null). */
+  realized: { net: number; since_ms: number | null; switched: boolean } | null;
 };

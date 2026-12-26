@@ -1,0 +1,107 @@
+use crate::domain::bot::{Bot, BotRepository};
+use crate::domain::configswitch::{ConfigStart, ConfigSwitchRepository};
+use crate::domain::error::DomainError;
+use crate::domain::livefill::LiveFillRepository;
+use crate::domain::paperfill::{PaperAccount, PaperFillRepository};
+use futures_util::stream::{self, StreamExt};
+use std::sync::Arc;
+
+const READS_AT_ONCE: usize = 8;
+
+/// What a bot's account holds and has made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BotAccount {
+    pub bot_id: String,
+    /// `None` where none was recorded yet, no store of real accounts is
+    /// configured, or the read failed.
+    pub account: Option<PaperAccount>,
+    /// Realized PnL after fees and funding: of a real account since `start`,
+    /// of a paper one since it was opened. `None` where it cannot be told.
+    pub realized_net: Option<f64>,
+    /// `None` on a paper bot, and where the read failed.
+    pub start: Option<ConfigStart>,
+}
+
+/// The accounts of all of a tenant's bots at once, for a listing. Everything
+/// is read under the caller's own `user_id`.
+pub struct GetBotAccountsUseCase {
+    bots: Arc<dyn BotRepository>,
+    paper: Arc<dyn PaperFillRepository>,
+    /// `None` where no chart bucket is configured; a real bot then has no
+    /// account to show.
+    live: Option<Arc<dyn LiveFillRepository>>,
+    switches: Arc<dyn ConfigSwitchRepository>,
+}
+
+impl GetBotAccountsUseCase {
+    pub fn new(
+        bots: Arc<dyn BotRepository>,
+        paper: Arc<dyn PaperFillRepository>,
+        live: Option<Arc<dyn LiveFillRepository>>,
+        switches: Arc<dyn ConfigSwitchRepository>,
+    ) -> Self {
+        Self {
+            bots,
+            paper,
+            live,
+            switches,
+        }
+    }
+
+    /// A bot whose account cannot be read keeps its place without figures: it
+    /// must not cost the caller the others'.
+    pub async fn execute(&self, user_id: &str) -> Result<Vec<BotAccount>, DomainError> {
+        let bots = self.bots.find_by_user_id(user_id).await?;
+        Ok(stream::iter(bots)
+            .map(|bot| async move {
+                let read = if bot.is_paper() {
+                    self.paper_account(&bot).await
+                } else {
+                    self.live_account(&bot).await
+                };
+                read.unwrap_or_else(|e| {
+                    tracing::warn!(bot_id = %bot.id, error = %e, "account read failed for the listing");
+                    BotAccount {
+                        bot_id: bot.id,
+                        account: None,
+                        realized_net: None,
+                        start: None,
+                    }
+                })
+            })
+            .buffered(READS_AT_ONCE)
+            .collect()
+            .await)
+    }
+
+    async fn paper_account(&self, bot: &Bot) -> Result<BotAccount, DomainError> {
+        let account = self.paper.account(&bot.user_id, &bot.id).await?;
+        let realized_net = account
+            .as_ref()
+            .and_then(|a| a.net_since_opening(bot.paper_balance()));
+        Ok(BotAccount {
+            bot_id: bot.id.clone(),
+            account,
+            realized_net,
+            start: None,
+        })
+    }
+
+    async fn live_account(&self, bot: &Bot) -> Result<BotAccount, DomainError> {
+        let switches = self.switches.list_for_bot(&bot.user_id, &bot.id).await?;
+        let start = ConfigStart::of(&switches, bot.created_at);
+        let (account, period) = match &self.live {
+            Some(live) => tokio::try_join!(
+                live.account(&bot.user_id, &bot.id),
+                live.period(&bot.user_id, &bot.id, start.since_ms),
+            )?,
+            None => (None, None),
+        };
+        Ok(BotAccount {
+            bot_id: bot.id.clone(),
+            account,
+            realized_net: period.and_then(|p| p.totals.net()),
+            start: Some(start),
+        })
+    }
+}

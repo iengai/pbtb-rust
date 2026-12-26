@@ -1,0 +1,72 @@
+import { type ReactNode, createContext, useContext } from "react";
+import type { BotAccount } from "../api/types";
+import { signed } from "../chart/water";
+import { type MarkPrices, useMarkPrices } from "../data/markPrices";
+import { bybitSymbol, priceAccount } from "../data/positions";
+import { useT } from "../i18n/locale";
+import { fmtPnl, whenMinute } from "./paperFormat";
+
+// The collector reads real accounts every five minutes; three missed reads are a fault, not a delay.
+const STALE_MS = 15 * 60_000;
+
+const Prices = createContext<MarkPrices>({ marks: {}, live: false });
+
+/**
+ * One price stream for all the accounts listed under it. Prices tick here alone: what is handed in is not
+ * drawn again with each one, only the figures that read them.
+ */
+export function PriceFeed({ accounts, children }: { accounts: BotAccount[]; children: ReactNode }) {
+  const symbols = accounts.flatMap((a) => a.account?.positions.map((p) => bybitSymbol(p.symbol)) ?? []);
+  return <Prices.Provider value={useMarkPrices(symbols)}>{children}</Prices.Provider>;
+}
+
+const down = (v: number | null) => (v != null && v < 0 ? " down" : "");
+
+/** What a bot's open positions are worth now, over what it has realized. `row` is undefined until the accounts have come. */
+export function OpenPnl({ row, paper }: { row: BotAccount | undefined; paper: boolean }) {
+  const t = useT().bots.list.openPnl;
+  const { marks } = useContext(Prices);
+  const account = row?.account;
+  const priced = account && priceAccount(account, marks);
+  const pnl = priced?.pnl ?? null;
+  const flat = priced?.positions.length === 0;
+  const realized = row?.realized;
+  return (
+    <div className="open-pnl">
+      {!priced ? (
+        <span className="muted">—</span>
+      ) : flat ? (
+        <span className="muted">{t.flat}</span>
+      ) : (
+        <span className={`now${down(pnl)}`}>
+          <small className="label">{t.label}</small> {pnl == null ? "…" : fmtPnl(pnl)}
+          {pnl != null && priced.balance > 0 && <small> {signed((pnl / priced.balance) * 100)}</small>}
+        </span>
+      )}
+      {realized && (
+        <small>
+          {t.realized} <span className={down(realized.net)}>{fmtPnl(realized.net)}</span>
+          {realized.since_ms != null && ` ${t.from(whenMinute(realized.since_ms).split(" ")[0]!)}`}
+        </small>
+      )}
+      {!paper && account && Date.now() - account.saved_ms > STALE_MS && (
+        <small className="stale">{t.stale(whenMinute(account.saved_ms))}</small>
+      )}
+    </div>
+  );
+}
+
+/** How old each kind of figure in the list is. */
+export function Freshness({ accounts, failed, returnsAt }: { accounts: BotAccount[]; failed: boolean; returnsAt: number | null }) {
+  const t = useT().bots.list.openPnl;
+  const { live } = useContext(Prices);
+  const open = accounts.some((a) => a.account?.positions.length);
+  const readAt = Math.max(0, ...accounts.map((a) => (a.account?.source === "bybit" ? a.account.saved_ms : 0)));
+  return (
+    <div className="freshness">
+      {failed ? <span>{t.failed}</span> : open && <span className={`feed${live ? " live" : ""}`}>{live ? t.prices : t.connecting}</span>}
+      {readAt > 0 && <span>{t.read(whenMinute(readAt))}</span>}
+      {returnsAt != null && <span>{t.returns(whenMinute(returnsAt * 1000))}</span>}
+    </div>
+  );
+}

@@ -15,7 +15,7 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
-use pbtb_rust::domain::livefill::{LiveFillRepository, LiveHistory};
+use pbtb_rust::domain::livefill::{LiveFillRepository, LiveHistory, PeriodTotals};
 use pbtb_rust::domain::paperfill::{
     ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository,
 };
@@ -234,9 +234,17 @@ impl PaperFillRepository for InMemoryPaperFills {
 #[derive(Default)]
 pub struct InMemoryLiveFills {
     histories: Mutex<HashMap<(String, String), LiveHistory>>,
+    accounts: Mutex<HashMap<(String, String), PaperAccount>>,
 }
 
 impl InMemoryLiveFills {
+    pub fn put_account(&self, user_id: &str, bot_id: &str, account: PaperAccount) {
+        self.accounts
+            .lock()
+            .unwrap()
+            .insert((user_id.to_string(), bot_id.to_string()), account);
+    }
+
     pub fn put(&self, user_id: &str, bot_id: &str, history: LiveHistory) {
         self.histories
             .lock()
@@ -264,6 +272,29 @@ impl LiveFillRepository for InMemoryLiveFills {
             h.period.since_ms = since_ms;
             h
         }))
+    }
+
+    async fn period(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        since_ms: i64,
+    ) -> Result<Option<PeriodTotals>, DomainError> {
+        let history = self.newest(user_id, bot_id, 0, since_ms).await?;
+        Ok(history.map(|h| h.period))
+    }
+
+    async fn account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Option<PaperAccount>, DomainError> {
+        Ok(self
+            .accounts
+            .lock()
+            .unwrap()
+            .get(&(user_id.to_string(), bot_id.to_string()))
+            .cloned())
     }
 }
 

@@ -125,7 +125,14 @@ async fn nothing_answers_without_a_bearer() {
     let h = harness!();
     let api = h.http_api(TOKEN);
 
-    for path in ["/me", "/overview", "/bots", "/templates", "/bots/x"] {
+    for path in [
+        "/me",
+        "/overview",
+        "/accounts",
+        "/bots",
+        "/templates",
+        "/bots/x",
+    ] {
         let response = api.handle(request("GET", path, None, None)).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
         assert!(
@@ -1111,6 +1118,75 @@ async fn live_fills_are_read_for_the_callers_own_real_bot_only() {
 }
 
 #[tokio::test]
+async fn the_accounts_are_the_callers_own_with_what_each_made() {
+    let h = harness!();
+    h.given_bot(a_bot(USER, "real")).await;
+    h.given_bot(a_bot(USER, "unread")).await;
+    h.given_bot(a_paper_bot(USER, "pp")).await;
+    h.given_bot(a_bot(SOMEONE_ELSE, "theirs")).await;
+    let account = |balance, source| PaperAccount {
+        saved_ms: 7,
+        balance,
+        starting_balance: (source == "rs").then_some(1090.0),
+        positions: vec![PaperPosition {
+            symbol: "SOLUSDT".into(),
+            position_side: "long".into(),
+            qty: 2.0,
+            entry_price: 100.0,
+        }],
+        source,
+    };
+    let totals = PaperTotals {
+        trades: 2,
+        fees: 1.5,
+        realized_pnl: Some(12.0),
+        funding: -0.5,
+    };
+    for (user, bot) in [(USER, "real"), (SOMEONE_ELSE, "theirs")] {
+        h.live_fills.put_account(user, bot, account(500.0, "bybit"));
+        h.live_fills.put(
+            user,
+            bot,
+            LiveHistory {
+                through_ms: 7,
+                total: 9,
+                totals: totals.clone(),
+                period: PeriodTotals {
+                    since_ms: 0,
+                    total: 2,
+                    totals: totals.clone(),
+                },
+                fills: vec![],
+            },
+        );
+    }
+    h.paper_fills.put_account(USER, "pp", account(1100.0, "rs"));
+
+    let response = h.http_api(TOKEN).handle(get("/accounts")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer = body(&response);
+    let rows = answer["accounts"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "another tenant's account is not listed");
+    let row = |id: &str| rows.iter().find(|r| r["bot_id"] == json!(id)).unwrap();
+
+    assert_eq!(row("real")["account"]["balance"], json!(500.0));
+    assert_eq!(row("real")["account"]["saved_ms"], json!(7));
+    assert_eq!(row("real")["realized"]["net"], json!(10.0));
+    assert_eq!(row("real")["realized"]["switched"], json!(false));
+    assert!(row("real")["realized"]["since_ms"].is_i64());
+
+    assert_eq!(
+        row("pp")["realized"]["net"],
+        json!(10.0),
+        "a paper account counts from what it opened with, not the row's balance"
+    );
+    assert_eq!(row("pp")["realized"]["since_ms"], Value::Null);
+
+    assert_eq!(row("unread")["account"], Value::Null);
+    assert_eq!(row("unread")["realized"], Value::Null);
+}
+
+#[tokio::test]
 async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
     let h = harness!();
     h.given_bot(a_paper_bot(USER, "pp")).await;
@@ -1120,6 +1196,7 @@ async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
     let account = PaperAccount {
         saved_ms: 5,
         balance: 990.5,
+        starting_balance: None,
         positions: vec![PaperPosition {
             symbol: "HYPEUSDT".into(),
             position_side: "long".into(),

@@ -10,10 +10,11 @@ use serde_json::{Value, json};
 
 use crate::domain::bot::Bot;
 use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
+use crate::domain::configswitch::ConfigStart;
 use crate::domain::configtemplate::Audience;
 use crate::domain::livefill::LiveHistory;
 use crate::domain::paperfill::{PaperAccount, PaperFill, PaperTotals};
-use crate::usecase::{ConfigStart, TaskImage, TemplateListing, TemplatePreview};
+use crate::usecase::{BotAccount, TaskImage, TemplateListing, TemplatePreview};
 
 /// A bot as every listing shows it. No `api_key` or `secret_key`: they are
 /// never part of a response.
@@ -202,6 +203,20 @@ pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>, start: Con
 /// a market price. `account` is `null` before the first run saves one.
 pub(crate) fn paper_account(bot_id: &str, account: Option<&PaperAccount>) -> Value {
     json!({ "bot_id": bot_id, "account": account })
+}
+
+/// A bot's account in a listing. `realized.since_ms` is `null` on a paper
+/// bot, whose figure covers its whole account.
+pub(crate) fn bot_account(a: &BotAccount) -> Value {
+    json!({
+        "bot_id": a.bot_id,
+        "account": a.account,
+        "realized": a.realized_net.map(|net| json!({
+            "net": net,
+            "since_ms": a.start.map(|s| s.since_ms),
+            "switched": a.start.is_some_and(|s| s.switched),
+        })),
+    })
 }
 
 #[cfg(test)]

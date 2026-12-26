@@ -339,6 +339,12 @@ impl Harness {
                 Arc::new(FixedClock(NOW)),
                 Some(self.template_audiences.clone()),
             )),
+            get_bot_accounts_usecase: Arc::new(GetBotAccountsUseCase::new(
+                self.bots.clone(),
+                self.paper_fills.clone(),
+                Some(self.live_fills.clone()),
+                self.bots.clone(),
+            )),
             get_live_fills_usecase: Some(Arc::new(GetLiveFillsUseCase::new(
                 self.bots.clone(),
                 self.live_fills.clone(),

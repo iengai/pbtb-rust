@@ -15,7 +15,9 @@ surface of the water, a gain stands above it and a loss sinks below. A bot's
 line or bead is solid when it trades real money, dashed or hollow when its
 fills are simulated; coral is a loss or an alarm. A paper bot's open positions and the trade lists alone take an
 exchange's colours, green for a buy, a long or a gain and red for a sell, a short or a loss. A paper bot's page keeps the account's worth in view and
-puts positions, trades, returns and configuration in tabs under it; a real bot's page has no tabs. Its trade list opens on the present config's own trades and sums those alone. On the config page's chart
+puts positions, trades, returns and configuration in tabs under it; a real bot's page has no tabs. Its trade list opens on the present config's own trades and sums those alone.
+The bot list keeps three ages of figures apart and says how old each is: the return, from the daily curve; a real bot's
+positions, read every five minutes; and what open positions are worth at the live price (`pages/OpenPnl.tsx`). On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
 setting, as tokens at the top of `src/styles.css`; motion stops under
 `prefers-reduced-motion`.
@@ -157,8 +159,8 @@ showcase's, by each public file's latest switch, for everyone but the operator
 (whose own bots they are), and with a token the account's own, from `GET
 /overview`. Every other page requires a token; `/bots` opens with one `GET /overview` (bots, configs and
 curves: concurrent requests to an idle API each wait out a cold start) and then polls `GET /bots` every
-15 s; `/bots/:id` shares that list for its rail, and polls its bot and a paper bot's
-`GET /bots/{id}/paper-account` as often. A real bot's trades (`GET /bots/{id}/live-fills`) are asked for every minute, though the collector reads the exchange only every five. The prices of a paper bot's positions come to the browser from
+15 s, and `GET /accounts` every minute, once the list is there, for each bot's open positions and realized net PnL; `/bots/:id` shares that list for its rail, and polls its bot and a paper bot's
+`GET /bots/{id}/paper-account` as often. A real bot's trades (`GET /bots/{id}/live-fills`) are asked for every minute, though the collector reads the exchange only every five. The prices of open positions come to the browser from
 Bybit's public WebSocket stream, not from the API. Return curves (`/returns`, and the chart on `/bots/:id`) come
 from `GET /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
 return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`,

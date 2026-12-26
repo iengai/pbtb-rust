@@ -7,18 +7,10 @@ import { Facts, Seg } from "../components/Sea";
 import { useT } from "../i18n/locale";
 import { fillAction, fillKind, filterChoices, filterFills, withoutFunding, type KindChoice } from "./fillKind";
 import { paperFillsCsv } from "./paperFillsCsv";
-import { coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone } from "./paperFormat";
+import { coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, when } from "./paperFormat";
 
 // How many rows the page lists at first and adds per press; the export carries every row the filters keep.
 const PAGE = 20;
-
-const two = (n: number) => String(n).padStart(2, "0");
-/** Local time the way an exchange's trade list writes it, the year only on another year's trades. */
-function when(ms: number) {
-  const d = new Date(ms);
-  const year = d.getFullYear() === new Date().getFullYear() ? "" : `${d.getFullYear()}-`;
-  return `${year}${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
-}
 
 function download(name: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
@@ -139,6 +131,8 @@ function FillRow({ fill: f, only, onCoin }: { fill: PaperFill; only: boolean; on
   );
 }
 
+const Net = ({ v }: { v: number }) => <span className={`fill${pnlTone(v)}`}>{fmtPnl(v)}</span>;
+
 /** The sums over some of a history's rows. */
 type Totals = Pick<PaperFills, "total" | "trades" | "fees" | "funding" | "realized_pnl">;
 
@@ -186,6 +180,7 @@ export function LiveFillsCard({ botId, fills }: { botId: string; fills: Loaded<L
         fills={fills}
         since={since}
         totals={since == null ? null : (current ?? null)}
+        net
       />
     </>
   );
@@ -198,6 +193,7 @@ function FillsCard({
   fills,
   since = null,
   totals,
+  net = false,
 }: {
   /** What an exported file's name starts with. */
   name: string;
@@ -208,6 +204,8 @@ function FillsCard({
   since?: number | null;
   /** The sums over the rows listed, also those past the API's cap; null shows none. */
   totals: Totals | null;
+  /** Adds what the sums leave after fees and funding, the figure the bot list shows. */
+  net?: boolean;
 }) {
   const p = useT().bots.paperFills;
   const [shown, setShown] = useState(PAGE);
@@ -274,6 +272,9 @@ function FillsCard({
                         v: <span className={`fill${pnlTone(totals.funding)}`}>{fmtFunding(totals.funding)}</span>,
                       },
                     ]),
+                ...(net && totals.realized_pnl != null
+                  ? [{ k: p.net, v: <Net v={totals.realized_pnl - totals.fees + (totals.funding ?? 0)} /> }]
+                  : []),
               ]}
             />
           )}

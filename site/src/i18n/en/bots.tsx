@@ -39,9 +39,22 @@ export const bots = {
       exposure: "Max exposure",
       trend: "Trend",
       ret: "Return",
+      open: "Open PnL (USDT)",
       status: "Status",
       config: "Config",
       runtime: "Engine",
+    },
+    openPnl: {
+      label: "Open",
+      flat: "No position",
+      realized: "Realized net",
+      from: (day: string) => `since ${day}`,
+      stale: (time: string) => `Positions as of ${time}`,
+      prices: "Live prices",
+      connecting: "Connecting to prices…",
+      failed: "Open PnL can't be read right now; it retries by itself",
+      read: (time: string) => `Live positions read at ${time}, about every 5 minutes`,
+      returns: (time: string) => `Returns update once a day, last at ${time}`,
     },
     noCap: "No cap set",
     implied: "est.",
@@ -49,7 +62,9 @@ export const bots = {
     empty: "No bots yet. Add one to get started.",
     note:
       "“Down, should be on” is a bot you asked to run whose task is not. It comes back by itself after an " +
-      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits taken out. " +
+      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out. " +
+      "Open PnL is priced at Bybit's live mark price, before closing fees, its percentage against the account's balance; “—” means no positions read yet, and Hyperliquid accounts are not supported. " +
+      "Realized net is after fees and funding: a real bot's since its last config switch, or since it was added if there was none; a paper bot's since its account opened. " +
       "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds; " +
       "“est.” is worked out from the first order, the adds and the number of positions, because the config sets no total cap.",
   },
@@ -205,6 +220,7 @@ export const bots = {
     fees: "Fees",
     funding: "Funding (received +)",
     realizedPnl: "Realized PnL",
+    net: "Realized net",
     time: "Time (local)",
     coin: "Coin",
     side: "Side",

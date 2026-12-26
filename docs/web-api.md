@@ -88,6 +88,7 @@ All under `/api/v1`. Bodies and responses are JSON; every response carries
 | `DELETE /me/telegram` | write | `/unlink` | releases the caller's bound Telegram id so another can be bound; the `workos` identity has no release route |
 | `GET /bots` | read | List | `{bots:[…]}`, each with observed `phase` |
 | `GET /overview` | read | — | the console's first screen in one request: `{bots:[…]}` as `GET /bots` lists them, each with `config` described (or `null`) and `returns`, the series `GET /bots/{id}/returns` answers (`null` where there is none or it could not be read). One request, because concurrent ones to an idle Lambda each wait out a cold start |
+| `GET /accounts` | read | — | what each of the caller's bots holds and has made, for the list to price in the browser: `{accounts:[{bot_id, account, realized}]}`. `account` has the shape `GET /bots/{id}/paper-account` answers; a real bot's (`source` `bybit`) is its balance (equity less open PnL) and open USDT perpetual positions as the collector last read them, every five minutes, at `saved_ms`. `realized` is `{net, since_ms, switched}`: realized PnL after fees and funding, a real bot's from where `live-fills` starts `current`, a paper bot's over its whole account (`since_ms` `null`). Either is `null` before the first read, on Hyperliquid, where no chart bucket is configured (a real bot), or when that bot's read failed. The page asks after `GET /overview` and then every minute |
 | `POST /bots` | write | Add bot | `{name, exchange?, api_key, secret_key, overwrite?}` (`exchange` is `bybit`, the default, or `hyperliquid`, where `api_key` is the account address and `secret_key` an API wallet's private key; malformed credentials are a 400) → 201 `added`; 409 `already_exists` unless `overwrite: true` (then 200 `overwritten`: keys rotated, id and desired state kept) |
 | `GET /bots/{id}` | read | State | bot + observed runtime + `config` described (or `null`) + `image`: the live task's task definition, `repo:tag` (no registry host) and digest (or `null`) |
 | `DELETE /bots/{id}` | write | Delete API key | body `{confirm: "<id>"}`; drops the row, the config and the keys |
@@ -143,8 +144,9 @@ it) comes from its template and is not a setting on any surface: there is no
 route, tool or button that writes it. `UpdateRiskLevelUseCase` stays in the
 use-case layer without an adapter.
 
-Balance is a placeholder in telebot too (`$0.00`), so the API mirrors it rather
-than inventing behaviour. A real balance has an
+`GET /bots/{id}/balance` is a placeholder in telebot too (`$0.00`), so the API
+mirrors it rather than inventing behaviour; `GET /accounts` carries a balance
+up to five minutes old. One read on request has an
 infrastructure cost, not a code cost: the exchange keys are IP-whitelisted to
 the NAT's elastic IP, and `mcp_http` runs outside the VPC with no NAT egress,
 so it cannot reach the exchange at all. Doing it means moving the function into

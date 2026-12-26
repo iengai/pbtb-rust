@@ -276,6 +276,22 @@ impl Handlers<'_> {
         Self::ok(json!({ "bots": out }))
     }
 
+    /// What each of the caller's bots holds and has made, for the list to price
+    /// in the browser. Apart from [`Self::overview`], so the page does not
+    /// wait for it and can ask again without the curves.
+    pub async fn accounts(&self) -> ApiResult {
+        require(self.principal, READ)?;
+        let accounts = self
+            .deps
+            .get_bot_accounts_usecase
+            .execute(self.user_id())
+            .await
+            .map_err(|e| ApiError::from_domain("reading the accounts", e))?;
+        Self::ok(json!({
+            "accounts": accounts.iter().map(describe::bot_account).collect::<Vec<_>>()
+        }))
+    }
+
     /// One bot the way telebot's State view shows it: identity, desired and
     /// observed state, and the config described rather than dumped.
     pub async fn get_bot(&self, bot_id: &str) -> ApiResult {

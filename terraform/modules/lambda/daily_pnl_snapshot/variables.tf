@@ -103,5 +103,5 @@ variable "archive_schedule_expression" {
 variable "live_fills_schedule_expression" {
   type        = string
   default     = "rate(5 minutes)"
-  description = "EventBridge schedule of the real accounts' trade refresh; a run is budgeted to end before the next at this rate"
+  description = "EventBridge schedule of the real accounts' trade and position refresh; a run is budgeted to end before the next at this rate"
 }
