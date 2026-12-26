@@ -152,7 +152,7 @@ export const bots: typeof en = {
 
   // --- BotDetail：虚拟盘成交记录 ---
   paperFills: {
-    hint: "模拟成交和资金费，不会发到交易所，所以交易所里查不到，只记录在这里。",
+    hint: "模拟成交和资金费，不会发到交易所，所以交易所里查不到，只记录在这里。点币名只看这个币，再点一下恢复全部。",
     loading: "交易记录",
     none: "还没有成交。",
     trades: "成交笔数",
@@ -200,6 +200,9 @@ export const bots: typeof en = {
     exportFiltered: "导出筛选结果",
     allCoins: "全部币种",
     allKinds: "全部类型",
+    showFunding: "显示资金费",
+    onlyCoin: (coin) => `只看 ${coin}`,
+    clear: (filter) => `清除${filter}筛选`,
     noMatch: "没有符合筛选的记录。",
     showing: (shown, total) => `显示最新 ${shown} 条，共 ${total} 条。`,
     matching: (sum) => `筛选结果的盈亏合计 ${sum} USDT（未减手续费）。`,

@@ -46,6 +46,16 @@ export const Alert = ({ size = 16 }: P) => (
     <path d="M10 3l8 14H2z M10 8v4M10 14.5v.5" />
   </svg>
 );
+export const Chevron = ({ size = 16 }: P) => (
+  <svg {...stroke(size)}>
+    <path d="M5 7.5l5 5 5-5" />
+  </svg>
+);
+export const Cross = ({ size = 16 }: P) => (
+  <svg {...stroke(size)}>
+    <path d="M5 5l10 10M15 5L5 15" />
+  </svg>
+);
 /** The mark: a curve rising out of the water. */
 export const Logo = ({ size = 28 }: P) => (
   <svg width={size} height={size} viewBox="0 0 28 28" aria-hidden="true">

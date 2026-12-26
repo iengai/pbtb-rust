@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PaperFill } from "../api/types";
-import { fillAction, fillKind, filterChoices, filterFills } from "./fillKind";
+import { fillAction, fillKind, filterChoices, filterFills, withoutFunding } from "./fillKind";
 
 describe("fillKind", () => {
   it.each([
@@ -60,6 +60,10 @@ describe("filters", () => {
 
   it("offers only what the history holds", () => {
     expect(filterChoices(rows)).toEqual({ coins: ["ENA", "SOL"], kinds: ["first", "funding", "other"] });
+  });
+
+  it("leaves the funding out", () => {
+    expect(withoutFunding(rows)).toEqual([rows[0], rows[3]]);
   });
 
   it("keeps the rows both filters accept", () => {
