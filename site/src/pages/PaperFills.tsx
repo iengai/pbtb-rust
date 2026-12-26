@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Loaded } from "../api/hooks";
 import type { PaperFill, PaperFills } from "../api/types";
+import { Chevron, Cross } from "../components/icons";
 import { ErrorBanner, Loading } from "../components/ui";
 import { Facts } from "../components/Sea";
 import { useT } from "../i18n/locale";
-import { fillAction, fillKind, filterChoices, filterFills, type KindChoice } from "./fillKind";
+import { fillAction, fillKind, filterChoices, filterFills, withoutFunding, type KindChoice } from "./fillKind";
 import { paperFillsCsv } from "./paperFillsCsv";
 import { coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone } from "./paperFormat";
 
@@ -28,8 +29,59 @@ function download(name: string, text: string) {
   URL.revokeObjectURL(url);
 }
 
+/** One filter of the list: a choice, and once one is made, the button that takes it back. */
+function Filter<V extends string>({
+  label,
+  all,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  all: string;
+  value: V | null;
+  options: { v: V; name: string }[];
+  onChange: (v: V | null) => void;
+}) {
+  const clear = useT().bots.paperFills.clear;
+  const select = useRef<HTMLSelectElement>(null);
+  return (
+    <div className={`filter${value == null ? "" : " on"}`}>
+      <select
+        ref={select}
+        aria-label={label}
+        value={value ?? ""}
+        onChange={(e) => onChange((e.target.value || null) as V | null)}
+      >
+        <option value="">{all}</option>
+        {options.map((o) => (
+          <option key={o.v} value={o.v}>
+            {o.name}
+          </option>
+        ))}
+      </select>
+      {value == null ? (
+        <Chevron size={14} />
+      ) : (
+        <button
+          type="button"
+          aria-label={clear(label)}
+          title={clear(label)}
+          onClick={() => {
+            // This button leaves the page with the choice; the keyboard's place stays on the filter.
+            select.current?.focus();
+            onChange(null);
+          }}
+        >
+          <Cross size={14} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** One trade or funding settlement: the order in its side's colour, what it did to the position in its result's. */
-function FillRow({ fill: f }: { fill: PaperFill }) {
+function FillRow({ fill: f, only, onCoin }: { fill: PaperFill; only: boolean; onCoin: (button: HTMLElement) => void }) {
   const p = useT().bots.paperFills;
   const kind = fillKind(f);
   const funding = kind === "funding";
@@ -40,7 +92,15 @@ function FillRow({ fill: f }: { fill: PaperFill }) {
     <div className="tr">
       <div className="when">{when(f.ts_ms)}</div>
       <div className="what">
-        <b>{coinOf(f.symbol)}</b>
+        <button
+          type="button"
+          className="coin"
+          aria-pressed={only}
+          title={only ? p.allCoins : p.onlyCoin(coinOf(f.symbol))}
+          onClick={(e) => onCoin(e.currentTarget)}
+        >
+          {coinOf(f.symbol)}
+        </button>
         <span>
           {funding ? (
             f.pnl ? (
@@ -87,25 +147,38 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
   const [coin, setCoin] = useState<string | null>(null);
   const [kind, setKind] = useState<KindChoice | null>(null);
   const d = fills.data;
-  const choices = filterChoices(d?.fills ?? []);
-  const filtered = coin != null || kind != null;
-  const kept = d ? filterFills(d.fills, { coin, kind }) : [];
+  const [funding, setFunding] = useState(true);
+  const all = useMemo(() => d?.fills ?? [], [d]);
+  const places = useMemo(() => new Map(all.map((f, i) => [f, i])), [all]);
+  const listed = funding ? all : withoutFunding(all);
+  const hasFunding = filterChoices(all).kinds.includes("funding");
+  // The coins of the whole history: one that only paid funding stays a choice while the funding is hidden.
+  const choices = { coins: filterChoices(all).coins, kinds: filterChoices(listed).kinds };
+  const filtered = coin != null || kind != null || listed.length < all.length;
+  const kept = filterFills(listed, { coin, kind });
   const newestFirst = [...kept].reverse().slice(0, shown);
   const keptPnl = kept.reduce<number | null>((sum, f) => (sum == null || f.pnl == null ? null : sum + f.pnl), 0);
-  const file = [botId, "paper-fills", coin, kind].filter(Boolean).join("-");
+  // The coin button just pressed and where it stood: the list changes around it, not under the reader.
+  const pressed = useRef<{ button: HTMLElement; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!pressed.current) return;
+    const { button, top } = pressed.current;
+    pressed.current = null;
+    window.scrollBy(0, button.getBoundingClientRect().top - top);
+  }, [coin]);
+  const toggleCoin = (f: PaperFill, button: HTMLElement) => {
+    const next = coin == null ? coinOf(f.symbol) : null;
+    const place = filterFills(listed, { coin: next, kind }).reverse().indexOf(f);
+    pressed.current = { button, top: button.getBoundingClientRect().top };
+    setCoin(next);
+    setShown((n) => Math.max(n, place + 1));
+  };
+  const file = [botId, "paper-fills", coin, kind, listed.length < all.length && "no-funding"].filter(Boolean).join("-");
 
   return (
     <section>
       <div className="sec-head">
         <div className="hint">{p.hint}</div>
-        <button
-          type="button"
-          className="btn"
-          disabled={kept.length === 0}
-          onClick={() => download(`${file}.csv`, paperFillsCsv(kept))}
-        >
-          {filtered ? p.exportFiltered : p.exportCsv}
-        </button>
       </div>
       <ErrorBanner error={fills.error} onRetry={fills.reload} />
       {!d && fills.loading && <Loading what={p.loading} />}
@@ -138,39 +211,50 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
             <div className="msg">{p.none}</div>
           ) : (
             <>
-              <div className="controls fill-filters">
-                <select
-                  className="pillbtn frost"
-                  aria-label={p.coin}
-                  value={coin ?? ""}
-                  onChange={(e) => {
-                    setCoin(e.target.value || null);
+              <div className="fill-filters">
+                <Filter
+                  label={p.coin}
+                  all={p.allCoins}
+                  value={coin}
+                  options={choices.coins.map((c) => ({ v: c, name: c }))}
+                  onChange={(c) => {
+                    setCoin(c);
                     setShown(PAGE);
                   }}
-                >
-                  <option value="">{p.allCoins}</option>
-                  {choices.coins.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="pillbtn frost"
-                  aria-label={p.kind}
-                  value={kind ?? ""}
-                  onChange={(e) => {
-                    setKind((e.target.value || null) as KindChoice | null);
+                />
+                <Filter
+                  label={p.kind}
+                  all={p.allKinds}
+                  value={kind}
+                  options={choices.kinds.map((k) => ({ v: k, name: p.kinds[k] }))}
+                  onChange={(k) => {
+                    setKind(k);
                     setShown(PAGE);
                   }}
+                />
+                {hasFunding && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={funding}
+                    className="toggle"
+                    onClick={() => {
+                      setFunding(!funding);
+                      if (kind === "funding") setKind(null);
+                      setShown(PAGE);
+                    }}
+                  >
+                    {p.showFunding}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={kept.length === 0}
+                  onClick={() => download(`${file}.csv`, paperFillsCsv(kept))}
                 >
-                  <option value="">{p.allKinds}</option>
-                  {choices.kinds.map((k) => (
-                    <option key={k} value={k}>
-                      {p.kinds[k]}
-                    </option>
-                  ))}
-                </select>
+                  {filtered ? p.exportFiltered : p.exportCsv}
+                </button>
               </div>
               {kept.length === 0 && <div className="msg">{p.noMatch}</div>}
               <div className="rows paper-fills" hidden={kept.length === 0}>
@@ -185,8 +269,14 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
                   <div className="num">{p.fee}</div>
                   <div className="num">{p.pnl}</div>
                 </div>
-                {newestFirst.map((f, i) => (
-                  <FillRow fill={f} key={`${f.ts_ms}-${i}`} />
+                {newestFirst.map((f) => (
+                  // Its place in the whole history, so a row the filters keep stays the same element.
+                  <FillRow
+                    fill={f}
+                    key={places.get(f)}
+                    only={coin != null}
+                    onCoin={(button) => toggleCoin(f, button)}
+                  />
                 ))}
               </div>
               {kept.length > newestFirst.length && (

@@ -370,7 +370,30 @@ h2 a { color: inherit; }
 .rows.templates .th, .rows.templates .tr { grid-template-columns: 1.9fr 120px 100px 80px 100px 1.4fr; }
 .rows.profile .th, .rows.profile .tr { grid-template-columns: 100px 110px 100px minmax(0, 1fr); }
 .rows.reference .th, .rows.reference .tr { grid-template-columns: minmax(0, 1fr) 110px 100px; }
-.fill-filters { justify-content: flex-start; margin: 20px 0 8px; }
+.fill-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 24px 0 14px; }
+.fill-filters > .btn { min-height: 40px; margin-left: auto; padding: 0 16px; border-radius: 12px; font-size: 14px; }
+/* The select covers the whole pill, so a press anywhere but the clear button opens it. */
+.filter { position: relative; border-radius: 12px; background: var(--raise); color: var(--soft); font-size: 14px; }
+.filter:hover { color: var(--text); }
+.filter select {
+  display: block; min-height: 40px; padding: 0 36px 0 14px; border: 0; border-radius: inherit; background: none;
+  appearance: none; field-sizing: content; cursor: pointer;
+}
+.filter > svg { position: absolute; right: 13px; top: calc(50% - 7px); color: var(--muted); pointer-events: none; }
+.filter > button {
+  position: absolute; right: 0; top: 0; bottom: 0; width: 34px; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: inherit; background: none; cursor: pointer;
+}
+.filter.on { background: var(--seg-on); color: var(--seg-on-ink); font-weight: 600; }
+.toggle {
+  position: relative; min-height: 40px; padding: 0 8px 0 50px; border: 0; border-radius: 12px; background: none;
+  color: var(--soft); font-size: 14px; white-space: nowrap;
+}
+.toggle:hover { color: var(--text); }
+.toggle::before { content: ""; position: absolute; left: 8px; top: calc(50% - 10px); width: 34px; height: 20px; border-radius: 10px; background: var(--edge); }
+.toggle::after { content: ""; position: absolute; left: 11px; top: calc(50% - 7px); width: 14px; height: 14px; border-radius: 50%; background: var(--ground); transition: transform .15s; }
+.toggle[aria-checked="true"]::before { background: var(--accent); }
+.toggle[aria-checked="true"]::after { transform: translateX(14px); }
 .rows.paper-fills { font-size: 14px; }
 .rows.paper-fills[hidden] { display: none; }
 .rows.paper-fills .th, .rows.paper-fills .tr {
@@ -380,7 +403,12 @@ h2 a { color: inherit; }
 .rows.paper-fills .tr:hover { background: var(--raise); }
 .rows.paper-fills .what { display: contents; }
 .rows.paper-fills .what > * { min-width: 0; overflow-wrap: anywhere; }
-.rows.paper-fills .what b { font-weight: 600; }
+.rows.paper-fills .coin {
+  justify-self: start; margin-left: -8px; padding: 3px 8px; border: 0; border-radius: 8px; background: none;
+  text-align: left; font-weight: 600; cursor: pointer;
+}
+.rows.paper-fills .coin:hover { background: var(--line); }
+.rows.paper-fills .coin[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .rows.paper-fills .when { color: var(--muted); }
 .rows.paper-fills .pnl { font-weight: 600; }
 .rows.paper-fills .pnl.none { font-weight: 400; color: var(--faint); }
@@ -713,7 +741,11 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .rows.positions .cell::before { content: attr(data-label); display: block; font-size: 12px; color: var(--faint); }
   .rows.paper-fills .tr { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 8px 12px; padding: 12px 0; align-items: end; }
   .rows.paper-fills .what { grid-area: 1 / 1 / auto / 4; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .rows.paper-fills .what b { margin-right: 2px; font-size: 16px; }
+  .rows.paper-fills .coin { position: relative; margin-right: 2px; padding: 0 8px; font-size: 16px; }
+  .rows.paper-fills .coin::after { content: ""; position: absolute; inset: -10px 0; }
+  .filter select, .toggle { min-height: 44px; }
+  .toggle { margin-left: -8px; }
+  .fill-filters > .btn { min-height: 44px; padding: 0 14px; }
   .rows.paper-fills .pnl { grid-area: 1 / 4; align-self: center; text-align: right; font-size: 16px; }
   .rows.paper-fills .when { grid-area: 2 / 4; text-align: right; font-size: 12px; }
   .rows.paper-fills .cell { overflow-wrap: anywhere; }
@@ -734,5 +766,5 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 }
 @media (prefers-reduced-motion: reduce) {
   .crest svg, .foam svg, .bob, .ring, .sign * { animation: none; }
-  .one, .switch::after { transition: none; }
+  .one, .switch::after, .toggle::after { transition: none; }
 }

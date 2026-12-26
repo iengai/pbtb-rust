@@ -99,6 +99,9 @@ export function filterChoices(fills: PaperFill[]): { coins: string[]; kinds: Kin
   };
 }
 
+/** The history without its funding settlements. */
+export const withoutFunding = (fills: PaperFill[]) => fills.filter((f) => fillKind(f) !== "funding");
+
 /** The rows both filters keep, in the order given. */
 export function filterFills(fills: PaperFill[], { coin, kind }: FillFilter): PaperFill[] {
   return fills.filter((f) => (coin == null || coinOf(f.symbol) === coin) && (kind == null || choiceOf(f) === kind));

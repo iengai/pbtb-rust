@@ -173,7 +173,7 @@ export const bots = {
 
   // --- BotDetail: a paper bot's simulated trades ---
   paperFills: {
-    hint: "Simulated fills and funding: they never reach the exchange, so this is the only record of them.",
+    hint: "Simulated fills and funding: they never reach the exchange, so this is the only record of them. Press a coin to see it alone, and again for all of them.",
     loading: "trade history",
     none: "No trades yet.",
     trades: "Trades",
@@ -221,6 +221,9 @@ export const bots = {
     exportFiltered: "Export filtered",
     allCoins: "All coins",
     allKinds: "All types",
+    showFunding: "Show funding",
+    onlyCoin: (coin: string) => `Only ${coin}`,
+    clear: (filter: string) => `Clear the ${filter.toLowerCase()} filter`,
     noMatch: "Nothing matches the filters.",
     showing: (shown: number, total: number) => `Newest ${shown} of ${total}.`,
     matching: (sum: string) => `PnL of the filtered rows: ${sum} USDT, before fees.`,
