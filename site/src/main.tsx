@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
 import { AuthProvider } from "./auth/AuthProvider";
+import { keepBuildFresh } from "./data/freshBuild";
 import { LocaleProvider } from "./i18n/locale";
 import "@fontsource-variable/hanken-grotesk";
 import "./styles.css";
@@ -33,3 +34,4 @@ async function boot() {
 }
 
 void boot();
+keepBuildFresh();

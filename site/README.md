@@ -35,6 +35,9 @@ drawn at its container's measured width, one viewBox unit to a CSS pixel
 screen; the other curves are stretched sideways as SVG, with their text and
 marks as HTML over them. Charts read by touch as well as by mouse.
 
+A tab left open loads itself again when its reader comes back to it and a newer build is published
+(`data/freshBuild.ts`), unless a dialog is open, a form is part filled or a change is still being sent.
+
 ## Layout
 
 ```
@@ -50,7 +53,7 @@ site/
                         page's combined chart (backtest + live runs over a chosen period, presets and a brush)
     components/         nav, the sea and its beads, badges, banners, modal, icons, the sign-in scene
     data/               static JSON access (templates/, the showcase), a bot's status in one word, Bybit's
-                        public mark-price stream and what paper positions are worth at it
+                        public mark-price stream and what positions are worth at it, the check for a newer build
     i18n/               English + Simplified Chinese catalogs (see Languages below)
     pages/              Login, Signup, Callback, BotFleet (the bots Bots and BotDetail share, and the rail), Bots, BotDetail,
                         AddBot, Configs, ConfigDetail (+ ConfigChart),

@@ -161,6 +161,11 @@ export async function accessToken(): Promise<string | null> {
   return (await renewal)?.access_token ?? null;
 }
 
+/** Settles once no renewal is under way: leaving the page in the middle of one loses the only live refresh token. */
+export async function renewalSettled(): Promise<void> {
+  while (renewal) await renewal;
+}
+
 function fresh(s: Session): boolean {
   return s.expires_at - SKEW > Math.floor(Date.now() / 1000);
 }
