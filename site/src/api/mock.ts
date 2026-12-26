@@ -413,7 +413,7 @@ export function installMock(): void {
       if (!b.paper) return Promise.reject(new ApiError(409, { error: "not_paper" }, "not_paper"));
       const coins: [string, number][] = [["BTC", 87123.4], ["ETH", 2960.15], ["SOL", 124.38], ["1000PEPE", 0.0040213]];
       const longCloses = ["close_grid_long", "close_trailing_long", "close_unstuck_long", "stop_loss"];
-      const shortCloses = ["take_profit", "close_panic_short", "time_exit"];
+      const shortCloses = ["take_profit", "close_panic_short", "time_exit", "liquidation"];
       const fills: PaperFill[] = Array.from({ length: 60 }, (_, i) => {
         const [coin, base] = coins[Math.floor(i / 3) % coins.length]!;
         const long = Math.floor(i / 3) % 3 !== 2;
@@ -422,7 +422,7 @@ export function installMock(): void {
         const reason = closing ? closes[Math.floor(i / 3) % closes.length]! : i % 3 === 0 ? "entry_initial_normal_" : "entry_grid_normal_";
         const price = Number((base * (1 + ((i * 37) % 50) / 1000)).toPrecision(6));
         const qty = Number(((60 + (i % 4) * 25) / base).toPrecision(3));
-        const loses = /unstuck|panic|stop_loss/.test(reason);
+        const loses = /unstuck|panic|stop_loss|liquidation/.test(reason);
         return {
           ts_ms: (now() - 86400 * 5 + i * 7213) * 1000,
           symbol: `${coin}/USDT:USDT`,
@@ -437,13 +437,35 @@ export function installMock(): void {
           source: "rs",
         };
       });
+      const funding: PaperFill[] = Array.from({ length: 14 }, (_, i) => {
+        const [coin, base] = coins[i % coins.length]!;
+        const rate = [0.0001, -0.00025, 0.00005][i % 3]!;
+        const qty = Number((85 / base).toPrecision(3));
+        return {
+          ts_ms: (Math.floor(now() / 28800) - 14 + i) * 28800_000,
+          symbol: `${coin}/USDT:USDT`,
+          side: "",
+          position_side: "long",
+          qty,
+          price: base,
+          fee: 0,
+          pnl: -rate * qty * base,
+          funding_rate: rate,
+          reason: "funding",
+          maker: null,
+          source: "rs",
+        };
+      });
+      const rows = [...fills, ...funding].sort((a, b) => a.ts_ms - b.ts_ms);
       return delay({
         bot_id: id,
-        total: fills.length,
+        total: rows.length,
+        trades: fills.length,
+        funding: funding.reduce((a, f) => a + (f.pnl ?? 0), 0),
         truncated: false,
         fees: fills.reduce((a, f) => a + f.fee, 0),
         realized_pnl: fills.reduce((a, f) => a + (f.pnl ?? 0), 0),
-        fills,
+        fills: rows,
       });
     },
     paperAccount: (id: string) => {

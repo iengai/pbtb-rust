@@ -17,7 +17,18 @@
 //!   the order was placed in never fills it.
 //! - a limit order that already crosses the last price, and a market order,
 //!   fill at the last price as taker.
-//! - no funding, no liquidation, no partial fills.
+//! - no partial fills.
+//!
+//! Funding: every settlement in the exchange's own history, whatever its
+//! interval, is booked on the size held at that moment, valued at the mark
+//! price. The size comes from the fills, so a settlement read late, or one
+//! older than the account's funding record, is still booked right.
+//!
+//! Liquidation: as on a cross-margin account, once the balance and the
+//! unrealised pnl at a closed minute's worst mark prices no longer cover the
+//! maintenance margin (the exchange's tiers plus the taker fee to close).
+//! Every position then closes at its bankruptcy price, which leaves nothing,
+//! and the account trades no more.
 //!
 //! The closed 1m candles come from the runner's [`MinuteTap`] when it holds
 //! every minute a sweep needs (line 9 publishes its REST and kline-stream
@@ -28,6 +39,7 @@
 //! account (`paper_state.json`) is not read, and the runner keeps its own
 //! object beside it.
 
+use crate::paper_perp::{maintenance_margin, MarginTier, MarkCandle, MarkSpan, PerpData};
 use async_trait::async_trait;
 use pb_exchange_bybit::{
     Balance, CancelAck, ClosedPnl, ExchangeClient, ExchangeError, Fill, MarginMode, MarketSpec,
@@ -42,6 +54,17 @@ pub const DEFAULT_BALANCE: f64 = 1000.0;
 const ONE_MIN_MS: u64 = 60_000;
 /// Resting orders are checked against closed candles at most this often.
 const SWEEP_INTERVAL_MS: u64 = 10_000;
+/// Funding history is asked for this long after a whole hour, the only times
+/// Bybit settles at; a failed read is asked again after as long.
+const FUNDING_SETTLE_MS: u64 = 60_000;
+/// The most minutes one sweep tests the margin on; what a long stop left
+/// behind takes several.
+const MARGIN_WINDOW_MINUTES: u64 = 1000;
+/// How many closed minutes may wait for their mark price: orders are placed
+/// meanwhile, and a minute still without one after as many has none.
+const MARGIN_LAG_MINUTES: u64 = 5;
+/// The client id of the fills that close a liquidated account.
+pub const LIQUIDATION: &str = "liquidation";
 /// Closed 1m bars a [`MinuteTap`] keeps per symbol.
 const TAP_ROWS: usize = 30;
 
@@ -238,6 +261,20 @@ pub struct PaperPosition {
     pub entry_price: f64,
 }
 
+/// One funding settlement booked on a position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaperFunding {
+    pub symbol: String,
+    pub pside: PositionSide,
+    pub size: f64,
+    /// Mark price at the settlement.
+    pub price: f64,
+    pub rate: f64,
+    /// What the position paid; negative when it received.
+    pub paid: f64,
+    pub timestamp_ms: u64,
+}
+
 /// The saved account.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaperState {
@@ -253,6 +290,22 @@ pub struct PaperState {
     pub next_trade_id: u64,
     /// Per symbol: the open time of the first 1m candle not yet swept.
     pub swept_until: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub funding: Vec<PaperFunding>,
+    /// Per symbol, the newest settlement accounted for. A symbol without one
+    /// owes from its first fill.
+    #[serde(default)]
+    pub funding_through: BTreeMap<String, u64>,
+    /// Sum of `funding[].paid`.
+    #[serde(default)]
+    pub funding_paid: f64,
+    /// The open time of the first minute whose margin is not yet tested; 0
+    /// until the first sweep that has markets sets it.
+    #[serde(default)]
+    pub margin_from: u64,
+    /// When the account was liquidated.
+    #[serde(default)]
+    pub liquidated_ms: Option<u64>,
 }
 
 impl PaperState {
@@ -269,6 +322,11 @@ impl PaperState {
             next_order_id: 1,
             next_trade_id: 1,
             swept_until: BTreeMap::new(),
+            funding: Vec::new(),
+            funding_through: BTreeMap::new(),
+            funding_paid: 0.0,
+            margin_from: 0,
+            liquidated_ms: None,
         }
     }
 
@@ -309,6 +367,193 @@ impl PaperState {
             .max()
     }
 
+    /// The size `symbol` held just before `ts`, from the fills.
+    fn size_at(&self, symbol: &str, pside: PositionSide, ts: u64) -> f64 {
+        let size = self
+            .fills
+            .iter()
+            .filter(|f| f.symbol == symbol && f.pside == pside && f.timestamp_ms < ts)
+            .fold(0.0_f64, |size, f| {
+                if increases(f.pside, f.side) {
+                    size + f.qty
+                } else {
+                    (size - f.qty).max(0.0)
+                }
+            });
+        if size < DUST_SIZE {
+            0.0
+        } else {
+            size
+        }
+    }
+
+    /// The settlement after which `symbol` may still owe funding; `None`
+    /// when nothing was held since the newest one accounted for.
+    fn owes_funding_after(&self, symbol: &str) -> Option<u64> {
+        let mut fills = self.fills.iter().filter(|f| f.symbol == symbol);
+        let Some(&after) = self.funding_through.get(symbol) else {
+            return fills.map(|f| f.timestamp_ms).min();
+        };
+        let held = PSIDES.iter().any(|&p| self.size_at(symbol, p, after) > 0.0);
+        (held || fills.any(|f| f.timestamp_ms >= after)).then_some(after)
+    }
+
+    /// Whether a resting order of `symbol` may still fill on a candle that
+    /// opened before `ts`.
+    fn unswept_before(&self, symbol: &str, ts: u64) -> bool {
+        let swept = self.swept_until.get(symbol).copied().unwrap_or(0);
+        self.open_orders
+            .iter()
+            .any(|o| o.symbol == symbol && o.first_candle().max(swept) < ts)
+    }
+
+    /// Book the settlement of `symbol` at `ts` on what it held then: a
+    /// positive rate moves money from longs to shorts.
+    pub fn settle_funding(&mut self, symbol: &str, ts: u64, rate: f64, mark: f64, c_mult: f64) {
+        for pside in PSIDES {
+            let size = self.size_at(symbol, pside, ts);
+            if size == 0.0 {
+                continue;
+            }
+            let sign = match pside {
+                PositionSide::Long => 1.0,
+                PositionSide::Short => -1.0,
+            };
+            let paid = sign * size * mark * c_mult * rate;
+            self.balance_total -= paid;
+            self.funding_paid += paid;
+            self.funding.push(PaperFunding {
+                symbol: symbol.to_string(),
+                pside,
+                size,
+                price: mark,
+                rate,
+                paid,
+                timestamp_ms: ts,
+            });
+            tracing::info!(symbol, ?pside, size, mark, rate, paid, "[paper] funding");
+        }
+        self.funding_through.insert(symbol.to_string(), ts);
+    }
+
+    /// The mark prices that liquidate the account in the minute opened at
+    /// `minute`, by symbol; `None` when it stands. Each symbol counts at the
+    /// worse end of its candle, all of them at once; a side that filled in
+    /// this minute counts at the close, since the candle may hold prices from
+    /// before it. A minute that ended before a side's last fill stands: what
+    /// was held in it is not what is held now. A symbol without a mark price
+    /// is left out.
+    fn breach(
+        &self,
+        minute: u64,
+        marks: &HashMap<String, HashMap<u64, MarkCandle>>,
+        rules: &HashMap<String, MarginRule>,
+    ) -> Option<BTreeMap<String, f64>> {
+        let filled_later = |p: &PaperPosition| {
+            self.last_fill_ms(&p.symbol, p.pside)
+                .is_some_and(|t| t >= minute + ONE_MIN_MS)
+        };
+        if self.positions.iter().any(filled_later) {
+            return None;
+        }
+        let mut margin = self.balance_total;
+        let mut prices = BTreeMap::new();
+        for p in &self.positions {
+            if prices.contains_key(&p.symbol) {
+                continue;
+            }
+            let mark = marks.get(&p.symbol).and_then(|m| m.get(&minute));
+            let (Some(c), Some(rule)) = (mark, rules.get(&p.symbol)) else {
+                continue;
+            };
+            let settled = |p: &PaperPosition| {
+                self.last_fill_ms(&p.symbol, p.pside)
+                    .is_none_or(|t| t < minute)
+            };
+            let spare = |price: f64| -> f64 {
+                self.positions
+                    .iter()
+                    .filter(|q| q.symbol == p.symbol)
+                    .map(|q| {
+                        let at = if settled(q) { price } else { c[4] };
+                        q.unrealized(at, rule.c_mult) - rule.margin(q.size, at)
+                    })
+                    .sum()
+            };
+            let (at_high, at_low) = (spare(c[2]), spare(c[3]));
+            let (worst, price) = if at_high < at_low {
+                (at_high, c[2])
+            } else {
+                (at_low, c[3])
+            };
+            margin += worst;
+            prices.insert(p.symbol.clone(), price);
+        }
+        (margin <= 0.0 && !prices.is_empty()).then_some(prices)
+    }
+
+    /// Close everything at the prices that leave nothing: what the account is
+    /// worth at `prices` is taken from the positions in proportion to their
+    /// maintenance margin. A symbol without a price stays listed on the dead
+    /// account.
+    fn liquidate(
+        &mut self,
+        ts: u64,
+        prices: &BTreeMap<String, f64>,
+        rules: &HashMap<String, MarginRule>,
+        specs: &HashMap<String, MarketSpec>,
+    ) {
+        self.open_orders.clear();
+        let held: Vec<(PaperPosition, f64, f64)> = self
+            .positions
+            .iter()
+            .filter_map(|p| {
+                let (price, rule) = (*prices.get(&p.symbol)?, rules.get(&p.symbol)?);
+                Some((
+                    p.clone(),
+                    p.unrealized(price, rule.c_mult),
+                    rule.margin(p.size, price),
+                ))
+            })
+            .collect();
+        let equity = self.balance_total + held.iter().map(|h| h.1).sum::<f64>();
+        let margin: f64 = held.iter().map(|h| h.2).sum();
+        for (p, unrealized, own) in held {
+            let Some(spec) = specs.get(&p.symbol) else {
+                continue;
+            };
+            let per_unit =
+                (unrealized - equity * own / margin) / (p.size * rules[&p.symbol].c_mult);
+            // What the close nets, pnl less its taker fee, is `per_unit`.
+            let (side, price) = match p.pside {
+                PositionSide::Long => (
+                    Side::Sell,
+                    (p.entry_price + per_unit) / (1.0 - spec.taker_fee),
+                ),
+                PositionSide::Short => (
+                    Side::Buy,
+                    (p.entry_price - per_unit) / (1.0 + spec.taker_fee),
+                ),
+            };
+            let order = PaperOrder {
+                id: self.next_order_id.to_string(),
+                client_id: LIQUIDATION.into(),
+                symbol: p.symbol.clone(),
+                side,
+                pside: p.pside,
+                qty: p.size,
+                price,
+                reduce_only: true,
+                created_ms: ts,
+            };
+            self.next_order_id += 1;
+            self.fill(&order, price, false, spec, ts);
+            tracing::error!(symbol = %p.symbol, pside = ?p.pside, qty = p.size, mark = prices[&p.symbol], price, "[paper] liquidated");
+        }
+        self.balance_total = 0.0;
+        self.liquidated_ms = Some(ts);
+    }
+
     /// `_fill_order` (fake.py): netting, pnl, fee, balance, one trade. The
     /// size is kept on the market's quantity step, as an exchange keeps it:
     /// float sums of steps (0.8 + 0.9 + 1.6) would otherwise leave a dust
@@ -322,15 +567,8 @@ impl PaperState {
         ts: u64,
     ) {
         let qty = order.qty.abs();
-        let c_mult = if spec.contract_size > 0.0 {
-            spec.contract_size
-        } else {
-            1.0
-        };
-        let increases = matches!(
-            (order.pside, order.side),
-            (PositionSide::Long, Side::Buy) | (PositionSide::Short, Side::Sell)
-        );
+        let c_mult = c_mult(spec);
+        let increases = increases(order.pside, order.side);
         let pos = self.position_mut(&order.symbol, order.pside);
         let mut pnl = 0.0;
         if increases {
@@ -401,7 +639,7 @@ impl PaperState {
                 .open_orders
                 .iter()
                 .filter(|o| o.symbol == symbol)
-                .filter(|o| ts >= o.created_ms / ONE_MIN_MS * ONE_MIN_MS + ONE_MIN_MS)
+                .filter(|o| ts >= o.first_candle())
                 .filter(|o| match o.side {
                     Side::Buy => low < o.price * (1.0 - buffer),
                     Side::Sell => high > o.price * (1.0 + buffer),
@@ -418,6 +656,70 @@ impl PaperState {
         }
         changed
     }
+}
+
+impl PaperOrder {
+    /// Open time of the first candle that may fill it.
+    fn first_candle(&self) -> u64 {
+        self.created_ms / ONE_MIN_MS * ONE_MIN_MS + ONE_MIN_MS
+    }
+}
+
+impl PaperPosition {
+    fn unrealized(&self, price: f64, c_mult: f64) -> f64 {
+        let gain = match self.pside {
+            PositionSide::Long => price - self.entry_price,
+            PositionSide::Short => self.entry_price - price,
+        };
+        gain * self.size * c_mult
+    }
+}
+
+const PSIDES: [PositionSide; 2] = [PositionSide::Long, PositionSide::Short];
+
+fn increases(pside: PositionSide, side: Side) -> bool {
+    matches!(
+        (pside, side),
+        (PositionSide::Long, Side::Buy) | (PositionSide::Short, Side::Sell)
+    )
+}
+
+/// The open time of the last minute closed at `now`.
+fn last_closed(now: u64) -> u64 {
+    (now / ONE_MIN_MS * ONE_MIN_MS).saturating_sub(ONE_MIN_MS)
+}
+
+fn c_mult(spec: &MarketSpec) -> f64 {
+    if spec.contract_size > 0.0 {
+        spec.contract_size
+    } else {
+        1.0
+    }
+}
+
+/// What a symbol's positions must keep covered.
+#[derive(Debug, Clone)]
+struct MarginRule {
+    tiers: Vec<MarginTier>,
+    taker_fee: f64,
+    c_mult: f64,
+}
+
+impl MarginRule {
+    /// Maintenance margin of `size` at `price`, with the fee to close it.
+    fn margin(&self, size: f64, price: f64) -> f64 {
+        let value = size * price * self.c_mult;
+        maintenance_margin(&self.tiers, value) + value * self.taker_fee
+    }
+}
+
+/// The mark candles of a run of closed minutes, for every symbol that may be
+/// held in it.
+struct MarginWindow {
+    from: u64,
+    through: u64,
+    marks: HashMap<String, HashMap<u64, MarkCandle>>,
+    rules: HashMap<String, MarginRule>,
 }
 
 /// `x` on the nearest multiple of `step`, rounded to the step's own decimal
@@ -443,6 +745,7 @@ const DUST_SIZE: f64 = 1e-9;
 /// The paper exchange: public Bybit data, simulated account.
 pub struct PaperExchange {
     public: Arc<dyn ExchangeClient>,
+    perp: Arc<dyn PerpData>,
     store: Arc<dyn PaperStore>,
     state: tokio::sync::Mutex<PaperState>,
     markets: Mutex<HashMap<String, MarketSpec>>,
@@ -450,6 +753,11 @@ pub struct PaperExchange {
     buffer: f64,
     wall: Arc<dyn Fn() -> u64 + Send + Sync>,
     last_sweep_ms: Mutex<u64>,
+    /// Per symbol, when its funding history is asked for next.
+    funding_due_ms: Mutex<HashMap<String, u64>>,
+    tiers: Mutex<HashMap<String, Vec<MarginTier>>>,
+    /// Runs once the liquidated account is saved.
+    on_liquidated: Box<dyn Fn() + Send + Sync>,
     tap: MinuteTap,
 }
 
@@ -457,6 +765,7 @@ impl PaperExchange {
     /// Resume the stored account, or start one at `balance`.
     pub async fn open(
         public: Arc<dyn ExchangeClient>,
+        perp: Arc<dyn PerpData>,
         store: Arc<dyn PaperStore>,
         balance: f64,
         buffer: f64,
@@ -486,6 +795,7 @@ impl PaperExchange {
         };
         Ok(Self {
             public,
+            perp,
             store,
             state: tokio::sync::Mutex::new(state),
             markets: Mutex::new(HashMap::new()),
@@ -493,8 +803,17 @@ impl PaperExchange {
             buffer: buffer.max(0.0),
             wall,
             last_sweep_ms: Mutex::new(0),
+            funding_due_ms: Mutex::new(HashMap::new()),
+            tiers: Mutex::new(HashMap::new()),
+            on_liquidated: Box::new(|| {}),
             tap: MinuteTap::default(),
         })
+    }
+
+    /// What to do once the account is liquidated and saved.
+    pub fn on_liquidated(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_liquidated = Box::new(f);
+        self
     }
 
     /// The tap the runner publishes its closed 1m bars into.
@@ -521,7 +840,8 @@ impl PaperExchange {
         }
     }
 
-    /// Fill resting orders from the 1m candles closed since the last sweep.
+    /// Bring the account up to the last closed minute: fill resting orders
+    /// from its 1m candles, test its margin, book its funding.
     async fn sweep(&self, force: bool) -> Result<(), ExchangeError> {
         let now = (self.wall)();
         {
@@ -532,14 +852,114 @@ impl PaperExchange {
             *last = now;
         }
         let mut st = self.state.lock().await;
-        if st.open_orders.is_empty() {
+        if st.liquidated_ms.is_some() {
             return Ok(());
         }
-        let last_closed = (now / ONE_MIN_MS * ONE_MIN_MS).saturating_sub(ONE_MIN_MS);
+        let last_closed = last_closed(now);
+        let mut changed = false;
+        loop {
+            let from = st.margin_from;
+            changed |= self.sweep_window(&mut st, last_closed).await;
+            if st.liquidated_ms.is_some() {
+                self.save(&st).await;
+                (self.on_liquidated)();
+                return Ok(());
+            }
+            // One window reaches the present but after a long stop.
+            if st.margin_from == from || st.margin_from > last_closed {
+                break;
+            }
+        }
+        changed |= self.settle_due_funding(&mut st, now).await;
+        if changed {
+            self.save(&st).await;
+        }
+        Ok(())
+    }
+
+    /// [`Self::sweep`] over the next run of minutes, margin and fills in the
+    /// order of the minutes. True when the account changed.
+    async fn sweep_window(&self, st: &mut PaperState, last_closed: u64) -> bool {
+        let mut candles = self.order_candles(st, last_closed).await;
+        let window = self.margin_window(st, last_closed).await;
+        // The fills of a minute wait until its margin can be tested.
+        let through = match &window {
+            Ok(Some(w)) => w.through,
+            Ok(None) => last_closed,
+            Err(e) => {
+                tracing::warn!(error = %e, "[paper] margin not tested");
+                st.margin_from.saturating_sub(ONE_MIN_MS)
+            }
+        };
+        let window = window.ok().flatten();
+        for (_, _, rows) in &mut candles {
+            rows.retain(|c| c[0] as u64 <= through);
+        }
+        let mut minutes: Vec<u64> = candles
+            .iter()
+            .flat_map(|(_, _, rows)| rows.iter().map(|c| c[0] as u64))
+            .collect();
+        if let Some(w) = &window {
+            minutes.extend((w.from..=w.through).step_by(ONE_MIN_MS as usize));
+        }
+        minutes.sort_unstable();
+        minutes.dedup();
+        let mut changed = false;
+        for minute in minutes {
+            // Before the minute's fills: a take-profit never rescues a
+            // minute that liquidates.
+            if let Some(w) = window.as_ref().filter(|w| minute >= w.from) {
+                if let Some(prices) = st.breach(minute, &w.marks, &w.rules) {
+                    let specs = self.markets.lock().expect("markets").clone();
+                    st.liquidate(minute + ONE_MIN_MS - 1, &prices, &w.rules, &specs);
+                    return true;
+                }
+            }
+            for (symbol, spec, rows) in &candles {
+                let row = rows.partition_point(|c| (c[0] as u64) < minute);
+                if let Some(c) = rows.get(row).filter(|c| c[0] as u64 == minute) {
+                    changed |= st.sweep_symbol(
+                        symbol,
+                        std::slice::from_ref(c),
+                        last_closed,
+                        self.buffer,
+                        spec,
+                    );
+                }
+            }
+        }
+        if let Some(w) = window {
+            st.margin_from = w.through + ONE_MIN_MS;
+            changed |= !st.positions.is_empty();
+        }
+        changed
+    }
+
+    /// An error while more than `allowed` of the minutes closed at the last
+    /// sweep wait for their margin test, and with them their fills.
+    fn caught_up(&self, st: &PaperState, allowed: u64) -> Result<(), ExchangeError> {
+        let swept = *self.last_sweep_ms.lock().expect("sweep");
+        let waiting = (last_closed(swept) + ONE_MIN_MS).saturating_sub(st.margin_from);
+        if st.margin_from > 0 && waiting > allowed * ONE_MIN_MS {
+            return Err(ExchangeError::Network(format!(
+                "paper account is {} min behind: mark prices unavailable",
+                waiting / ONE_MIN_MS
+            )));
+        }
+        Ok(())
+    }
+
+    /// The closed candles the resting orders have not met yet, by symbol. A
+    /// symbol whose candles cannot be read is left out and asked again.
+    async fn order_candles(
+        &self,
+        st: &PaperState,
+        last_closed: u64,
+    ) -> Vec<(String, MarketSpec, Vec<pb_exchange_bybit::Candle>)> {
         let mut symbols: Vec<String> = st.open_orders.iter().map(|o| o.symbol.clone()).collect();
         symbols.sort();
         symbols.dedup();
-        let mut changed = false;
+        let mut out = Vec::new();
         for symbol in symbols {
             let Some(spec) = self.spec(&symbol) else {
                 continue;
@@ -548,7 +968,7 @@ impl PaperExchange {
                 .open_orders
                 .iter()
                 .filter(|o| o.symbol == symbol)
-                .map(|o| o.created_ms / ONE_MIN_MS * ONE_MIN_MS + ONE_MIN_MS)
+                .map(PaperOrder::first_candle)
                 .min()
                 .unwrap_or(u64::MAX);
             let since = first_eligible.max(st.swept_until.get(&symbol).copied().unwrap_or(0));
@@ -569,12 +989,166 @@ impl PaperExchange {
                     }
                 },
             };
-            changed |= st.sweep_symbol(&symbol, &candles, last_closed, self.buffer, &spec);
+            out.push((symbol, spec, candles));
         }
-        if changed {
-            self.save(&st).await;
+        out
+    }
+
+    /// The closed minutes whose margin is not tested yet, with what the test
+    /// needs; `None` when there are none, an error when some of it cannot be
+    /// read yet.
+    async fn margin_window(
+        &self,
+        st: &mut PaperState,
+        last_closed: u64,
+    ) -> Result<Option<MarginWindow>, ExchangeError> {
+        if self.markets.lock().expect("markets").is_empty() {
+            return Ok(None);
         }
-        Ok(())
+        if st.margin_from == 0 || (st.positions.is_empty() && st.open_orders.is_empty()) {
+            st.margin_from = last_closed + ONE_MIN_MS;
+            return Ok(None);
+        }
+        let from = st.margin_from;
+        if from > last_closed {
+            return Ok(None);
+        }
+        let through = last_closed.min(from + (MARGIN_WINDOW_MINUTES - 1) * ONE_MIN_MS);
+        let mut symbols: Vec<String> = st.positions.iter().map(|p| p.symbol.clone()).collect();
+        if through > from {
+            // A resting order may open a position that a later minute tests.
+            symbols.extend(st.open_orders.iter().map(|o| o.symbol.clone()));
+        }
+        symbols.sort();
+        symbols.dedup();
+        let mut window = MarginWindow {
+            from,
+            through,
+            marks: HashMap::new(),
+            rules: HashMap::new(),
+        };
+        for symbol in symbols {
+            // No market: the exchange has delisted it, and has no mark price.
+            let Some(spec) = self.spec(&symbol) else {
+                continue;
+            };
+            let tiers = self.margin_tiers(&symbol).await?;
+            let marks = self
+                .perp
+                .mark_candles(&symbol, MarkSpan::Minute, from, through)
+                .await?;
+            // Minutes missing at the end may be published yet.
+            let next = marks.last().map_or(from, |c| c[0] as u64 + ONE_MIN_MS);
+            if next + MARGIN_LAG_MINUTES * ONE_MIN_MS > last_closed {
+                if next == from {
+                    return Err(ExchangeError::Other(format!("no mark price of {symbol}")));
+                }
+                window.through = window.through.min(next - ONE_MIN_MS);
+            }
+            let rule = MarginRule {
+                tiers,
+                taker_fee: spec.taker_fee,
+                c_mult: c_mult(&spec),
+            };
+            window.rules.insert(symbol.clone(), rule);
+            let by_minute = marks.into_iter().map(|c| (c[0] as u64, c)).collect();
+            window.marks.insert(symbol, by_minute);
+        }
+        Ok(Some(window))
+    }
+
+    async fn margin_tiers(&self, symbol: &str) -> Result<Vec<MarginTier>, ExchangeError> {
+        if let Some(t) = self.tiers.lock().expect("tiers").get(symbol) {
+            return Ok(t.clone());
+        }
+        let tiers = self.perp.margin_tiers(symbol).await?;
+        self.tiers
+            .lock()
+            .expect("tiers")
+            .insert(symbol.to_string(), tiers.clone());
+        Ok(tiers)
+    }
+
+    /// Book the settlements published since the last ones, for every symbol
+    /// held in between. True when the account changed.
+    async fn settle_due_funding(&self, st: &mut PaperState, now: u64) -> bool {
+        const HOUR_MS: u64 = 60 * ONE_MIN_MS;
+        let hour = now.saturating_sub(FUNDING_SETTLE_MS) / HOUR_MS * HOUR_MS;
+        let symbols: std::collections::BTreeSet<String> =
+            st.fills.iter().map(|f| f.symbol.clone()).collect();
+        let mut changed = false;
+        for symbol in symbols {
+            let due = |at: u64| {
+                self.funding_due_ms
+                    .lock()
+                    .expect("funding")
+                    .insert(symbol.clone(), at);
+            };
+            let next = self
+                .funding_due_ms
+                .lock()
+                .expect("funding")
+                .get(&symbol)
+                .copied();
+            if next.is_some_and(|at| now < at) {
+                continue;
+            }
+            let Some(after) = st.owes_funding_after(&symbol).filter(|&a| a < hour) else {
+                due(hour + HOUR_MS + FUNDING_SETTLE_MS);
+                continue;
+            };
+            match self.settle_symbol(st, &symbol, after, hour).await {
+                Ok(settled) => {
+                    changed |= settled;
+                    due(hour + HOUR_MS + FUNDING_SETTLE_MS);
+                }
+                Err(e) => {
+                    tracing::warn!(%symbol, error = %e, "[paper] funding not settled");
+                    due(now + FUNDING_SETTLE_MS);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Book `symbol`'s settlements after `after`, through `hour`, oldest
+    /// first; what a failure leaves is still owed.
+    async fn settle_symbol(
+        &self,
+        st: &mut PaperState,
+        symbol: &str,
+        after: u64,
+        hour: u64,
+    ) -> Result<bool, ExchangeError> {
+        if st.unswept_before(symbol, hour) {
+            return Err(ExchangeError::Other(
+                "resting orders not swept up to the settlement".into(),
+            ));
+        }
+        let rates = self.perp.funding(symbol, after, hour).await?;
+        let (Some(first), Some(last)) = (rates.first(), rates.last()) else {
+            return Ok(false);
+        };
+        let span = MarkSpan::Hour.ms();
+        let marks = self
+            .perp
+            .mark_candles(symbol, MarkSpan::Hour, first.0 / span * span, last.0)
+            .await?;
+        // A candle opens at the mark price of the settlement on its hour.
+        let mut opens = Vec::with_capacity(rates.len());
+        for (ts, rate) in rates {
+            let mark = marks
+                .iter()
+                .find(|c| c[0] as u64 == ts / span * span)
+                .map(|c| c[1])
+                .ok_or_else(|| ExchangeError::Other(format!("no mark price at {ts}")))?;
+            opens.push((ts, rate, mark));
+        }
+        let c_mult = self.spec(symbol).map_or(1.0, |s| c_mult(&s));
+        for (ts, rate, mark) in opens {
+            st.settle_funding(symbol, ts, rate, mark, c_mult);
+        }
+        Ok(true)
     }
 
     async fn last_price(&self, symbol: &str) -> Result<f64, ExchangeError> {
@@ -841,6 +1415,9 @@ impl ExchangeClient for PaperExchange {
             return orders.iter().map(|_| Err(e.clone())).collect();
         }
         let mut st = self.state.lock().await;
+        if let Err(e) = self.caught_up(&st, MARGIN_LAG_MINUTES) {
+            return orders.iter().map(|_| Err(e.clone())).collect();
+        }
         let mut out = Vec::with_capacity(orders.len());
         for o in orders {
             out.push(self.create_one(&mut st, o).await);
@@ -854,6 +1431,12 @@ impl ExchangeClient for PaperExchange {
             return orders.iter().map(|_| Err(e.clone())).collect();
         }
         let mut st = self.state.lock().await;
+        // An order may have filled in a minute that waits. No answer is a
+        // batch not acknowledged, which charges no error budget.
+        if let Err(e) = self.caught_up(&st, 0) {
+            tracing::warn!(error = %e, "[paper] cancels wait");
+            return Vec::new();
+        }
         let out = orders
             .iter()
             .map(|(id, _)| {
@@ -1083,6 +1666,389 @@ mod tests {
         }
     }
 
+    /// Settlements by time, and mark candles flat at 100 but for the ones
+    /// given.
+    #[derive(Default)]
+    struct Perp {
+        rates: Vec<(u64, f64)>,
+        marks: HashMap<u64, MarkCandle>,
+        down: std::sync::atomic::AtomicBool,
+    }
+
+    fn quiet() -> Arc<Perp> {
+        Arc::new(Perp::default())
+    }
+
+    #[async_trait]
+    impl PerpData for Perp {
+        async fn funding(
+            &self,
+            _: &str,
+            after: u64,
+            through: u64,
+        ) -> Result<Vec<(u64, f64)>, ExchangeError> {
+            if self.down.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(ExchangeError::Network("down".into()));
+            }
+            Ok(self
+                .rates
+                .iter()
+                .filter(|r| r.0 > after && r.0 <= through)
+                .copied()
+                .collect())
+        }
+        async fn mark_candles(
+            &self,
+            _: &str,
+            span: MarkSpan,
+            from: u64,
+            through: u64,
+        ) -> Result<Vec<MarkCandle>, ExchangeError> {
+            if self.down.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(ExchangeError::Network("down".into()));
+            }
+            Ok((from..=through)
+                .step_by(span.ms() as usize)
+                .map(|ts| {
+                    let flat = [ts as f64, 100.0, 100.0, 100.0, 100.0];
+                    self.marks.get(&ts).copied().unwrap_or(flat)
+                })
+                .collect())
+        }
+        async fn margin_tiers(&self, _: &str) -> Result<Vec<MarginTier>, ExchangeError> {
+            Ok(vec![MarginTier {
+                limit: 1e6,
+                rate: 0.01,
+                deduction: 0.0,
+            }])
+        }
+    }
+
+    const HOUR: u64 = 60 * ONE_MIN_MS;
+
+    /// An exchange over `perp` whose clock the test moves, with `st` saved.
+    async fn exchange(
+        perp: Arc<Perp>,
+        st: &PaperState,
+        now_ms: u64,
+    ) -> (
+        PaperExchange,
+        Arc<std::sync::atomic::AtomicU64>,
+        Arc<MemoryStore>,
+    ) {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(now_ms));
+        let clock = now.clone();
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(serde_json::to_string(st).unwrap())
+            .await
+            .unwrap();
+        let public = Arc::new(Public {
+            now: now.clone(),
+            dip_ms: u64::MAX,
+        });
+        let ex = PaperExchange::open(
+            public,
+            perp,
+            store.clone(),
+            1000.0,
+            0.0,
+            Arc::new(move || clock.load(std::sync::atomic::Ordering::Relaxed)),
+        )
+        .await
+        .unwrap();
+        ex.load_markets().await.unwrap();
+        (ex, now, store)
+    }
+
+    fn holding(balance: f64, side: Side, pside: PositionSide, qty: f64, ts: u64) -> PaperState {
+        let mut st = PaperState::new(balance, ts);
+        st.fill(
+            &order(side, pside, qty, 100.0, ts),
+            100.0,
+            true,
+            &spec(),
+            ts,
+        );
+        st
+    }
+
+    #[tokio::test]
+    async fn funding_is_booked_on_the_size_held_at_each_settlement() {
+        // Short 2 from 00:10, 1 more at 04:30, all closed at 05:30. The
+        // interval changes from 4 h to 1 h.
+        let mut st = holding(1000.0, Side::Sell, PositionSide::Short, 2.0, HOUR / 6);
+        for (side, qty, ts) in [
+            (Side::Sell, 1.0, 4 * HOUR + HOUR / 2),
+            (Side::Buy, 3.0, 5 * HOUR + HOUR / 2),
+        ] {
+            let o = order(side, PositionSide::Short, qty, 100.0, ts);
+            st.fill(&o, 100.0, true, &spec(), ts);
+        }
+        let before = st.balance_total;
+        let perp = Arc::new(Perp {
+            rates: vec![
+                (0, 0.5),
+                (4 * HOUR, 0.001),
+                (5 * HOUR, -0.02),
+                (6 * HOUR, 0.5),
+            ],
+            marks: HashMap::from([(5 * HOUR, [5.0 * HOUR as f64, 110.0, 120.0, 90.0, 95.0])]),
+            ..Perp::default()
+        });
+        let (ex, now, store) = exchange(perp.clone(), &st, 6 * HOUR + 30_000).await;
+        ex.fetch_balance().await.unwrap();
+        // 06:00:30 is too early for the 06:00 settlement; the two before it
+        // are booked: received 2*100*0.1%, paid 3*110*2%.
+        let got = ex.state().await;
+        let paid: Vec<(u64, f64, f64)> = got
+            .funding
+            .iter()
+            .map(|f| (f.timestamp_ms, f.size, f.paid))
+            .collect();
+        assert_eq!(paid.len(), 2);
+        assert_eq!((paid[0].0, paid[0].1), (4 * HOUR, 2.0));
+        assert!((paid[0].2 + 0.2).abs() < 1e-12);
+        assert_eq!((paid[1].0, paid[1].1), (5 * HOUR, 3.0));
+        assert!((paid[1].2 - 6.6).abs() < 1e-12);
+        assert!((got.balance_total - (before - 6.4)).abs() < 1e-9);
+        assert!((got.funding_paid - 6.4).abs() < 1e-9);
+        // Nothing held at 06:00: accounted for, nothing booked, and nothing
+        // is owed after it.
+        now.store(
+            6 * HOUR + FUNDING_SETTLE_MS,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        ex.sweep(true).await.unwrap();
+        now.store(
+            7 * HOUR + FUNDING_SETTLE_MS,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        ex.sweep(true).await.unwrap();
+        let end = ex.state().await;
+        assert_eq!(end.funding.len(), 2);
+        assert_eq!(end.balance_total, got.balance_total);
+        assert_eq!(end.owes_funding_after("A/USDT:USDT"), None);
+        // A new process books nothing twice.
+        let saved = store.text.lock().unwrap().clone().unwrap();
+        let saved: PaperState = serde_json::from_str(&saved).unwrap();
+        let (again, _, _) = exchange(perp, &saved, 8 * HOUR).await;
+        again.sweep(true).await.unwrap();
+        assert_eq!(again.state().await.funding, end.funding);
+    }
+
+    #[tokio::test]
+    async fn funding_that_cannot_be_read_is_booked_later() {
+        let st = holding(1000.0, Side::Buy, PositionSide::Long, 1.0, HOUR / 2);
+        let perp = Arc::new(Perp {
+            rates: vec![(HOUR, 0.01)],
+            ..Perp::default()
+        });
+        perp.down.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (ex, now, _) = exchange(perp.clone(), &st, HOUR + FUNDING_SETTLE_MS).await;
+        ex.sweep(true).await.unwrap();
+        assert!(ex.state().await.funding.is_empty());
+        perp.down.store(false, std::sync::atomic::Ordering::Relaxed);
+        now.store(
+            HOUR + 2 * FUNDING_SETTLE_MS,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        ex.sweep(true).await.unwrap();
+        assert_eq!(ex.state().await.funding[0].timestamp_ms, HOUR);
+        assert!((ex.state().await.funding_paid - 1.0).abs() < 1e-12);
+    }
+
+    #[tokio::test]
+    async fn an_account_past_its_maintenance_margin_loses_everything() {
+        // Long 5 at 100 on 100 USDT: liquidated near 80.8.
+        let mut st = holding(100.0, Side::Buy, PositionSide::Long, 5.0, 30_000);
+        st.margin_from = ONE_MIN_MS;
+        st.open_orders
+            .push(order(Side::Sell, PositionSide::Long, 5.0, 100.2, 30_000));
+        let bar = |m: u64, low: f64| {
+            let ts = m * ONE_MIN_MS;
+            (ts, [ts as f64, 100.0, 100.0, low, 100.0])
+        };
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for (low, dead) in [(81.5, false), (80.5, true)] {
+            let perp = Arc::new(Perp {
+                marks: HashMap::from([bar(1, low)]),
+                ..Perp::default()
+            });
+            let (ex, _, store) = exchange(perp, &st, 2 * ONE_MIN_MS + 1000).await;
+            let count = hits.clone();
+            let ex = ex.on_liquidated(move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            ex.sweep(true).await.unwrap();
+            let got = ex.state().await;
+            assert_eq!(got.liquidated_ms.is_some(), dead);
+            // The take-profit the same minute reaches (its high is 100.5)
+            // saves only the account that stands.
+            assert!(got.positions.is_empty() && got.open_orders.is_empty());
+            let last = got.fills.last().unwrap();
+            assert_eq!(last.client_id == LIQUIDATION, dead);
+            if dead {
+                assert_eq!(got.balance_total, 0.0);
+                let spent = got.realized_pnl - got.realized_fees - got.funding_paid;
+                assert!((spent + 100.0).abs() < 1e-9, "{spent}");
+                assert!((80.0..80.5).contains(&last.price), "{}", last.price);
+                let saved = store.text.lock().unwrap().clone().unwrap();
+                let saved: PaperState = serde_json::from_str(&saved).unwrap();
+                assert_eq!(saved.liquidated_ms, Some(2 * ONE_MIN_MS - 1));
+            }
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_minute_whose_mark_price_is_missing_holds_its_fills() {
+        // The mark falls through the liquidation price in the minute the
+        // take-profit is reached, and cannot be read at first.
+        let mut st = holding(100.0, Side::Buy, PositionSide::Long, 5.0, 30_000);
+        st.margin_from = ONE_MIN_MS;
+        st.open_orders
+            .push(order(Side::Sell, PositionSide::Long, 5.0, 100.2, 30_000));
+        let id = st.open_orders[0].id.clone();
+        let low = [ONE_MIN_MS as f64, 100.0, 100.0, 80.5, 100.0];
+        let perp = Arc::new(Perp {
+            marks: HashMap::from([(ONE_MIN_MS, low)]),
+            ..Perp::default()
+        });
+        let down = |on| perp.down.store(on, std::sync::atomic::Ordering::Relaxed);
+        down(true);
+        let (ex, _, _) = exchange(perp.clone(), &st, 2 * ONE_MIN_MS + 1000).await;
+        ex.sweep(true).await.unwrap();
+        assert_eq!(ex.state().await.positions.len(), 1);
+        let cancel = ex.cancel_orders(&[(id, "A/USDT:USDT".into())]).await;
+        assert!(cancel.is_empty());
+        assert_eq!(ex.state().await.open_orders.len(), 1);
+        down(false);
+        ex.sweep(true).await.unwrap();
+        assert!(ex.state().await.liquidated_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_long_stop_is_caught_up_before_an_order_is_placed() {
+        // Stopped 2,500 minutes; the mark fell deep in the second window.
+        let mut st = holding(100.0, Side::Buy, PositionSide::Long, 5.0, 30_000);
+        st.margin_from = ONE_MIN_MS;
+        let now = 2500 * ONE_MIN_MS + 1000;
+        let (ex, _, _) = exchange(quiet(), &st, now).await;
+        ex.sweep(true).await.unwrap();
+        assert_eq!(ex.state().await.margin_from, 2500 * ONE_MIN_MS);
+        let at = 1500 * ONE_MIN_MS;
+        let perp = Arc::new(Perp {
+            marks: HashMap::from([(at, [at as f64, 100.0, 100.0, 70.0, 100.0])]),
+            ..Perp::default()
+        });
+        let (ex, _, _) = exchange(perp, &st, now).await;
+        ex.sweep(true).await.unwrap();
+        assert_eq!(ex.state().await.liquidated_ms, Some(at + ONE_MIN_MS - 1));
+        // Out of reach, the mark prices keep new orders back.
+        let perp = quiet();
+        perp.down.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (ex, _, _) = exchange(perp, &st, now).await;
+        ex.sweep(true).await.unwrap();
+        assert!(ex.caught_up(&ex.state().await, MARGIN_LAG_MINUTES).is_err());
+    }
+
+    #[test]
+    fn a_minute_before_the_last_fill_does_not_liquidate_it() {
+        let st = holding(100.0, Side::Sell, PositionSide::Short, 5.0, 10 * ONE_MIN_MS);
+        let rule = MarginRule {
+            tiers: vec![],
+            taker_fee: 0.0,
+            c_mult: 1.0,
+        };
+        let sym = st.positions[0].symbol.clone();
+        let rules = HashMap::from([(sym.clone(), rule)]);
+        let at = |m: u64| {
+            let ts = m * ONE_MIN_MS;
+            HashMap::from([(
+                sym.clone(),
+                HashMap::from([(ts, [ts as f64, 130.0, 130.0, 130.0, 130.0])]),
+            )])
+        };
+        assert!(st.breach(9 * ONE_MIN_MS, &at(9), &rules).is_none());
+        assert!(st.breach(10 * ONE_MIN_MS, &at(10), &rules).is_some());
+    }
+
+    #[test]
+    fn every_position_shares_a_liquidation_and_a_hedge_counts_one_price() {
+        let rule = MarginRule {
+            tiers: vec![MarginTier {
+                limit: 1e6,
+                rate: 0.01,
+                deduction: 0.0,
+            }],
+            taker_fee: spec().taker_fee,
+            c_mult: 1.0,
+        };
+        let rules: HashMap<String, MarginRule> = ["A/USDT:USDT", "B/USDT:USDT"]
+            .map(|s| (s.to_string(), rule.clone()))
+            .into();
+        let specs: HashMap<String, MarketSpec> = ["A/USDT:USDT", "B/USDT:USDT"]
+            .map(|s| (s.to_string(), spec()))
+            .into();
+        let marks = |a: MarkCandle, b: MarkCandle| {
+            HashMap::from([
+                ("A/USDT:USDT".to_string(), HashMap::from([(0, a)])),
+                ("B/USDT:USDT".to_string(), HashMap::from([(0, b)])),
+            ])
+        };
+        let mut st = PaperState::new(100.0, 0);
+        let hold = |symbol: &str, pside, size| PaperPosition {
+            symbol: symbol.into(),
+            pside,
+            size,
+            entry_price: 100.0,
+        };
+        // Long and short of one symbol: neither end of a wide candle hurts.
+        st.positions = vec![
+            hold("A/USDT:USDT", PositionSide::Long, 5.0),
+            hold("A/USDT:USDT", PositionSide::Short, 5.0),
+        ];
+        let wide = [0.0, 100.0, 140.0, 60.0, 100.0];
+        assert_eq!(st.breach(0, &marks(wide, wide), &rules), None);
+        // Two symbols lose together what neither loses alone.
+        st.positions = vec![
+            hold("A/USDT:USDT", PositionSide::Long, 5.0),
+            hold("B/USDT:USDT", PositionSide::Short, 2.0),
+        ];
+        let flat = [0.0, 100.0, 100.0, 100.0, 100.0];
+        let down = [0.0, 100.0, 100.0, 85.0, 90.0];
+        let up = [0.0, 100.0, 112.0, 100.0, 110.0];
+        assert_eq!(st.breach(0, &marks(down, flat), &rules), None);
+        assert_eq!(st.breach(0, &marks(flat, up), &rules), None);
+        let prices = st.breach(0, &marks(down, up), &rules).unwrap();
+        assert_eq!(prices["A/USDT:USDT"], 85.0);
+        assert_eq!(prices["B/USDT:USDT"], 112.0);
+        st.liquidate(1, &prices, &rules, &specs);
+        assert!(st.positions.is_empty());
+        let net: f64 = st.fills.iter().map(|f| f.pnl - f.fee).sum();
+        assert!((net + 100.0).abs() < 1e-9, "{net}");
+        assert_eq!(st.balance_total, 0.0);
+    }
+
+    #[tokio::test]
+    async fn an_account_saved_before_funding_and_margin_existed_resumes() {
+        let st = holding(1000.0, Side::Buy, PositionSide::Long, 1.0, HOUR / 2);
+        let mut old = serde_json::to_value(&st).unwrap();
+        for k in [
+            "funding",
+            "funding_through",
+            "funding_paid",
+            "margin_from",
+            "liquidated_ms",
+        ] {
+            old.as_object_mut().unwrap().remove(k).unwrap();
+        }
+        let read: PaperState = serde_json::from_value(old).unwrap();
+        assert_eq!(read, st);
+        assert_eq!(read.owes_funding_after("A/USDT:USDT"), Some(HOUR / 2));
+    }
+
     fn new_order(side: Side, pside: PositionSide, price: f64, reduce_only: bool) -> NewOrder {
         NewOrder {
             client_id: "c".into(),
@@ -1108,9 +2074,16 @@ mod tests {
             now: now.clone(),
             dip_ms: u64::MAX,
         });
-        let ex = PaperExchange::open(public.clone(), store.clone(), 500.0, 0.0, wall.clone())
-            .await
-            .unwrap();
+        let ex = PaperExchange::open(
+            public.clone(),
+            quiet(),
+            store.clone(),
+            500.0,
+            0.0,
+            wall.clone(),
+        )
+        .await
+        .unwrap();
         ex.load_markets().await.unwrap();
         ex.fetch_tickers().await.unwrap();
         // A reduce-only close with nothing held is refused.
@@ -1139,7 +2112,7 @@ mod tests {
         assert_eq!(positions[0].size, 2.0);
         assert!(ex.fetch_open_orders().await.unwrap().is_empty());
         // A new process on the same store resumes the account.
-        let again = PaperExchange::open(public, store, 500.0, 0.0, wall)
+        let again = PaperExchange::open(public, quiet(), store, 500.0, 0.0, wall)
             .await
             .unwrap();
         assert_eq!(again.state().await, ex.state().await);
@@ -1195,7 +2168,7 @@ mod tests {
             now: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             dip_ms: u64::MAX,
         });
-        let ex = PaperExchange::open(public, store, 500.0, 0.0, Arc::new(|| 0))
+        let ex = PaperExchange::open(public, quiet(), store, 500.0, 0.0, Arc::new(|| 0))
             .await
             .unwrap();
         assert!(ex.state().await.positions.is_empty());
@@ -1252,9 +2225,16 @@ mod tests {
             now: now.clone(),
             dip_ms: u64::MAX,
         });
-        let ex = PaperExchange::open(public, Arc::new(MemoryStore::default()), 500.0, 0.0, wall)
-            .await
-            .unwrap();
+        let ex = PaperExchange::open(
+            public,
+            quiet(),
+            Arc::new(MemoryStore::default()),
+            500.0,
+            0.0,
+            wall,
+        )
+        .await
+        .unwrap();
         ex.load_markets().await.unwrap();
         ex.fetch_tickers().await.unwrap();
         let r = ex
@@ -1309,7 +2289,7 @@ mod tests {
         });
         let store = Arc::new(MemoryStore::default());
         let ex = Arc::new(
-            PaperExchange::open(public, store, 10_000.0, 0.0, wall.clone())
+            PaperExchange::open(public, quiet(), store, 10_000.0, 0.0, wall.clone())
                 .await
                 .unwrap(),
         );
@@ -1405,6 +2385,7 @@ mod tests {
         let ex = Arc::new(
             PaperExchange::open(
                 public,
+                quiet(),
                 Arc::new(MemoryStore::default()),
                 10_000.0,
                 0.0,
@@ -1484,6 +2465,7 @@ mod tests {
         let ex = Arc::new(
             PaperExchange::open(
                 public,
+                quiet(),
                 Arc::new(MemoryStore::default()),
                 10_000.0,
                 0.0,

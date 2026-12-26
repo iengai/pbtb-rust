@@ -140,6 +140,9 @@ fn stopped_text(name: &str, stop: &StopInfo) -> String {
     if stop.hit_restart_limit() {
         text.push_str("\nThe runner hit its daily restart limit (live.max_n_restarts_per_day), usually after repeated order or planning errors; check its logs.");
     }
+    if stop.is_paper_liquidated() {
+        text.push_str("\nIts paper account was liquidated (爆仓): the losses reached its maintenance margin and the balance is 0.");
+    }
     if let Some(reason) = stop.stopped_reason.as_deref().filter(|r| !r.is_empty()) {
         text.push_str(&format!("\nReason: {reason}"));
     }
@@ -325,6 +328,13 @@ mod tests {
         assert!(text.contains("Exit code: 30 (EssentialContainerExited)"));
         assert!(text.contains("max_n_restarts_per_day"));
         assert!(text.contains("Reason: Essential container in task exited"));
+    }
+
+    #[test]
+    fn a_paper_liquidation_is_explained() {
+        let text = stopped_text("ena", &stop(32));
+        assert!(text.contains("liquidated"));
+        assert!(!text.contains("restart limit"));
     }
 
     #[test]

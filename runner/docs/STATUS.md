@@ -2,6 +2,18 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-26 -- paper accounts pay funding and can be liquidated
+
+**Changed.** Paper accounts of both lines pay or receive the exchange's
+published funding, back to their first fill, and are liquidated at their
+maintenance margin with exit 32 (D57). The live client is not touched.
+
+**Verified.** Unit tests over simulated market data, on both lines. Not yet
+compared with Bybit's figures on a running paper bot.
+
+**Next.** Paper rollout after a backup of each account; the funding of
+short-ena-50u-paper checked by hand against Bybit's history.
+
 ## 2026-12-25 -- the shared closes hold only settled minutes
 
 **Changed.** The shared 1m closes come only from REST reads at least a minute

@@ -1,6 +1,7 @@
 use crate::domain::error::DomainError;
 use crate::domain::paperfill::{
-    ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository, PaperPosition,
+    ClosedPaperAccount, FUNDING, LIQUIDATION, PaperAccount, PaperFill, PaperFillRepository,
+    PaperPosition,
 };
 use crate::infra::aws_error::{repo_err, sdk_err};
 use async_trait::async_trait;
@@ -16,10 +17,12 @@ const RS_STATE: &str = "paper_state_rs.json";
 const PY_STATE: &str = "paper_state.json";
 /// The self-built engine's day files, `engine/crates/engine-live/src/store.rs`.
 const ENGINE_FILLS_DIR: &str = "engine_fills/";
+/// The self-built engine's funding settlements, day files in the same place.
+const ENGINE_FUNDING_DIR: &str = "engine_funding/";
 /// The self-built engine's account file, `PaperState` in the same place.
 const ENGINE_STATE: &str = "engine_state.json";
 /// One directory per account the bot was started over from, each holding that
-/// account's `engine_state.json` and `engine_fills/`.
+/// account's `engine_state.json`, `engine_fills/` and `engine_funding/`.
 const CLOSED_ACCOUNTS_DIR: &str = "closed_accounts/";
 
 /// passivbot's `OrderType` in id order (`passivbot-rust/src/types.rs`, the
@@ -59,6 +62,9 @@ const ORDER_TYPES: [&str; 30] = [
 ];
 
 fn order_type(client_id: &str) -> String {
+    if client_id == LIQUIDATION {
+        return LIQUIDATION.to_string();
+    }
     client_id
         .find("0x")
         .and_then(|pos| client_id.get(pos + 2..pos + 6))
@@ -71,6 +77,19 @@ fn order_type(client_id: &str) -> String {
 struct RsState {
     #[serde(default)]
     fills: Vec<RsFill>,
+    #[serde(default)]
+    funding: Vec<RsFunding>,
+}
+
+#[derive(Deserialize)]
+struct RsFunding {
+    symbol: String,
+    pside: String,
+    size: f64,
+    price: f64,
+    rate: f64,
+    paid: f64,
+    timestamp_ms: i64,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +109,18 @@ struct RsFill {
 
 fn parse_rs(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
     let state: RsState = serde_json::from_slice(text)?;
+    let funding = state.funding.into_iter().map(|f| {
+        funding_entry(
+            "rs",
+            f.timestamp_ms,
+            f.symbol,
+            f.pside,
+            f.size,
+            f.price,
+            f.rate,
+            f.paid,
+        )
+    });
     Ok(state
         .fills
         .into_iter()
@@ -103,10 +134,39 @@ fn parse_rs(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
             price: f.price,
             fee: f.fee,
             pnl: Some(f.pnl),
+            funding_rate: None,
             maker: Some(f.is_maker),
             source: "rs",
         })
+        .chain(funding)
         .collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn funding_entry(
+    source: &'static str,
+    ts_ms: i64,
+    symbol: String,
+    position_side: String,
+    qty: f64,
+    price: f64,
+    rate: f64,
+    paid: f64,
+) -> PaperFill {
+    PaperFill {
+        ts_ms,
+        symbol,
+        side: String::new(),
+        position_side,
+        qty,
+        price,
+        fee: 0.0,
+        pnl: Some(-paid),
+        funding_rate: Some(rate),
+        reason: FUNDING.to_string(),
+        maker: None,
+        source,
+    }
 }
 
 /// passivbot's fake exchange fill (`FakeCCXTClient._fill_order`), a ccxt
@@ -130,6 +190,7 @@ fn parse_py(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
                 price: f["price"].as_f64()?,
                 fee: f["fee"]["cost"].as_f64().unwrap_or(0.0),
                 pnl: f["pnl"].as_f64(),
+                funding_rate: None,
                 reason: order_type(f["clientOrderId"].as_str().unwrap_or("")),
                 maker: f["info"]["liquidity"].as_str().map(|l| l == "maker"),
                 source: "py",
@@ -240,10 +301,9 @@ struct EngineAccount {
 }
 
 fn parse_engine_day(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
-    text.split(|b| *b == b'\n')
-        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-        .map(|line| {
-            let f: EngineFill = serde_json::from_slice(line)?;
+    json_lines::<EngineFill>(text)
+        .map(|row| {
+            let f = row?;
             Ok(PaperFill {
                 ts_ms: f.ts,
                 symbol: f.symbol,
@@ -253,12 +313,44 @@ fn parse_engine_day(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
                 price: f.price,
                 fee: f.fee,
                 pnl: None,
+                funding_rate: None,
                 reason: f.reason,
                 maker: None,
                 source: "pbtb1",
             })
         })
         .collect()
+}
+
+/// The engine's `FundingRow`.
+#[derive(Deserialize)]
+struct EngineFunding {
+    ts: i64,
+    symbol: String,
+    side: String,
+    qty: f64,
+    price: f64,
+    rate: f64,
+    paid: f64,
+}
+
+fn parse_engine_funding_day(text: &[u8]) -> Result<Vec<PaperFill>, serde_json::Error> {
+    json_lines::<EngineFunding>(text)
+        .map(|row| {
+            let f = row?;
+            Ok(funding_entry(
+                "pbtb1", f.ts, f.symbol, f.side, f.qty, f.price, f.rate, f.paid,
+            ))
+        })
+        .collect()
+}
+
+fn json_lines<'a, T: Deserialize<'a>>(
+    text: &'a [u8],
+) -> impl Iterator<Item = Result<T, serde_json::Error>> {
+    text.split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .map(|line| serde_json::from_slice(line))
 }
 
 /// One object's bytes; `None` when it does not exist.
@@ -343,6 +435,15 @@ fn replay_engine_pnl(fills: &mut [PaperFill]) {
     }
 }
 
+/// The engine writes a settlement's row again when it cannot tell whether the
+/// first write landed. Keeps the last of each.
+fn drop_repeated_settlements(rows: &mut Vec<PaperFill>) {
+    let mut seen = std::collections::HashSet::new();
+    rows.reverse();
+    rows.retain(|f| seen.insert((f.ts_ms, f.symbol.clone())));
+    rows.reverse();
+}
+
 /// Reads every paper account a bot has under `{user_id}/{bot_id}/` in the
 /// bot-configs bucket, where the tasks write them.
 pub struct S3PaperFillRepository {
@@ -384,13 +485,29 @@ impl S3PaperFillRepository {
         Ok(keys)
     }
 
-    /// One engine account's whole fill log under `prefix`, priced and oldest
-    /// first.
+    /// One engine account's whole fill log under `prefix`, priced, and its
+    /// funding settlements, oldest first.
     async fn engine_fills(&self, prefix: &str) -> Result<Vec<PaperFill>, DomainError> {
+        let (mut fills, mut funding) = tokio::try_join!(
+            self.engine_log(prefix, ENGINE_FILLS_DIR, parse_engine_day),
+            self.engine_log(prefix, ENGINE_FUNDING_DIR, parse_engine_funding_day),
+        )?;
+        replay_engine_pnl(&mut fills);
+        drop_repeated_settlements(&mut funding);
+        fills.extend(funding);
+        fills.sort_by_key(|f| f.ts_ms);
+        Ok(fills)
+    }
+
+    /// Every row of one of an engine account's day logs, oldest first.
+    async fn engine_log(
+        &self,
+        prefix: &str,
+        dir: &str,
+        parse_day: fn(&[u8]) -> Result<Vec<PaperFill>, serde_json::Error>,
+    ) -> Result<Vec<PaperFill>, DomainError> {
         let mut engine = Vec::new();
-        let days = self
-            .list_keys(&format!("{prefix}{ENGINE_FILLS_DIR}"), ".jsonl")
-            .await?;
+        let days = self.list_keys(&format!("{prefix}{dir}"), ".jsonl").await?;
         for chunk in days.chunks(DAY_READS_IN_FLIGHT) {
             let mut reads = tokio::task::JoinSet::new();
             for key in chunk {
@@ -402,15 +519,14 @@ impl S3PaperFillRepository {
                 let read = read.map_err(|e| repo_err("An engine fills read failed", e))?;
                 if let Some(text) = read? {
                     engine.extend(
-                        parse_engine_day(&text)
-                            .map_err(|e| repo_err("Failed to parse an engine fills day", e))?,
+                        parse_day(&text)
+                            .map_err(|e| repo_err("Failed to parse an engine log day", e))?,
                     );
                 }
             }
         }
         // Stable: fills of one minute keep their order within the day file.
         engine.sort_by_key(|f| f.ts_ms);
-        replay_engine_pnl(&mut engine);
         Ok(engine)
     }
 }
@@ -516,6 +632,40 @@ mod tests {
         assert_eq!(f.maker, Some(true));
         assert_eq!(f.pnl, Some(0.0));
         assert_eq!(f.source, "rs");
+    }
+
+    #[test]
+    fn rs_funding_reads_as_entries_of_their_own() {
+        let text = br#"{"fills":[{"id":"1","order_id":"7","client_id":"liquidation",
+            "symbol":"ENA/USDT:USDT","side":"buy","pside":"short","qty":100.0,"price":0.16,
+            "pnl":-3.0,"fee":0.01,"is_maker":false,"timestamp_ms":3}],
+            "funding":[{"symbol":"ENA/USDT:USDT","pside":"short","size":100.0,"price":0.13,
+            "rate":-0.002,"paid":0.026,"timestamp_ms":2}]}"#;
+        let fills = parse_rs(text).unwrap();
+        assert_eq!(fills.len(), 2);
+        assert_eq!(fills[0].reason, "liquidation");
+        assert!(!fills[0].is_funding());
+        let f = &fills[1];
+        assert!(f.is_funding());
+        assert_eq!((f.ts_ms, f.qty, f.price), (2, 100.0, 0.13));
+        assert_eq!((f.pnl, f.fee), (Some(-0.026), 0.0));
+        assert_eq!(f.funding_rate, Some(-0.002));
+        assert_eq!(f.position_side, "short");
+    }
+
+    #[test]
+    fn a_repeated_engine_settlement_counts_once() {
+        let row = |ts: i64, paid: f64| {
+            format!(
+                r#"{{"ts":{ts},"symbol":"SOLUSDT","side":"short","qty":2.0,"price":150.0,"rate":-0.001,"paid":{paid}}}"#
+            )
+        };
+        let text = [row(1, 0.3), row(1, 0.31), row(2, 0.3)].join("\n");
+        let mut rows = parse_engine_funding_day(text.as_bytes()).unwrap();
+        drop_repeated_settlements(&mut rows);
+        let got: Vec<(i64, Option<f64>)> = rows.iter().map(|f| (f.ts_ms, f.pnl)).collect();
+        assert_eq!(got, vec![(1, Some(-0.31)), (2, Some(-0.3))]);
+        assert_eq!(rows[0].source, "pbtb1");
     }
 
     #[test]

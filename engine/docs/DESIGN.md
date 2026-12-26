@@ -318,13 +318,16 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   it paid (or since the position opened, never before the account's start
   or, for an account saved before paper paid funding, its first resume), at
   the latest price, so a position closed between a settlement and that step
-  skips it and a rate published late is paid at the next step.
+  skips it and a rate published late is paid at the next step. Each
+  settlement is a row of `engine_funding/<day>.jsonl`.
 - Risk-limit tiers are Bybit's current table applied to the whole history;
   a symbol without tiers (no `--risk-limits`, or delisted since) uses
   `maintenance_margin_rate`. Paper checks liquidation once an hour, with
-  `paper.maintenance_margin_rate` (default 1%) and no tiers, and exits as
-  wiped out. It has no leverage limit and no margin check: an opening or
-  add that the backtest's `max_leverage` would reject fills on paper.
+  `paper.maintenance_margin_rate` (default 1%) and no tiers; a liquidation
+  closes every position at a price that leaves nothing (fills with reason
+  `liquidation`) and exits 32. It has no leverage limit and no margin check:
+  an opening or add that the backtest's `max_leverage` would reject fills on
+  paper.
 - Paper cannot tell a delisting from a gap: a held symbol whose bars stop is
   closed `stale_close_hours` after its last 1h bar, at the last price it
   saw, while the exchange settles it at the delisting.

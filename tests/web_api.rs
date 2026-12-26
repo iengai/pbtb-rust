@@ -991,6 +991,7 @@ fn a_fill(ts_ms: i64, pnl: f64, fee: f64) -> PaperFill {
         price: 100_000.0,
         fee,
         pnl: Some(pnl),
+        funding_rate: None,
         reason: "close_grid_long".into(),
         maker: Some(true),
         source: "rs",

@@ -370,7 +370,9 @@ h2 a { color: inherit; }
 .rows.templates .th, .rows.templates .tr { grid-template-columns: 1.9fr 120px 100px 80px 100px 1.4fr; }
 .rows.profile .th, .rows.profile .tr { grid-template-columns: 100px 110px 100px minmax(0, 1fr); }
 .rows.reference .th, .rows.reference .tr { grid-template-columns: minmax(0, 1fr) 110px 100px; }
+.fill-filters { justify-content: flex-start; margin: 20px 0 8px; }
 .rows.paper-fills { font-size: 14px; }
+.rows.paper-fills[hidden] { display: none; }
 .rows.paper-fills .th, .rows.paper-fills .tr {
   grid-template-columns: 1.35fr .7fr .9fr 1fr .9fr .9fr 1.1fr .7fr .8fr; gap: 12px;
 }

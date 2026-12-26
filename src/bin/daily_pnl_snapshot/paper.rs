@@ -20,9 +20,9 @@ pub fn starting_balance(secret: &str) -> Result<f64> {
     Ok(balance)
 }
 
-/// One ledger entry per fill that moves cash: realized PnL less the fee,
-/// walked forward from the starting balance. Every fill is a trade, never a
-/// deposit, so none is a flow. A fill whose PnL the runtime did not record
+/// One ledger entry per fill or funding settlement that moves cash: realized
+/// PnL less the fee, or the funding received, walked forward from the starting
+/// balance. None is a deposit, so none is a flow. A fill whose PnL the runtime did not record
 /// counts its fee alone.
 ///
 /// Each runtime keeps its own account from the same starting balance, so a
@@ -87,6 +87,7 @@ mod tests {
             price: 1.0,
             fee,
             pnl,
+            funding_rate: None,
             reason: "entry".into(),
             maker: None,
             source,
@@ -118,6 +119,18 @@ mod tests {
             walked,
             vec![(1, -0.5, 999.5), (3, 9.5, 1009.0), (4, -4.0, 1005.0)]
         );
+        assert!(got.iter().all(|e| !e.flow));
+    }
+
+    #[test]
+    fn funding_moves_cash_once() {
+        let funding = PaperFill {
+            reason: "funding".into(),
+            funding_rate: Some(-0.01),
+            ..fill(2, Some(-3.0), 0.0)
+        };
+        let got = ledger(&[fill(1, Some(0.0), 0.5), funding], 100.0);
+        assert_eq!(got.last().unwrap().cash_balance, 96.5);
         assert!(got.iter().all(|e| !e.flow));
     }
 

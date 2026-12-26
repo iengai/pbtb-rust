@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- paper funding and liquidation leave a record
+
+**Changed.** Workspace 0.2.28. Each funding settlement a paper bot pays is a row of `engine_funding/<day>.jsonl` (time, side, quantity, price, rate, paid), so the console can list it and the return curve counts it; what is paid, and when, is unchanged. A paper liquidation closes the positions at prices that leave nothing, with fills of the new `Reason::Liquidation`, and exits 32, not the restart limit's 30. A real account is unchanged. Why: kk wants both visible in the trade history (12-26).
+
+**Verified.** Unit tests: a row per settlement that sums to the balance change; a two-position liquidation whose fills take the balance to zero.
+
+**Next.** Rows for settlements paid before this version are written once from the task logs.
+
 ## 2026-12-26 -- a real account is followed during the start's reads
 
 **Changed.** Workspace 0.2.27. Under `entry.spike` a real account's start reads the run-up hours and the last window of minutes in parts of about 3 s, one per pass, so fills are taken into the account and take-profits, re-adds and stops follow them meanwhile; each pass takes the held symbols' prices from a snapshot, without which a new position gets no stop. The reads were one block of 5 to 6 minutes inside the first pass. Entries still wait for the end of the reads, which take somewhat longer in all. Paper reads in one block as before: it matches the minutes closed meanwhile afterwards. Why: at a restart with positions on 12-26 a take-profit filled at once, and its re-add stayed on the exchange for 5 minutes, where a fill would have reopened the position without a stop.

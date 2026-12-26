@@ -173,11 +173,12 @@ export const bots = {
 
   // --- BotDetail: a paper bot's simulated trades ---
   paperFills: {
-    hint: "Simulated fills: they never reach the exchange, so this is the only record of them.",
+    hint: "Simulated fills and funding: they never reach the exchange, so this is the only record of them.",
     loading: "trade history",
     none: "No trades yet.",
     trades: "Trades",
     fees: "Fees",
+    funding: "Funding (received +)",
     realizedPnl: "Realized PnL",
     time: "Time (local)",
     coin: "Coin",
@@ -196,6 +197,8 @@ export const bots = {
       buy: "Buy",
       sell: "Sell",
     },
+    received: "Received",
+    paid: "Paid",
     kinds: {
       first: "First entry",
       add: "Add",
@@ -208,11 +211,19 @@ export const bots = {
       timed: "Time exit",
       signal: "Signal exit",
       risk: "Risk close",
+      liquidation: "Liquidation",
+      funding: "Funding",
       close: "Close",
+      other: "Other",
     },
     more: "Show more",
     exportCsv: "Export CSV",
+    exportFiltered: "Export filtered",
+    allCoins: "All coins",
+    allKinds: "All types",
+    noMatch: "Nothing matches the filters.",
     showing: (shown: number, total: number) => `Newest ${shown} of ${total}.`,
+    matching: (sum: string) => `PnL of the filtered rows: ${sum} USDT, before fees.`,
     truncated: (kept: number) => `Only the newest ${kept} are listed and exported.`,
   },
 

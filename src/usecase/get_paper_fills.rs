@@ -126,6 +126,7 @@ mod tests {
                 price: 1.0,
                 fee: 0.0,
                 pnl: Some(0.0),
+                funding_rate: None,
                 reason: "entry_initial_normal_long".into(),
                 maker: Some(true),
                 source: "rs",

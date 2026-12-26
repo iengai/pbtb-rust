@@ -2103,3 +2103,31 @@ fill-confirmation state D32 lists is still not ported.
   refused file the first minute that differs with both values.
 - Not changed: the closes and candles a bot holds in memory still take such an
   early bar until its next start, on every line, as before D55.
+
+## D57 (2026-12-26) Paper accounts pay funding and can be liquidated
+
+- Supersedes "no funding, liquidation" of D35, on both lines. Partial fills are
+  still not simulated.
+- Funding: the settlements Bybit published for the symbol
+  (`/v5/market/funding/history`), whatever their interval, on the size held at
+  each settlement and the mark price's open at that time. Asked once an hour, a
+  minute past it. The size is replayed from the account's own fills, so an
+  account saved without funding is charged from its first fill at its next
+  start.
+- Liquidation: each closed minute, the account at the worst mark price of the
+  minute (`/v5/market/mark-price-kline`; the low for a long, the high for a
+  short) against the maintenance margin of Bybit's risk-limit tiers. At or
+  below it every position closes at one loss that leaves 0, with the client id
+  `liquidation`, and the process ends with exit 32. A liquidated account is
+  not resumed.
+- Pessimistic where a minute says too little: every symbol's worst price is
+  taken as simultaneous, and the test runs before the minute's fills.
+- While a minute's mark price cannot be read, its fills wait and cancels are
+  not acknowledged; a fill at the last price meanwhile leaves the minutes
+  before it untested. New orders are refused once more than five minutes
+  wait. A stop is caught up in full before the first order after it.
+- Live accounts do not change: the data comes through `paper_perp::PerpData`,
+  which only the paper account holds; `ExchangeClient` has no new method.
+- Rolling the image back to one without these fields drops them from the saved
+  account, and rolling forward again would charge the history twice: restore
+  the account from a backup instead.

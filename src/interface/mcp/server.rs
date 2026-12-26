@@ -300,7 +300,9 @@ impl BotTools {
     }
 
     /// A paper bot's simulated trades (time, coin, side, qty, price, fee,
-    /// PnL, order type), the newest 1000 oldest first, with totals over all. Paper trades reach no
+    /// PnL, order type) and funding settlements (reason `funding`, `pnl` what
+    /// was received), the newest 1000 oldest first, with totals over all.
+    /// `total` counts both, `trades` only the trades. Paper trades reach no
     /// exchange, so this is the only record of them. Refused for a bot on a
     /// real key, whose trades are on its exchange account.
     #[tool(annotations(read_only_hint = true))]
