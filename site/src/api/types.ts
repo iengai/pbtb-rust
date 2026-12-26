@@ -130,7 +130,7 @@ export type StopStatus = "stopped" | "not_running" | "already_stopping";
 export type RestartStatus = "restarting" | "started";
 
 /**
- * One simulated fill of a paper bot (`GET /bots/{id}/paper-fills`), or with `reason` `funding` one funding
+ * One fill of a paper bot (`GET /bots/{id}/paper-fills`) or of a real account (`/live-fills`), or with `reason` `funding` one funding
  * settlement: `qty` the position it was paid on, `price` the price that valued it, `pnl` received (negative: paid).
  */
 export type PaperFill = {
@@ -149,7 +149,7 @@ export type PaperFill = {
   /** passivbot's order type (`entry_grid_normal_long`) or the engine's reason (`take_profit`), `funding` or `liquidation`. */
   reason: string;
   maker: boolean | null;
-  /** The runtime whose simulated account made it: `rs`, `py` or `pbtb1`. */
+  /** The runtime whose simulated account made it, `rs`, `py` or `pbtb1`, or `bybit` for a real account's. */
   source: string;
 };
 

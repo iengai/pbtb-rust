@@ -1,4 +1,5 @@
-# Return-curve feature: a daily in-VPC Lambda that pulls Bybit history and
+# Return-curve feature: an in-VPC Lambda that pulls Bybit history daily, and
+# real accounts' trades every five minutes, and
 # writes per-bot JSON to a private chart bucket, plus that bucket. Kept in its
 # own file (and its own modules) so a scoped `-target` apply of this feature
 # never sweeps in the NAT instance / ECS ASG — see AGENTS.md + RUNBOOK.md.

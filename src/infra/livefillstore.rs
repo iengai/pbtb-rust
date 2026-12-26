@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::domain::error::DomainError;
 use crate::domain::livefill::{BYBIT, LiveFillRepository, LiveHistory};
-use crate::domain::paperfill::{FUNDING, PaperFill, PaperTotals};
+use crate::domain::paperfill::{PaperFill, PaperTotals};
 use crate::infra::aws_error::{repo_err, sdk_err};
 use crate::infra::paperfillrepository::order_type;
 use async_trait::async_trait;
@@ -81,20 +81,15 @@ pub struct MonthTotals {
 
 impl MonthTotals {
     fn of(rows: &[LiveFillRow]) -> Self {
-        let mut t = Self {
+        let fills: Vec<PaperFill> = rows.iter().cloned().map(PaperFill::from).collect();
+        let t = PaperTotals::of(&fills);
+        Self {
             rows: rows.len(),
-            ..Self::default()
-        };
-        for r in rows {
-            if r.reason == FUNDING {
-                t.funding += r.pnl;
-            } else {
-                t.trades += 1;
-                t.fees += r.fee;
-                t.realized_pnl += r.pnl;
-            }
+            trades: t.trades,
+            fees: t.fees,
+            funding: t.funding,
+            realized_pnl: t.realized_pnl.unwrap_or(0.0),
         }
-        t
     }
 }
 
@@ -104,7 +99,7 @@ impl MonthTotals {
 /// `unknown` for an order no bot placed.
 pub fn order_reason(client_id: &str) -> String {
     let Some(rest) = client_id.strip_prefix("pbtb1-") else {
-        return order_type(client_id);
+        return worded_type(client_id).unwrap_or_else(|| order_type(client_id));
     };
     match rest.chars().next() {
         Some('e') => "entry",
@@ -120,8 +115,37 @@ pub fn order_reason(client_id: &str) -> String {
     .to_string()
 }
 
+/// The order type in a client id of passivbot versions that wrote it in words,
+/// shortened by its `shorten_custom_id` (`clsgridlng…`, and before v7
+/// `lngncls…`), as today's name less the size variant.
+fn worded_type(client_id: &str) -> Option<String> {
+    const KINDS: [(&str, &str); 11] = [
+        ("ustk", "close_unstuck"),
+        ("pnc", "close_panic"),
+        ("clsautoreduce", "close_auto_reduce"),
+        ("clstrailing", "close_trailing"),
+        ("clsgrid", "close_grid"),
+        ("ncls", "close_grid"),
+        ("etrinitial", "entry_initial"),
+        ("ietr", "entry_initial"),
+        ("etrtrailing", "entry_trailing"),
+        ("etrgrid", "entry_grid"),
+        ("retr", "entry_grid"),
+    ];
+    let side = if client_id.contains("lng") {
+        "long"
+    } else if client_id.contains("shrt") {
+        "short"
+    } else {
+        return None;
+    };
+    let (_, kind) = KINDS.iter().find(|(word, _)| client_id.contains(word))?;
+    Some(format!("{kind}_{side}"))
+}
+
 /// `have` with the rows of `new` it lacks, oldest first; `None` when it lacks
-/// none.
+/// none. Rows of one millisecond, which ids do not order, keep the order they
+/// come in.
 fn merge(have: Vec<LiveFillRow>, new: Vec<LiveFillRow>) -> Option<Vec<LiveFillRow>> {
     let mut seen: HashSet<String> = have.iter().map(|r| r.id.clone()).collect();
     let before = have.len();
@@ -130,7 +154,7 @@ fn merge(have: Vec<LiveFillRow>, new: Vec<LiveFillRow>) -> Option<Vec<LiveFillRo
     if rows.len() == before {
         return None;
     }
-    rows.sort_by(|a, b| (a.ts_ms, &a.id).cmp(&(b.ts_ms, &b.id)));
+    rows.sort_by_key(|r| r.ts_ms);
     Some(rows)
 }
 
@@ -206,8 +230,8 @@ impl S3LiveFillStore {
         self.get(&self.key(user_id, bot_id, "index")).await
     }
 
-    /// Record what a read up to `through_ms` returned, by `YYYY-MM`, and move
-    /// `index` on. Returns how many rows were new.
+    /// Record what a read up to `through_ms` returned, by `YYYY-MM` with the
+    /// rows of one millisecond in the order they happened, and move `index` on. Returns how many rows were new.
     pub async fn record(
         &self,
         user_id: &str,
@@ -288,6 +312,7 @@ impl LiveFillRepository for S3LiveFillStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::paperfill::FUNDING;
 
     fn row(id: &str, ts_ms: i64, reason: &str, pnl: f64) -> LiveFillRow {
         LiveFillRow {
@@ -323,6 +348,14 @@ mod tests {
     }
 
     #[test]
+    fn rows_of_one_millisecond_keep_the_order_they_came_in() {
+        let new = vec![row("9", 5, "entry", 0.0), row("1", 5, "add", 0.0)];
+        let merged = merge(vec![row("x", 6, "entry", 0.0)], new).unwrap();
+        let ids: Vec<&str> = merged.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["9", "1", "x"]);
+    }
+
+    #[test]
     fn a_month_totals_funding_apart_from_trades() {
         let funding = LiveFillRow {
             fee: 0.0,
@@ -346,6 +379,10 @@ mod tests {
             order_reason("passivbotbybit0x0004ab"),
             "entry_grid_normal_long"
         );
+        assert_eq!(order_reason("clsgridlng1f2e"), "close_grid_long");
+        assert_eq!(order_reason("lngnclsb8c4"), "close_grid_long");
+        assert_eq!(order_reason("etrinitialnrmlshrt0a"), "entry_initial_short");
+        assert_eq!(order_reason("clsustklng0a"), "close_unstuck_long");
         assert_eq!(order_reason(""), "unknown");
         assert_eq!(order_reason("pbtb1-"), "unknown");
     }

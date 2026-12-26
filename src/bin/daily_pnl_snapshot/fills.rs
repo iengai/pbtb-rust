@@ -141,7 +141,9 @@ async fn refresh(
         .await
         .context("fetch transaction log")?;
         let mut rows = Vec::new();
-        for r in &raw {
+        // Newest first within a window, so the reverse has the rows of one
+        // millisecond in the order they happened.
+        for r in raw.iter().rev() {
             // One entry of an unknown shape costs that entry, not the list.
             match bybit::live_fill(r.get()) {
                 Ok(row) => rows.extend(row),

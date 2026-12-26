@@ -7,10 +7,12 @@ use serde::Serialize;
 
 /// The [`PaperFill::reason`] of a funding settlement.
 pub const FUNDING: &str = "funding";
-/// The [`PaperFill::reason`] of a fill that closed a liquidated account.
+/// The [`PaperFill::reason`] of a fill that liquidated a position, or closed a
+/// liquidated paper account.
 pub const LIQUIDATION: &str = "liquidation";
 
-/// One simulated fill, in one shape whichever runtime traded it; or, with the
+/// One fill, simulated by a runtime or read from a real account
+/// ([`crate::domain::livefill`]), in one shape; or, with the
 /// reason [`FUNDING`], one funding settlement, which moves the balance as a
 /// fill does but trades nothing: `qty` is the position it was paid on,
 /// `price` the price that valued it, and `pnl` what the position received,
@@ -36,13 +38,15 @@ pub struct PaperFill {
     /// Why the order was placed: passivbot's order type (`entry_grid_normal_long`,
     /// `close_unstuck_short`, ...) or the self-built engine's reason
     /// (`entry`, `take_profit`, ...), [`FUNDING`] or [`LIQUIDATION`] on both;
+    /// `adl` or `delivery` where a real exchange closed the position;
     /// `unknown` when it cannot be told.
     pub reason: String,
     /// Resting order filled as maker (`true`) or crossing order as taker.
     /// `None` where the runtime does not record it.
     pub maker: Option<bool>,
-    /// The runtime whose simulated account made the fill: `rs`, `py` or
-    /// `pbtb1`. A bot moved between runtimes keeps one account per runtime.
+    /// The runtime whose simulated account made the fill, `rs`, `py` or
+    /// `pbtb1` (a bot moved between runtimes keeps one account per runtime), or
+    /// the exchange a real account's was read from, `bybit`.
     pub source: &'static str,
 }
 
