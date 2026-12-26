@@ -359,7 +359,7 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   `delay_seconds` 0, where it is due at once). A failed read is retried
   at each snapshot until it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
-  snapshots and cannot run it.
+  snapshots: it takes its jumps from a trigger file (`pbtb-bt fp-run --triggers`).
 - `exit.scale_out` places one part at a time, so a minute that runs through
   two levels fills one and the next from the next minute; a re-add and a
   part reached in one minute fill the add first (adverse first). A spike
