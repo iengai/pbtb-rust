@@ -390,11 +390,7 @@ mod tests {
             .collect();
         // BUSDT stopped trading before the warm-up of either start.
         let ended_at = monday - 6 * DAY_MS;
-        let b_bars: Vec<Candle> = bars
-            .iter()
-            .filter(|b| b.ts <= ended_at)
-            .copied()
-            .collect();
+        let b_bars: Vec<Candle> = bars.iter().filter(|b| b.ts <= ended_at).copied().collect();
         let instrument = |symbol: &str| Instrument {
             symbol: symbol.into(),
             listed_ms: 0,
@@ -405,10 +401,7 @@ mod tests {
         let data = BacktestData {
             triggers: Vec::new(),
             instruments: vec![instrument("AUSDT"), instrument("BUSDT")],
-            bars: BTreeMap::from([
-                ("AUSDT".to_string(), bars),
-                ("BUSDT".to_string(), b_bars),
-            ]),
+            bars: BTreeMap::from([("AUSDT".to_string(), bars), ("BUSDT".to_string(), b_bars)]),
             funding: BTreeMap::new(),
         };
         let base: SimParams = serde_json::from_value(json!({
