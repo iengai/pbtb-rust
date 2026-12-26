@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- fp1 fifth round: delisting tolerance, slippage, dropped triggers
+
+**Changed.** Workspace 0.2.29. A symbol counts as stopped (`docs/FIRST_PASSAGE.md` 3.10) only when its last 1h bar ends more than `stale_close_hours` before the data does, so a store that only lags is not closed; `meta.json` lists the stopped symbols with the open time of their last 1h bar (`ended_symbols`), for the data build to confirm against the public archive. Stale and delisting closes pay the slippage of 3.6, and their fills carry the new `Reason::StaleClose`. A trigger whose symbol has no bars at all is counted, as one without a 1h bar in its due hour already was, in `dropped_triggers`. FIRST_PASSAGE sections 2, 3, 4.2, 8, 9 and 11 take the fifth round of the rules, section 12 the closing run after the 3.10 close. Why: the gate-2 ruling on the acceptance sets.
+
+**Verified.** Sim tests: a delisting close at the next hour with slippage and its reason, none when the data ends within `stale_close_hours`; a trigger at or before an earlier one's due time is pending, one a millisecond later is not. fp-run test checks `ended_symbols`. Engine gate green.
+
+**Next.** 1m bars for every held coin-day of the six acceptance sets from the public trade archive, the reference side's step E, and a rerun of the six sets for the gate.
+
 ## 2026-12-26 -- paper funding and liquidation leave a record
 
 **Changed.** Workspace 0.2.28. Each funding settlement a paper bot pays is a row of `engine_funding/<day>.jsonl` (time, side, quantity, price, rate, paid), so the console can list it and the return curve counts it; what is paid, and when, is unchanged. A paper liquidation closes the positions at prices that leave nothing, with fills of the new `Reason::Liquidation`, and exits 32, not the restart limit's 30. A real account is unchanged. Why: kk wants both visible in the trade history (12-26).
@@ -22,7 +30,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** Workspace 0.2.26. A trigger is pending only while an earlier accepted trigger of its symbol is not yet due (`due_ts >= ts`), whatever the slots (`docs/FIRST_PASSAGE.md` 9.5). A held symbol whose bars end before the data does is closed at its last close at the start of the next hour (3.10), as the exchange settles a delisted contract; `stale_close_hours` covers gaps only. A bar whose adverse fills are all margin-rejected openings is matched again without them, so its take-profits fill (3.5, 3.7), in the minute walk and on hour bars. `pbtb-bt fp-run --fills <dir>` writes every run's fills. `FIRST_PASSAGE.md` gains the fourth-round rules and section 12 (differences from the reference engine).
 
-**Verified.** Two new sim tests and the fp-run test; engine gate green. Acceptance set A closing run (204 Mondays) against the aligned reference engine: same class 192/194 at day 90 and 181/181 at day 180; no bar of set A took a profit after a rejected add.
+**Verified.** Three new sim tests and the fp-run test; engine gate green. Acceptance set A closing run (204 Mondays) against the aligned reference engine: same class 192/194 at day 90 and 181/181 at day 180; no bar of set A took a profit after a rejected add.
 
 **Next.** The other acceptance sets at the same step.
 
@@ -68,7 +76,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** Workspace 0.2.20. `docs/FIRST_PASSAGE.md` (fp1) fixes the definitions and files every first-passage simulator writes: per-run facts in `runs.csv` + `meta.json`, no outcome classes. `engine-core::usecase::first_passage` is the only implementation of the classes (doubled / liquidated / ruined / open, tie = liquidated), dead / dipped / ev, seed ranges, the circular block bootstrap, paired comparisons and the killer list. `pbtb-bt report` reads any simulator's files and never pools files whose definitions differ; `pbtb-bt regime-labels` writes the shared bull/bear file from BTCUSDT daily closes of the day before each start. The backtest itself is unchanged. Why: five simulators had counted the same thing five ways (plan approved by kk 12-25, both steps).
 
-**Verified.** Unit tests for the classes, completeness, intervals, labels and pairing. Old tables converted outside the repo reproduce their published counts: ENA ladder alone 24 / 33 of 57 bear starts at 90 d (17 liquidation dates), 47.3 / 52.7 of 129 starts; Mark S. W13 S_k3_RU60 46.7% / 0 / 0 at 90 d, 69.8% doubled at 180 d (seed mean).
+**Verified.** Unit tests for the classes, completeness, intervals, labels and pairing. Old tables of two programs, converted outside the repo, reproduce their published counts.
 
 **Next.** Step 2: the backtest writes fp1 records itself (minute events, entry-minute rule, fixed warm-up, jitter), the multi-start runner, spike entries from a trigger file, the resident scorer.
 
@@ -80,7 +88,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-25 -- real accounts take spike entries and exchange-side stops
 
-**Changed.** Workspace 0.2.18. `engine-live` on a real key no longer refuses `entry.spike`, `exit.scale_out` or `exit.stop_loss`. Spike signals run through `SpikeDesk`, shared with paper, so both judge the same snapshots alike. The stop rests on Bybit as a conditional market order per held position; a price past it for 5 s with the position still held closes it at the market. `pb-exchange-bybit` gains `create_stops` / `fetch_stops` (defaults refuse). Still refused live: `add_mode: scan`, band / pullback, no symbols without spike. Why: kk wants the candidate Mark S. rule (marks-h2s-k3-ru) able to run on a real account; whether it gets real money is decided after the 12-30 comparison.
+**Changed.** Workspace 0.2.18. `engine-live` on a real key no longer refuses `entry.spike`, `exit.scale_out` or `exit.stop_loss`. Spike signals run through `SpikeDesk`, shared with paper, so both judge the same snapshots alike. The stop rests on Bybit as a conditional market order per held position; a price past it for 5 s with the position still held closes it at the market. `pb-exchange-bybit` gains `create_stops` / `fetch_stops` (defaults refuse). Still refused live: `add_mode: scan`, band / pullback, no symbols without spike. Why: a candidate spike rule has to be able to run on a real account; whether it gets real money is decided after a paper comparison.
 
 **Verified.** Fake-exchange tests: a spike opens at the market, its first part and stop are placed, the stop follows the held size, a triggered stop flattens and cancels the rest, a stop that did not fire is backed by a market close, nothing opens while the exchange differs. Husky VVV backtest compat identical.
 
@@ -94,7 +102,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-24 -- spike entry can skip coins that already ran up
 
-**Changed.** Workspace 0.2.16. `entry.spike.max_runup` {days, limit} (default off): a jump is refused (`runup`) when the trigger price stands `limit` or more above the symbol's low over the `days` before the trigger's minute. A start reads that span of hour bars (one request each, 250 ms apart) for symbols held or passing the table; snapshots and minute bars extend it, folded per hour. Trigger lines carry `runup_low`. Why: the extraction thread's bear-start test of the stop variant (`days` 14, `limit` 0.6) cut 90-day liquidations from 12% to 2%; the threshold was found on the same history, so the paper twin tests it forward.
+**Changed.** Workspace 0.2.16. `entry.spike.max_runup` {days, limit} (default off): a jump is refused (`runup`) when the trigger price stands `limit` or more above the symbol's low over the `days` before the trigger's minute. A start reads that span of hour bars (one request each, 250 ms apart) for symbols held or passing the table; snapshots and minute bars extend it, folded per hour. Trigger lines carry `runup_low`. Why: a bear-start test of a stop variant had fewer 90-day liquidations with such a rule; the threshold was found on the same history, so a paper twin tests it forward.
 
 **Verified.** Unit tests for the lows (hour/minute fold, span, trigger minute excluded) and a refused jump in paper.
 
@@ -106,7 +114,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-24 -- spike start reads fewer bars, slower
 
-**Changed.** Workspace 0.2.14. A spike bot's start reads the minute bars only of symbols held or passing the table's rules (`static_refusal`: circulating ratio, copy trading, crypto), at least 250 ms apart. Why: marks-o-k2-paper's restart at 15:00 UTC read 841 symbols at the client pace and drew 13 `Too many visits` answers from Bybit, whose public limit is per IP and shared with the live bots behind the NAT (other bots were restarting then too).
+**Changed.** Workspace 0.2.14. A spike bot's start reads the minute bars only of symbols held or passing the table's rules (`static_refusal`: circulating ratio, copy trading, crypto), at least 250 ms apart. Why: a spike paper bot's restart at 15:00 UTC read 841 symbols at the client pace and drew 13 `Too many visits` answers from Bybit, whose public limit is per IP and shared with the live bots behind the NAT (other bots were restarting then too).
 
 **Verified.** Engine tests, `static_refusal` unit test.
 
@@ -142,7 +150,7 @@ Backtest numbers from before this entry are void when their window holds such a 
 
 ## 2026-12-24 -- spike entries and scale-out exits
 
-**Changed.** Workspace 0.2.9, new optional fields (no existing config changes): `entry.spike`, `exit.scale_out`, the sizing `balance_fraction` (`docs/DESIGN.md`, Decision step), and a bot's `symbol_table.json`. `Position.reductions` and `Position.reduced_qty` are new in the saved account and default to 0. `entry.spike` and `exit.scale_out` run on paper only, and `pbtb-bt` and `pbtb-bc` refuse `entry.spike`; a real account refuses them. Why: Mark S. (short-only) shorts any perpetual that jumps 10% over its 10-minute low within seconds, and closes in thirds with a re-add; the hourly engine could not express that.
+**Changed.** Workspace 0.2.9, new optional fields (no existing config changes): `entry.spike`, `exit.scale_out`, the sizing `balance_fraction` (`docs/DESIGN.md`, Decision step), and a bot's `symbol_table.json`. `Position.reductions` and `Position.reduced_qty` are new in the saved account and default to 0. `entry.spike` and `exit.scale_out` run on paper only, and `pbtb-bt` and `pbtb-bc` refuse `entry.spike`; a real account refuses them. Why: a short-only rule replicated from a copy-trade leader shorts a perpetual that jumps sharply over its recent low within seconds, and closes in parts with a re-add; the hourly engine could not express that.
 
 **Verified.** Unit tests for the watch, the rules, sizing, the parts and the re-add, and a paper test from snapshots to the fill and its first part.
 

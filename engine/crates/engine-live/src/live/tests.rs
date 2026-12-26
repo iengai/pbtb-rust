@@ -816,17 +816,17 @@ fn spike_cfg() -> StrategyConfig {
     let v = json!({
         "version": 1, "name": "s", "side": "short",
         "features": {}, "universe": {}, "score": {"terms": []},
-        "entry": {"top_n": 1, "spike": {"rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6}},
-        "ladder": {"initial": {"balance_fraction": 0.18}, "max_legs": 1},
-        "exit": {"scale_out": {"step": 0.03, "parts": 3, "readd": 0.02}, "stop_loss": 1.0, "max_hold_hours": 336},
-        "risk": {"max_positions": 8}
+        "entry": {"top_n": 1, "spike": {"rise": 0.2, "window_seconds": 300, "check_seconds": 2, "delay_seconds": 4}},
+        "ladder": {"initial": {"balance_fraction": 0.2}, "max_legs": 1},
+        "exit": {"scale_out": {"step": 0.04, "parts": 2, "readd": 0.03}, "stop_loss": 0.5, "max_hold_hours": 100},
+        "risk": {"max_positions": 4}
     });
     let cfg: StrategyConfig = serde_json::from_value(v).unwrap();
     cfg.validate().unwrap();
     cfg
 }
 
-/// A spike trader short 18 at 1.0, its take-profit and stop placed.
+/// A spike trader short 20 at 1.0, its take-profit and stop placed.
 async fn spike_short(fake: &Arc<Fake>) -> LiveTrader {
     let mut t = LiveTrader::start(spike_cfg(), fake.clone(), None, 3, T0)
         .await
@@ -838,9 +838,9 @@ async fn spike_short(fake: &Arc<Fake>) -> LiveTrader {
         .await
         .unwrap();
     assert_eq!(opened, [SYM]);
-    assert_eq!(log(fake), ["leverage 3", "e 18 @ 0"]);
+    assert_eq!(log(fake), ["leverage 3", "e 20 @ 0"]);
     fake.book().orders[0].price = 1.0;
-    fake.fill("pbtb1-e", 18.0, T0 + 100);
+    fake.fill("pbtb1-e", 20.0, T0 + 100);
     pass(&mut t, T0 + 500).await;
     t
 }
@@ -851,7 +851,7 @@ async fn a_spike_opens_at_the_market_with_its_parts_and_an_exchange_stop() {
     let mut t = spike_short(&fake).await;
     let mut l = log(&fake);
     l.sort();
-    assert_eq!(l, ["S 18 ^ 2", "p 6 @ 0.97"]);
+    assert_eq!(l, ["S 20 ^ 1.5", "p 10 @ 0.96"]);
     pass(&mut t, T0 + 3_500).await;
     assert!(
         log(&fake).is_empty(),
@@ -859,15 +859,15 @@ async fn a_spike_opens_at_the_market_with_its_parts_and_an_exchange_stop() {
     );
 
     // A part fills: the stop shrinks to what is held, the re-add rests.
-    fake.fill("pbtb1-p", 6.0, T0 + 4_000);
+    fake.fill("pbtb1-p", 10.0, T0 + 4_000);
     pass(&mut t, T0 + 6_500).await;
     let mut l = log(&fake);
     l.sort();
-    assert_eq!(l[..3], ["S 12 ^ 2", "a 6 @ 1.02", "cancel ^ 2"]);
-    assert!(l[3].starts_with("p 6 @ 0.94"), "{l:?}");
+    assert_eq!(l[..3], ["S 10 ^ 1.5", "a 10 @ 1.03", "cancel ^ 1.5"]);
+    assert!(l[3].starts_with("p 10 @ 0.92"), "{l:?}");
 
     // The stop fires: flat, the rest of the orders go.
-    fake.trigger(ex::PositionSide::Short, 2.01, T0 + 7_000);
+    fake.trigger(ex::PositionSide::Short, 1.51, T0 + 7_000);
     let fills = pass(&mut t, T0 + 9_500).await;
     assert_eq!(fills[0].reason, Reason::StopLoss);
     assert!(t.state.account.positions.is_empty());
@@ -875,7 +875,7 @@ async fn a_spike_opens_at_the_market_with_its_parts_and_an_exchange_stop() {
     l.sort();
     assert_eq!(l.len(), 2, "{l:?}");
     assert!(
-        l[0].starts_with("cancel @ 0.94") && l[1] == "cancel @ 1.02",
+        l[0].starts_with("cancel @ 0.92") && l[1] == "cancel @ 1.03",
         "{l:?}"
     );
 }
@@ -885,14 +885,14 @@ async fn a_price_past_the_stop_with_the_position_still_held_is_closed_at_the_mar
     let fake = exchange();
     let mut t = spike_short(&fake).await;
     log(&fake);
-    let past = BTreeMap::from([(SYM.to_string(), 2.1)]);
+    let past = BTreeMap::from([(SYM.to_string(), 1.6)]);
     t.on_prices(&past);
     pass(&mut t, T0 + 3_500).await;
     assert!(log(&fake).is_empty(), "the exchange's stop gets its moment");
     pass(&mut t, T0 + 8_500).await;
     let l = log(&fake);
-    assert!(l.contains(&"s 18 @ 0".to_string()), "{l:?}");
-    assert!(l.contains(&"cancel @ 0.97".to_string()), "{l:?}");
+    assert!(l.contains(&"s 20 @ 0".to_string()), "{l:?}");
+    assert!(l.contains(&"cancel @ 0.96".to_string()), "{l:?}");
 }
 
 #[tokio::test]
