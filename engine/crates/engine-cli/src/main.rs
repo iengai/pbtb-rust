@@ -468,6 +468,7 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
         triggers_sha: triggers.as_ref().map(|t| t.sha256.clone()),
         funding: a.funding.is_some(),
         threads: None,
+        keep_fills: a.fills.is_some(),
     };
     fp_run::run(&plan, Some(&minute_store), a.out, a.fills)
 }

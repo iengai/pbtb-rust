@@ -38,6 +38,8 @@ pub struct Plan<'a> {
     pub funding: bool,
     /// Runs simulated at once; `None` for every core.
     pub threads: Option<usize>,
+    /// Keep every run's fills in [`Records::fills`].
+    pub keep_fills: bool,
 }
 
 /// The contents of a runs file and its meta, before they are written.
@@ -196,10 +198,13 @@ pub fn records(plan: &Plan, intrabar: Option<&dyn IntrabarSource>) -> Result<Rec
                 .map(|&(start, seed)| {
                     let labels = &labels;
                     sc.spawn(move || -> Result<(Ms, u64, Record)> {
-                        let row = run_record(
+                        let mut row = run_record(
                             plan.cfg, plan.data, &plan.base, labels, start, seed, intrabar,
                         )
                         .with_context(|| format!("start {start} seed {seed}"))?;
+                        if !plan.keep_fills {
+                            row.fills = Vec::new();
+                        }
                         Ok((start, seed, row))
                     })
                 })
@@ -234,7 +239,11 @@ pub fn records(plan: &Plan, intrabar: Option<&dyn IntrabarSource>) -> Result<Rec
         runs,
         starts: starts.len(),
         take_profits_after_refused_adds: refused_adds,
-        fills: rows.into_iter().map(|(s, k, r)| (s, k, r.fills)).collect(),
+        fills: if plan.keep_fills {
+            rows.into_iter().map(|(s, k, r)| (s, k, r.fills)).collect()
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -412,6 +421,7 @@ mod tests {
             triggers_sha: None,
             funding: false,
             threads: None,
+            keep_fills: true,
         };
         let out = std::env::temp_dir().join(format!("pbtb-fp-run-{}", std::process::id()));
         let fills_dir = out.join("fills");

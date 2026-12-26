@@ -201,7 +201,9 @@ moves the fill price of every position's first leg by the 3.9 jitter of
 config from many starts and seeds this way, each clipped at the end of the
 data, and writes the fp1 `runs.csv` and `meta.json`. With `max_leverage`, an opening fill or add that would take
 the total notional past that multiple of equity is rejected and counted in
-`margin_rejects`; without it nothing bounds the notional. A held symbol with no bar for
+`margin_rejects`; without it nothing bounds the notional. A rejected add is
+not a fill: when every adverse fill of a bar is rejected, the bar's
+take-profits match without those adds (`take_profits_after_refused_adds`). A held symbol with no bar for
 `stale_close_hours` is closed at its last price.
 
 With `replay`, recorded opening fills of another trader are applied at
@@ -287,7 +289,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   close, its gates are those at the close, and its take-profit and adds
   match from the next minute, so a move later in that minute is not seen.
 - A 1m candle that reaches both an add and a take-profit fills the add and
-  holds the take-profit to the next minute. Against Binance aggTrades
+  holds the take-profit to the next minute (unless the margin rejects the
+  add, which then leaves the take-profit to fill). Against Binance aggTrades
   (Top_Trading, 2026-09..12) that was right in 10 of 13 such minutes; the 3
   misses (take-profit first, or add then the new take-profit) are not
   visible in OHLC, and only trade data would resolve them.
