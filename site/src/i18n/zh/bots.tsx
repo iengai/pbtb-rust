@@ -48,6 +48,13 @@ export const bots: typeof en = {
       "标“推算”的是配置没写总上限，按首单、加仓和持仓数算出的加满值。",
   },
 
+  // --- 详情页旁边用来切换的那一栏 ---
+  rail: {
+    label: "切换机器人",
+    returns: (range) => `${range}收益率`,
+    showOff: (n) => `已停用 ${n} 个`,
+  },
+
   status: {
     running: "运行中",
     starting: "启动中",

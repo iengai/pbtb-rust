@@ -20,7 +20,12 @@ the backtest's equity is solid and its balance dashed. A light and a dark theme 
 setting, as tokens at the top of `src/styles.css`; motion stops under
 `prefers-reduced-motion`.
 
-The pages work down to phone width, with one breakpoint at 760px in
+A bot's page has every bot beside it to switch to (`BotRail` in
+`pages/BotFleet.tsx`): a column on the left, or below 1180px a strip above the
+page that scrolls sideways. The open tab and the chosen period go along from
+bot to bot, and the opening picture is drawn at once from what the list holds.
+
+The pages work down to phone width, with the phone breakpoint at 760px in
 `src/styles.css`: the header's links fold onto a row of their own that scrolls
 sideways, and the grids drop to one or two columns. The config page's chart is
 drawn at its container's measured width, one viewBox unit to a CSS pixel
@@ -45,7 +50,8 @@ site/
     data/               static JSON access (templates/, the showcase), a bot's status in one word, Bybit's
                         public mark-price stream and what paper positions are worth at it
     i18n/               English + Simplified Chinese catalogs (see Languages below)
-    pages/              Login, Signup, Callback, Bots, BotDetail, AddBot, Configs, ConfigDetail (+ ConfigChart),
+    pages/              Login, Signup, Callback, BotFleet (the bots Bots and BotDetail share, and the rail), Bots, BotDetail,
+                        AddBot, Configs, ConfigDetail (+ ConfigChart),
                         Account, Returns, Showcase (+ ShowcaseManage), ShowcaseBot
   templates/            strategy-template backtests (committed; see below)
   dist/                 build output (gitignored)
@@ -151,7 +157,7 @@ showcase's, by each public file's latest switch, for everyone but the operator
 (whose own bots they are), and with a token the account's own, from `GET
 /overview`. Every other page requires a token; `/bots` opens with one `GET /overview` (bots, configs and
 curves: concurrent requests to an idle API each wait out a cold start) and then polls `GET /bots` every
-15 s, `/bots/:id` polls its bot and a paper bot's
+15 s; `/bots/:id` shares that list for its rail, and polls its bot and a paper bot's
 `GET /bots/{id}/paper-account` as often. The prices of a paper bot's positions come to the browser from
 Bybit's public WebSocket stream, not from the API. Return curves (`/returns`, and the chart on `/bots/:id`) come
 from `GET /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
