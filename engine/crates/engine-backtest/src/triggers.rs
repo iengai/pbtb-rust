@@ -57,7 +57,8 @@ impl Sim<'_> {
     /// Judges the triggers before `until`, each at the start of its own
     /// minute with the account as it stands (in an hour without a minute
     /// walk, all of them with the account at the hour's start): skipped when its symbol is
-    /// held or pending, else kept pending unless `refusal` refuses it.
+    /// held or has an accepted trigger due at or after this one's `ts`, else
+    /// kept pending unless `refusal` refuses it.
     /// `minutes_of` gives a symbol's 1m candles of the trigger's hour, for
     /// the run-up low; without them that hour is left out and counted.
     pub(crate) fn judge_triggers(
@@ -75,8 +76,12 @@ impl Sim<'_> {
         {
             let row = row.clone();
             self.trigger_next += 1;
+            // As on the live desk, free slots play no part.
             if self.acct.positions.contains_key(&row.symbol)
-                || self.pending.iter().any(|p| p.symbol == row.symbol)
+                || self
+                    .pending
+                    .iter()
+                    .any(|p| p.symbol == row.symbol && p.due_ts >= row.ts)
             {
                 continue;
             }

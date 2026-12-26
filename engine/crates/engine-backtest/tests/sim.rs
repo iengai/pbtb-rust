@@ -1363,3 +1363,96 @@ fn a_trigger_on_a_symbol_not_walked_opens_after_the_hour() {
     assert_eq!(r.fills[0].symbol, "B");
     assert_eq!(r.t_200, None);
 }
+
+/// Per-symbol 1m candles of hour 3.
+struct MinutesOf(BTreeMap<&'static str, Vec<(f64, f64, f64, f64)>>);
+
+impl IntrabarSource for MinutesOf {
+    fn minutes(&self, symbol: &str, hour: Ms) -> Result<Option<Vec<Candle>>, PortError> {
+        if hour != 3 * HOUR_MS {
+            return Ok(None);
+        }
+        Ok(self.0.get(symbol).map(|m| {
+            m.iter()
+                .enumerate()
+                .map(|(i, &(o, hi, lo, c))| Candle {
+                    ts: hour + i as Ms * MINUTE_MS,
+                    open: o,
+                    high: hi,
+                    low: lo,
+                    close: c,
+                    turnover: 1.0,
+                })
+                .collect()
+        }))
+    }
+}
+
+#[test]
+fn a_trigger_after_an_earlier_one_fell_due_is_not_pending() {
+    let c = spike_cfg(json!({}), json!({ "take_profit": 0.05 }));
+    let mut d = data(&[(100.0, 100.0, 95.0, 100.0)]);
+    let mut b = d.instruments[0].clone();
+    b.symbol = "B".into();
+    d.instruments.push(b);
+    let bars = d.bars["A"].clone();
+    d.bars.insert("B".into(), bars);
+    // B holds the only slot from minute 1; its take-profit at 95 fills in
+    // minute 6. A's first trigger falls due in minute 5 and finds no slot;
+    // the second fired after it fell due, so it is not pending, and opens
+    // in minute 6 once B's slot is free.
+    let mut tb = trig(1, 110.0, 100.0);
+    tb.symbol = "B".into();
+    let a1 = trig(5, 110.0, 100.0);
+    let mut a2 = trig(5, 110.0, 100.0);
+    a2.ts = 3 * HOUR_MS + 5 * MINUTE_MS + 57_000;
+    a2.due_ts = a2.ts + 6_000;
+    d.triggers = vec![tb, a1, a2.clone()];
+    let mut b_min = vec![(100.0, 100.0, 100.0, 100.0); 60];
+    b_min[6] = (100.0, 100.0, 95.0, 100.0);
+    let m = MinutesOf(BTreeMap::from([
+        ("A", vec![(100.0, 100.0, 100.0, 100.0); 60]),
+        ("B", b_min),
+    ]));
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&m)).unwrap();
+    let got: Vec<(&str, Reason, Ms)> = r
+        .fills
+        .iter()
+        .map(|f| (f.symbol.as_str(), f.reason, f.ts))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("B", Reason::Entry, d.triggers[0].due_ts),
+            ("B", Reason::TakeProfit, 3 * HOUR_MS + 6 * MINUTE_MS),
+            ("A", Reason::Entry, a2.due_ts),
+        ]
+    );
+}
+
+#[test]
+fn an_add_the_margin_refuses_leaves_the_take_profit_of_its_bar() {
+    // The bar reaches the add at 110 first, then the take-profit at 95.
+    let d = data(&[(100.0, 112.0, 95.0, 108.0)]);
+    let mut p = params(1, 100.0);
+    let filled = run(&ladder_cfg(), &d, &p).unwrap();
+    assert_eq!(
+        reasons(&filled),
+        vec![(Reason::Entry, 100.0), (Reason::Add, 110.0)]
+    );
+    // At 1.5 times the equity the add is refused, so the bar's take-profit fills,
+    // on the hour bar and in a minute alike.
+    p.max_leverage = Some(1.5);
+    let m = Minutes(vec![(100.0, 112.0, 95.0, 108.0)]);
+    for r in [
+        run(&ladder_cfg(), &d, &p).unwrap(),
+        run_with(&ladder_cfg(), &d, &p, Some(&m)).unwrap(),
+    ] {
+        assert_eq!(
+            reasons(&r),
+            vec![(Reason::Entry, 100.0), (Reason::TakeProfit, 95.0)]
+        );
+        assert_eq!(r.margin_rejects, 1);
+        assert_eq!(r.take_profits_after_refused_adds, 1);
+    }
+}
