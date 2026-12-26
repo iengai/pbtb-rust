@@ -386,7 +386,7 @@ h2 a { color: inherit; }
 .open-pnl small { font-size: 13px; color: var(--muted); }
 .open-pnl .down, .open-pnl .now.down small { color: var(--down); }
 .open-pnl .label { display: none; }
-.open-pnl small.stale { color: var(--warn); }
+.open-pnl small.stale, .facts .stale { color: var(--warn); }
 .freshness { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; color: var(--muted); }
 .rows.bots .caps { font-variant-numeric: tabular-nums; }
 .rows.bots .caps .side { display: block; }

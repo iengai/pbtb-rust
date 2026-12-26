@@ -49,3 +49,9 @@ export async function loadPaperAccount(botId: string): Promise<PaperAccount | nu
     throw e;
   }
 }
+
+// A real bot's account, out of the one answer the API gives for all of the
+// caller's bots; null when it holds none of this bot.
+export async function loadRealAccount(botId: string): Promise<PaperAccount | null> {
+  return (await api.accounts()).accounts.find((a) => a.bot_id === botId)?.account ?? null;
+}

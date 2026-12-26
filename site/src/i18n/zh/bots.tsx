@@ -103,7 +103,6 @@ export const bots: typeof en = {
     monthlyNote: "每个月相对上月最后一天。",
     noReturnData: "该机器人还没有收益数据。",
     noReturnDataHint: "机器人开始交易后，每日采集任务会发布收益序列。",
-    configuration: "配置",
     template: "模板",
     tunedOn: "回测于",
     tunedOnValue: (source) => `${source} 数据`,
@@ -148,7 +147,7 @@ export const bots: typeof en = {
     created: (name) => `${name} 已建好，现在是停着的。点启动后开始用真钱交易。`,
   },
 
-  // --- BotDetail：虚拟盘账户、分区标签和当前持仓 ---
+  // --- BotDetail：账户、分区标签和当前持仓 ---
   paperAccount: {
     tabs: { positions: "持仓", trades: "交易记录", returns: "收益", config: "配置" },
     loading: "当前持仓",
@@ -169,12 +168,14 @@ export const bots: typeof en = {
     pnl: "未实现盈亏",
     none: "现在没有持仓。",
     noAccount: "还没有账户记录，机器人第一次下单后会显示在这里。",
+    noRealAccount: "现在没有账户数据。新加的账户要等几分钟才会读到；Hyperliquid 账户暂不支持。",
+    readAt: (time: string) => `${time} 读取`,
+    readHint: (time: string) => `余额和持仓约每 5 分钟从 Bybit 读一次，最近一次是 ${time}。刚成交的变化要等下一次读取才会显示。`,
     hint: "按 Bybit 实时标记价格计算，没有扣平仓手续费。百分比是相对开仓价值的涨跌，没有乘杠杆。",
   },
 
   // --- BotDetail：实盘成交记录 ---
   liveFills: {
-    title: "交易记录",
     hint: (time: string) => `这个账户在 Bybit 上的成交和资金费，约每 5 分钟更新一次，已读到 ${time}。点币名只看这个币，再点一下恢复全部。`,
     hintUnread: "这个账户在 Bybit 上的成交和资金费，约每 5 分钟更新一次。",
     periodLabel: "看哪一段的交易",

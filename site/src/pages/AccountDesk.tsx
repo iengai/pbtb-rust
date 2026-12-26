@@ -7,7 +7,7 @@ import { Facts } from "../components/Sea";
 import { useMarkPrices } from "../data/markPrices";
 import { type PricedAccount, type PricedPosition, bybitSymbol, priceAccount } from "../data/positions";
 import { useT } from "../i18n/locale";
-import { coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone } from "./paperFormat";
+import { STALE_MS, coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
 
 const orDash = (v: number | null, fmt: (v: number) => string) => (v == null ? "—" : fmt(v));
 
@@ -44,16 +44,18 @@ const TABS = ["positions", "trades", "returns", "config"] as const;
 type Tab = (typeof TABS)[number];
 
 /**
- * A paper bot's page below its curve, laid out like an exchange's: the account's worth on top, always in
- * view, and one zone at a time under it. The tab is in the address, so a reload or the way back keeps it.
+ * A bot's page below its curve, laid out like an exchange's: the account's worth on top, always in view,
+ * and one zone at a time under it. A real account is read every few minutes, so its figures say when. The tab is in the address, so a reload or the way back keeps it.
  * Prices tick here alone, so the zones handed in are not drawn again with each one.
  */
-export function PaperDesk({
+export function AccountDesk({
   account,
+  real,
   buttons,
   zones,
 }: {
   account: Loaded<PaperAccount | null>;
+  real: boolean;
   buttons: ReactNode;
   zones: Record<Exclude<Tab, "positions">, ReactNode>;
 }) {
@@ -63,6 +65,8 @@ export function PaperDesk({
   const d = account.data;
   const { marks, live } = useMarkPrices(d ? d.positions.map((p) => bybitSymbol(p.symbol)) : []);
   const a = d && priceAccount(d, marks);
+  const readAt = real && d ? whenMinute(d.saved_ms) : null;
+  const stale = real && d != null && Date.now() - d.saved_ms > STALE_MS;
 
   return (
     <>
@@ -83,7 +87,11 @@ export function PaperDesk({
               v: orDash(a && a.value, fmtUsd),
               note: a?.value && a.equity && a.equity > 0 ? t.timesEquity((a.value / a.equity).toFixed(2)) : undefined,
             },
-            { k: t.balance, v: orDash(a && a.balance, fmtUsd) },
+            {
+              k: t.balance,
+              v: orDash(a && a.balance, fmtUsd),
+              note: readAt && <span className={stale ? "stale" : undefined}>{t.readAt(readAt)}</span>,
+            },
           ]}
         />
         {buttons}
@@ -106,7 +114,7 @@ export function PaperDesk({
           ))}
         </div>
         <div className="zone-body" role="tabpanel" id="zone" aria-labelledby={`tab-${tab}`}>
-          {tab === "positions" ? <Positions account={account} priced={a} /> : zones[tab]}
+          {tab === "positions" ? <Positions account={account} priced={a} readAt={readAt} real={real} /> : zones[tab]}
         </div>
       </div>
     </>
@@ -116,15 +124,20 @@ export function PaperDesk({
 function Positions({
   account,
   priced: a,
+  readAt,
+  real,
 }: {
   account: Loaded<PaperAccount | null>;
   priced: PricedAccount | null;
+  /** When a real account was read; null on a paper one, and while there is no account to show. */
+  readAt: string | null;
+  real: boolean;
 }) {
   const t = useT().bots.paperAccount;
   return (
     <section>
       {!a && account.loading && <Loading what={t.loading} />}
-      {!a && !account.loading && !account.error && <div className="msg">{t.noAccount}</div>}
+      {!a && !account.loading && !account.error && <div className="msg">{real ? t.noRealAccount : t.noAccount}</div>}
       {a && a.positions.length === 0 && <div className="msg">{t.none}</div>}
       {a && a.positions.length > 0 && (
         <>
@@ -145,6 +158,11 @@ function Positions({
             {t.hint}
           </div>
         </>
+      )}
+      {readAt && (
+        <div className="hint" style={{ marginTop: 6 }}>
+          {t.readHint(readAt)}
+        </div>
       )}
     </section>
   );

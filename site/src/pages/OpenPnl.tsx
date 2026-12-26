@@ -4,10 +4,7 @@ import { signed } from "../chart/water";
 import { type MarkPrices, useMarkPrices } from "../data/markPrices";
 import { bybitSymbol, priceAccount } from "../data/positions";
 import { useT } from "../i18n/locale";
-import { fmtPnl, whenMinute } from "./paperFormat";
-
-// The collector reads real accounts every five minutes; three missed reads are a fault, not a delay.
-const STALE_MS = 15 * 60_000;
+import { STALE_MS, fmtPnl, whenMinute } from "./paperFormat";
 
 const Prices = createContext<MarkPrices>({ marks: {}, live: false });
 
