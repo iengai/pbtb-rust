@@ -68,7 +68,21 @@ export function setAuthHandlers(h: Handlers): void {
   handlers = h;
 }
 
+let writes = 0;
+/** Whether a request that changes something still waits for its answer. */
+export const writing = () => writes > 0;
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (method === "GET") return send(method, path);
+  writes++;
+  try {
+    return await send(method, path, body);
+  } finally {
+    writes--;
+  }
+}
+
+async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = await handlers.token();
   if (!token) {
     handlers.refuse("expired");
