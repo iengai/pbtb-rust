@@ -46,3 +46,24 @@ resource "aws_s3_bucket_ownership_controls" "this" {
     object_ownership = "BucketOwnerEnforced"
   }
 }
+
+# A month of recorded trades is rewritten whole with every new trade, so its
+# replaced versions are kept for a week only. No other prefix expires.
+resource "aws_s3_bucket_lifecycle_configuration" "this" {
+  bucket = aws_s3_bucket.this.id
+
+  rule {
+    id     = "expire-replaced-trade-months"
+    status = "Enabled"
+
+    filter {
+      prefix = var.fills_prefix
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.this]
+}

@@ -99,3 +99,9 @@ variable "archive_schedule_expression" {
   default     = "cron(0 3 2 * ? *)"
   description = "EventBridge schedule of the raw archive; 03:00 UTC on the 2nd, a day after the month closes so late settlements are in"
 }
+
+variable "live_fills_schedule_expression" {
+  type        = string
+  default     = "rate(5 minutes)"
+  description = "EventBridge schedule of the real accounts' trade refresh; a run is budgeted to end before the next at this rate"
+}

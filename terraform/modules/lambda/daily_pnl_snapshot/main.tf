@@ -186,3 +186,35 @@ resource "aws_lambda_permission" "allow_eventbridge_invoke_archive" {
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.monthly_archive.arn
 }
+
+# The console's trade list of real accounts, every few minutes, on the same
+# function: only it leaves through the address the Bybit keys are bound to.
+# A build without this job takes the event for the daily run, so the code
+# ships before this rule is created, and the rule is disabled before the code
+# is rolled back past it.
+resource "aws_cloudwatch_event_rule" "live_fills" {
+  name                = "${var.project}-${var.env}-live-fills"
+  description         = "Refreshes the recorded trades of real accounts"
+  schedule_expression = var.live_fills_schedule_expression
+
+  tags = var.common_tags
+}
+
+resource "aws_cloudwatch_event_target" "live_fills_to_lambda" {
+  rule      = aws_cloudwatch_event_rule.live_fills.name
+  target_id = "live-fills"
+  arn       = module.base.function_arn
+  input = jsonencode({
+    "detail-type" = "Scheduled Event"
+    source        = "aws.events"
+    detail        = { job = "live-fills" }
+  })
+}
+
+resource "aws_lambda_permission" "allow_eventbridge_invoke_live_fills" {
+  statement_id  = "AllowExecutionFromEventBridgeLiveFills"
+  action        = "lambda:InvokeFunction"
+  function_name = module.base.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.live_fills.arn
+}
