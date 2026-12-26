@@ -433,6 +433,9 @@ fn fp_run_cmd(a: &FpRunArgs) -> Result<()> {
         (Some(_), None) => bail!("an entry.spike config needs --triggers"),
         (None, Some(_)) => bail!("--triggers needs an entry.spike config"),
     };
+    if a.horizon_days <= 0 || a.warmup_days < 0 || a.capital <= 0.0 {
+        bail!("--horizon-days and --capital must be > 0, --warmup-days >= 0");
+    }
     let extra: Value = serde_json::from_str(&params_text(a.params)?).context("--params")?;
     let base =
         fp_sim_params(&extra, a.capital, a.horizon_days, a.warmup_days).context("--params")?;

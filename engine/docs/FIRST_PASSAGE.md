@@ -451,13 +451,16 @@ Rules:
    "threads"?, "records", "bootstrap_seed"? (1)}
   ```
 
-  `starts` and `seeds` are written as `fp-run --starts` and `--seeds`. Unknown fields are refused.
+  `starts` and `seeds` are written as `fp-run --starts` and `--seeds`; `horizon_days` becomes the records'
+  `horizon_max_days`. Unknown fields are refused. Without `threads` a scorer runs on every core, so a
+  `pbtb-opt` study sets it so that `workers` times `threads` stays under the PC's CPU limit.
 - The last start of a split plus `horizon_max_days` is not later than the first start of the next split.
   The scorer refuses a spec that violates this.
 - Request: `trial_id`, `params`, `split`, and optionally `stage`, `fidelity` and `seed`, which are accepted
   and ignored. `params` maps JSON pointers into the base config to values, as in `pbtb-bc`. Every trial
   runs the spec's seed list. Parameters that the trigger file fixes (rule 4 of section 9), and rules whose
-  column the file lacks (rule 2), are refused.
+  column the file lacks (rule 2), are refused, and so is a pointer under `/universe`: the spec's `coins`
+  labels the records.
 - Reply: `trial_id`, `split`, `objectives`, `n_events`, `provisional_runs`, `wall_ms`, `data_hash`,
   `code_version`; or `trial_id` and `error`. The reply carries no liquidation veto: liquidations are in the
   objectives.
@@ -471,13 +474,13 @@ Rules:
   `all` is always given, also when one label holds every start of the split and the report would leave it
   out as a repeat.
 - `n_events` = first-leg entries summed over the trial's runs. `provisional_runs` = runs with
-  `provisional = 1`.
+  `provisional = 1`. To count only trials with complete 1m matching, a study sets `pbtb-opt`'s
+  `"require": {"provisional_runs": 0}`.
 - Run records go to the records directory, one runs file per trial named `<split>_<config_id>_<trial_id>.csv`,
   with its meta beside it (`.meta.json`), since the meta's `triggers` block counts that trial's run-up
   checks. `pbtb-bt report --runs` reads them. They are not part of the reply.
 - `data_hash` covers the end of the 1h data, the symbols, the risk-limit, trigger and labels files and
-  whether funding is booked. A study can count only complete 1m matching with `pbtb-opt`'s
-  `"require": {"provisional_runs": 0}`.
+  whether funding is booked.
 - Objective values are computed by the code of sections 5 to 8.
 
 ## 11. Known limits

@@ -163,8 +163,8 @@ fn file_part(id: &Value) -> String {
         .collect()
 }
 
-/// `fp.<label>.d<H>.<metric>` of each cell with complete starts, `all`
-/// included.
+/// `fp.<label>.d<H>.<metric>` of each cell that has complete starts and a
+/// horizon within the simulated one, `all` included.
 pub fn objectives(cells: &[Cell]) -> Value {
     let mut fp = Map::new();
     for c in cells {
@@ -200,8 +200,8 @@ pub fn objectives(cells: &[Cell]) -> Value {
             l.insert(format!("d{}", c.horizon), Value::Object(m));
         }
     }
-    // The report leaves `all` out when one label holds every start; it
-    // would repeat that label's cells.
+    // The report leaves `all` out when one label holds every start; copy
+    // that label's cells so that `fp.all.*` is still there for a study.
     if !fp.contains_key("all") && fp.len() == 1 {
         let only = fp.values().next().cloned().unwrap_or_default();
         fp.insert("all".into(), only);
@@ -229,6 +229,10 @@ impl Scorer {
             .with_context(|| format!("unknown split {}", t.split))?;
         let mut cfg_json = self.base.clone();
         for (ptr, v) in &t.params {
+            // The spec's `coins` labels the records, so the universe stays fixed.
+            if ptr.starts_with("/universe") {
+                bail!("param {ptr}: the universe is fixed by the spec");
+            }
             set_pointer(&mut cfg_json, ptr, v.clone()).map_err(anyhow::Error::msg)?;
         }
         let cfg = StrategyConfig::from_json(&cfg_json.to_string())?;
@@ -555,6 +559,9 @@ mod tests {
 
         assert!(trial(json!({"trial_id": 8, "split": "val", "params": {}})).is_err());
         assert!(trial(json!({"trial_id": 9, "split": "fit", "params": {"exit": 1}})).is_err());
+        let universe =
+            json!({"trial_id": 10, "split": "fit", "params": {"/universe/include": ["B"]}});
+        assert!(trial(universe).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -40,7 +40,7 @@ pub struct Plan<'a> {
     pub threads: Option<usize>,
 }
 
-/// A runs file and its meta, as written.
+/// The contents of a runs file and its meta, before they are written.
 pub struct Records {
     pub config_id: String,
     pub runs_csv: String,
