@@ -1330,3 +1330,36 @@ fn triggers_without_minutes_or_bars_are_counted() {
     );
     assert!(run(&plain, &d, &params(1, 1000.0)).is_err());
 }
+
+#[test]
+fn a_trigger_on_a_symbol_not_walked_opens_after_the_hour() {
+    let c = spike_cfg(
+        json!({ "min_change_24h": 0.1 }),
+        json!({ "take_profit": 0.5 }),
+    );
+    let c = StrategyConfig::from_json(
+        &serde_json::to_string(&c)
+            .unwrap()
+            .replace("\"quote\":110.0", "\"quote\":1100.0"),
+    )
+    .unwrap();
+    let mut d = data(&[(100.0, 111.0, 100.0, 104.0)]);
+    let mut b = d.instruments[0].clone();
+    b.symbol = "B".into();
+    d.instruments.push(b);
+    let mut bars = d.bars["A"].clone();
+    bars[3] = bar(3, 100.0, 111.0, 100.0, 110.0);
+    d.bars.insert("B".into(), bars);
+    // A's trigger is refused (no 24h change) but walks A this hour; B has
+    // no minutes, so its entry waits for the hour's end instead of being
+    // valued at the previous close for the rest of the walk.
+    let mut a = trig(50, 104.0, 104.0);
+    a.change_24h = None;
+    let mut bt = trig(5, 110.0, 110.0);
+    bt.symbol = "B".into();
+    d.triggers = vec![bt, a];
+    let r = run_with(&c, &d, &params(1, 100.0), Some(&spike_minutes())).unwrap();
+    assert_eq!(reasons(&r), vec![(Reason::Entry, 110.0)]);
+    assert_eq!(r.fills[0].symbol, "B");
+    assert_eq!(r.t_200, None);
+}

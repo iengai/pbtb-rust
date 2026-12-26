@@ -55,7 +55,8 @@ impl Sim<'_> {
     }
 
     /// Judges the triggers before `until`, each at the start of its own
-    /// minute with the account as it stands: skipped when its symbol is
+    /// minute with the account as it stands (in an hour without a minute
+    /// walk, all of them with the account at the hour's start): skipped when its symbol is
     /// held or pending, else kept pending unless `refusal` refuses it.
     /// `minutes_of` gives a symbol's 1m candles of the trigger's hour, for
     /// the run-up low; without them that hour is left out and counted.
@@ -117,21 +118,25 @@ impl Sim<'_> {
         }
     }
 
-    /// Opens the pending entries due before `until`, in (`due_ts`, `ts`,
-    /// symbol) order, at their due price as taker with slippage and the
-    /// first-leg jitter keyed by the trigger's time; returns the symbols
-    /// opened. A trigger whose symbol has no 1h bar in its due hour is
-    /// dropped and counted. `prices` are the latest prices, which size the
-    /// entries.
+    /// Opens the pending entries due before `until` whose symbol `here`
+    /// accepts, in (`due_ts`, `ts`, symbol) order, at their due price as
+    /// taker with slippage and the first-leg jitter keyed by the trigger's
+    /// time; returns the symbols opened. The others stay pending. A trigger
+    /// whose symbol has 1h bars but none in its due hour is dropped and
+    /// counted; one on a symbol without any bars is dropped uncounted, since
+    /// the run could never trade it. `prices` are the latest prices, which
+    /// value the account; each due symbol is priced and sized at its
+    /// `due_price`.
     pub(crate) fn execute_due(
         &mut self,
         until: Ms,
         prices: &BTreeMap<String, f64>,
         spike: &SpikePlan,
+        here: &dyn Fn(&str) -> bool,
     ) -> Vec<String> {
         let (mut due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
             .into_iter()
-            .partition(|r| r.due_ts < until);
+            .partition(|r| r.due_ts < until && here(&r.symbol));
         self.pending = wait;
         due.sort_by(|a, b| (a.due_ts, a.ts, &a.symbol).cmp(&(b.due_ts, b.ts, &b.symbol)));
         let mut opened = Vec::new();
@@ -148,14 +153,10 @@ impl Sim<'_> {
             let mut listed = Vec::new();
             for r in &group {
                 let hour = r.due_ts.div_euclid(HOUR_MS) * HOUR_MS;
-                let has_bar = self
-                    .bars
-                    .get(&r.symbol)
-                    .is_some_and(|b| b.binary_search_by_key(&hour, |c| c.ts).is_ok());
-                if has_bar {
-                    listed.push(r);
-                } else {
-                    self.report.dropped_triggers += 1;
+                match self.bars.get(&r.symbol) {
+                    Some(b) if b.binary_search_by_key(&hour, |c| c.ts).is_ok() => listed.push(r),
+                    Some(_) => self.report.dropped_triggers += 1,
+                    None => {}
                 }
             }
             if listed.is_empty() {
@@ -167,6 +168,9 @@ impl Sim<'_> {
             }
             let symbols: Vec<String> = listed.iter().map(|r| r.symbol.clone()).collect();
             for o in spike(&self.acct, &px, at, &symbols) {
+                if !self.allowed(&o) {
+                    continue;
+                }
                 let Some(r) = listed.iter().find(|r| r.symbol == o.symbol) else {
                     continue;
                 };

@@ -122,7 +122,10 @@ liquidation test and take-profits, through `spike_entries` at the row's
 `due_price` as taker with slippage and the first-leg jitter keyed by the
 trigger's time; its resting orders are placed at that minute's close. The
 run-up is not judged again at the due time, since the backtest's bars are
-complete when the trigger is judged.
+complete when the trigger is judged. In an hour without a minute walk the
+hour's triggers are judged with the account at the hour's start; there,
+and for a symbol without the hour's 1m candles, entries open after the
+hour's liquidation test, with resting orders from the next hour.
 
 `exit.scale_out` closes a position in `parts` equal limits at `step`,
 `2 x step`, ... in favour of the average, each for its share of what is held

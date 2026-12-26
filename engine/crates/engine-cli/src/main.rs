@@ -603,7 +603,7 @@ fn backtest(
     let text = fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?;
     let cfg = StrategyConfig::from_json(&text)?;
     if cfg.entry.spike.is_some() {
-        bail!("entry.spike runs on paper only: the backtest has no ticker snapshots");
+        bail!("entry.spike needs a trigger file: use pbtb-bt fp-run --triggers");
     }
     if seeds.is_some() && cfg.entry.sessions.is_none() {
         bail!("--seeds needs entry.sessions in the config");

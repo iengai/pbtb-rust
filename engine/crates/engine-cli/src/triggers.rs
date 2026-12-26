@@ -55,6 +55,16 @@ pub fn load(path: &Path, spec: &SpikeEntry) -> Result<Triggers> {
             );
         }
     }
+    // `minute_lows_above` shapes the window low too; absent means none.
+    let (a, b) = (
+        meta["watch"]["minute_lows_above"].as_f64(),
+        ours["minute_lows_above"].as_f64(),
+    );
+    if a != b {
+        bail!(
+            "trigger meta watch.minute_lows_above is {a:?}, the config's {b:?}: they must be equal"
+        );
+    }
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let text = read_text(path)?;
     let rows = parse(&text, spec)?;
@@ -195,6 +205,36 @@ mod tests {
         assert!(err.contains("circ_ratio"), "{err}");
         assert!(parse(FILE, &spec(serde_json::json!({ "min_below_ath": 0.78 }))).is_ok());
         assert!(parse("ts,symbol,price,due_ts\n", &spec(serde_json::json!({}))).is_err());
+    }
+
+    #[test]
+    fn the_watch_must_match_the_meta() {
+        let dir = std::env::temp_dir().join(format!("fp-trig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("triggers.csv");
+        std::fs::write(&csv, FILE).unwrap();
+        let watch = serde_json::json!({
+            "rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6
+        });
+        let write_meta = |w: &serde_json::Value| {
+            let m = serde_json::json!({ "watch": w });
+            std::fs::write(dir.join("triggers.meta.json"), m.to_string()).unwrap();
+        };
+        write_meta(&watch);
+        let t = load(&csv, &spec(serde_json::json!({}))).unwrap();
+        assert_eq!(t.rows.len(), 2);
+        let err = load(&csv, &spec(serde_json::json!({ "rise": 0.2 })))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("watch.rise"), "{err}");
+        let lows = spec(serde_json::json!({ "minute_lows_above": 0.05 }));
+        let err = load(&csv, &lows).err().unwrap();
+        assert!(err.to_string().contains("minute_lows_above"), "{err}");
+        let mut w = watch.clone();
+        w["minute_lows_above"] = serde_json::json!(0.05);
+        write_meta(&w);
+        assert!(load(&csv, &lows).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

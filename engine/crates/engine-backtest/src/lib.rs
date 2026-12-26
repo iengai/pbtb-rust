@@ -13,7 +13,9 @@
 //! way a live runner does, so a take-profit follows the new average at once.
 //! Decisions on entries stay hourly, except for `entry.every_minute`
 //! symbols, which are walked every hour and may open at any minute's close
-//! (a pullback or band reached inside the minute: there, `entry_trigger`).
+//! (a pullback or band reached inside the minute: there, `entry_trigger`),
+//! and `entry.spike` triggers from [`BacktestData::triggers`], judged at the
+//! start of their minute and opened in the minute of their `due_ts`.
 //! Hours the source lacks fall back to the
 //! 1h bar and are listed in [`Report::missing_minutes`].
 //!
@@ -655,7 +657,7 @@ pub fn run_with(
         sim.apply_replay(t + HOUR_MS, None);
         // Entries due in an hour without a minute walk; a position they
         // open has no resting orders until the next hour.
-        sim.execute_due(t + HOUR_MS, &prices, &spike);
+        sim.execute_due(t + HOUR_MS, &prices, &spike, &|_| true);
 
         for (s, bars) in &data.bars {
             let Some(i) = cursor.get_mut(s.as_str()) else {
@@ -1010,7 +1012,7 @@ impl Sim<'_> {
         // Every held symbol is walked, with or without resting orders, so
         // its extremes and closes reach the re-plans as they do in paper.
         // Resting orders of a symbol not held never fill.
-        // Symbols a replay fill opens this hour are walked too.
+        // Symbols a replay fill or a trigger may open this hour are walked too.
         let mut held: Vec<String> = self.acct.positions.keys().cloned().collect();
         held.extend(self.replay_symbols(t + HOUR_MS));
         held.extend(self.minute_entries.iter().cloned());
@@ -1251,10 +1253,12 @@ impl Sim<'_> {
     /// Walks the hour minute by minute across every symbol at once, as
     /// paper trading does, so no decision sees a later minute of another
     /// symbol (hour-bar symbols keep their position from the hour's start
-    /// until it ends). Each minute: every symbol's adverse-path fills (adds, stops);
+    /// until it ends). Each minute: the triggers of the minute are judged;
+    /// every symbol's adverse-path fills (adds, stops);
     /// the liquidation test at the minute's extremes, which ends the walk
     /// when it liquidates; the take-profits of symbols without an adverse
-    /// fill; replay fills inside the minute; the minute's close equity; then
+    /// fill; replay fills inside the minute; due trigger entries of walked
+    /// symbols; the minute's close equity; then
     /// one plan at the close: every walked symbol's reduce-only market
     /// orders (stops, risk closes, trailing exits) execute there, and
     /// symbols that filled, or whose timed exits may move there, take its
@@ -1351,7 +1355,10 @@ impl Sim<'_> {
             }
             // Trigger entries due in this minute, after its liquidation test;
             // their exits rest from the close.
-            for s in self.execute_due(close_ts, &prices, spike) {
+            // A symbol not walked opens after the hour instead, so that
+            // the walk never values a position it has no candles for.
+            let walked = |s: &str| walk.iter().any(|w| w.symbol == s);
+            for s in self.execute_due(close_ts, &prices, spike, &walked) {
                 if let Some(k) = walk.iter().position(|w| w.symbol == s) {
                     filled.push(k);
                 }
