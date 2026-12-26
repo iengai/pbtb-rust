@@ -470,6 +470,19 @@ pub fn run_with(
     let mut cursor: BTreeMap<&str, usize> = BTreeMap::new();
     let mut prices: BTreeMap<String, f64> = BTreeMap::new();
     let mut last_bar_ts: BTreeMap<&str, Ms> = BTreeMap::new();
+    // A symbol whose bars end before the data does has stopped trading.
+    let data_end = data
+        .bars
+        .values()
+        .filter_map(|b| b.last())
+        .map(|b| b.ts)
+        .max();
+    let final_bar_ts: BTreeMap<&str, Ms> = data
+        .bars
+        .iter()
+        .filter_map(|(s, b)| Some((s.as_str(), b.last()?.ts)))
+        .filter(|&(_, ts)| Some(ts) < data_end)
+        .collect();
     let start = p.start_ms.div_euclid(HOUR_MS) * HOUR_MS;
 
     // Warm-up: the bars that close by `start`, inside the warm-up window.
@@ -538,7 +551,7 @@ pub fn run_with(
         sim.minute_low = f64::INFINITY;
         sim.settle_funding(t, &data.funding, &mut funding_cursor, &prices);
         sim.count_funding_gaps(t);
-        sim.close_stale(t, &prices, &last_bar_ts);
+        sim.close_stale(t, &prices, &last_bar_ts, &final_bar_ts);
         // A symbol without the bar that closed at `t` (delisted or gapped)
         // cannot be entered this hour; held ones stay so they keep exits.
         let live: BTreeMap<String, f64> = prices
@@ -1548,6 +1561,7 @@ impl Sim<'_> {
         t: Ms,
         prices: &BTreeMap<String, f64>,
         last_bar_ts: &BTreeMap<&str, Ms>,
+        final_bar_ts: &BTreeMap<&str, Ms>,
     ) {
         let limit = (self.p.stale_close_hours * HOUR_MS as f64) as Ms;
         let stale: Vec<String> = self
@@ -1555,9 +1569,12 @@ impl Sim<'_> {
             .positions
             .keys()
             .filter(|s| {
-                last_bar_ts
-                    .get(s.as_str())
-                    .is_none_or(|&ts| t - (ts + HOUR_MS) >= limit)
+                last_bar_ts.get(s.as_str()).is_none_or(|&ts| {
+                    // After its final bar a symbol is closed at the next hour,
+                    // as the exchange closes positions at a delisting.
+                    let ended = final_bar_ts.get(s.as_str()) == Some(&ts);
+                    t - (ts + HOUR_MS) >= if ended { 0 } else { limit }
+                })
             })
             .cloned()
             .collect();

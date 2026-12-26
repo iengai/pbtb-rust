@@ -269,6 +269,30 @@ fn stale_symbol_is_closed_at_last_price() {
 }
 
 #[test]
+fn a_symbol_whose_bars_end_before_the_data_is_closed_at_the_next_hour() {
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({}),
+    );
+    // A stops after hour 3; B trades on, so A has stopped, not the data.
+    let mut d = data(&[(100.0, 101.0, 99.0, 90.0)]);
+    let b: Vec<Candle> = (0..10).map(|h| bar(h, 50.0, 50.0, 50.0, 50.0)).collect();
+    d.bars.insert("B".into(), b);
+    let mut other = d.instruments[0].clone();
+    other.symbol = "B".into();
+    d.instruments.push(other);
+    let r = run(&c, &d, &params(6, 1000.0)).unwrap();
+    let close = r
+        .fills
+        .iter()
+        .find(|f| f.symbol == "A" && f.reason == Reason::RiskClose)
+        .expect("A is closed");
+    assert_eq!(close.ts, 4 * HOUR_MS);
+    assert!((close.price - 90.0).abs() < 1e-9);
+    assert!(r.stale_closes >= 1);
+}
+
+#[test]
 fn stop_after_add_in_same_bar_closes_whole_position() {
     let c = cfg(
         json!({ "initial": { "quote": 100.0 }, "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 } ], "max_legs": 2 }),

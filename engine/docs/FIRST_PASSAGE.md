@@ -71,12 +71,14 @@ A take-profit never rescues a minute that liquidates.
 3.6 **Costs and fills.**
 
 - Fees: maker 0.0002 and taker 0.00055 of the fill's notional. A resting limit order fills at its limit
-  price as maker, also when the bar opens through it. Stops, market entries, time-limit exits and stale
-  closes are taker fills.
+  price as maker, also when the bar opens through it. It fills as soon as the bar's extreme is at or beyond
+  its price: a touch is a fill. Stops, market entries, time-limit exits and stale closes are taker fills.
 - A stop fills at its trigger price, or at the bar's open when the bar opens beyond the trigger.
-- An order is placed at the close of the minute in which it was decided, or at the previous hour's close
-  when it is placed at the start of an hour. An add, a stop or a take-profit whose level that price has
-  already passed fills at that price as taker, in the first bar the order meets.
+- Orders are decided at the start of every hour, and again at the close of a minute in which their symbol
+  had a fill or a refused add or in which a timed exit moves. An order is placed at the price of that
+  moment: the minute's close, or the previous hour's close at the start of an hour. An add, a stop or a
+  take-profit whose level that price is strictly beyond fills at that price as taker, in the first bar the
+  order meets.
 - Slippage: one rate applied to every taker fill. The fp1 default is 0. It is declared in the meta file.
 - Funding: Bybit's funding history, booked at each settlement time on the positions held at that instant,
   on the notional at the last price. A position that goes more than 8 hours without a funding record for
@@ -127,10 +129,12 @@ the 1m bar whose price fills the first leg. Only that fill price changes. The av
 levels follow from it. Adds, exits and stops are not perturbed directly. The quantity may be sized at the
 unperturbed or at the perturbed price (the difference is at most 5 bp of the quantity).
 
-3.10 **Symbols that stop trading.** A position whose symbol has had no bar for `stale_close_hours` (24) is
-closed at its last close with the taker fee and counted in `stale_closes`. The time is counted from the end
-of the symbol's last 1h bar and the check is made at the start of each hour, so the close can come up to an
-hour later than the setting says.
+3.10 **Symbols that stop trading.** A symbol whose last bar lies before the end of the data has stopped
+trading, and the exchange settles open positions when it delists a contract. A position in such a symbol is
+closed at the close of its last bar, at the start of the first hour after that bar, with the taker fee. A
+held symbol that has later bars but has had no bar for `stale_close_hours` (24) is closed in the same way at
+its last close: the time is counted from the end of its last 1h bar and checked at the start of each hour,
+so that close can come up to an hour later than the setting says. Both are counted in `stale_closes`.
 
 3.11 **Warm-up.** Indicators are warmed up on a fixed number of days of bars before the start
 (`warmup_days`, declared). A run's result does not depend on older bars, on other runs, or on the order in
@@ -525,7 +529,7 @@ Rules:
     lows it has read, so the backtest refuses slightly more often near the limit.
 12. passivbot-family ladders are not run by the engine. Their simulators write fp1 records and use the
     same report.
-13. Orders are decided once a minute, at the close (once an hour for a symbol on its hour bar). After a
+13. Orders are decided at minute closes only (at the hour's start for a symbol on its hour bar). After a
     fill the symbol's next orders rest from the next bar. A scale-out therefore takes at most one part per
     bar, and a part whose level the close has already passed fills at that close as taker (3.6). A live bot
     places the next part within seconds of a fill, and that part usually fills at its level as maker. The
@@ -535,17 +539,22 @@ Rules:
 14. Inside a minute, events follow the order of 3.5 and not their true times. A timed entry can take a slot
     or margin that a take-profit of the same minute freed, even when the entry was due first, and a trigger
     is judged with the account of the minute's start.
+15. A resting order fills as soon as the price touches its level. The queue at that price is not modelled,
+    so a take-profit can fill here on a touch that would not have filled it on the exchange.
+16. A delisted contract is settled at its last close. The exchange settles at the average index price of
+    the last 30 minutes before the delisting and charges the trading fee. The contract can be entered here
+    until its last bar, although the exchange may stop new positions earlier.
 
 ## 12. Differences from the reference engine
 
 Acceptance set A compares this backtest with an independent minute simulator (the reference engine) on 204
-weekly starts. The reference engine differs from these rules in ten places. Each was aligned on the
+weekly starts. The reference engine differs from these rules in eleven places. Each was aligned on the
 reference side, one at a time (the attribution ladder), and the closing run compares the backtest with the
 reference engine at its last step.
 
 | # | rule | reference engine | this backtest | aligned by |
 |---|---|---|---|---|
-| 1 | a symbol's data stops | closed at its last minute, taker | stale close after `stale_close_hours` (3.10) | not aligned; the closing run sets `stale_close_hours` 1.5 and names the remainder as a cause |
+| 1 | a symbol's data stops | closed at its last minute, taker | closed at the start of the first hour after its last bar, taker (3.10) | the close of 3.10 |
 | 2 | scale-out parts | every part rests; one minute can fill all of them | one part per bar (11, limit 13) | one fill per position and minute |
 | 3 | a level already passed when placed | fills at its own level as maker | fills at the placement price as taker (3.6) | placement at the close of a bar that filled, and at every hour's start |
 | 4 | order inside a minute | by candle colour | adverse path first (3.5) | adverse path first |
@@ -555,6 +564,7 @@ reference engine at its last step.
 | 8 | hours on 1h bars | the hour bar is walked as the hour's last minute | one test at the hour's extremes, fills booked after the other symbols' minutes (3.8) | not aligned; an approximation of the hour test is used for the liquidation times only |
 | 9 | data end | later | earlier | complete runs only (5) |
 | 10 | already pending | no such rule | pending by times, whatever the slots (9.5) | the rule of 9.5 |
+| 11 | a resting level touched | fills only beyond it; passed when placed at or beyond it | a touch fills; passed only when strictly beyond (3.6) | the rules of 3.6 |
 
 Effect of each step inside the reference engine (equity at day 90 of runs alive in both, against the step
 before; class changes at day 90 and day 180):
