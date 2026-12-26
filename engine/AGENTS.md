@@ -69,8 +69,8 @@ decision), then the check.
 - **Config schema is versioned** (`CONFIG_VERSION`). Adding an optional field
   is compatible; renaming or changing a field's meaning bumps the version.
   An indicator's bar alignment is part of its `bar_hours` meaning.
-- **Docs follow timing.** A change to when backtest, paper or live decides,
-  enters or matches, or to how orders are sized, updates `docs/DESIGN.md`
+- **Docs follow timing.** A change to when backtest, paper or live starts
+  to watch, decides, enters or matches, or to how orders are sized, updates `docs/DESIGN.md`
   (Decision step, Known limits) in the same PR: every sentence there, and
   in the docs of `Plan` and the brokers, that states the old rule or lists
   the exit and entry reasons. A field added to the saved account updates

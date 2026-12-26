@@ -323,10 +323,15 @@ async fn watch_spikes(
         return;
     };
     let every = Ms::from(spec.check_seconds) * 1000;
+    let mut reads = spike_feed::StartReads::default();
     loop {
         let held: BTreeSet<String> = state.account.positions.keys().cloned().collect();
         let symbols = spike_feed::start_symbols(&spec, &trader.desk.facts, trader.listed(), &held);
-        let _ = spike_feed::start_reads(market, &mut trader.desk, &spec, &symbols, now_ms).await;
+        // All at once: the minutes that close meanwhile are matched after.
+        let all = Duration::MAX;
+        reads
+            .step(market, &mut trader.desk, &spec, &symbols, now_ms, all)
+            .await;
         let tick = (now_ms().div_euclid(every) + 1) * every;
         if tick >= until {
             sleep_until(until).await;
