@@ -6,7 +6,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** Workspace 0.2.29. A symbol counts as stopped (`docs/FIRST_PASSAGE.md` 3.10) only when its last 1h bar ends more than `stale_close_hours` before the data does, so a store that only lags is not closed; `meta.json` lists the stopped symbols with the open time of their last 1h bar (`ended_symbols`), for the data build to confirm against the public archive. Stale and delisting closes pay the slippage of 3.6, and their fills carry the new `Reason::StaleClose`. A trigger whose symbol has no bars at all is counted, as one without a 1h bar in its due hour already was, in `dropped_triggers`. FIRST_PASSAGE sections 2, 3, 4.2, 8, 9 and 11 take the fifth round of the rules, section 12 the closing run after the 3.10 close. Why: the gate-2 ruling on the acceptance sets.
 
-**Verified.** Sim tests: a delisting close at the next hour with slippage and its reason, none when the data ends within `stale_close_hours`; a trigger at or before an earlier one's due time is pending, one a millisecond later is not. fp-run test checks `ended_symbols`. Engine gate green.
+**Verified.** Sim tests: a delisting close at the next hour with slippage and its reason, none when the data ends within `stale_close_hours`; a trigger at or before an earlier one's due time is pending, one a millisecond later is not. a trigger on a symbol without bars is counted in `dropped_triggers`. fp-run test checks `ended_symbols`. Engine gate green.
 
 **Next.** 1m bars for every held coin-day of the six acceptance sets from the public trade archive, the reference side's step E, and a rerun of the six sets for the gate.
 

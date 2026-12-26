@@ -1369,6 +1369,12 @@ fn triggers_without_minutes_or_bars_are_counted() {
     let r = run(&c, &d, &params(3, 1000.0)).unwrap();
     assert!(r.fills.is_empty());
     assert_eq!(r.dropped_triggers, 1);
+    // So does a symbol without any bars.
+    d.triggers[0].due_ts = trig(5, 110.0, 110.0).due_ts;
+    d.triggers[0].symbol = "Z".into();
+    let r = run(&c, &d, &params(1, 1000.0)).unwrap();
+    assert!(r.fills.is_empty());
+    assert_eq!(r.dropped_triggers, 1);
 
     let plain = cfg(
         json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),

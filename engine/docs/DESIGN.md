@@ -203,10 +203,13 @@ data, and writes the fp1 `runs.csv` and `meta.json`. With `max_leverage`, an ope
 the total notional past that multiple of equity is rejected and counted in
 `margin_rejects`; without it nothing bounds the notional. A rejected add is
 not a fill: when every adverse fill of a bar is rejected, the bar's
-take-profits match without those adds (`take_profits_after_refused_adds`). A held symbol whose bars end
-before the data does has stopped trading and is closed at its last close at
-the next hour, as the exchange settles a delisted contract; one that has
-later bars but no bar for `stale_close_hours` is closed at its last price.
+take-profits match without those adds (`take_profits_after_refused_adds`). A held symbol whose last 1h bar
+ends more than `stale_close_hours` before the data does has stopped trading
+and is closed at that bar's close at the next hour, as the exchange settles a
+delisted contract; one that has later bars but no bar for `stale_close_hours`
+is closed at its last price. Both pay the taker fee and the slippage, with
+fills of `Reason::StaleClose`, and `meta.json` lists the stopped symbols
+(`ended_symbols`).
 
 With `replay`, recorded opening fills of another trader are applied at
 their own time and price (taker fee, no slippage, no `min_qty`) and the
