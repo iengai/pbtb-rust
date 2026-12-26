@@ -1,4 +1,4 @@
-//! Where the trades of real accounts are kept in the chart bucket: written by
+//! Where the trades and holdings of real accounts are kept in the chart bucket: written by
 //! the collector, read by the API. One file holds the layout for both.
 //!
 //! `<prefix>/_fills/{user_id}/{bot_id}/{YYYY-MM}.json` is one UTC month's rows,
@@ -6,12 +6,15 @@
 //! has been read. A month is written before the index, and rows are told apart
 //! by the exchange's own id, so a write cut short is repaired by reading the
 //! same window again.
+//!
+//! `account.json` beside them is the balance and open positions as last read,
+//! overwritten by each read.
 
 use std::collections::{BTreeMap, HashSet};
 
 use crate::domain::error::DomainError;
 use crate::domain::livefill::{BYBIT, LiveFillRepository, LiveHistory, PeriodTotals};
-use crate::domain::paperfill::{PaperFill, PaperTotals};
+use crate::domain::paperfill::{PaperAccount, PaperFill, PaperPosition, PaperTotals};
 use crate::infra::aws_error::{repo_err, sdk_err};
 use crate::infra::paperfillrepository::order_type;
 use async_trait::async_trait;
@@ -58,6 +61,46 @@ impl From<LiveFillRow> for PaperFill {
             funding_rate: r.funding_rate,
             reason: r.reason,
             maker: None,
+            source: BYBIT,
+        }
+    }
+}
+
+/// `account.json`: a real account's holdings at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LiveAccount {
+    pub read_ms: i64,
+    /// Equity less the open positions' PnL.
+    pub balance: f64,
+    pub positions: Vec<LivePosition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LivePosition {
+    pub symbol: String,
+    /// `long` or `short`.
+    pub position_side: String,
+    /// Always positive.
+    pub qty: f64,
+    pub entry_price: f64,
+}
+
+impl From<LiveAccount> for PaperAccount {
+    fn from(a: LiveAccount) -> Self {
+        PaperAccount {
+            saved_ms: a.read_ms,
+            balance: a.balance,
+            starting_balance: None,
+            positions: a
+                .positions
+                .into_iter()
+                .map(|p| PaperPosition {
+                    symbol: p.symbol,
+                    position_side: p.position_side,
+                    qty: p.qty,
+                    entry_price: p.entry_price,
+                })
+                .collect(),
             source: BYBIT,
         }
     }
@@ -281,6 +324,16 @@ impl S3LiveFillStore {
         self.get(&self.key(user_id, bot_id, "index")).await
     }
 
+    pub async fn put_account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        account: &LiveAccount,
+    ) -> Result<(), DomainError> {
+        self.put(&self.key(user_id, bot_id, "account"), account)
+            .await
+    }
+
     /// Record what a read up to `through_ms` returned, by `YYYY-MM` with the
     /// rows of one millisecond in the order they happened, and move `index` on. Returns how many rows were new.
     pub async fn record(
@@ -367,6 +420,35 @@ impl LiveFillRepository for S3LiveFillStore {
             period: period(&index, since_ms, &own_month),
             fills,
         }))
+    }
+
+    async fn period(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        since_ms: i64,
+    ) -> Result<Option<PeriodTotals>, DomainError> {
+        let Some(index) = self.index(user_id, bot_id).await? else {
+            return Ok(None);
+        };
+        let start = month_of(since_ms);
+        let own_month: Vec<LiveFillRow> = if index.months.contains_key(&start) {
+            self.get(&self.key(user_id, bot_id, &start))
+                .await?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(Some(period(&index, since_ms, &own_month)))
+    }
+
+    async fn account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Option<PaperAccount>, DomainError> {
+        let account: Option<LiveAccount> = self.get(&self.key(user_id, bot_id, "account")).await?;
+        Ok(account.map(PaperAccount::from))
     }
 }
 

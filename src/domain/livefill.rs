@@ -2,10 +2,10 @@
 //! them from the exchange.
 
 use crate::domain::error::DomainError;
-use crate::domain::paperfill::{PaperFill, PaperTotals};
+use crate::domain::paperfill::{PaperAccount, PaperFill, PaperTotals};
 use async_trait::async_trait;
 
-/// The [`PaperFill::source`] of a trade read from Bybit.
+/// The [`PaperFill::source`] and [`PaperAccount::source`] of what was read from Bybit.
 pub const BYBIT: &str = "bybit";
 
 /// The part of a history from one moment on.
@@ -34,7 +34,7 @@ pub struct LiveHistory {
     pub fills: Vec<PaperFill>,
 }
 
-/// Read access to the recorded trades of a real account, keyed by tenant and
+/// Read access to the recorded trades and holdings of a real account, keyed by tenant and
 /// bot.
 #[async_trait]
 pub trait LiveFillRepository: Send + Sync {
@@ -47,4 +47,19 @@ pub trait LiveFillRepository: Send + Sync {
         cap: usize,
         since_ms: i64,
     ) -> Result<Option<LiveHistory>, DomainError>;
+
+    /// The totals from `since_ms` on alone; `None` like [`Self::newest`].
+    async fn period(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        since_ms: i64,
+    ) -> Result<Option<PeriodTotals>, DomainError>;
+
+    /// The balance and open positions as last read; `None` before that.
+    async fn account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Option<PaperAccount>, DomainError>;
 }

@@ -33,9 +33,22 @@ export const bots: typeof en = {
       exposure: "最大敞口",
       trend: "走势",
       ret: "收益率",
+      open: "浮动盈亏 (USDT)",
       status: "状态",
       config: "配置",
       runtime: "引擎",
+    },
+    openPnl: {
+      label: "浮动",
+      flat: "无持仓",
+      realized: "已实现净利",
+      from: (day: string) => `${day} 起`,
+      stale: (time: string) => `持仓停在 ${time}`,
+      prices: "实时价格",
+      connecting: "正在连接行情…",
+      failed: "浮动盈亏暂时读不到，会自动重试",
+      read: (time: string) => `实盘持仓 ${time} 读取，约每 5 分钟一次`,
+      returns: (time: string) => `收益率每天更新一次，截至 ${time}`,
     },
     noCap: "未设上限",
     implied: "推算",
@@ -43,7 +56,9 @@ export const bots: typeof en = {
     empty: "还没有机器人，添加一个即可开始。",
     note:
       "“意外停了”是你让它跑、但任务已经停下的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
-      "收益率按时间加权，已剔除出入金。" +
+      "收益率按时间加权，已剔除出入金，不含浮动盈亏。" +
+      "浮动盈亏按 Bybit 实时标记价格计算，没有扣平仓手续费，百分比是相对账户余额；显示“—”的是还没读到持仓，Hyperliquid 账户暂不支持。" +
+      "已实现净利扣掉了手续费和资金费：实盘从上次切换配置算起，没切换过就从添加机器人算起；虚拟盘从开户算起。" +
       "最大敞口是配置允许单边持仓总价值达到账户资金的多少倍；" +
       "标“推算”的是配置没写总上限，按首单、加仓和持仓数算出的加满值。",
   },
@@ -182,6 +197,7 @@ export const bots: typeof en = {
     fees: "手续费",
     funding: "资金费（收为正）",
     realizedPnl: "已实现盈亏",
+    net: "已实现净利",
     time: "时间（本地）",
     coin: "币种",
     side: "方向",

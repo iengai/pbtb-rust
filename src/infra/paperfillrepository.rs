@@ -220,6 +220,8 @@ struct EngineFill {
 struct PassivbotAccount {
     balance_total: f64,
     #[serde(default)]
+    starting_balance: Option<f64>,
+    #[serde(default)]
     positions: Vec<PassivbotPosition>,
 }
 
@@ -241,6 +243,7 @@ fn parse_passivbot_account(
     Ok(PaperAccount {
         saved_ms,
         balance: state.balance_total,
+        starting_balance: state.starting_balance,
         positions: state
             .positions
             .into_iter()
@@ -258,6 +261,8 @@ fn parse_passivbot_account(
 
 #[derive(Deserialize)]
 struct EngineState {
+    #[serde(default)]
+    starting_balance: Option<f64>,
     account: EngineHoldings,
 }
 
@@ -279,6 +284,7 @@ fn parse_engine_account(text: &[u8], saved_ms: i64) -> Result<PaperAccount, serd
     Ok(PaperAccount {
         saved_ms,
         balance: state.account.balance,
+        starting_balance: state.starting_balance,
         positions: state
             .account
             .positions
@@ -688,16 +694,18 @@ mod tests {
 
     #[test]
     fn a_passivbot_account_reads_from_either_runtime() {
-        let rs = br#"{"balance_total":990.5,"positions":[{"symbol":"BTC/USDT:USDT",
+        let rs = br#"{"starting_balance":1000.0,"balance_total":990.5,"positions":[{"symbol":"BTC/USDT:USDT",
             "pside":"long","size":0.01,"entry_price":100000.0}],"fills":[]}"#;
         let py = br#"{"balance_total":990.5,"positions":[{"symbol":"BTC/USDT:USDT",
             "position_side":"short","size":-0.01,"entry_price":100000.0},
             {"symbol":"ETH/USDT:USDT","position_side":"long","size":0.0,"entry_price":0.0}]}"#;
         let a = parse_passivbot_account(rs, 7, "rs").unwrap();
         assert_eq!((a.saved_ms, a.balance, a.source), (7, 990.5, "rs"));
+        assert_eq!(a.starting_balance, Some(1000.0));
         assert_eq!(a.positions.len(), 1);
         assert_eq!(a.positions[0].position_side, "long");
         let b = parse_passivbot_account(py, 8, "py").unwrap();
+        assert_eq!(b.starting_balance, None);
         assert_eq!(b.positions.len(), 1, "a flat side is no position");
         assert_eq!(b.positions[0].position_side, "short");
         assert_eq!(b.positions[0].qty, 0.01);
@@ -711,6 +719,7 @@ mod tests {
             "last_exit_ms":{},"opened_per_day":{}},"resting":[]}"#;
         let a = parse_engine_account(text, 9).unwrap();
         assert_eq!((a.saved_ms, a.balance, a.source), (9, 310.0, "pbtb1"));
+        assert_eq!(a.starting_balance, Some(300.0));
         assert_eq!(
             a.positions,
             vec![PaperPosition {

@@ -16,6 +16,9 @@ import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { byStatus, statusOf } from "../data/status";
 import { useFleet } from "./BotFleet";
+import { Freshness, OpenPnl, PriceFeed } from "./OpenPnl";
+
+const ACCOUNTS_POLL_MS = 60_000;
 
 type Kind = "all" | "live" | "paper";
 
@@ -26,6 +29,15 @@ export function Bots() {
   // Back from a bot's page: what was changed there or elsewhere is asked for again.
   useEffect(refresh, [refresh]);
   const bots = useMemo(() => (data ? byStatus(data) : undefined), [data]);
+  // Asked for once the list is there: beside it, an idle API would make both wait out a cold start.
+  const ready = data != null;
+  const accounts = useLoad(
+    async () => (ready ? (await api.accounts()).accounts : null),
+    ready ? "accounts" : "accounts:waiting",
+    ACCOUNTS_POLL_MS,
+  );
+  const held = accounts.data ?? [];
+  const returnsAt = Math.max(0, ...(data ?? []).map((b) => b.returns?.generated_at ?? 0)) || null;
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
   const [kind, setKind] = useState<Kind>("all");
   const [hot, setHot] = useState<string | null>(null);
@@ -66,7 +78,7 @@ export function Bots() {
     });
 
   return (
-    <>
+    <PriceFeed accounts={held}>
       {bots && bots.length > 0 && (
         <Fleet
           bots={shown.filter(inView)}
@@ -99,6 +111,9 @@ export function Bots() {
             </Link>
           </div>
         )}
+        {bots && bots.length > 0 && (
+          <Freshness accounts={held} failed={accounts.error != null} returnsAt={returnsAt} />
+        )}
         {bots &&
           (["live", "paper"] as const).map((g, i) => {
             const rows = shown.filter((b) => b.paper === (g === "paper"));
@@ -124,6 +139,7 @@ export function Bots() {
                     <div className="th">
                       <div>{t.bots.list.th.bot}</div>
                       <div>{t.bots.list.th.ret}</div>
+                      <div>{t.bots.list.th.open}</div>
                       <div>{t.bots.list.th.exposure}</div>
                       <div>{t.bots.list.th.trend}</div>
                       <div>{t.bots.list.th.status}</div>
@@ -152,6 +168,7 @@ export function Bots() {
                           </div>
                         </div>
                         <div className={`fig${ret == null ? " none" : ret < 0 ? " down" : ""}`}>{signed(ret)}</div>
+                        <OpenPnl row={held.find((a) => a.bot_id === b.bot_id)} paper={b.paper} />
                         <ExposureCaps caps={b.config?.exposure_caps} />
                         <div className="hide-sm">{pts ? <Trace pts={pts} span={axis} paper={b.paper} /> : <span className="muted">—</span>}</div>
                         <div className="state">
@@ -193,7 +210,7 @@ export function Bots() {
           })}
         {bots && bots.length > 0 && <div className="note">{t.bots.list.note}</div>}
       </div>
-    </>
+    </PriceFeed>
   );
 }
 

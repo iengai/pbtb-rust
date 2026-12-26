@@ -1,7 +1,8 @@
 //! Minimal signed Bybit V5 REST client for the return-curve collector.
 //!
 //! Only read endpoints are called: the transaction log the return curve is built
-//! from, and the raw history the monthly archive keeps. Requests are
+//! from, the raw history the monthly archive keeps, and what an account holds
+//! now. Requests are
 //! signed with `HMAC-SHA256(secret, timestamp + api_key + recv_window + query)`
 //! per Bybit V5. The key/secret are never logged: errors carry only the HTTP
 //! status or Bybit's own `retMsg`, never request headers (which hold the key).
@@ -14,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use pbtb_rust::config::bybit::BybitConfig;
 use pbtb_rust::domain::paperfill::{FUNDING, LIQUIDATION};
-use pbtb_rust::infra::livefillstore::{LiveFillRow, order_reason};
+use pbtb_rust::infra::livefillstore::{LiveAccount, LiveFillRow, LivePosition, order_reason};
 
 use crate::model::LedgerEntry;
 
@@ -284,6 +285,117 @@ pub fn live_fill(raw: &str) -> Result<Option<LiveFillRow>> {
     }))
 }
 
+#[derive(Deserialize)]
+struct WalletResult {
+    list: Vec<Wallet>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Wallet {
+    total_equity: String,
+    #[serde(rename = "totalPerpUPL")]
+    total_perp_upl: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PositionResult {
+    list: Vec<PositionRow>,
+    #[serde(default, deserialize_with = "de_null_string")]
+    next_page_cursor: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PositionRow {
+    symbol: String,
+    side: String,
+    size: String,
+    avg_price: String,
+}
+
+/// The unified account's balance as passivbot reads it: equity less the
+/// perpetuals' unrealized PnL.
+fn wallet_balance(wallet: &WalletResult) -> Result<f64> {
+    let w = wallet
+        .list
+        .first()
+        .ok_or_else(|| anyhow!("bybit wallet-balance without an account"))?;
+    let equity: f64 = w.total_equity.parse().context("parse totalEquity")?;
+    let upl: f64 = w.total_perp_upl.parse().context("parse totalPerpUPL")?;
+    Ok(equity - upl)
+}
+
+/// An open position; `Ok(None)` for a symbol with nothing held, which Bybit
+/// lists with size zero.
+fn open_position(row: PositionRow) -> Result<Option<LivePosition>> {
+    let number = |name: &str, v: &str| -> Result<f64> {
+        v.parse()
+            .with_context(|| format!("parse {name} of {}", row.symbol))
+    };
+    let qty = number("size", &row.size)?;
+    if qty == 0.0 {
+        return Ok(None);
+    }
+    let position_side = match row.side.as_str() {
+        "Buy" => "long",
+        "Sell" => "short",
+        other => bail!("{} position of side {other:?}", row.symbol),
+    };
+    Ok(Some(LivePosition {
+        position_side: position_side.to_string(),
+        qty,
+        entry_price: number("avgPrice", &row.avg_price)?,
+        symbol: row.symbol,
+    }))
+}
+
+/// The account's balance and its open settlement-coin positions. One that
+/// cannot be read fails the whole: a missing position would read as no PnL.
+pub async fn fetch_account(
+    http: &reqwest::Client,
+    cfg: &BybitConfig,
+    api_key: &str,
+    secret: &str,
+) -> Result<LiveAccount> {
+    let read_ms = now_ms()?;
+    let wallet: WalletResult = signed_get(
+        http,
+        cfg,
+        api_key,
+        secret,
+        "/v5/account/wallet-balance",
+        "accountType=UNIFIED",
+    )
+    .await
+    .context("fetch balance")?;
+    let mut account = LiveAccount {
+        read_ms,
+        balance: wallet_balance(&wallet)?,
+        positions: Vec::new(),
+    };
+    let mut cursor = String::new();
+    loop {
+        let mut query = format!("category=linear&settleCoin={}&limit=200", cfg.settle_coin);
+        if !cursor.is_empty() {
+            query.push_str(&format!("&cursor={cursor}"));
+        }
+        let page: PositionResult =
+            signed_get(http, cfg, api_key, secret, "/v5/position/list", &query)
+                .await
+                .context("fetch positions")?;
+        let last = page.list.is_empty() || page.next_page_cursor.is_empty();
+        for row in page.list {
+            account.positions.extend(open_position(row)?);
+        }
+        if last {
+            return Ok(account);
+        }
+        cursor = page.next_page_cursor;
+    }
+}
+
 /// Collect settlement-coin transaction-log entries in `[from_ms, to_ms]`, in
 /// 7-day windows (Bybit's per-request cap) with cursor pagination. The caller
 /// chooses the window — a small incremental slice on routine runs, a wider one
@@ -353,6 +465,30 @@ pub async fn fetch_transaction_log(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_balance_leaves_the_open_pnl_out() {
+        let wallet: WalletResult = serde_json::from_value(json!({ "list": [
+            { "accountType": "UNIFIED", "totalEquity": "980", "totalPerpUPL": "-20" }
+        ] }))
+        .unwrap();
+        assert_eq!(wallet_balance(&wallet).unwrap(), 1000.0);
+    }
+
+    #[test]
+    fn a_position_is_read_by_its_side_and_an_unreadable_one_is_a_fault() {
+        let row = |side: &str, size: &str, avg: &str| -> PositionRow {
+            serde_json::from_value(json!({
+                "symbol": "SOLUSDT", "side": side, "size": size, "avgPrice": avg,
+            }))
+            .unwrap()
+        };
+        let short = open_position(row("Sell", "3", "101.5")).unwrap().unwrap();
+        assert_eq!(short.position_side, "short");
+        assert_eq!((short.qty, short.entry_price), (3.0, 101.5));
+        assert_eq!(open_position(row("", "0", "0")).unwrap(), None);
+        assert!(open_position(row("Buy", "3", "")).is_err());
+    }
 
     fn read(over: Value) -> Option<LiveFillRow> {
         let mut row = json!({

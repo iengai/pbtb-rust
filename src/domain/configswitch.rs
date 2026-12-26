@@ -62,6 +62,29 @@ impl ConfigSwitchEvent {
     }
 }
 
+/// Where the trades of a bot's present config begin on its account, which may
+/// have been traded by other configs, or by hand, before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigStart {
+    /// Unix milliseconds (UTC).
+    pub since_ms: i64,
+    /// Whether that is the last recorded config switch, when the config was
+    /// chosen: until the bot's next start its task still trades the one before; else, with none
+    /// recorded, it is when the bot was added.
+    pub switched: bool,
+}
+
+impl ConfigStart {
+    /// `switches` oldest first; `added_at` in Unix seconds.
+    pub fn of(switches: &[ConfigSwitchEvent], added_at: i64) -> Self {
+        let last = switches.last().map(|s| s.applied_at);
+        Self {
+            since_ms: last.unwrap_or(added_at).saturating_mul(1000),
+            switched: last.is_some(),
+        }
+    }
+}
+
 /// Domain port for the per-bot config-switch timeline. Reads are fallible and an
 /// `Err` is a genuine fault, never collapsed into an empty timeline (see
 /// docs/conventions.md § Error Handling).
@@ -72,7 +95,7 @@ pub trait ConfigSwitchRepository: Send + Sync {
 
     /// The bot's switch timeline, oldest first. Consumed by the return-curve
     /// collector to mark on the chart when each config was chosen, and by the
-    /// live trades use case, whose totals open at the last one.
+    /// use cases that total a real account's trades from the last one on.
     async fn list_for_bot(
         &self,
         user_id: &str,

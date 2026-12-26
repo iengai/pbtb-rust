@@ -344,6 +344,31 @@ export function installMock(): void {
     },
     overview: () =>
       delay({ bots: bots.map((b) => ({ ...summary(b), config: b.config, returns: b.phase === null ? null : fakeSeries(b) })) }),
+    accounts: () =>
+      delay({
+        accounts: bots.map((b, i) => ({
+          bot_id: b.bot_id,
+          account:
+            b.phase === null
+              ? null
+              : {
+                  saved_ms: Date.now() - (i === 1 ? 5400_000 : 130_000),
+                  balance: 1012.48,
+                  positions:
+                    i === 3
+                      ? []
+                      : [
+                          { symbol: "SOLUSDT", position_side: "long", qty: 3.2 + i, entry_price: 121.07 },
+                          { symbol: "BTCUSDT", position_side: i === 2 ? "long" : "short", qty: 0.004, entry_price: 87650.2 },
+                        ],
+                  source: b.paper ? "rs" : "bybit",
+                },
+          realized:
+            b.phase === null
+              ? null
+              : { net: 14.2 - i * 9, since_ms: b.paper ? null : (now() - 86400 * 2) * 1000, switched: true },
+        })),
+      }),
     listBots: () => delay({ bots: bots.map(summary) }),
     getBot: (id: string) => delay({ ...find(id) }),
     addBot: (body: { name: string; exchange?: string; overwrite?: boolean }) => {

@@ -88,6 +88,11 @@ impl PaperTotals {
         }
         totals
     }
+
+    /// Realized PnL after fees and funding; `None` where it cannot be told.
+    pub fn net(&self) -> Option<f64> {
+        self.realized_pnl.map(|pnl| pnl - self.fees + self.funding)
+    }
 }
 
 /// A simulated account that was closed when the bot was started over, kept
@@ -100,21 +105,38 @@ pub struct ClosedPaperAccount {
     pub fills: Vec<PaperFill>,
 }
 
-/// A simulated account as its runtime last saved it. Unrealized PnL is left to
+/// A simulated account as its runtime last saved it, or a real one as the
+/// collector last read it ([`crate::domain::livefill`]). Unrealized PnL is left to
 /// the reader: the record holds no market price.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PaperAccount {
-    /// When the runtime last saved it, Unix milliseconds (UTC).
+    /// When it was last saved or read, Unix milliseconds (UTC).
     pub saved_ms: i64,
     /// Realized balance in the settlement coin (USDT): the starting balance
     /// plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid.
+    /// Of a real account, its equity less the open positions' PnL.
     pub balance: f64,
+    /// What a simulated account opened with; `None` where its record does not
+    /// say, and on a real account.
+    #[serde(skip)]
+    pub starting_balance: Option<f64>,
     pub positions: Vec<PaperPosition>,
     /// The runtime that keeps it, as in [`PaperFill::source`].
     pub source: &'static str,
 }
 
-/// One open position of a simulated account.
+impl PaperAccount {
+    /// What the account has realized since it opened, after fees and funding.
+    /// `opened_with` stands in for a starting balance the record lacks: a
+    /// bot's settings can name another one while its account runs on.
+    pub fn net_since_opening(&self, opened_with: Option<f64>) -> Option<f64> {
+        self.starting_balance
+            .or(opened_with)
+            .map(|start| self.balance - start)
+    }
+}
+
+/// One open position of a [`PaperAccount`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PaperPosition {
     pub symbol: String,

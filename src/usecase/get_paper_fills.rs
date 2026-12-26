@@ -141,6 +141,7 @@ mod tests {
             Ok(Some(PaperAccount {
                 saved_ms: 1,
                 balance: 1000.0,
+                starting_balance: None,
                 positions: Vec::new(),
                 source: "rs",
             }))

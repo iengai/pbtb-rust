@@ -1,5 +1,5 @@
-//! The trade list of every real Bybit account, refreshed every few minutes for
-//! the console.
+//! The trade list and the holdings of every real Bybit account, refreshed every
+//! few minutes for the console.
 //!
 //! The API function cannot read it from Bybit itself: the keys are bound to
 //! the NAT's address, which only this in-VPC function leaves through. Each run
@@ -8,6 +8,7 @@
 //! stops between months and the next carries on.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use lambda_runtime::tracing;
@@ -33,6 +34,10 @@ const OVERLAP_MS: i64 = 3_600_000;
 /// same account at once.
 const BUDGET_MS: i64 = 120_000;
 
+/// How long one account's holdings may take: an exchange that stops answering
+/// must not cost the others theirs, nor any account its trades.
+const HOLDINGS_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Whether an event is this job's.
 pub fn is_fills_event(detail: &serde_json::Value) -> bool {
     detail.get("job").and_then(|j| j.as_str()) == Some(JOB)
@@ -54,7 +59,7 @@ fn by_month(rows: Vec<LiveFillRow>) -> BTreeMap<String, Vec<LiveFillRow>> {
     months
 }
 
-/// Bring every real Bybit account's trade list up to date.
+/// Bring every real Bybit account's trade list and holdings up to date.
 pub async fn run(state: &AppState) -> Result<()> {
     let started_ms = wall_ms();
     let store = S3LiveFillStore::new(
@@ -82,6 +87,18 @@ pub async fn run(state: &AppState) -> Result<()> {
     // hold back the rest.
     accounts.sort_by_key(|(_, index)| std::cmp::Reverse(index.through_ms));
 
+    // Before the trades: a long first history must not leave them stale.
+    for (bot, _) in &accounts {
+        if wall_ms() >= started_ms + BUDGET_MS {
+            break;
+        }
+        let read = tokio::time::timeout(HOLDINGS_TIMEOUT, record_account(state, &store, bot));
+        if let Err(e) = read.await.context("timed out").flatten() {
+            failed += 1;
+            tracing::warn!(bot_id = %bot.id, "reading the account's holdings failed: {e:#}");
+        }
+    }
+
     for (bot, index) in &mut accounts {
         match refresh(state, &store, bot, index, started_ms + BUDGET_MS).await {
             Ok(n) => added += n,
@@ -98,6 +115,25 @@ pub async fn run(state: &AppState) -> Result<()> {
         "live trades refreshed"
     );
     Ok(())
+}
+
+/// Read the account's balance and open positions. A failed read leaves the
+/// last ones, which carry their own time.
+async fn record_account(state: &AppState, store: &S3LiveFillStore, bot: &Bot) -> Result<()> {
+    let Some(creds) = state
+        .api_keys
+        .get(&bot.user_id, &bot.id)
+        .await
+        .context("read api keys")?
+    else {
+        return Ok(());
+    };
+    let account =
+        bybit::fetch_account(&state.http, &state.configs.bybit, &creds.key, &creds.secret).await?;
+    store
+        .put_account(&bot.user_id, &bot.id, &account)
+        .await
+        .context("record the account")
 }
 
 async fn refresh(

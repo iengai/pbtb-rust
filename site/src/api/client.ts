@@ -4,6 +4,7 @@
 
 import { API_URL } from "../auth/oauth";
 import type {
+  BotAccount,
   BotDetail,
   BotOverview,
   BotSummary,
@@ -126,6 +127,8 @@ export const api = {
 
   /** Every bot with its config and return series in one request: what a page opens with. */
   overview: () => request<{ bots: BotOverview[] }>("GET", "/overview"),
+  /** What every bot holds and has made, for the list to price. */
+  accounts: () => request<{ accounts: BotAccount[] }>("GET", "/accounts"),
   listBots: () => request<{ bots: BotSummary[] }>("GET", "/bots"),
   getBot: (id: string) => request<BotDetail>("GET", `/bots/${encodeURIComponent(id)}`),
   addBot: (body: { name: string; exchange: string; api_key: string; secret_key: string; overwrite?: boolean }) =>

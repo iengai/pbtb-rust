@@ -1,4 +1,4 @@
-/** How a paper account's figures are written, in its positions and its trades alike. */
+/** How an account's figures are written, in its positions and its trades alike. */
 export const fmtNum = (v: number) => Number(v.toPrecision(6)).toString();
 export const fmtUsd = (v: number) => `${v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}`;
 export const fmtPnl = (v: number) => `${v > 0 ? "+" : ""}${fmtUsd(v)}`;
@@ -6,3 +6,13 @@ export const fmtPnl = (v: number) => `${v > 0 ? "+" : ""}${fmtUsd(v)}`;
 export const fmtFunding = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(4)}`;
 export const pnlTone = (v: number | null) => (v ? (v > 0 ? " buy" : " sell") : "");
 export const coinOf = (symbol: string) => symbol.split(/[/:]/)[0]!.replace(/USDT$/, "");
+
+const two = (n: number) => String(n).padStart(2, "0");
+/** Local time the way an exchange's trade list writes it, the year only on another year's trades. */
+export function when(ms: number) {
+  const d = new Date(ms);
+  const year = d.getFullYear() === new Date().getFullYear() ? "" : `${d.getFullYear()}-`;
+  return `${year}${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+/** The same to the minute. */
+export const whenMinute = (ms: number) => when(ms).slice(0, -3);
