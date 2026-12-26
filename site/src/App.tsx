@@ -5,6 +5,7 @@ import { useT } from "./i18n/locale";
 import { Account } from "./pages/Account";
 import { AddBot } from "./pages/AddBot";
 import { BotDetail } from "./pages/BotDetail";
+import { BotFleet } from "./pages/BotFleet";
 import { Bots } from "./pages/Bots";
 import { Callback } from "./pages/Callback";
 import { ConfigDetail } from "./pages/ConfigDetail";
@@ -49,10 +50,12 @@ export function App() {
         <Route path="/p" element={<Showcase />} />
         <Route path="/p/bots/:pid" element={<ShowcaseBot />} />
         <Route element={<RequireAuth />}>
-          <Route path="/bots" element={<Bots />} />
+          <Route element={<BotFleet />}>
+            <Route path="/bots" element={<Bots />} />
+            <Route path="/bots/:id" element={<BotDetail />} />
+          </Route>
           <Route path="/returns" element={<Returns />} />
           <Route path="/bots/new" element={<AddBot />} />
-          <Route path="/bots/:id" element={<BotDetail />} />
           <Route path="/account" element={<Account />} />
           <Route path="/p/manage" element={<Showcase manage />} />
         </Route>

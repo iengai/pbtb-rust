@@ -1,10 +1,10 @@
-import { type CSSProperties, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotOverview, BotSummary, ExposureCap } from "../api/types";
 import { Begins, CurvePaths, useDay, useRangeLabel, useTicks } from "../chart/ReturnSea";
-import { DEFAULT_RANGE, RANGES, selectWindow } from "../chart/returnCurve";
+import { RANGES, selectWindow } from "../chart/returnCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
 import { useNarrow, useRoom } from "../chart/useWidth";
 import { type Pt, type Span, VIEW_W, at, rangeOf, signed, spanOf, spread, until, xOf, yOf } from "../chart/water";
@@ -15,41 +15,18 @@ import { runtimeLabel } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { byStatus, statusOf } from "../data/status";
-
-const POLL_MS = 15_000;
-
-// The bots with their configs and curves, which come in one answer when the page
-// opens. A poll asks for the states alone and keeps the rest, unless the list
-// has a bot it does not know.
-function useFleet() {
-  const have = useRef<BotOverview[] | null>(null);
-  return useLoad(
-    async () => {
-      if (have.current) {
-        const known = new Map(have.current.map((b) => [b.bot_id, b]));
-        const { bots } = await api.listBots();
-        const merged = bots.flatMap((b) => {
-          const old = known.get(b.bot_id);
-          return old ? [{ ...old, ...b }] : [];
-        });
-        if (merged.length === bots.length) return (have.current = merged);
-      }
-      return (have.current = (await api.overview()).bots);
-    },
-    "bots",
-    POLL_MS,
-  );
-}
+import { useFleet } from "./BotFleet";
 
 type Kind = "all" | "live" | "paper";
 
 export function Bots() {
   const t = useT();
   const { lang } = useLang();
-  const { data, error, loading, reload } = useFleet();
+  const { data, error, loading, reload, refresh, range, setRange } = useFleet();
+  // Back from a bot's page: what was changed there or elsewhere is asked for again.
+  useEffect(refresh, [refresh]);
   const bots = useMemo(() => (data ? byStatus(data) : undefined), [data]);
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
-  const [range, setRange] = useState(DEFAULT_RANGE);
   const [kind, setKind] = useState<Kind>("all");
   const [hot, setHot] = useState<string | null>(null);
   const [unfolded, setUnfolded] = useState<{ live?: boolean; paper?: boolean }>({});

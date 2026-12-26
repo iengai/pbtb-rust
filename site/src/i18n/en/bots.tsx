@@ -54,6 +54,13 @@ export const bots = {
       "“est.” is worked out from the first order, the adds and the number of positions, because the config sets no total cap.",
   },
 
+  // The bots beside an open one, to switch between them.
+  rail: {
+    label: "Switch bot",
+    returns: (range: string) => `Returns, ${range}`,
+    showOff: (n: number) => `${n} switched off`,
+  },
+
   // A bot's state in one phrase: what was asked for and what the task last
   // reported, together.
   status: {

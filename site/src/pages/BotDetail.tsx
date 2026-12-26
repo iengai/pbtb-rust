@@ -7,7 +7,6 @@ import { ChartCaption, ConfigStrip, CurveSea, useRangeLabel } from "../chart/Ret
 import {
   type BotReturnSeries,
   type ChartWindow,
-  DEFAULT_RANGE,
   RANGES,
   fmtMoney,
   selectWindow,
@@ -34,6 +33,7 @@ import { exchangeLabel, exchangeLink } from "../data/exchange";
 import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
+import { BotRail, useFleet } from "./BotFleet";
 import { GoLiveDialog } from "./GoLive";
 import { PaperDesk } from "./PaperDesk";
 import { PaperFillsCard } from "./PaperFills";
@@ -49,7 +49,14 @@ type Dialog = "stop" | "restart" | "goLive" | "delete" | "template" | "sides" | 
 // the last one, so its name and account never stand over the new bot's buttons.
 export function BotDetail() {
   const { id = "" } = useParams();
-  return <BotPage key={id} id={id} />;
+  return (
+    <div className="with-rail">
+      <BotRail id={id} />
+      <div>
+        <BotPage key={id} id={id} />
+      </div>
+    </div>
+  );
 }
 
 function BotPage({ id }: { id: string }) {
@@ -65,8 +72,10 @@ function BotPage({ id }: { id: string }) {
   // The published backtests' index: the bot's template links to its page when
   // the index holds one.
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
-  const [series, setSeries] = useState<BotReturnSeries | null | undefined>(undefined);
-  const [range, setRange] = useState(DEFAULT_RANGE);
+  const [fetched, setSeries] = useState<BotReturnSeries | null | undefined>(undefined);
+  // What the list already holds of this bot stands in until its own answers arrive.
+  const { data: fleet, range, setRange, refresh, drop } = useFleet();
+  const listed = fleet?.find((b) => b.bot_id === id);
   const [dialog, setDialog] = useState<Dialog>(null);
   const action = useAction();
   const scrub = useScrub();
@@ -97,15 +106,18 @@ function BotPage({ id }: { id: string }) {
       setDialog(null);
       setNotice(msg);
       bot.reload();
+      refresh();
     },
-    [bot],
+    [bot, refresh],
   );
 
   const d = bot.data;
+  const head = d ?? listed;
+  const series = fetched === undefined ? (listed?.returns ?? undefined) : fetched;
   const win = useMemo<ChartWindow | null>(() => (series ? selectWindow(series, range) : null), [series, range]);
   const ok = win?.kind === "ok" ? win : null;
   const label = rangeLabel(ok ? ok.stats.label : { kind: "range", k: RANGES[range]!.k });
-  const status = d ? statusOf(d) : null;
+  const status = head ? statusOf(head) : null;
   const leaderPage = d?.paper ? exchangeLink(d.leader_url, d.exchange) : null;
   const config = d?.config;
   const configPage = catalog.data?.some((tpl) => tpl.name === config?.template_name);
@@ -270,12 +282,12 @@ function BotPage({ id }: { id: string }) {
 
   return (
     <>
-      {d && (
+      {head && (
         <CurveSea
           win={win}
           loading={series === undefined}
-          paper={d.paper}
-          running={d.phase === "running"}
+          paper={head.paper}
+          running={head.phase === "running"}
           alarm={status === "alarm"}
           range={range}
           onRange={setRange}
@@ -289,8 +301,8 @@ function BotPage({ id }: { id: string }) {
           title={
             <div className="title">
               <BackLink to="/bots" label={t.common.backToBots} />
-              <h1>{d.name}</h1>
-              <AccountBadge paper={d.paper} />
+              <h1>{head.name}</h1>
+              <AccountBadge paper={head.paper} />
               <Status status={status!} />
             </div>
           }
@@ -408,12 +420,22 @@ function BotPage({ id }: { id: string }) {
               <GoLiveDialog
                 bot={d}
                 onClose={close}
-                onMoved={(live, notice) =>
-                  navigate(`/bots/${encodeURIComponent(live.bot_id)}`, { state: { notice } })
-                }
+                onMoved={(live, notice) => {
+                  refresh();
+                  navigate(`/bots/${encodeURIComponent(live.bot_id)}`, { state: { notice } });
+                }}
               />
             )}
-            {dialog === "delete" && <DeleteDialog bot={d} onClose={close} onDeleted={() => navigate("/bots")} />}
+            {dialog === "delete" && (
+              <DeleteDialog
+                bot={d}
+                onClose={close}
+                onDeleted={() => {
+                  drop(id);
+                  navigate("/bots");
+                }}
+              />
+            )}
             {dialog === "template" && <TemplateDialog bot={d} onClose={close} onDone={done} />}
             {dialog === "sides" && <SidesDialog bot={d} onClose={close} onDone={done} />}
             {dialog === "leader" && <LeaderDialog bot={d} onClose={close} onDone={done} />}
