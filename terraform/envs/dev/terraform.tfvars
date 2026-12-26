@@ -112,7 +112,7 @@ passivbot_engines = {
   # and in `pb_runner.protected_tags` (main.tf). No `--live`: a paper bot
   # trades its simulated account regardless (runner D45), and a real key could
   # only plan. Sized as `8rs`: hyperionx-paper peaks at 19 MiB (2026-12-24).
-  "8rs-paper" = { image_tag = "v810-e4a14bbb4e0a6188579f515b16297cb3a904914b", memory = 64, cpu = 32, family_suffix = "-v8-rs-paper", image_repo = "pb_runner" }
+  "8rs-paper" = { image_tag = "v810-88eb836c66c8820c647f62413c4a2702e8e53278", memory = 64, cpu = 32, family_suffix = "-v8-rs-paper", image_repo = "pb_runner" }
   # pb-runner image of line 9 (`v900`, moving like `v810`). With `--live` a
   # bot with a real key trades it, while a paper bot (API key `paper`) trades
   # its simulated account regardless (runner D35, D53). 384 MiB is about twice
