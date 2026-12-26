@@ -16,6 +16,7 @@ mod archive;
 mod bybit;
 mod config;
 mod event_handler;
+mod fills;
 mod hyperliquid;
 mod model;
 mod paper;

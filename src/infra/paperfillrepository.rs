@@ -61,7 +61,8 @@ const ORDER_TYPES: [&str; 30] = [
     "close_ema_anchor_short",
 ];
 
-fn order_type(client_id: &str) -> String {
+/// The order type a client order id names; `unknown` when it names none.
+pub(crate) fn order_type(client_id: &str) -> String {
     if client_id == LIQUIDATION {
         return LIQUIDATION.to_string();
     }

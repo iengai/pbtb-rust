@@ -13,6 +13,8 @@ use sha2::Sha256;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pbtb_rust::config::bybit::BybitConfig;
+use pbtb_rust::domain::paperfill::{FUNDING, LIQUIDATION};
+use pbtb_rust::infra::livefillstore::{LiveFillRow, order_reason};
 
 use crate::model::LedgerEntry;
 
@@ -194,6 +196,94 @@ pub async fn fetch_raw_rows(
     Ok(rows)
 }
 
+/// A linear transaction-log row, as far as a trade list needs it.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LogRow {
+    #[serde(deserialize_with = "de_null_string")]
+    id: String,
+    #[serde(deserialize_with = "de_null_string")]
+    transaction_time: String,
+    #[serde(rename = "type", deserialize_with = "de_null_string")]
+    kind: String,
+    #[serde(deserialize_with = "de_null_string")]
+    symbol: String,
+    #[serde(deserialize_with = "de_null_string")]
+    side: String,
+    #[serde(deserialize_with = "de_null_string")]
+    qty: String,
+    /// What is left of the position after the entry, negative for a short.
+    #[serde(deserialize_with = "de_null_string")]
+    size: String,
+    #[serde(deserialize_with = "de_null_string")]
+    trade_price: String,
+    #[serde(deserialize_with = "de_null_string")]
+    fee: String,
+    #[serde(deserialize_with = "de_null_string")]
+    fee_rate: String,
+    /// The PnL a closing fill realized, before its fee.
+    #[serde(deserialize_with = "de_null_string")]
+    cash_flow: String,
+    #[serde(deserialize_with = "de_null_string")]
+    change: String,
+    #[serde(deserialize_with = "de_null_string")]
+    order_link_id: String,
+}
+
+/// The trade or funding settlement a transaction-log row records; `Ok(None)`
+/// for an entry that is neither (a transfer, a bonus).
+///
+/// The log names no position side. The size left after the entry carries it as
+/// a sign, and a position closed to nothing is the one opposite to the order.
+pub fn live_fill(raw: &str) -> Result<Option<LiveFillRow>> {
+    let r: LogRow = serde_json::from_str(raw).context("parse a transaction-log row")?;
+    let reason = match r.kind.as_str() {
+        "TRADE" => order_reason(&r.order_link_id),
+        "SETTLEMENT" => FUNDING.to_string(),
+        "LIQUIDATION" => LIQUIDATION.to_string(),
+        "ADL" | "DELIVERY" => r.kind.to_lowercase(),
+        _ => return Ok(None),
+    };
+    let number = |name: &str, v: &str| -> Result<f64> {
+        v.parse::<f64>()
+            .with_context(|| format!("{name} of a {} row is not a number", r.kind))
+    };
+    let or_zero = |v: &str| v.parse::<f64>().unwrap_or(0.0);
+    if r.id.is_empty() {
+        bail!("a {} row has no id", r.kind);
+    }
+    let funding = reason == FUNDING;
+    let buy = r.side == "Buy";
+    let left = or_zero(&r.size);
+    let long = if left != 0.0 {
+        left > 0.0
+    } else {
+        funding == buy
+    };
+    Ok(Some(LiveFillRow {
+        ts_ms: r
+            .transaction_time
+            .parse()
+            .context("transactionTime is not a number")?,
+        symbol: r.symbol,
+        side: match (funding, buy) {
+            (true, _) => "",
+            (false, true) => "buy",
+            (false, false) => "sell",
+        }
+        .to_string(),
+        position_side: if long { "long" } else { "short" }.to_string(),
+        qty: number("qty", &r.qty)?.abs(),
+        price: number("tradePrice", &r.trade_price)?,
+        fee: if funding { 0.0 } else { or_zero(&r.fee) },
+        // A settlement's whole cash effect is the funding.
+        pnl: or_zero(if funding { &r.change } else { &r.cash_flow }),
+        funding_rate: funding.then(|| or_zero(&r.fee_rate)),
+        reason,
+        id: r.id,
+    }))
+}
+
 /// Collect settlement-coin transaction-log entries in `[from_ms, to_ms]`, in
 /// 7-day windows (Bybit's per-request cap) with cursor pagination. The caller
 /// chooses the window — a small incremental slice on routine runs, a wider one
@@ -257,4 +347,71 @@ pub async fn fetch_transaction_log(
     }
 
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn read(over: Value) -> Option<LiveFillRow> {
+        let mut row = json!({
+            "id": "1", "transactionTime": "1672121182224", "type": "TRADE",
+            "symbol": "XRPUSDT", "side": "Buy", "qty": "10", "size": "10",
+            "tradePrice": "0.5", "fee": "0.003", "feeRate": "0.0006",
+            "funding": "", "cashFlow": "0", "change": "-0.003",
+            "orderLinkId": "pbtb1-e1-1",
+        });
+        for (k, v) in over.as_object().unwrap() {
+            row[k] = v.clone();
+        }
+        live_fill(&row.to_string()).unwrap()
+    }
+
+    fn sides(side: &str, size: &str) -> (String, String) {
+        let f = read(json!({"side": side, "size": size})).unwrap();
+        (f.side, f.position_side)
+    }
+
+    #[test]
+    fn the_size_left_tells_the_position_side() {
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(sides("Buy", "10"), pair("buy", "long"));
+        assert_eq!(sides("Sell", "4"), pair("sell", "long"));
+        assert_eq!(sides("Sell", "0"), pair("sell", "long"));
+        assert_eq!(sides("Sell", "-10"), pair("sell", "short"));
+        assert_eq!(sides("Buy", "-4"), pair("buy", "short"));
+        assert_eq!(sides("Buy", "0"), pair("buy", "short"));
+    }
+
+    #[test]
+    fn a_close_carries_its_pnl_before_the_fee() {
+        let f = read(json!({
+            "side": "Sell", "size": "0", "cashFlow": "1.25", "change": "1.247",
+            "orderLinkId": "pbtb1-p1-1",
+        }))
+        .unwrap();
+        assert_eq!((f.pnl, f.fee), (1.25, 0.003));
+        assert_eq!(f.reason, "take_profit");
+        assert_eq!(f.funding_rate, None);
+    }
+
+    #[test]
+    fn a_settlement_is_what_the_account_received() {
+        let f = read(json!({
+            "type": "SETTLEMENT", "side": "Sell", "size": "-10", "fee": "",
+            "funding": "-0.02", "change": "-0.02", "feeRate": "-0.004", "orderLinkId": "",
+        }))
+        .unwrap();
+        assert_eq!(f.reason, FUNDING);
+        assert_eq!((f.pnl, f.fee), (-0.02, 0.0));
+        assert_eq!(f.funding_rate, Some(-0.004));
+        assert_eq!((f.side.as_str(), f.position_side.as_str()), ("", "short"));
+    }
+
+    #[test]
+    fn money_moved_is_not_a_trade() {
+        assert_eq!(read(json!({"type": "TRANSFER_IN"})), None);
+        assert!(live_fill(r#"{"id":"1","type":"TRADE"}"#).is_err());
+    }
 }

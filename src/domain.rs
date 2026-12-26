@@ -10,6 +10,7 @@ pub mod entitlement;
 pub mod error;
 pub mod exchange;
 pub mod identity;
+pub mod livefill;
 pub mod messenger;
 pub mod paperfill;
 pub mod returncurve;
@@ -30,6 +31,7 @@ pub use engine::{EngineLine, EngineVersion, Runtime};
 pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };
+pub use livefill::{LiveFillRepository, LiveHistory};
 pub use messenger::UserMessenger;
 pub use paperfill::{
     ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository, PaperPosition,

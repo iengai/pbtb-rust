@@ -15,6 +15,7 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
+use pbtb_rust::domain::livefill::{LiveFillRepository, LiveHistory};
 use pbtb_rust::domain::paperfill::{
     ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository,
 };
@@ -227,6 +228,37 @@ impl PaperFillRepository for InMemoryPaperFills {
         _bot_id: &str,
     ) -> Result<Vec<ClosedPaperAccount>, DomainError> {
         Ok(Vec::new())
+    }
+}
+
+#[derive(Default)]
+pub struct InMemoryLiveFills {
+    histories: Mutex<HashMap<(String, String), LiveHistory>>,
+}
+
+impl InMemoryLiveFills {
+    pub fn put(&self, user_id: &str, bot_id: &str, history: LiveHistory) {
+        self.histories
+            .lock()
+            .unwrap()
+            .insert((user_id.to_string(), bot_id.to_string()), history);
+    }
+}
+
+#[async_trait]
+impl LiveFillRepository for InMemoryLiveFills {
+    async fn newest(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        _cap: usize,
+    ) -> Result<Option<LiveHistory>, DomainError> {
+        Ok(self
+            .histories
+            .lock()
+            .unwrap()
+            .get(&(user_id.to_string(), bot_id.to_string()))
+            .cloned())
     }
 }
 

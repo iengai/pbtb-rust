@@ -6,6 +6,7 @@ mod engine_routing;
 mod get_bot_config;
 mod get_bot_returns;
 mod get_bot_runtime;
+mod get_live_fills;
 mod get_paper_fills;
 mod get_task_image;
 mod get_template;
@@ -47,6 +48,7 @@ pub use engine_routing::{
 pub use get_bot_config::GetBotConfigUseCase;
 pub use get_bot_returns::GetBotReturnsUseCase;
 pub use get_bot_runtime::GetBotRuntimeUseCase;
+pub use get_live_fills::{GetLiveFillsUseCase, LiveFillsOutcome};
 pub use get_paper_fills::{GetPaperFillsUseCase, PaperAccountOutcome, PaperFillsOutcome};
 pub use get_task_image::GetTaskImageUseCase;
 pub use get_template::{GetTemplateUseCase, TemplatePreview};

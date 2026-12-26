@@ -37,8 +37,9 @@ use super::mcp::http::{Metadata, bearer, insufficient_scope, refuse};
 use super::redaction::redact;
 use crate::domain::error::{DomainError, Retryability};
 use crate::usecase::{
-    AddBotUseCase, BotShowcaseUseCase, GetTemplateBacktestsUseCase, PromotePaperBotUseCase,
-    SetBotLeaderUrlUseCase, SetTemplateAudienceUseCase, SignupOutcome, SignupUseCase,
+    AddBotUseCase, BotShowcaseUseCase, GetLiveFillsUseCase, GetTemplateBacktestsUseCase,
+    PromotePaperBotUseCase, SetBotLeaderUrlUseCase, SetTemplateAudienceUseCase, SignupOutcome,
+    SignupUseCase,
 };
 
 /// Every route lives under this prefix, so the MCP protocol keeps `/` and the
@@ -59,6 +60,8 @@ pub struct Deps {
     pub set_bot_leader_url_usecase: Arc<SetBotLeaderUrlUseCase>,
     pub set_template_audience_usecase: Arc<SetTemplateAudienceUseCase>,
     pub get_template_backtests_usecase: Arc<GetTemplateBacktestsUseCase>,
+    /// `None` where no chart bucket is configured.
+    pub get_live_fills_usecase: Option<Arc<GetLiveFillsUseCase>>,
 }
 
 pub struct WebApi {
@@ -244,6 +247,7 @@ impl WebApi {
             (&Method::PUT, ["bots", id, "runtime"]) => h.set_runtime(id, parse(body)?).await,
             (&Method::POST, ["bots", id, "template"]) => h.apply_template(id, parse(body)?).await,
             (&Method::GET, ["bots", id, "returns"]) => h.bot_returns(id).await,
+            (&Method::GET, ["bots", id, "live-fills"]) => h.live_fills(id).await,
             (&Method::GET, ["bots", id, "paper-fills"]) => h.paper_fills(id).await,
             (&Method::GET, ["bots", id, "paper-account"]) => h.paper_account(id).await,
             (&Method::PUT, ["bots", id, "showcase"]) => h.set_showcase(id, parse(body)?).await,
