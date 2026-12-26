@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Loaded } from "../api/hooks";
-import type { PaperFill, PaperFills } from "../api/types";
+import type { LiveFills, PaperFill, PaperFills } from "../api/types";
 import { Chevron, Cross } from "../components/icons";
 import { ErrorBanner, Loading } from "../components/ui";
 import { Facts } from "../components/Sea";
@@ -141,8 +141,37 @@ function FillRow({ fill: f, only, onCoin }: { fill: PaperFill; only: boolean; on
 
 /** A paper bot's simulated trades: they reach no exchange, so the console is where they are read. */
 export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<PaperFills | null> }) {
-  const t = useT();
-  const p = t.bots.paperFills;
+  const p = useT().bots.paperFills;
+  return <FillsCard name={`${botId}-paper-fills`} hint={p.hint} none={p.none} fills={fills} />;
+}
+
+/** A real account's trades, read from its exchange by the collector. */
+export function LiveFillsCard({ botId, fills }: { botId: string; fills: Loaded<LiveFills | null> }) {
+  const p = useT().bots.liveFills;
+  const through = fills.data?.through_ms;
+  return (
+    <FillsCard
+      name={`${botId}-fills`}
+      hint={through ? p.hint(when(through)) : p.hintUnread}
+      none={through ? p.none : p.unread}
+      fills={fills}
+    />
+  );
+}
+
+function FillsCard({
+  name,
+  hint,
+  none,
+  fills,
+}: {
+  /** What an exported file's name starts with. */
+  name: string;
+  hint: string;
+  none: string;
+  fills: Loaded<PaperFills | null>;
+}) {
+  const p = useT().bots.paperFills;
   const [shown, setShown] = useState(PAGE);
   const [coin, setCoin] = useState<string | null>(null);
   const [kind, setKind] = useState<KindChoice | null>(null);
@@ -173,12 +202,12 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
     setCoin(next);
     setShown((n) => Math.max(n, place + 1));
   };
-  const file = [botId, "paper-fills", coin, kind, listed.length < all.length && "no-funding"].filter(Boolean).join("-");
+  const file = [name, coin, kind, listed.length < all.length && "no-funding"].filter(Boolean).join("-");
 
   return (
     <section>
       <div className="sec-head">
-        <div className="hint">{p.hint}</div>
+        <div className="hint">{hint}</div>
       </div>
       <ErrorBanner error={fills.error} onRetry={fills.reload} />
       {!d && fills.loading && <Loading what={p.loading} />}
@@ -208,7 +237,7 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
             ]}
           />
           {d.fills.length === 0 ? (
-            <div className="msg">{p.none}</div>
+            <div className="msg">{none}</div>
           ) : (
             <>
               <div className="fill-filters">

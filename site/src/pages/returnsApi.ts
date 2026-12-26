@@ -1,5 +1,5 @@
 import { api, ApiError } from "../api/client";
-import type { PaperAccount, PaperFills } from "../api/types";
+import type { LiveFills, PaperAccount, PaperFills } from "../api/types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 
 // A bot's return series, or null when the collector has not written one yet:
@@ -21,6 +21,19 @@ export async function loadPaperFills(botId: string): Promise<PaperFills | null> 
     return await api.paperFills(botId);
   } catch (e) {
     if (e instanceof ApiError && e.status === 409 && e.body.error === "not_paper") return null;
+    throw e;
+  }
+}
+
+// A real account's trades, or null where there is no list to show: a paper bot
+// (409), a bot not found, which the page already says from the bot itself, or
+// an API that keeps none (501).
+export async function loadLiveFills(botId: string): Promise<LiveFills | null> {
+  try {
+    return await api.liveFills(botId);
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 501 || (e.status === 409 && e.body.error === "paper")))
+      return null;
     throw e;
   }
 }

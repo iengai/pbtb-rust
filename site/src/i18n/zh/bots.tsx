@@ -158,6 +158,13 @@ export const bots: typeof en = {
   },
 
   // --- BotDetail：虚拟盘成交记录 ---
+  liveFills: {
+    title: "交易记录",
+    hint: (time: string) => `这个账户在 Bybit 上的成交和资金费，约每 5 分钟更新一次，已读到 ${time}。点币名只看这个币，再点一下恢复全部。`,
+    hintUnread: "这个账户在 Bybit 上的成交和资金费，约每 5 分钟更新一次。",
+    none: "近两年没有成交。",
+    unread: "还没有从交易所读到记录。新加的账户要等几分钟；Hyperliquid 账户暂不支持。",
+  },
   paperFills: {
     hint: "模拟成交和资金费，不会发到交易所，所以交易所里查不到，只记录在这里。点币名只看这个币，再点一下恢复全部。",
     loading: "交易记录",
