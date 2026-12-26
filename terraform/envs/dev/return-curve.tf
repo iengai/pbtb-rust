@@ -20,6 +20,9 @@ module "chart_bucket" {
 
   common_tags = var.common_tags
   bucket_name = "${var.project}-${var.env}-return-charts"
+
+  # `DIR` in src/infra/livefillstore.rs, under the prefix above.
+  fills_prefix = "${local.chart_key_prefix}/_fills/"
 }
 
 module "lambda_daily_pnl_snapshot" {
