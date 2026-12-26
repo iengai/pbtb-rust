@@ -810,8 +810,8 @@ async fn leverage_is_capped_at_the_exchange_maximum() {
     assert_eq!(log(&fake), ["hedge", "leverage 20"]);
 }
 
-/// Mark S.'s rule: shorts a 10% jump with 18% of the balance, closes in
-/// thirds 3% apart, re-adds 2% above, stops at twice the average.
+/// A short spike rule: opens on a jump, closes in two parts, re-adds above
+/// and has a stop.
 fn spike_cfg() -> StrategyConfig {
     let v = json!({
         "version": 1, "name": "s", "side": "short",

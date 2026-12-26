@@ -40,7 +40,7 @@
 //! strategy's orders of those reasons are dropped, so the strategy's
 //! remaining rules can be compared with what the trader did next.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use engine_core::domain::account::{Account, Execution};
 use engine_core::domain::features::FeatureStore;
@@ -275,7 +275,8 @@ pub struct Report {
     /// (symbol, hour) pairs with a position held when the hour's resting
     /// orders are matched; of those, `hourly_hours` were matched on the 1h
     /// bar for want of 1m candles (the symbol's first and last bar hours
-    /// excepted), and `gap_hours` had no bar although later bars exist.
+    /// excepted), and `gap_hours` had no bar although later bars exist or
+    /// the symbol is not in `ended_symbols`.
     #[serde(default)]
     pub held_hours: u64,
     #[serde(default)]
@@ -387,6 +388,9 @@ struct Sim<'a> {
     /// close (`entry.every_minute`).
     minute_entries: Vec<String>,
     bars: &'a BTreeMap<String, Vec<Candle>>,
+    /// Symbols in `ended_symbols`: after their last bar a held hour is not a
+    /// gap.
+    ended: BTreeSet<&'a str>,
     /// Latest funding settlement seen while the symbol was held; cleared
     /// when a position opens.
     last_funding: BTreeMap<String, Ms>,
@@ -545,6 +549,7 @@ pub fn run_with(
         blocks: p.replay.as_ref().map(|r| r.blocks),
         minute_entries: cfg.minute_entry_symbols().to_vec(),
         bars: &data.bars,
+        ended: final_bar_ts.keys().copied().collect(),
         last_funding: BTreeMap::new(),
         funding_gap_counted: Vec::new(),
         min_qty_counted: Vec::new(),
@@ -1059,7 +1064,7 @@ impl Sim<'_> {
                     .get(symbol)
                     .and_then(|b| b.last())
                     .is_some_and(|b| b.ts > t);
-                if holds && later {
+                if holds && (later || !self.ended.contains(symbol)) {
                     self.report.gap_hours += 1;
                 }
                 continue;

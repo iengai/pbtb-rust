@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- fp1 sixth round: gap hours after a lagging store's end
+
+**Changed.** Workspace 0.2.30. A held hour with no bar counts in `gap_hours` also after the last bar of a symbol that is not in `ended_symbols` (a store that may only lag), so such a run is provisional (`docs/FIRST_PASSAGE.md` 3.8). FIRST_PASSAGE sections 2 (1m bars from trade records), 3.6 (a level is compared as computed), 3.8 and limits 8, 14 and 16 take the sixth round, section 12 the closing run on complete minutes. Three spike-entry test fixtures carry made-up values, and older entries below no longer name the copied spike-short program or the two band and cadence long programs. Why: the gate-2 closing ruling.
+
+**Verified.** Sim tests: hours after a lagging symbol's last bar are gaps, none after a stopped one's; a last bar that ends exactly `stale_close_hours` before the data end is not stopped, one an hour earlier is. fp-run test: `ended_symbols` lists a symbol that stopped before the starts. Engine gate green.
+
+**Next.** Rebuild the acceptance minutes with the fixed builder, rerun the six sets, then the design of the first study (gate 3).
+
 ## 2026-12-26 -- fp1 fifth round: delisting tolerance, slippage, dropped triggers
 
 **Changed.** Workspace 0.2.29. A symbol counts as stopped (`docs/FIRST_PASSAGE.md` 3.10) only when its last 1h bar ends more than `stale_close_hours` before the data does, so a store that only lags is not closed; `meta.json` lists the stopped symbols with the open time of their last 1h bar (`ended_symbols`), for the data build to confirm against the public archive. Stale and delisting closes pay the slippage of 3.6, and their fills carry the new `Reason::StaleClose`. A trigger whose symbol has no bars at all is counted, as one without a 1h bar in its due hour already was, in `dropped_triggers`. FIRST_PASSAGE sections 2, 3, 4.2, 8, 9 and 11 take the fifth round of the rules, section 12 the closing run after the 3.10 close. Why: the gate-2 ruling on the acceptance sets.
@@ -30,7 +38,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** Workspace 0.2.26. A trigger is pending only while an earlier accepted trigger of its symbol is not yet due (`due_ts >= ts`), whatever the slots (`docs/FIRST_PASSAGE.md` 9.5). A held symbol whose bars end before the data does is closed at its last close at the start of the next hour (3.10), as the exchange settles a delisted contract; `stale_close_hours` covers gaps only. A bar whose adverse fills are all margin-rejected openings is matched again without them, so its take-profits fill (3.5, 3.7), in the minute walk and on hour bars. `pbtb-bt fp-run --fills <dir>` writes every run's fills. `FIRST_PASSAGE.md` gains the fourth-round rules and section 12 (differences from the reference engine).
 
-**Verified.** Three new sim tests and the fp-run test; engine gate green. Acceptance set A closing run (204 Mondays) against the aligned reference engine: same class 192/194 at day 90 and 181/181 at day 180; no bar of set A took a profit after a rejected add.
+**Verified.** Three new sim tests and the fp-run test; engine gate green. Acceptance set A closing run (204 Mondays) against the aligned reference engine: same class 192/194 at day 90 and 181/181 at day 180; no bar of set A took a profit after a rejected add. The acceptance closed later, at 0.2.29 on complete minutes (`FIRST_PASSAGE.md` 12).
 
 **Next.** The other acceptance sets at the same step.
 
@@ -40,7 +48,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Verified.** Unit tests: a trial over two starts and two seeds answers `fp.bear.d30` and `fp.all.d30` (doubled 1, n 2), leaves out the 90-day cell the data cannot complete, counts entries and provisional runs, and writes its runs file and meta; an unknown split and a bad pointer are errors; overlapping splits and an unknown split name are refused.
 
-**Next.** Mark S. data (tiers, funding, trigger file) on the PC and the acceptance runs against the old simulators; differences a declared definition does not explain go to Fable.
+**Next.** The copied short leader's data (tiers, funding, trigger file) on the PC and the acceptance runs against the old simulators; differences a declared definition does not explain go to Fable.
 
 ## 2026-12-26 -- spike entries from a trigger file in the backtest
 
@@ -84,13 +92,13 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** Workspace 0.2.19. On paper a trigger is due `delay_seconds` after the `check_seconds` mark its snapshot was taken for, not after the millisecond the snapshot answered; a real account, whose passes are off the marks, keeps counting from the pass. Why: day-1 reconciliation (extraction thread) found that with the answer's own time, a check two marks on came due only if it answered later than the trigger did, so about half the entries waited a third mark (TRUST 8.97 s, INIT 6.05 s). The replay and the live paper then drift apart by a snapshot.
 
-**Verified.** Unit test: a trigger answered 91 ms past its mark is due two marks on. Husky VVV compat identical.
+**Verified.** Unit test: a trigger answered 91 ms past its mark is due two marks on. Compat backtest of an existing long ladder identical.
 
 ## 2026-12-25 -- real accounts take spike entries and exchange-side stops
 
 **Changed.** Workspace 0.2.18. `engine-live` on a real key no longer refuses `entry.spike`, `exit.scale_out` or `exit.stop_loss`. Spike signals run through `SpikeDesk`, shared with paper, so both judge the same snapshots alike. The stop rests on Bybit as a conditional market order per held position; a price past it for 5 s with the position still held closes it at the market. `pb-exchange-bybit` gains `create_stops` / `fetch_stops` (defaults refuse). Still refused live: `add_mode: scan`, band / pullback, no symbols without spike. Why: a candidate spike rule has to be able to run on a real account; whether it gets real money is decided after a paper comparison.
 
-**Verified.** Fake-exchange tests: a spike opens at the market, its first part and stop are placed, the stop follows the held size, a triggered stop flattens and cancels the rest, a stop that did not fire is backed by a market close, nothing opens while the exchange differs. Husky VVV backtest compat identical.
+**Verified.** Fake-exchange tests: a spike opens at the market, its first part and stop are placed, the stop follows the held size, a triggered stop flattens and cancels the rest, a stop that did not fire is backed by a market close, nothing opens while the exchange differs. Compat backtest of an existing long ladder identical.
 
 **Next.** Paper first; no bot has `live.real_money` with these rules.
 
@@ -136,17 +144,17 @@ Newest entry first: what changed, what was verified, next action.
 
 Backtest numbers from before this entry are void when their window holds such a crash (2026-08-22 05:10 UTC on ONDO is one).
 
-**Verified.** Unit tests for both rules and the curve. The original Husky VVV config on 1m candles, 2026-10-20 to 12-03: fills and hourly equity identical to the version before.
+**Verified.** Unit tests for both rules and the curve. An existing long-ladder config on 1m candles over six weeks: fills and hourly equity identical to the version before.
 
 **Next.** Paper has no leverage limit and checks liquidation hourly: decide whether it follows.
 
 ## 2026-12-24 -- spike symbol table, cooldown and log
 
-**Changed.** Workspace 0.2.10. `symbol_table.json` takes the extraction thread's format (`circ_ratio`, `circ_fd`, `ath`, `copy_trading` as `both`/…, `crypto`); `entry.spike` gains `circulating`, `crypto_only` and `loss_cooldown_hours`, and its all-time high is the higher of the table's and the highest snapshot seen. `Account.last_loss_exit_ms` is new in the saved account (default empty). `min_below_ath` and `copy_trading_only` change meaning under config v1; no shipped config uses `entry.spike` yet, so v1 stays. Paper writes every jump and its outcome, with the best bid and ask, to `engine_spikes/`. Why: the Mark S. replica and its stop variant need these, and the spread at trigger and fill calibrates the replay's slippage.
+**Changed.** Workspace 0.2.10. `symbol_table.json` takes the extraction thread's format (`circ_ratio`, `circ_fd`, `ath`, `copy_trading` as `both`/…, `crypto`); `entry.spike` gains `circulating`, `crypto_only` and `loss_cooldown_hours`, and its all-time high is the higher of the table's and the highest snapshot seen. `Account.last_loss_exit_ms` is new in the saved account (default empty). `min_below_ath` and `copy_trading_only` change meaning under config v1; no shipped config uses `entry.spike` yet, so v1 stays. Paper writes every jump and its outcome, with the best bid and ask, to `engine_spikes/`. Why: the copied short leader's replica and its stop variant need these, and the spread at trigger and fill calibrates the replay's slippage.
 
 **Verified.** Unit tests per rule, the cooldown and the log.
 
-**Next.** Build the image, start the two Mark S. paper bots, compare with the daily replay in `bybit_copytrade/extract/Mark_S/paper_replay/`.
+**Next.** Build the image, start the two spike paper bots, compare with the daily replay.
 
 ## 2026-12-24 -- spike entries and scale-out exits
 
@@ -154,7 +162,7 @@ Backtest numbers from before this entry are void when their window holds such a 
 
 **Verified.** Unit tests for the watch, the rules, sizing, the parts and the re-add, and a paper test from snapshots to the fill and its first part.
 
-**Next.** Build the engine image, measure the paper bot's CPU and memory with the whole-market snapshots, start a Mark S. paper bot, compare its fills with the reference replay of the same days.
+**Next.** Build the engine image, measure the paper bot's CPU and memory with the whole-market snapshots, start a spike paper bot, compare its fills with the reference replay of the same days.
 
 ## 2026-12-23 -- trailing exit on closes and a recent high
 
@@ -190,9 +198,9 @@ Backtest numbers from before this entry are void when their window holds such a 
 
 ## 2026-12-23 -- moving-average bands, timed exits, entry cadence
 
-**Changed.** Workspace 0.2.4, new optional strategy fields (none changes an existing config): `intraday.bar_minutes`, `entry.band`, `entry.cadence_minutes`, `exit.timed` with `exit.timed_step_minutes`, and per symbol `leg_distances`, `entry_band`, `timed_exits` (`docs/DESIGN.md`, Decision step). `Position.last_fill_ms` and `Account.closes` are new in the saved account and default when absent. Why: two copied Bybit leaders need them. Ever-Gain rests entries at a fraction under a 15m average, takes a smaller profit as the position ages and finally closes at another 15m average; Husky-Hamsters reopens at 5-minute marks. Their fitted values stay in the bots' runtime configs.
+**Changed.** Workspace 0.2.4, new optional strategy fields (none changes an existing config): `intraday.bar_minutes`, `entry.band`, `entry.cadence_minutes`, `exit.timed` with `exit.timed_step_minutes`, and per symbol `leg_distances`, `entry_band`, `timed_exits` (`docs/DESIGN.md`, Decision step). `Position.last_fill_ms` and `Account.closes` are new in the saved account and default when absent. Why: two copied Bybit leaders need them. One rests entries at a fraction under a 15m average, takes a smaller profit as the position ages and finally closes at another 15m average; the other reopens at 5-minute marks. Their fitted values stay in the bots' runtime configs.
 
-**Verified.** Unit tests in core, backtest and paper. Backtest on Binance 1m, 2026-09-23..12-22, against the leaders' own fills (same symbol, within 30 min and 0.5%, F1 of entry / add / exit): Ever-Gain on 16 symbols with parameters fitted on the first 60% of each symbol's trades, 0.76 / 0.57 / 0.58 on the rest; Husky-Hamsters on HYPE 0.78 / 0.82 / 0.79 on its last 40%.
+**Verified.** Unit tests in core, backtest and paper. Backtest on Binance 1m against the two leaders' own fills (same symbol, within 30 min and 0.5%, F1 of entry / add / exit), parameters fitted on the earlier part of their trades and scored on the rest.
 
 **Next.** Rebuild the engine image, start one paper bot per leader, and recount the overlap on fills made after 12-23.
 

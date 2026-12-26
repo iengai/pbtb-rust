@@ -1586,11 +1586,11 @@ mod tests {
             "version": 1, "name": "t", "side": "short",
             "features": {}, "universe": {}, "score": { "terms": [] },
             "entry": { "top_n": 1, "spike": {
-                "rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6,
-                "min_circulating_ratio": 0.6 } },
-            "ladder": { "initial": { "balance_fraction": 0.12 }, "max_legs": 1 },
-            "exit": { "scale_out": { "step": 0.03, "parts": 3, "readd": 0.02 } },
-            "risk": { "max_positions": 8 }
+                "rise": 0.12, "window_seconds": 540, "check_seconds": 2, "delay_seconds": 4,
+                "min_circulating_ratio": 0.7 } },
+            "ladder": { "initial": { "balance_fraction": 0.15 }, "max_legs": 1 },
+            "exit": { "scale_out": { "step": 0.025, "parts": 2, "readd": 0.015 } },
+            "risk": { "max_positions": 6 }
         });
         let cfg = StrategyConfig::from_json(&v.to_string()).unwrap();
         let mut t = PaperTrader::new(cfg, PaperParams::default());
@@ -1799,14 +1799,14 @@ mod tests {
         let f = &fills[0];
         assert_eq!((f.symbol.as_str(), f.ts), ("A", now + 6_000));
         assert!(
-            (f.qty * 1.3 - 12.0).abs() < 1e-9,
-            "12% of the balance at 1.3"
+            (f.qty * 1.3 - 15.0).abs() < 1e-9,
+            "15% of the balance at 1.3"
         );
         assert_eq!(state.resting.len(), 1);
         let tp = &state.resting[0];
-        assert!(tp.reduce_only && (tp.qty * 3.0 - f.qty).abs() < 1e-9);
+        assert!(tp.reduce_only && (tp.qty * 2.0 - f.qty).abs() < 1e-9);
         assert!(
-            matches!(tp.kind, OrderKind::Limit { price } if (price - f.price * 0.97).abs() < 1e-9)
+            matches!(tp.kind, OrderKind::Limit { price } if (price - f.price * 0.975).abs() < 1e-9)
         );
         assert!(!settled_by(
             &state.account,
@@ -1823,7 +1823,7 @@ mod tests {
         let bars = BTreeMap::from([("A".to_string(), vec![bar(next, 1.3, 1.0)])]);
         let fills = t.on_minute_bars(&mut state, &bars);
         assert_eq!(fills.len(), 1);
-        assert!((fills[0].price - price * 0.97).abs() < 1e-9);
+        assert!((fills[0].price - price * 0.975).abs() < 1e-9);
         assert_eq!(fills[0].ts, next);
     }
 }

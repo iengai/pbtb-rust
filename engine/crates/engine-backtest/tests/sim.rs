@@ -305,13 +305,25 @@ fn a_symbol_whose_bars_end_before_the_data_is_closed_at_the_next_hour() {
     assert!((close.price - 90.0 * 1.01).abs() < 1e-9);
     assert!((close.fee - close.qty * close.price * 0.001).abs() < 1e-9);
     assert_eq!(r.stale_closes, 1);
+    assert_eq!(r.gap_hours, 0);
 
     // Data that runs on for less than the stale limit after A's last bar
-    // may only lag: A is not treated as stopped.
+    // may only lag: A is not treated as stopped, and each held hour after
+    // its last bar is a gap.
     let d = with_b(20);
     assert!(ended_symbols(&d, p.stale_close_hours).is_empty());
     let r = run(&c, &d, &p).unwrap();
     assert_eq!(r.stale_closes, 0);
+    assert_eq!(r.gap_hours, 5);
+
+    // A last bar that ends exactly the limit before the data end is not
+    // treated as stopped; one hour more and it is.
+    let limit = p.stale_close_hours as i64;
+    assert!(ended_symbols(&with_b(limit + 4), p.stale_close_hours).is_empty());
+    assert_eq!(
+        ended_symbols(&with_b(limit + 5), p.stale_close_hours),
+        vec![("A", 3 * HOUR_MS)]
+    );
 }
 
 #[test]
@@ -1255,7 +1267,7 @@ fn a_fixed_warm_up_ignores_older_bars() {
 
 fn spike_cfg(spike: serde_json::Value, exit: serde_json::Value) -> StrategyConfig {
     let mut s =
-        json!({ "rise": 0.1, "window_seconds": 600, "check_seconds": 3, "delay_seconds": 6 });
+        json!({ "rise": 0.12, "window_seconds": 540, "check_seconds": 2, "delay_seconds": 4 });
     s.as_object_mut()
         .unwrap()
         .extend(spike.as_object().unwrap().clone());
