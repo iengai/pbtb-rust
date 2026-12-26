@@ -249,6 +249,9 @@ side) is skipped and counted.
   reads, run-up and minute-bar reads, and `engine_spikes/` lines) and opens
   due symbols at the market from that pass's prices; leverage and cross
   margin are set on a symbol when it first opens.
+  The start's bar reads take minutes, so a pass does about 3 s of them and
+  the account and its orders are followed in between; no spike opens until
+  they are done.
 - Refused at start: `ladder.add_mode: scan`, an entry band or pullback, a
   strategy that names no symbols and has no `entry.spike`.
 
@@ -360,7 +363,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   a jump standing at the start never triggers, and a symbol the table
   refuses watches from snapshots only. `max_runup` likewise reads its span
   of hour bars at the start for the same symbols, so a start under it
-  takes about a quarter second per symbol before it watches; the oldest
+  takes about a quarter second per symbol before it watches (longer on a
+  real account, which is followed in between); the oldest
   hour of the span counts once wholly inside it. A symbol that starts
   passing the table after the start (it is reloaded hourly) has only the
   snapshots since the start until it triggers: its hour bars are read

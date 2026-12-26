@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-26 -- a real account is followed during the start's reads
+
+**Changed.** Workspace 0.2.27. Under `entry.spike` a real account's start reads the run-up hours and the last window of minutes in parts of about 3 s, one per pass, so fills are taken into the account and take-profits, re-adds and stops follow them meanwhile; each pass takes the held symbols' prices from a snapshot, without which a new position gets no stop. The reads were one block of 5 to 6 minutes inside the first pass. Entries still wait for the end of the reads, which take somewhat longer in all. Paper reads in one block as before: it matches the minutes closed meanwhile afterwards. Why: at a restart with positions on 12-26 a take-profit filled at once, and its re-add stayed on the exchange for 5 minutes, where a fill would have reopened the position without a stop.
+
+**Verified.** A pass over a fake account and a local market server: the first pass leaves reads to do, a position filled at the start gets its stop in the second pass, before the reads go on, and the reads end with every symbol read and no entry sent before.
+
+**Next.** Image, a paper restart on it, then the real account at a restart its owner chooses; time its start and look for a fill handled during the reads.
+
 ## 2026-12-26 -- fp1 corrections from acceptance set A
 
 **Changed.** Workspace 0.2.26. A trigger is pending only while an earlier accepted trigger of its symbol is not yet due (`due_ts >= ts`), whatever the slots (`docs/FIRST_PASSAGE.md` 9.5). A held symbol whose bars end before the data does is closed at its last close at the start of the next hour (3.10), as the exchange settles a delisted contract; `stale_close_hours` covers gaps only. A bar whose adverse fills are all margin-rejected openings is matched again without them, so its take-profits fill (3.5, 3.7), in the minute walk and on hour bars. `pbtb-bt fp-run --fills <dir>` writes every run's fills. `FIRST_PASSAGE.md` gains the fourth-round rules and section 12 (differences from the reference engine).

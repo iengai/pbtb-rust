@@ -3,8 +3,8 @@
 //! symbols near a jump, and the hour bars of a late symbol. Paper and real
 //! accounts read the same way.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use engine_core::domain::market::{HOUR_MS, MINUTE_MS, Ms};
 use engine_core::domain::spike::{SymbolFacts, Ticker, refusal, static_refusal};
@@ -12,12 +12,16 @@ use engine_core::domain::strategy::SpikeEntry;
 use engine_live::bybit::{BybitPublic, Interval, REQUEST_GAP};
 use engine_live::spike_desk::SpikeDesk;
 use engine_live::store::{self, ObjectStore};
+use tokio::time::timeout;
 
 /// A completed minute is read this long after it closes.
 const SETTLE_MS: Ms = 5_000;
 /// Wait after each answer of the start's hour- and minute-bar reads, so they come at
 /// least this far apart.
 pub const SEED_GAP: Duration = Duration::from_millis(250);
+/// The longest one symbol of the start's reads may hold up a step whose
+/// limit is shorter.
+const SYMBOL_LIMIT: Duration = Duration::from_secs(5);
 
 /// Reloads the symbol table; a missing or unreadable one keeps the last
 /// loaded.
@@ -47,39 +51,77 @@ pub fn start_symbols<'a>(
         .collect()
 }
 
-/// Once per process: `max_runup`'s span of hour bars, then, under
-/// `minute_lows_above`, the last window of minute bars, which seeds the
-/// watch. Each read is followed by `SEED_GAP`: the exchange's limit is per
-/// IP, shared with every bot behind the NAT.
-pub async fn start_reads(
-    market: &BybitPublic,
-    desk: &mut SpikeDesk,
-    spec: &SpikeEntry,
-    symbols: &[String],
-    now: impl Fn() -> Ms,
-) -> bool {
-    let read =
-        !desk.runup.is_read() || (spec.minute_lows_above.is_some() && !desk.watch.is_seeded());
-    if !desk.runup.is_read() {
-        if let Some(r) = spec.max_runup {
-            add_runup_hours(market, desk, symbols, now(), r.span(), SEED_GAP).await;
+/// The start's reads, once per process: `max_runup`'s span of hour bars,
+/// then, under `minute_lows_above`, the last window of minute bars, which
+/// seeds the watch. Each read is followed by `SEED_GAP`: the exchange's
+/// limit is per IP, shared with every bot behind the NAT.
+#[derive(Default)]
+pub struct StartReads {
+    /// The symbols of the read under way still to do.
+    left: Option<VecDeque<String>>,
+}
+
+impl StartReads {
+    /// Reads on for about `limit`, at least one symbol, over `symbols` as
+    /// they stand when a read begins. A symbol too slow to read counts as
+    /// failed. Returns whether any read was still to do on entry: nothing
+    /// may open on snapshots or an account older than the reads.
+    pub async fn step(
+        &mut self,
+        market: &BybitPublic,
+        desk: &mut SpikeDesk,
+        spec: &SpikeEntry,
+        symbols: &[String],
+        now: impl Fn() -> Ms,
+        limit: Duration,
+    ) -> bool {
+        let began = Instant::now();
+        let slow = limit.max(SYMBOL_LIMIT);
+        let hours = !desk.runup.is_read();
+        let minutes = spec.minute_lows_above.is_some() && !desk.watch.is_seeded();
+        if hours {
+            if let Some(r) = spec.max_runup {
+                let left = self.left.get_or_insert_with(|| symbols.to_vec().into());
+                while let Some(s) = left.pop_front() {
+                    let one = std::slice::from_ref(&s);
+                    let read = add_runup_hours(market, desk, one, now(), r.span(), SEED_GAP);
+                    if timeout(slow, read).await.is_err() {
+                        tracing::warn!("hour bars {s}: too slow");
+                    }
+                    if began.elapsed() >= limit {
+                        return true;
+                    }
+                }
+                self.left = None;
+                tracing::info!(
+                    symbols = symbols.len(),
+                    days = r.days,
+                    "spike watch read the run-up span of hour bars"
+                );
+            }
+            desk.runup.mark_read();
+        }
+        if minutes {
+            let left = self.left.get_or_insert_with(|| symbols.to_vec().into());
+            while let Some(s) = left.pop_front() {
+                let one = std::slice::from_ref(&s);
+                let read = add_minute_lows(market, desk, spec, one, now(), SEED_GAP);
+                if timeout(slow, read).await.is_err() {
+                    tracing::warn!("minute bars {s}: too slow");
+                }
+                if began.elapsed() >= limit {
+                    return true;
+                }
+            }
+            self.left = None;
+            desk.watch.seed();
             tracing::info!(
                 symbols = symbols.len(),
-                days = r.days,
-                "spike watch read the run-up span of hour bars"
+                "spike watch read the last window of minute bars"
             );
         }
-        desk.runup.mark_read();
+        hours || minutes
     }
-    if spec.minute_lows_above.is_some() && !desk.watch.is_seeded() {
-        add_minute_lows(market, desk, spec, symbols, now(), SEED_GAP).await;
-        desk.watch.seed();
-        tracing::info!(
-            symbols = symbols.len(),
-            "spike watch read the last window of minute bars"
-        );
-    }
-    read
 }
 
 /// Under `minute_lows_above`, the minute bars of the symbols that far above

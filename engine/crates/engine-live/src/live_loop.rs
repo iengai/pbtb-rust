@@ -17,7 +17,7 @@ use engine_live::store::{self, ObjectStore};
 use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
 use pb_exchange_bybit::{ExchangeClient, ExchangeError};
 
-use crate::spike_feed;
+use crate::spike_feed::{self, StartReads};
 use crate::{
     EXIT_BAD_CONFIG, EXIT_CANNOT_START, EXIT_KEY_REFUSED, EXIT_WIPED_OUT, HourSink, append_lines,
     fail, feed_hours, now_ms, record,
@@ -26,8 +26,12 @@ use crate::{
 /// The pause between two passes: how long a filled add waits for its new
 /// take-profit.
 const PASS: Duration = Duration::from_secs(3);
-/// The pause after a market order, whose fill decides what rests.
-const AFTER_MARKET: Duration = Duration::from_millis(500);
+/// How long one pass gives the start's reads, which take minutes: the
+/// account is read and its orders follow in between.
+const START_READS: Duration = Duration::from_secs(3);
+/// The pause after a market order, whose fill decides what rests, and
+/// between two parts of the start's reads.
+const SOON: Duration = Duration::from_millis(500);
 /// A minute is read this long after it closes, so the exchange has it.
 const SETTLE_MS: Ms = 2_000;
 /// The longest one symbol's candles may take.
@@ -83,11 +87,20 @@ pub async fn run(
     let mut fed_to = 0;
     let mut refusals = 0;
     let mut desk = SpikeDesk::default();
+    let mut reads = StartReads::default();
     if trader.cfg.entry.spike.is_some() {
         spike_feed::load_facts(store, &mut desk).await;
     }
     loop {
-        let pass = pass(&market, &mut trader, &mut desk, store, warmup, &mut fed_to);
+        let pass = pass(
+            &market,
+            &mut trader,
+            &mut desk,
+            &mut reads,
+            store,
+            warmup,
+            &mut fed_to,
+        );
         let pause = match pass.await {
             Ok(pause) => {
                 refusals = 0;
@@ -167,6 +180,7 @@ async fn pass(
     market: &BybitPublic,
     trader: &mut LiveTrader,
     desk: &mut SpikeDesk,
+    reads: &mut StartReads,
     store: &dyn ObjectStore,
     warmup: Ms,
     fed_to: &mut Ms,
@@ -209,18 +223,21 @@ async fn pass(
     if minute {
         save(store, trader).await;
     }
-    // After the orders: the start's reads take minutes.
-    let opened = watch_spikes(market, trader, desk, store).await?;
-    Ok(if sent || opened { AFTER_MARKET } else { PASS })
+    // After the orders, which its reads would hold up.
+    let soon = watch_spikes(market, trader, desk, reads, store).await?;
+    Ok(if sent || soon { SOON } else { PASS })
 }
 
 /// `entry.spike`, once per pass: a whole-market snapshot; the held symbols
-/// take its prices, and the jumps due open at the market. The first pass
-/// reads the start's bars first. Returns whether an entry was sent.
+/// take its prices, and the jumps due open at the market. The first passes
+/// read a part each of the start's bars instead of watching. Returns whether
+/// the next pass comes soon: an entry was sent, or the start's reads were at
+/// work.
 async fn watch_spikes(
     market: &BybitPublic,
     trader: &mut LiveTrader,
     desk: &mut SpikeDesk,
+    reads: &mut StartReads,
     store: &dyn ObjectStore,
 ) -> Result<bool, ExchangeError> {
     let Some(spec) = trader.cfg.entry.spike.clone() else {
@@ -228,10 +245,6 @@ async fn watch_spikes(
     };
     let held: BTreeSet<String> = trader.state.account.positions.keys().cloned().collect();
     let symbols = spike_feed::start_symbols(&spec, &desk.facts, trader.listed(), &held);
-    if spike_feed::start_reads(market, desk, &spec, &symbols, now_ms).await {
-        // They take minutes: the account is read again before anything opens.
-        return Ok(false);
-    }
     let tickers = match market.tickers().await {
         Ok(t) => t,
         Err(e) => {
@@ -247,6 +260,12 @@ async fn watch_spikes(
         .collect();
     let prices: BTreeMap<String, f64> = listed.iter().map(|(s, t)| (s.clone(), t.price)).collect();
     trader.on_prices(&prices);
+    if reads
+        .step(market, desk, &spec, &symbols, now_ms, START_READS)
+        .await
+    {
+        return Ok(true);
+    }
     spike_feed::read_near_jumps(
         market,
         desk,
@@ -315,3 +334,6 @@ fn heartbeat(trader: &LiveTrader) {
         "[heartbeat]"
     );
 }
+
+#[cfg(test)]
+mod tests;
