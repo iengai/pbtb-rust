@@ -9,7 +9,8 @@ pub struct EcsConfig {
     /// `<major>[<runtime>]=<task-def arn>` pairs, comma-separated
     /// (`7=arn:…,8=arn:…,8rs=arn:…`). A bare major (or a `py` suffix) is the
     /// Python passivbot image; `rs` is the pb-runner image of the same line,
-    /// `rs-paper` the one a line before 9 keeps for paper bots. A
+    /// `rs-paper` the one only the line's paper bots launch on (`pbtb1-paper`
+    /// on the self-built engine's line). A
     /// bot launches on the entry matching its config's `config_version` major
     /// and its own `runtime` attribute — see `usecase::EngineTaskDefinitions`,
     /// which parses this at process start so a bad table fails boot rather than

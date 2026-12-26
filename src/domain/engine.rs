@@ -184,10 +184,11 @@ impl EngineLine {
         matches!(self, Self::Passivbot(_))
     }
 
-    /// Whether the line's paper bots launch on an image of their own. Before
-    /// passivbot v9 the Python image has no paper account, and the pb-runner
-    /// image is a tag live bots re-pull on every start, which a build made for
-    /// paper bots must not reach.
+    /// Whether the line's paper bots launch only on an image of their own.
+    /// Before passivbot v9 the Python image has no paper account, and the
+    /// pb-runner image is a tag live bots re-pull on every start, which a build
+    /// made for paper bots must not reach. A later line may register a paper
+    /// image too, and runs its paper bots on the shared one without it.
     pub fn keeps_paper_apart(self) -> bool {
         matches!(self, Self::Passivbot(v) if v.major() < 9)
     }

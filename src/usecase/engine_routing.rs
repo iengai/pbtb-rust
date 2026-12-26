@@ -10,23 +10,29 @@ use std::sync::Arc;
 
 /// One image a bot can launch on: a passivbot line on one runtime, or a line
 /// of the self-built engine, which has a single image per line.
-/// `PassivbotPaper` is the pb-runner image a line keeps for paper bots alone.
+/// The `Paper` ones are the images a line keeps for paper bots alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ImageKey {
     Passivbot(u32, Runtime),
     PassivbotPaper(u32),
     Pbtb(u32),
+    PbtbPaper(u32),
 }
 
-/// Suffix of the key of a line's paper-only pb-runner image: `8rs-paper`.
-const PAPER_SUFFIX: &str = "rs-paper";
+/// Ends the key of a paper-only image: `8rs-paper`, `pbtb1-paper`.
+const PAPER_SUFFIX: &str = "-paper";
 
 impl ImageKey {
     /// `8` -> passivbot (8, Py); `8py` -> (8, Py); `8rs` -> (8, Rs);
     /// `8rs-paper` -> line 8's paper-only pb-runner image;
-    /// `pbtb1` -> self-built engine line 1. Anything else is an error: a typo
-    /// in the table must never silently register a line.
+    /// `pbtb1` -> self-built engine line 1, `pbtb1-paper` its paper-only
+    /// image. Anything else is an error: a typo in the table must never
+    /// silently register a line.
     fn parse(key: &str) -> Result<Self> {
+        let (key, paper) = match key.strip_suffix(PAPER_SUFFIX) {
+            Some(key) => (key, true),
+            None => (key, false),
+        };
         if let Some(major) = key.strip_prefix(PBTB_ENGINE) {
             let major: u32 = major
                 .parse()
@@ -34,35 +40,49 @@ impl ImageKey {
             if major == 0 {
                 return Err(anyhow!("engine major must be positive"));
             }
-            return Ok(Self::Pbtb(major));
+            return Ok(if paper {
+                Self::PbtbPaper(major)
+            } else {
+                Self::Pbtb(major)
+            });
         }
         let digits_end = key.find(|c: char| !c.is_ascii_digit()).unwrap_or(key.len());
         let (digits, suffix) = key.split_at(digits_end);
         let major: u32 = digits.parse().context("engine major is not a number")?;
-        if suffix == PAPER_SUFFIX {
-            let key = Self::PassivbotPaper(major);
-            if !key.line().keeps_paper_apart() {
-                return Err(anyhow!("line {major} has no separate image for paper bots"));
-            }
-            return Ok(key);
-        }
         let runtime = if suffix.is_empty() {
             Runtime::default()
         } else {
             suffix.parse::<Runtime>()?
         };
+        if paper {
+            if runtime != Runtime::Rs {
+                return Err(anyhow!("a paper-only passivbot image is a pb-runner one"));
+            }
+            return Ok(Self::PassivbotPaper(major));
+        }
         Ok(Self::Passivbot(major, runtime))
     }
 
-    /// What a launch looks up. The bot's runtime only matters on a passivbot
-    /// line, and not for a paper bot the line keeps apart.
-    fn of(line: EngineLine, runtime: Runtime, paper: bool) -> Self {
+    /// The line's shared image: what a bot with an exchange account launches
+    /// on, and a paper bot with no paper-only image to take. The runtime only
+    /// matters on a passivbot line.
+    fn shared(line: EngineLine, runtime: Runtime) -> Self {
         match line {
-            EngineLine::Passivbot(v) if paper && line.keeps_paper_apart() => {
-                Self::PassivbotPaper(v.major())
-            }
             EngineLine::Passivbot(v) => Self::Passivbot(v.major(), runtime),
             EngineLine::Pbtb(m) => Self::Pbtb(m),
+        }
+    }
+
+    /// The key of the paper-only image for a paper bot, registered or not.
+    /// `None` for a `py` bot on a line whose Python image has a paper account:
+    /// that image serves it.
+    fn paper(line: EngineLine, runtime: Runtime) -> Option<Self> {
+        match line {
+            EngineLine::Passivbot(v) if line.keeps_paper_apart() || runtime == Runtime::Rs => {
+                Some(Self::PassivbotPaper(v.major()))
+            }
+            EngineLine::Passivbot(_) => None,
+            EngineLine::Pbtb(m) => Some(Self::PbtbPaper(m)),
         }
     }
 
@@ -71,22 +91,23 @@ impl ImageKey {
             Self::Passivbot(m, _) | Self::PassivbotPaper(m) => {
                 EngineLine::Passivbot(crate::domain::EngineVersion::new(m))
             }
-            Self::Pbtb(m) => EngineLine::Pbtb(m),
+            Self::Pbtb(m) | Self::PbtbPaper(m) => EngineLine::Pbtb(m),
         }
     }
 }
 
 /// `v8` for the Python image, `v8rs` for pb-runner, `v8rs-paper` for its
-/// paper-only image, `pbtb1` for the self-built engine: the table's own key
-/// syntax (with a `v` on passivbot lines), so a message names the entry the
-/// operator has to add.
+/// paper-only image, `pbtb1` and `pbtb1-paper` for the self-built engine: the
+/// table's own key syntax (with a `v` on passivbot lines), so a message names
+/// the entry the operator has to add.
 impl std::fmt::Display for ImageKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Passivbot(m, Runtime::Py) => write!(f, "v{m}"),
             Self::Passivbot(m, rt) => write!(f, "v{m}{rt}"),
-            Self::PassivbotPaper(m) => write!(f, "v{m}{PAPER_SUFFIX}"),
+            Self::PassivbotPaper(m) => write!(f, "v{m}{}{PAPER_SUFFIX}", Runtime::Rs),
             Self::Pbtb(m) => write!(f, "{PBTB_ENGINE}{m}"),
+            Self::PbtbPaper(m) => write!(f, "{PBTB_ENGINE}{m}{PAPER_SUFFIX}"),
         }
     }
 }
@@ -99,7 +120,8 @@ impl std::fmt::Display for ImageKey {
 /// A passivbot key is `<major>[<runtime>]`: a bare major is the Python
 /// passivbot image (`py` may be spelled out), `rs` is the pb-runner image of
 /// the same line, `rs-paper` the pb-runner image only the line's paper bots
-/// launch on. `pbtb<major>` is a line of the self-built engine.
+/// launch on. `pbtb<major>` is a line of the self-built engine, and
+/// `pbtb<major>-paper` the image only its paper bots launch on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineTaskDefinitions {
     by_key: BTreeMap<ImageKey, String>,
@@ -113,7 +135,9 @@ impl EngineTaskDefinitions {
                 .split_once('=')
                 .ok_or_else(|| anyhow!("entry {entry:?} is not <key>=<task-def arn>"))?;
             let key = ImageKey::parse(key.trim()).with_context(|| {
-                format!("engine key in {entry:?} is not <major>[py|rs|rs-paper] or pbtb<major>")
+                format!(
+                    "engine key in {entry:?} is not <major>[py|rs|rs-paper] or pbtb<major>[-paper]"
+                )
             })?;
             let arn = arn.trim();
             if arn.is_empty() {
@@ -134,14 +158,19 @@ impl EngineTaskDefinitions {
     /// error naming what is registered: a config must never fall back to some
     /// other engine, a bot set to pb-runner must never silently launch the
     /// Python image (or vice versa), and a paper bot must never launch from an
-    /// entry its line keeps for live bots.
+    /// entry its line keeps for live bots. Where the line has no such rule, a
+    /// paper bot takes the paper-only image if there is one, else the shared.
     pub fn resolve(
         &self,
         line: EngineLine,
         runtime: Runtime,
         paper: bool,
     ) -> Result<&str, DomainError> {
-        let key = ImageKey::of(line, runtime, paper);
+        let shared = ImageKey::shared(line, runtime);
+        let key = match ImageKey::paper(line, runtime).filter(|_| paper) {
+            Some(k) if line.keeps_paper_apart() || self.by_key.contains_key(&k) => k,
+            _ => shared,
+        };
         if let Some(arn) = self.by_key.get(&key) {
             if matches!(key, ImageKey::PassivbotPaper(_)) && runtime != Runtime::Rs {
                 return Err(DomainError::InvalidConfig(format!(
@@ -161,7 +190,7 @@ impl EngineTaskDefinitions {
                  image registered as {key}, and there is none (registered: {})",
                 self.registered()
             )
-        } else if line_registered {
+        } else if line_registered && line.has_runtimes() {
             format!(
                 "this bot is set to runtime `{runtime}` ({}), but no {runtime} image is \
                  registered for passivbot engine {line} (registered: {})",
@@ -200,8 +229,8 @@ pub struct LaunchTarget {
 /// Port: decide which task definition a bot must launch on. Both launch paths
 /// (the user's Run and the auto-restart) go through this so they can never
 /// disagree on the engine or the runtime. Takes the already-loaded bot: its
-/// `runtime` attribute and whether it is paper are part of the routing key on
-/// a passivbot line.
+/// `runtime` attribute picks the image on a passivbot line, and whether it is
+/// paper picks the line's paper-only image.
 #[async_trait]
 pub trait LaunchTargetResolver: Send + Sync {
     async fn resolve(&self, bot: &Bot) -> Result<LaunchTarget, DomainError>;
@@ -209,8 +238,8 @@ pub trait LaunchTargetResolver: Send + Sync {
 
 /// Routes by the bot's stored config and its runtime attribute: the config
 /// picks the engine line, `Bot::runtime` picks the image within a passivbot
-/// line (with `Bot::is_paper` on the lines that keep paper bots apart), the
-/// registered table picks the task definition.
+/// line, `Bot::is_paper` the line's paper-only image (required before v9, used
+/// where registered elsewhere), the registered table picks the task definition.
 pub struct EngineRoutedResolver {
     configs: Arc<dyn BotConfigRepository>,
     engines: EngineTaskDefinitions,
@@ -315,11 +344,13 @@ mod tests {
             "8-rs=arn",
             "8 rs=arn",
             "8-paper=arn",
-            "9rs-paper=arn",
+            "9-paper=arn",
             "8py-paper=arn",
             "8rspaper=arn",
             "8rs-paper=a,8rs-paper=b",
-            "pbtb1-paper=arn",
+            "pbtb1rs-paper=arn",
+            "pbtb0-paper=arn",
+            "pbtb1-paper-paper=arn",
             "pbtb=arn",
             "pbtb0=arn",
             "pbtbx=arn",
@@ -363,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn paper_bots_elsewhere_share_the_lines_entry() {
+    fn paper_bots_elsewhere_share_the_lines_entry_without_one() {
         let t = EngineTaskDefinitions::parse(PAPER_TABLE).unwrap();
         assert_eq!(t.resolve(pb(9), Runtime::Py, true).unwrap(), "arn:v9");
         assert_eq!(t.resolve(pb(9), Runtime::Rs, true).unwrap(), "arn:v9rs");
@@ -371,6 +402,30 @@ mod tests {
             t.resolve(EngineLine::Pbtb(1), Runtime::Py, true).unwrap(),
             "arn:pbtb1"
         );
+    }
+
+    #[test]
+    fn a_registered_paper_image_takes_the_lines_paper_bots_only() {
+        let t = EngineTaskDefinitions::parse(
+            "9=arn:v9,9rs=arn:v9rs,9rs-paper=arn:v9paper,pbtb1=arn:pbtb1,pbtb1-paper=arn:ppaper",
+        )
+        .unwrap();
+        assert_eq!(t.registered(), "v9, v9rs, v9rs-paper, pbtb1, pbtb1-paper");
+        assert_eq!(t.resolve(pb(9), Runtime::Rs, true).unwrap(), "arn:v9paper");
+        assert_eq!(t.resolve(pb(9), Runtime::Rs, false).unwrap(), "arn:v9rs");
+        assert_eq!(t.resolve(pb(9), Runtime::Py, true).unwrap(), "arn:v9");
+        for rt in Runtime::ALL {
+            let engine = EngineLine::Pbtb(1);
+            assert_eq!(t.resolve(engine, rt, true).unwrap(), "arn:ppaper");
+            assert_eq!(t.resolve(engine, rt, false).unwrap(), "arn:pbtb1");
+        }
+        // A paper image alone serves no bot with an exchange account.
+        let t = EngineTaskDefinitions::parse("pbtb1-paper=arn,9rs-paper=arn").unwrap();
+        let err = t
+            .resolve(EngineLine::Pbtb(1), Runtime::Py, false)
+            .unwrap_err();
+        assert!(err.to_string().contains("needs engine pbtb1"), "{err}");
+        assert!(t.resolve(pb(9), Runtime::Rs, false).is_err());
     }
 
     #[test]
