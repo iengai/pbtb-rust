@@ -597,6 +597,7 @@ mod tests {
             base,
             leader,
             data: BacktestData {
+                triggers: Vec::new(),
                 instruments: vec![Instrument {
                     symbol: "A".into(),
                     listed_ms: 0,

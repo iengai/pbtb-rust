@@ -158,6 +158,7 @@ fn serve(
             .cloned()
             .collect();
         Ok(BacktestData {
+            triggers: Vec::new(),
             instruments,
             bars,
             funding: BTreeMap::new(),
@@ -168,6 +169,7 @@ fn serve(
         base,
         leader,
         data: BacktestData {
+            triggers: Vec::new(),
             instruments,
             bars,
             funding: BTreeMap::new(),

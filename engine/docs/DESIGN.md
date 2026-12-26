@@ -111,6 +111,19 @@ whether it opened; and, on paper, once per position per run, the first snapshot 
 held symbol reached its resting stop (`stop`, with the trigger) or its
 `max_hold_hours` (`time_limit`). All carry the ticker's best bid and ask.
 
+The backtest has no snapshots: its jumps come from a trigger file
+(`BacktestData::triggers`, `pbtb-bt fp-run --triggers`,
+`docs/FIRST_PASSAGE.md` section 9). Each row is judged at the start of its
+minute with the same `refusal`, the row's price standing for the highest
+snapshot and the run-up low taken from the backtest's own 1h bars and the
+trigger hour's 1m candles; a held or pending symbol is skipped. A row that
+passes opens in the minute of its `due_ts`, after that minute's
+liquidation test and take-profits, through `spike_entries` at the row's
+`due_price` as taker with slippage and the first-leg jitter keyed by the
+trigger's time; its resting orders are placed at that minute's close. The
+run-up is not judged again at the due time, since the backtest's bars are
+complete when the trigger is judged.
+
 `exit.scale_out` closes a position in `parts` equal limits at `step`,
 `2 x step`, ... in favour of the average, each for its share of what is held
 then, the last for the rest; with `readd`, a limit at `readd` against the

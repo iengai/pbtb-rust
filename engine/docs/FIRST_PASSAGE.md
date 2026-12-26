@@ -377,7 +377,7 @@ Under pooling, runs are paired by (coin, start, seed) on the coins that both con
 comparison names those coins, and "a start that both have" means a start that both have on the same coin.
 A comparison without any pair prints n/a for every count and value, never 0.
 
-## 9. Entries from a trigger file (not yet implemented)
+## 9. Entries from a trigger file
 
 `entry.spike` reacts to second-level snapshots that the backtest does not have. Its entry events therefore
 come from a trigger file, and the backtest applies the shared filter and entry code to them.
@@ -414,7 +414,8 @@ Rules:
    definition: completed 1h bars and 1m bars before the trigger minute, within the configured number of
    days. Where the trigger hour has no 1m bars, the current hour is left out and the check is counted in
    `runup_checks_without_minutes`.
-4. The config's watch parameters must equal those in the file's meta. The backtest refuses otherwise, and
+4. The config's watch parameters must equal those in the file's meta (`watch.rise`,
+   `watch.window_seconds`, `watch.check_seconds`, `watch.delay_seconds`). The backtest refuses otherwise, and
    a search does not vary them.
 5. A trigger is judged at the start of the minute that contains `ts`, with the account as it stands after
    the previous minute. It is skipped if its symbol is held or already pending. Otherwise the shared

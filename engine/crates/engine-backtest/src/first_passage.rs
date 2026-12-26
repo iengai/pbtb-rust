@@ -37,6 +37,13 @@ pub fn jitter(seed: u64, symbol: &str, key_ms: Ms) -> f64 {
     (2.0 * u - 1.0) * JITTER_HALF_WIDTH
 }
 
+/// One run's cells in [`header`] order, and what its meta sums.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub cells: Vec<String>,
+    pub runup_checks_without_minutes: u64,
+}
+
 /// What a runs file says about every run of it.
 #[derive(Clone, Debug)]
 pub struct RunLabels {
@@ -62,8 +69,7 @@ pub fn header(horizon_max_days: i64) -> Vec<&'static str> {
 
 /// Runs `cfg` from `start_ms` for `labels.horizon_max_days` (or to the end
 /// of the data) with `base`'s simulation parameters and `seed`'s jitter,
-/// and returns the record's cells in [`header`] order. `base` must set
-/// `max_leverage` (3.7).
+/// and returns its record. `base` must set `max_leverage` (3.7).
 pub fn run_record(
     cfg: &StrategyConfig,
     data: &BacktestData,
@@ -72,7 +78,7 @@ pub fn run_record(
     start_ms: Ms,
     seed: u64,
     intrabar: Option<&dyn IntrabarSource>,
-) -> Result<Vec<String>, BacktestError> {
+) -> Result<Record, BacktestError> {
     let Some(leverage) = base.max_leverage else {
         return Err(BacktestError::NoLeverage);
     };
@@ -148,13 +154,13 @@ pub fn run_record(
         ("hourly_hours", r.hourly_hours.to_string()),
         ("gap_hours", r.gap_hours.to_string()),
         ("no_funding_positions", r.no_funding_positions.to_string()),
-        ("dropped_triggers", "0".into()),
+        ("dropped_triggers", r.dropped_triggers.to_string()),
         (
             "provisional",
-            u8::from(r.hourly_hours > 0 || r.gap_hours > 0).to_string(),
+            u8::from(r.hourly_hours > 0 || r.gap_hours > 0 || r.dropped_triggers > 0).to_string(),
         ),
     ]);
-    Ok(header(labels.horizon_max_days)
+    let cells = header(labels.horizon_max_days)
         .iter()
         .map(|c| {
             cells
@@ -163,7 +169,11 @@ pub fn run_record(
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default()
         })
-        .collect())
+        .collect();
+    Ok(Record {
+        cells,
+        runup_checks_without_minutes: r.runup_checks_without_minutes,
+    })
 }
 
 fn snapshot_column(n: i64) -> &'static str {

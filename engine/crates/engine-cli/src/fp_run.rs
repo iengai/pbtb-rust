@@ -8,7 +8,7 @@ use std::thread;
 
 use anyhow::{Context, Result, bail};
 use engine_backtest::first_passage::{
-    JITTER_HALF_WIDTH, RunLabels, blake2b8, csv_cell, header, run_record,
+    JITTER_HALF_WIDTH, Record, RunLabels, blake2b8, csv_cell, header, run_record,
 };
 use engine_backtest::{BacktestData, SimParams};
 use engine_core::domain::market::{DAY_MS, HOUR_MS, Ms};
@@ -31,6 +31,8 @@ pub struct Plan<'a> {
     pub variant: String,
     pub coins: String,
     pub sample: String,
+    /// SHA-256 of the trigger file, when `data` holds its rows.
+    pub triggers_sha: Option<String>,
     /// SHA-256 of the risk-limit file, when tiers were loaded.
     pub risk_limits_sha: Option<String>,
     pub funding: bool,
@@ -38,11 +40,13 @@ pub struct Plan<'a> {
 
 /// An opaque id of the config and the simulation as it runs: every
 /// [`SimParams`] value apart from the start, end and seed (capital and
-/// warm-up included), the risk-limit file and whether funding is booked.
+/// warm-up included), the risk-limit and trigger files and whether funding
+/// is booked.
 pub fn config_id(
     cfg: &StrategyConfig,
     base: &SimParams,
     risk_limits_sha: Option<&str>,
+    triggers_sha: Option<&str>,
     funding: bool,
 ) -> Result<String> {
     let params = SimParams {
@@ -55,6 +59,7 @@ pub fn config_id(
         "config": serde_json::to_value(cfg)?,
         "params": serde_json::to_value(&params)?,
         "risk_limits": risk_limits_sha,
+        "triggers": triggers_sha,
         "funding": funding,
     });
     Ok(format!(
@@ -82,6 +87,7 @@ pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Re
         plan.cfg,
         &plan.base,
         plan.risk_limits_sha.as_deref(),
+        plan.triggers_sha.as_deref(),
         plan.funding,
     )?;
     let labels = RunLabels {
@@ -104,14 +110,14 @@ pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Re
         .flat_map(|&s| plan.seeds.iter().map(move |&k| (s, k)))
         .collect();
     let workers = thread::available_parallelism().map_or(4, |n| n.get());
-    let mut rows: Vec<(Ms, u64, Vec<String>)> = Vec::with_capacity(jobs.len());
+    let mut rows: Vec<(Ms, u64, Record)> = Vec::with_capacity(jobs.len());
     for batch in jobs.chunks(workers) {
-        let done: Vec<Result<(Ms, u64, Vec<String>)>> = thread::scope(|sc| {
+        let done: Vec<Result<(Ms, u64, Record)>> = thread::scope(|sc| {
             let handles: Vec<_> = batch
                 .iter()
                 .map(|&(start, seed)| {
                     let labels = &labels;
-                    sc.spawn(move || -> Result<(Ms, u64, Vec<String>)> {
+                    sc.spawn(move || -> Result<(Ms, u64, Record)> {
                         let row = run_record(
                             plan.cfg, plan.data, &plan.base, labels, start, seed, intrabar,
                         )
@@ -133,12 +139,13 @@ pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Re
     let mut text = header(plan.horizon_days).join(",");
     text.push('\n');
     for (_, _, row) in &rows {
-        let cells: Vec<String> = row.iter().map(|c| csv_cell(c)).collect();
+        let cells: Vec<String> = row.cells.iter().map(|c| csv_cell(c)).collect();
         writeln!(text, "{}", cells.join(","))?;
     }
     fs::create_dir_all(out)?;
     fs::write(out.join("runs.csv"), text)?;
-    let meta = meta(plan, end)?;
+    let runup_without: u64 = rows.iter().map(|r| r.2.runup_checks_without_minutes).sum();
+    let meta = meta(plan, end, runup_without)?;
     fs::write(out.join("meta.json"), serde_json::to_string_pretty(&meta)?)?;
     println!(
         "{} runs ({} starts x {} seeds), config_id {config_id} -> {}",
@@ -150,7 +157,7 @@ pub fn run(plan: &Plan, intrabar: Option<&dyn IntrabarSource>, out: &Path) -> Re
     Ok(())
 }
 
-fn meta(plan: &Plan, data_end_ms: Ms) -> Result<Value> {
+fn meta(plan: &Plan, data_end_ms: Ms, runup_checks_without_minutes: u64) -> Result<Value> {
     let p = &plan.base;
     let margin = match &plan.risk_limits_sha {
         Some(sha) => {
@@ -182,7 +189,7 @@ fn meta(plan: &Plan, data_end_ms: Ms) -> Result<Value> {
             p.maintenance_margin_rate
         ));
     }
-    Ok(json!({
+    let mut meta = json!({
         "schema": "fp1",
         "engine": {"name": "pbtb-bt", "version": env!("CARGO_PKG_VERSION")},
         "capital": p.starting_balance,
@@ -191,7 +198,7 @@ fn meta(plan: &Plan, data_end_ms: Ms) -> Result<Value> {
             "equity": "1m_close",
             "liquidation": "1m_extreme",
             "intrabar": "adverse_first",
-            "timed_entry": "n/a",
+            "timed_entry": if plan.triggers_sha.is_some() { "after_test" } else { "n/a" },
         },
         "maintenance_margin": margin,
         "fees": {"maker": p.maker_fee, "taker": p.taker_fee},
@@ -204,7 +211,14 @@ fn meta(plan: &Plan, data_end_ms: Ms) -> Result<Value> {
         "data": {"source": "bybit-linear", "end_ms": data_end_ms},
         "missing_columns": [],
         "notes": notes,
-    }))
+    });
+    if let (Some(sha), Some(o)) = (&plan.triggers_sha, meta.as_object_mut()) {
+        o.insert(
+            "triggers".into(),
+            json!({"file_sha256": sha, "runup_checks_without_minutes": runup_checks_without_minutes}),
+        );
+    }
+    Ok(meta)
 }
 
 /// `--starts`: `FROM..TO` for every Monday from FROM to TO, or a comma list
@@ -284,6 +298,7 @@ mod tests {
             })
             .collect();
         let data = BacktestData {
+            triggers: Vec::new(),
             instruments: vec![Instrument {
                 symbol: "AUSDT".into(),
                 listed_ms: 0,
@@ -313,6 +328,7 @@ mod tests {
             coins: "AUSDT".into(),
             sample: "test".into(),
             risk_limits_sha: None,
+            triggers_sha: None,
             funding: false,
         };
         let out = std::env::temp_dir().join(format!("pbtb-fp-run-{}", std::process::id()));
@@ -357,7 +373,7 @@ mod tests {
                 .extend(v.as_object().unwrap().clone());
             serde_json::from_value(base).unwrap()
         };
-        let id = |b: &SimParams| config_id(&cfg, b, None, false).unwrap();
+        let id = |b: &SimParams| config_id(&cfg, b, None, None, false).unwrap();
         let a = p(json!({"max_leverage": 5, "maintenance_margin_rate": 0.01}));
         let same = p(json!({"max_leverage": 5.0}));
         assert_eq!(id(&a), id(&same));
@@ -369,8 +385,8 @@ mod tests {
             ..a.clone()
         };
         assert_eq!(id(&a), id(&later));
-        assert_ne!(id(&a), config_id(&cfg, &a, Some("x"), false).unwrap());
-        assert_ne!(id(&a), config_id(&cfg, &a, None, true).unwrap());
+        assert_ne!(id(&a), config_id(&cfg, &a, Some("x"), None, false).unwrap());
+        assert_ne!(id(&a), config_id(&cfg, &a, None, None, true).unwrap());
         let richer = SimParams {
             starting_balance: 300.0,
             ..a.clone()
