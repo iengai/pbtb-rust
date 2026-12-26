@@ -214,7 +214,8 @@ impl PromotePaperBotUseCase {
         Ok(config)
     }
 
-    /// An annotation on the return curve: losing it must not fail the move.
+    /// Marks the return curve and opens the account's trade totals; losing it
+    /// misplaces both and must not fail the move.
     async fn mark_switch(&self, config: &BotConfig) {
         let event = ConfigSwitchEvent::template(
             config.user_id.clone(),

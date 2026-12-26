@@ -342,6 +342,7 @@ impl Harness {
             get_live_fills_usecase: Some(Arc::new(GetLiveFillsUseCase::new(
                 self.bots.clone(),
                 self.live_fills.clone(),
+                self.bots.clone(),
             ))),
             get_template_backtests_usecase: Arc::new(GetTemplateBacktestsUseCase::new(
                 self.templates.clone(),

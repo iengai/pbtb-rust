@@ -13,7 +13,7 @@ use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
 use crate::domain::configtemplate::Audience;
 use crate::domain::livefill::LiveHistory;
 use crate::domain::paperfill::{PaperAccount, PaperFill, PaperTotals};
-use crate::usecase::{TaskImage, TemplateListing, TemplatePreview};
+use crate::usecase::{ConfigStart, TaskImage, TemplateListing, TemplatePreview};
 
 /// A bot as every listing shows it. No `api_key` or `secret_key`: they are
 /// never part of a response.
@@ -167,11 +167,13 @@ pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Valu
 
 /// A real account's trades in the shape of [`paper_fills`], with
 /// `through_ms`, when the exchange was last read: `null`, over an empty list,
-/// before the first read.
-pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>) -> Value {
+/// before the first read. `current` totals the rows of the bot's present
+/// config alone.
+pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>, start: ConfigStart) -> Value {
     let Some(h) = history else {
         let mut empty = paper_fills(bot_id, &[], 0);
         empty["through_ms"] = Value::Null;
+        empty["current"] = Value::Null;
         return empty;
     };
     json!({
@@ -183,6 +185,15 @@ pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>) -> Value {
         "fees": h.totals.fees,
         "funding": h.totals.funding,
         "realized_pnl": h.totals.realized_pnl,
+        "current": {
+            "since_ms": h.period.since_ms,
+            "switched": start.switched,
+            "total": h.period.total,
+            "trades": h.period.totals.trades,
+            "fees": h.period.totals.fees,
+            "funding": h.period.totals.funding,
+            "realized_pnl": h.period.totals.realized_pnl,
+        },
         "fills": h.fills,
     })
 }

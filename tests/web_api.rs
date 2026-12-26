@@ -20,11 +20,12 @@ use common::{BOT_USERNAME, Harness, NOW, RESOURCE};
 use http::{Request, Response, StatusCode, header};
 use pbtb_rust::domain::bot::{Bot, BotRepository};
 use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
+use pbtb_rust::domain::configswitch::ConfigSwitchEvent;
 use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
-use pbtb_rust::domain::livefill::LiveHistory;
+use pbtb_rust::domain::livefill::{LiveHistory, PeriodTotals};
 use pbtb_rust::domain::paperfill::{PaperAccount, PaperFill, PaperPosition, PaperTotals};
 use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
 use pbtb_rust::domain::user::Role;
@@ -1049,6 +1050,16 @@ async fn live_fills_are_read_for_the_callers_own_real_bot_only() {
             realized_pnl: Some(12.0),
             funding: 0.0,
         },
+        period: PeriodTotals {
+            since_ms: 0,
+            total: 1,
+            totals: PaperTotals {
+                trades: 1,
+                fees: 0.5,
+                realized_pnl: Some(10.0),
+                funding: 0.0,
+            },
+        },
         fills: vec![a_fill(1, 0.0, 0.5), a_fill(2, 10.0, 0.5)],
     };
     h.live_fills.put(USER, "real", history.clone());
@@ -1063,6 +1074,28 @@ async fn live_fills_are_read_for_the_callers_own_real_bot_only() {
     assert_eq!(mine["truncated"], json!(true));
     assert_eq!(mine["realized_pnl"], json!(12.0));
     assert_eq!(mine["fills"].as_array().unwrap().len(), 2);
+    assert_eq!(mine["current"]["switched"], json!(false));
+    assert_eq!(mine["current"]["realized_pnl"], json!(10.0));
+
+    for (template, applied_at) in [("tpl-old", 100), ("tpl-now", 200)] {
+        let event = ConfigSwitchEvent::template(
+            USER.into(),
+            "real".into(),
+            template.into(),
+            None,
+            applied_at,
+        );
+        pbtb_rust::domain::ConfigSwitchRepository::record(&*h.bots, &event)
+            .await
+            .unwrap();
+    }
+    let switched = body(&api.handle(get("/bots/real/live-fills")).await);
+    assert_eq!(switched["current"]["switched"], json!(true));
+    assert_eq!(
+        switched["current"]["since_ms"],
+        json!(200_000),
+        "the last switch opens the period"
+    );
 
     let fresh = api.handle(get("/bots/fresh/live-fills")).await;
     assert_eq!(fresh.status(), StatusCode::OK, "not read yet is no fault");

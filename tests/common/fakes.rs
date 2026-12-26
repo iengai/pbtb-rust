@@ -252,13 +252,18 @@ impl LiveFillRepository for InMemoryLiveFills {
         user_id: &str,
         bot_id: &str,
         _cap: usize,
+        since_ms: i64,
     ) -> Result<Option<LiveHistory>, DomainError> {
-        Ok(self
+        let history = self
             .histories
             .lock()
             .unwrap()
             .get(&(user_id.to_string(), bot_id.to_string()))
-            .cloned())
+            .cloned();
+        Ok(history.map(|mut h| {
+            h.period.since_ms = since_ms;
+            h
+        }))
     }
 }
 
