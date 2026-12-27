@@ -388,9 +388,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 - `squeeze_guard`'s values are kept in memory only, so after a start it
   passes every trigger until it has seen them: about a minute for the
   index discount, and 30 to 35 minutes for the open-interest rise (a
-  5-minute boundary seen and the one 30 minutes later). A pause in the
-  snapshots that skips a 5-minute boundary blinds the rise for 30 minutes
-  likewise.
+  5-minute boundary seen and the one 30 minutes later). A 5-minute bucket
+  without a snapshot loses its boundary, which blinds the rise for the 5
+  minutes that start 30 minutes later.
 - `exit.scale_out` places one part at a time, so a minute that runs through
   two levels fills one and the next from the next minute; a re-add and a
   part reached in one minute fill the add first (adverse first). A spike
