@@ -18,7 +18,7 @@ pub struct TelegramConfig {
     #[serde(default)]
     pub allowed_user_ids: String,
 
-    /// The web console, where accounts are created and a Telegram id is bound.
+    /// The web console, where accounts are created.
     /// The bot points a sender it does not know there; empty leaves the
     /// directions generic.
     ///
