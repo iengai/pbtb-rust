@@ -4,6 +4,7 @@
 
 import { API_URL } from "../auth/oauth";
 import type {
+  Alert,
   BotAccount,
   BotDetail,
   BotOverview,
@@ -143,6 +144,10 @@ export const api = {
   overview: () => request<{ bots: BotOverview[] }>("GET", "/overview"),
   /** What every bot holds and has made, for the list and a real bot's page to price. */
   accounts: () => request<{ accounts: BotAccount[] }>("GET", "/accounts"),
+  /** What the account has not confirmed yet, kept at the top of every page. */
+  alerts: () => request<{ alerts: Alert[] }>("GET", "/alerts"),
+  /** 404 once the alert is confirmed or its cause is gone. */
+  confirmAlert: (id: string) => request<{ status: "confirmed" }>("POST", "/alerts/confirm", { id }),
   listBots: () => request<{ bots: BotSummary[] }>("GET", "/bots"),
   getBot: (id: string) => request<BotDetail>("GET", `/bots/${encodeURIComponent(id)}`),
   addBot: (body: { name: string; exchange: string; api_key: string; secret_key: string; overwrite?: boolean }) =>

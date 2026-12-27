@@ -596,6 +596,18 @@ h2 a { color: inherit; }
 .banner .ico { flex: none; margin-top: 3px; display: flex; }
 .banner .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .banner .act { flex: none; margin: -6px -8px -6px 0; }
+.alerts { display: grid; gap: 10px; padding: 14px var(--pad); }
+.banner.alert { background: var(--alarm); color: var(--alarm-ink); }
+.banner.alert strong { font-weight: 600; }
+.banner.alert p { margin: 4px 0 0; }
+.banner.alert a { color: inherit; text-decoration: underline; }
+.banner.alert .act { align-self: center; margin: 0; border-color: currentColor; color: inherit; }
+.banner.alert .act:hover { background: rgba(0, 0, 0, .1); }
+@media (max-width: 760px) {
+  .banner.alert { flex-wrap: wrap; }
+  .banner.alert .body { flex-basis: calc(100% - 60px); }
+  .banner.alert .act { width: 100%; }
+}
 .alarmbar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 14px 20px;
   border-radius: 16px; background: var(--alarm); color: var(--alarm-ink); font-weight: 500;

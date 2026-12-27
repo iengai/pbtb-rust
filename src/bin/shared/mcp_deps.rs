@@ -13,8 +13,8 @@ use pbtb_rust::infra::client::{
 };
 use pbtb_rust::infra::{
     DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3LiveFillStore,
-    S3PaperFillRepository, S3ReturnCurveRepository, S3ShowcaseStore, S3TemplateAudienceStore,
-    S3TemplateBacktestRepository, S3TemplateRepository,
+    S3MarketTrendStore, S3PaperFillRepository, S3ReturnCurveRepository, S3ShowcaseStore,
+    S3TemplateAudienceStore, S3TemplateBacktestRepository, S3TemplateRepository,
 };
 use pbtb_rust::interface::{api, mcp};
 use pbtb_rust::usecase::*;
@@ -72,6 +72,13 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         Arc::new(GetBotReturnsUseCase::new(curves))
     });
 
+    let market_trend = configs.chart.as_ref().map(|chart| {
+        Arc::new(S3MarketTrendStore::new(
+            s3_client.clone(),
+            chart.bucket_name.clone(),
+            &chart.key_prefix,
+        )) as Arc<dyn domain::MarketTrendRepository>
+    });
     let live_fills_client = s3_client.clone();
     let clock = Arc::new(SystemClock);
     // The template switch and the showcase switch publish to the same chart
@@ -100,6 +107,13 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
             bot_repository.clone(),
         ))
     });
+    let alerts_usecase = Arc::new(AlertsUseCase::new(
+        bots.clone(),
+        runtimes.clone(),
+        market_trend,
+        bot_repository.clone(),
+        clock.clone(),
+    ));
     let get_bot_accounts_usecase = Arc::new(GetBotAccountsUseCase::new(
         bots.clone(),
         paper_fills.clone(),
@@ -235,6 +249,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         set_template_audience_usecase,
         get_template_backtests_usecase,
         get_live_fills_usecase,
+        alerts_usecase,
         get_bot_accounts_usecase,
     })
 }

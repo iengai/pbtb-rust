@@ -1,3 +1,4 @@
+use crate::domain::alert::AlertConfirmationRepository;
 use crate::domain::bot::{Bot, BotRepository};
 use crate::domain::configswitch::{ConfigSwitchEvent, ConfigSwitchKind, ConfigSwitchRepository};
 use crate::domain::engine::Runtime;
@@ -16,7 +17,7 @@ use aws_sdk_dynamodb::Client;
 use aws_sdk_dynamodb::error::SdkError;
 use aws_sdk_dynamodb::operation::update_item::{UpdateItemError, UpdateItemOutput};
 use aws_sdk_dynamodb::types::AttributeValue;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Collapse a conditional UpdateItem result: `acquired` on success, `contended`
 /// when the condition failed (we lost the race, or it is a benign no-op),
@@ -1202,6 +1203,57 @@ const LINK_TICKET_SK: &str = "ticket";
 
 fn link_ticket_pk(purpose: &str, token_hash: &str) -> String {
     format!("{LINK_TICKET_PK_PREFIX}{purpose}#{token_hash}")
+}
+
+/// Item shape: pk = user_id#<user_id>, sk = alert_confirmed#<alert id>.
+const ALERT_CONFIRMED_SK_PREFIX: &str = "alert_confirmed#";
+
+#[async_trait]
+impl AlertConfirmationRepository for DynamoBotRepository {
+    async fn confirmed(&self, user_id: &str) -> Result<HashSet<String>, DomainError> {
+        let mut pages = self
+            .client
+            .query()
+            .table_name(&self.table_name)
+            .key_condition_expression("pk = :pk AND begins_with(sk, :prefix)")
+            .expression_attribute_values(":pk", AttributeValue::S(BotItem::construct_pk(user_id)))
+            .expression_attribute_values(
+                ":prefix",
+                AttributeValue::S(ALERT_CONFIRMED_SK_PREFIX.to_string()),
+            )
+            // The console reads the list again right after a confirmation.
+            .consistent_read(true)
+            .into_paginator()
+            .items()
+            .send();
+        let mut ids = HashSet::new();
+        while let Some(item) = pages.next().await {
+            let item = item.map_err(|e| sdk_err("DynamoDB query failed", e))?;
+            ids.extend(
+                item.get("sk")
+                    .and_then(|v| v.as_s().ok())
+                    .and_then(|sk| sk.strip_prefix(ALERT_CONFIRMED_SK_PREFIX))
+                    .map(str::to_string),
+            );
+        }
+        Ok(ids)
+    }
+
+    async fn confirm(&self, user_id: &str, alert_id: &str, now: i64) -> Result<(), DomainError> {
+        self.client
+            .put_item()
+            .table_name(&self.table_name)
+            .item("pk", AttributeValue::S(BotItem::construct_pk(user_id)))
+            .item(
+                "sk",
+                AttributeValue::S(format!("{ALERT_CONFIRMED_SK_PREFIX}{alert_id}")),
+            )
+            .item("confirmed_at", AttributeValue::N(now.to_string()))
+            .send()
+            .await
+            .map_err(|e| sdk_err("DynamoDB put_item failed", e))?;
+        Ok(())
+    }
 }
 
 #[async_trait]

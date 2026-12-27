@@ -187,8 +187,9 @@ resource "aws_lambda_permission" "allow_eventbridge_invoke_archive" {
   source_arn    = aws_cloudwatch_event_rule.monthly_archive.arn
 }
 
-# The console's trade list of real accounts, every few minutes, on the same
-# function: only it leaves through the address the Bybit keys are bound to.
+# The console's trade list of real accounts, every few minutes, and the daily
+# BTC check behind its alerts, on the same function:
+# only it leaves through the address the Bybit keys are bound to.
 # A build without this job takes the event for the daily run, so the code
 # ships before this rule is created, and the rule is disabled before the code
 # is rolled back past it.

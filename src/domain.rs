@@ -1,3 +1,4 @@
+pub mod alert;
 pub mod bot;
 pub mod botconfig;
 pub mod clock;
@@ -11,6 +12,7 @@ pub mod error;
 pub mod exchange;
 pub mod identity;
 pub mod livefill;
+pub mod markettrend;
 pub mod messenger;
 pub mod paperfill;
 pub mod returncurve;
@@ -21,6 +23,7 @@ pub mod templateaudience;
 pub mod templatebacktest;
 pub mod user;
 
+pub use alert::{Alert, AlertConfirmationRepository};
 pub use bot::{ApiKeyRepository, Bot, BotRepository};
 pub use botconfig::RiskLevel;
 pub use clock::SystemClock;
@@ -32,6 +35,7 @@ pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };
 pub use livefill::{LiveFillRepository, LiveHistory};
+pub use markettrend::{MarketTrend, MarketTrendRepository};
 pub use messenger::UserMessenger;
 pub use paperfill::{
     ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository, PaperPosition,

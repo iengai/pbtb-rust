@@ -83,6 +83,24 @@ export type TaskImage = {
   digest: string | null;
 };
 
+/** What stays at the top of every page until it is confirmed (`GET /alerts`). Times are Unix seconds; a day is its first second, UTC. */
+export type Alert =
+  | {
+      kind: "btc_above_average";
+      id: string;
+      /** Enough closes in a row to decide what the bots that short should do. */
+      review: boolean;
+      since: number;
+      days: number;
+      /** The last close is below the average again. */
+      ended: boolean;
+      close: number;
+      average: number;
+    }
+  /** Ends by itself once the check runs, so it carries no id to confirm. */
+  | { kind: "check_missing"; id: null; last_day: number | null }
+  | { kind: "bot_down"; id: string; bot_id: string; name: string; paper: boolean; since: number };
+
 export type Me = {
   user_id: string;
   vip_level: number;

@@ -21,6 +21,7 @@ mod hyperliquid;
 mod model;
 mod paper;
 mod s3_writer;
+mod trend;
 
 /// Cold-start state, reused across warm invocations.
 #[derive(Clone)]
