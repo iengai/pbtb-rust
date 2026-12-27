@@ -287,7 +287,7 @@ async fn watch_spikes(
     desk.log_due(&due, &listed, &|s| opened.iter().any(|o| o == s), now);
     let events = std::mem::take(&mut desk.log);
     append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
-    spike_feed::read_late_runup(market, desk, &spec, now).await;
+    spike_feed::read_late_runup(market, desk, &spec, &[], now).await;
     spike_feed::read_oi_history(market, desk, &spec).await;
     Ok(!opened.is_empty())
 }

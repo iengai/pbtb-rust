@@ -299,9 +299,10 @@ Bucket: {project}-{env}-bot-configs
   `squeeze_guard.release`, `defer` (a flagged trigger held back:
   `deferred_ts`, `deferred_price` and the guard's read), `release` (the
   settlement in `settlement_ts` / `funding_rate`, `lag_seconds`,
-  `wait_hours`, `since_deferred`, `late`, the run-up low, `index_discount_now`,
-  the rises, `opened`, and in `refused` why not: a rule, `held`, `pending`,
-  `listed`, `not_taken` or `missed`; `price` 0 and no quote for a symbol
+  `wait_hours`, `since_deferred`, `late`, the run-up low and `runup_hours`,
+  `index_discount_now`, the rises, `positions` held before it, `opened`, and
+  in `refused` why not: a rule, `held`, `pending`, `listed`, `runup_unknown`,
+  `not_taken` (slots, exposure or cooldown) or `missed`; `price` 0 and no quote for a symbol
   without a ticker) or `expire` (`deferred_ts`, `deferred_price`,
   `wait_hours`; no quote); or, on paper, once per
   position per run, `stop` (the snapshot that reached the resting stop, with its

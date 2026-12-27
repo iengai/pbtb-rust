@@ -409,7 +409,8 @@ async fn watch_spikes(
                 }
                 let events = std::mem::take(&mut trader.desk.log);
                 append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
-                spike_feed::read_late_runup(market, &mut trader.desk, &spec, now).await;
+                let deferred: Vec<String> = state.deferred.keys().cloned().collect();
+                spike_feed::read_late_runup(market, &mut trader.desk, &spec, &deferred, now).await;
                 spike_feed::read_oi_history(market, &mut trader.desk, &spec).await;
             }
             Err(e) => tracing::warn!("tickers: {e}"),

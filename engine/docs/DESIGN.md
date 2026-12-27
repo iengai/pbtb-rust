@@ -403,7 +403,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   the bot did not see (after a start, or a 5-minute bucket without a
   snapshot) is read once per pending trigger from
   `/v5/market/open-interest` (5-minute rows; only a row stamped exactly
-  at the boundary counts, a 0 is missing) before the trigger comes due;
+  at the boundary counts, a 0 is missing; asked with 5 minutes on each
+  side so that the request's bounds never decide it) before the trigger
+  comes due;
   with `delay_seconds` 0, or a read that fails or is slow, it stays
   missing and the rise does not flag. Each line logs where its
   boundaries came from (`oi_source`). The read waits behind the ticker
@@ -420,7 +422,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   first settlement after the trigger at or above `min_funding` releases
   it, and it is judged then as an entry made at that moment on every
   rule but the guard (held, pending, listed, the symbol table, 24h
-  change, all-time high, run-up with the price of the moment) and opens
+  change, all-time high, run-up with the price of the moment; its hour
+  bars are read while it waits, as for a pending jump, and without them
+  it is dropped as `runup_unknown`) and opens
   at the market without `delay_seconds`, or is dropped; there is no
   second try. Past `max_wait_hours` it expires. A settlement that fell
   before this run's start releases late (`late`) up to 60 minutes after

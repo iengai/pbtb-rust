@@ -186,31 +186,38 @@ pub async fn read_near_jumps(
 }
 
 /// A jump on a symbol without hour bars (it passed the table only after the
-/// start) has them read before it comes due, where `max_runup` judges it
-/// again.
+/// start, or its read failed) has them read before it comes due, where
+/// `max_runup` judges it again; so does each of `deferred` before its
+/// release.
 pub async fn read_late_runup(
     market: &BybitPublic,
     desk: &mut SpikeDesk,
     spec: &SpikeEntry,
+    deferred: &[String],
     now: Ms,
 ) {
     let Some(r) = spec.max_runup else {
         return;
     };
-    let late: Vec<String> = desk
+    let late: BTreeSet<String> = desk
         .pending
         .iter()
-        .map(|p| p.symbol.clone())
+        .map(|p| &p.symbol)
+        .chain(deferred)
         .filter(|s| !desk.runup.has_hours(s))
+        .cloned()
         .collect();
+    let late: Vec<String> = late.into_iter().collect();
     add_runup_hours(market, desk, &late, now, r.span(), Duration::ZERO).await;
 }
 
 /// Under `squeeze_guard`, the open-interest boundaries a pending jump's
 /// rises lacked at its trigger (after a start, or a 5-minute bucket without a
 /// snapshot), read
-/// once from the exchange's 5-minute history: only rows stamped exactly at
-/// a missing boundary count. A failed or slow read leaves them missing;
+/// once from the exchange's 5-minute history, asked from 5 minutes before
+/// the first to 5 minutes after the last so that neither bound of the
+/// request decides whether a boundary row comes back: only rows stamped
+/// exactly at a missing boundary count. A failed or slow read leaves them missing;
 /// the jump never waits for it.
 pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &SpikeEntry) {
     if spec.squeeze_guard.is_none() {
@@ -220,7 +227,8 @@ pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &
         let (Some(&from), Some(&to)) = (missing.first(), missing.last()) else {
             continue;
         };
-        match timeout(SYMBOL_LIMIT, market.open_interest(&s, from, to)).await {
+        let pad = 5 * MINUTE_MS;
+        match timeout(SYMBOL_LIMIT, market.open_interest(&s, from - pad, to + pad)).await {
             Ok(Ok(rows)) => {
                 let rows: Vec<(Ms, f64)> = rows
                     .into_iter()

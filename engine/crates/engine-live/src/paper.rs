@@ -392,8 +392,12 @@ impl PaperTrader {
             let runup_low = spec
                 .max_runup
                 .and_then(|r| self.desk.runup.low_before(&s, minute, r.span()));
+            let hours = spec.max_runup.map(|_| self.desk.runup.has_hours(&s));
+            let positions = state.account.positions.len();
             let mut refused = if late && now - at > LATE_RELEASE_MS {
                 Some("missed")
+            } else if hours == Some(false) {
+                Some("runup_unknown")
             } else if let Some(tk) = tk {
                 if state.account.positions.contains_key(&s) {
                     Some("held")
@@ -432,6 +436,8 @@ impl PaperTrader {
                 refused,
                 opened: Some(opened),
                 runup_low,
+                runup_hours: hours,
+                positions: Some(positions),
                 index_discount_now: sq.discount_now,
                 oi_rise_30m: sq.oi_rise_30m,
                 oi_rise_240m: sq.oi_rise_240m,
@@ -2272,6 +2278,35 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(t.desk.log.iter().filter(|e| e.kind == "release").count(), 1);
+    }
+
+    #[test]
+    fn a_release_without_the_symbols_hour_bars_is_dropped_under_max_runup() {
+        for hours in [false, true] {
+            let mut t = release_trader();
+            if let Some(s) = t.cfg.entry.spike.as_mut() {
+                s.max_runup = Some(engine_core::domain::strategy::MaxRunup {
+                    days: 1.0,
+                    limit: 0.5,
+                });
+            }
+            let mut state = PaperState::new(100.0, 0);
+            defer_a(&mut t, &mut state);
+            assert!(state.deferred.contains_key("A"));
+            if hours {
+                t.desk.runup.mark_hours("A");
+            }
+            let h = HOUR_MS;
+            let rows = BTreeMap::from([("A".to_string(), vec![(h, 0.0)])]);
+            let fills = t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, h + MINUTE_MS);
+            let e = t.desk.log.last().unwrap();
+            assert_eq!(
+                (e.kind, e.runup_hours, e.positions),
+                ("release", Some(hours), Some(0))
+            );
+            assert_eq!(e.refused, (!hours).then_some("runup_unknown"));
+            assert_eq!(fills.is_empty(), !hours);
+        }
     }
 
     #[test]

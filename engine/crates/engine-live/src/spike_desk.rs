@@ -52,9 +52,10 @@ pub struct SpikeEvent {
     /// span before the trigger's minute.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_low: Option<f64>,
-    /// `trigger` under `max_runup`: whether that low took the symbol's hour
-    /// bars (`false`: only the snapshots since the start; the hour bars are
-    /// read before the trigger comes due, and `due` judges it again).
+    /// `trigger` and `release` under `max_runup`: whether that low took the
+    /// symbol's hour bars (`false`: only the snapshots since the start; the
+    /// hour bars are read before the trigger comes due, and `due` judges it
+    /// again; a release without them is dropped as `runup_unknown`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_hours: Option<bool>,
     /// `trigger` and `defer`: price over the index last seen before the trigger's
@@ -99,6 +100,9 @@ pub struct SpikeEvent {
     pub since_deferred: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub late: Option<bool>,
+    /// `release`: the positions held before it opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub positions: Option<usize>,
 }
 
 /// A jump `squeeze_guard` flagged that every other rule let through: its
