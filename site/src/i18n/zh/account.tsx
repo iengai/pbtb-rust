@@ -5,7 +5,7 @@ export const account: typeof en = {
   linked: "Google 登录，Telegram 收通知",
   linkedLead: "在网页里操作机器人，有机器人意外停掉时 Telegram 会通知你。",
   unlinked: "还没有绑定 Telegram",
-  unlinkedLead: "在网页里操作机器人，有机器人意外停掉时不会发通知。",
+  unlinkedLead: "在网页里操作机器人，有机器人意外停掉时不会发 Telegram 通知。",
   signIn: {
     role: "登录身份",
     title: "登录方式",

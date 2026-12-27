@@ -6,7 +6,7 @@ export const account = {
   linked: "Google signs you in, Telegram tells you",
   linkedLead: "You run your bots on this site; Telegram tells you when one stops unexpectedly.",
   unlinked: "Telegram is not bound yet",
-  unlinkedLead: "You run your bots on this site; no notice is sent when one stops unexpectedly.",
+  unlinkedLead: "You run your bots on this site; no Telegram message is sent when one stops unexpectedly.",
   signIn: {
     role: "Your identity",
     title: "Sign-in",
