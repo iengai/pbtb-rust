@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Loaded } from "../api/hooks";
 import type { LiveFills, PaperFill, PaperFills } from "../api/types";
 import { Chevron, Cross } from "../components/icons";
-import { ErrorBanner, Loading } from "../components/ui";
+import { Loading } from "../components/ui";
 import { Facts, Seg } from "../components/Sea";
 import { useT } from "../i18n/locale";
 import { fillAction, fillKind, filterChoices, filterFills, withoutFunding, type KindChoice } from "./fillKind";
@@ -138,8 +138,8 @@ type Totals = Pick<PaperFills, "total" | "trades" | "fees" | "funding" | "realiz
 
 /**
  * What a bot's trades add up to, for the top of its page: a paper bot's over its whole account, a real one's
- * over its present config, with the moment that counts from. Dashes hold its place until the trades have come;
- * nothing is shown where there is nothing to sum.
+ * over its present config, with the moment that counts from. Dashes hold its place while the trades load;
+ * nothing is shown if no sums come of it.
  */
 export function FillSums({
   totals,
@@ -294,7 +294,6 @@ function FillsCard({
       <div className="sec-head">
         <div className="hint">{hint}</div>
       </div>
-      <ErrorBanner error={fills.error} onRetry={fills.reload} />
       {!d && fills.loading && <Loading what={p.loading} />}
       {d && (
         <>

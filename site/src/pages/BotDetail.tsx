@@ -332,6 +332,8 @@ function BotPage({ id }: { id: string }) {
                 </button>
               </div>
             )}
+            {/* Above the tabs, as the sums there go missing or stale with it. */}
+            <ErrorBanner error={d.paper ? fills.error : trades.error} onRetry={d.paper ? fills.reload : trades.reload} />
             <AccountDesk
               account={d.paper ? account : held}
               real={!d.paper}
