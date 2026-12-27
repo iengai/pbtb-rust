@@ -278,7 +278,8 @@ Bucket: {project}-{env}-bot-configs
   span in `runup_low`, and in `runup_hours` whether that low took its hour
   bars, and `index_discount`, `index_discount_now`, `oi_rise_30m`,
   `oi_rise_240m` where the bot has seen them, and under `squeeze_guard`
-  `squeeze_flagged`, refused as `squeeze`) or `due` (whether it opened; under `max_runup` judged again, with
+  `squeeze_flagged` (when true, refused as `squeeze` unless an earlier rule
+  refused it)) or `due` (whether it opened; under `max_runup` judged again, with
   `runup_low` and `refused` `runup`), or, on paper, once per
   position per run, `stop` (the snapshot that reached the resting stop, with its
   trigger in `stop`) or `time_limit`; each with the price and the ticker's

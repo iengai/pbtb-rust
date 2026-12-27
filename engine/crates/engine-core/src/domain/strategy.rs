@@ -243,8 +243,8 @@ pub struct SpikeEntry {
 
 /// Refuses a jump on a perpetual that trades well under its index while its
 /// open interest rises: the price at the trigger at least
-/// `max_index_discount` (a fraction) under the index price at the end of the
-/// last complete minute before it, and, with `min_oi_rise_30m`, the open
+/// `max_index_discount` (a fraction) under the index price last seen before
+/// the trigger's minute, and, with `min_oi_rise_30m`, the open
 /// interest at the trigger's 5-minute boundary at least that fraction above
 /// its value 30 minutes earlier. A value the bot has not seen yet (after a
 /// start) does not refuse. Live and paper only: the backtest has no index or

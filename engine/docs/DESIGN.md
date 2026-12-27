@@ -109,8 +109,8 @@ snapshot's price as taker (on paper; a real account sends a market order;
 `spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the table's `ath` and
-circulating ratios, what `squeeze_guard` reads (also without one), and why
-it was refused; each jump that came due, with
+circulating ratios, the index discounts and open-interest rises (also
+without `squeeze_guard`), and why it was refused; each jump that came due, with
 whether it opened; and, on paper, once per position per run, the first snapshot at which a
 held symbol reached its resting stop (`stop`, with the trigger) or its
 `max_hold_hours` (`time_limit`). All carry the ticker's best bid and ask.
@@ -120,7 +120,9 @@ The backtest has no snapshots: its jumps come from a trigger file
 `docs/FIRST_PASSAGE.md` section 9). Each row is judged at the start of its
 minute with the same `refusal`, the row's price standing for the highest
 snapshot and the run-up low taken from the backtest's own 1h bars and the
-trigger hour's 1m candles; a held or pending symbol is skipped. A row that
+trigger hour's 1m candles; a held or pending symbol is skipped. A config
+with `squeeze_guard` is refused: a trigger file has no index prices or open
+interest. A row that
 passes opens in the minute of its `due_ts`, after that minute's
 liquidation test and take-profits, through `spike_entries` at the row's
 `due_price` as taker with slippage and the first-leg jitter keyed by the
@@ -383,6 +385,12 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   at each snapshot until it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots: it takes its jumps from a trigger file (`pbtb-bt fp-run --triggers`).
+- `squeeze_guard`'s values are kept in memory only, so after a start it
+  passes every trigger until it has seen them: about a minute for the
+  index discount, and 30 to 35 minutes for the open-interest rise (a
+  5-minute boundary seen and the one 30 minutes later). A pause in the
+  snapshots that skips a 5-minute boundary blinds the rise for 30 minutes
+  likewise.
 - `exit.scale_out` places one part at a time, so a minute that runs through
   two levels fills one and the next from the next minute; a re-add and a
   part reached in one minute fill the add first (adverse first). A spike

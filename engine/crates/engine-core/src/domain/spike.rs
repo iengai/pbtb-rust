@@ -356,9 +356,9 @@ pub fn static_refusal(spec: &SpikeEntry, facts: Option<&SymbolFacts>) -> Option<
 
 const FIVE_MINUTES: Ms = 5 * 60_000;
 
-/// Per symbol, the index price last seen before each minute boundary and the
-/// open interest last seen before each 5-minute boundary of the last 245
-/// minutes, from the snapshots: what `squeeze_guard` reads at a trigger.
+/// Per symbol, from the snapshots: the index price last seen before the
+/// latest minute boundary, and the open interest last seen before each
+/// 5-minute boundary of the last 245 minutes.
 #[derive(Debug, Default)]
 pub struct SqueezeMarks {
     /// (minute of the last snapshot, its index, the last index seen before
@@ -370,11 +370,12 @@ pub struct SqueezeMarks {
     oi: BTreeMap<String, VecDeque<(Ms, f64)>>,
 }
 
-/// What `squeeze_guard` sees at a trigger; `None` where the bot has not seen
-/// the value.
+/// The index discounts and open-interest rises at a trigger, logged with
+/// every jump; `squeeze_guard` judges only `discount` and `oi_rise_30m`.
+/// `None` where the bot has not seen the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SqueezeRead {
-    /// Trigger price over the index at the end of the last complete minute, - 1.
+    /// Trigger price over the index last seen before the trigger's minute, - 1.
     pub discount: Option<f64>,
     /// Trigger price over the snapshot's own index, - 1.
     pub discount_now: Option<f64>,
@@ -415,8 +416,8 @@ impl SqueezeMarks {
         }
     }
 
-    /// The guard's inputs for a trigger on `symbol` at `now` (the time of the
-    /// snapshot just observed) at `t`.
+    /// The discounts and rises for a trigger on `symbol`, with `t` the ticker
+    /// of the snapshot observed at `now`.
     pub fn read(&self, symbol: &str, now: Ms, t: &Ticker) -> SqueezeRead {
         let minute = now.div_euclid(MINUTE) * MINUTE;
         let m = now.div_euclid(FIVE_MINUTES) * FIVE_MINUTES;

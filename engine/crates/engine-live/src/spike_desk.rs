@@ -13,8 +13,9 @@ use engine_core::domain::spike::{
 use engine_core::domain::strategy::SpikeEntry;
 
 /// One line of a spike bot's log: a jump (`trigger`), with its prices, 24h
-/// change, the table's `ath`, `circ_ratio` and `circ_fd`, what
-/// `squeeze_guard` reads (also without one), and why it was refused (the
+/// change, the table's `ath`, `circ_ratio` and `circ_fd`, the index
+/// discounts and open-interest rises (also without `squeeze_guard`), and why
+/// it was refused (the
 /// first rule failed, `held`, `pending` or `squeeze`), or a jump whose delay
 /// ran out (`due`), with whether it opened. Bid and ask are the ticker's
 /// best.
@@ -54,7 +55,7 @@ pub struct SpikeEvent {
     /// read before the trigger comes due, and `due` judges it again).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_hours: Option<bool>,
-    /// `trigger`: price over the index at the end of the last complete
+    /// `trigger`: price over the index last seen before the trigger's
     /// minute, - 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_discount: Option<f64>,
