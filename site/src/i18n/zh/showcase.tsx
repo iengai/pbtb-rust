@@ -25,7 +25,7 @@ export const showcase: typeof en = {
     toggle: (name) => `公开 ${name}`,
     empty: "还没有机器人。",
     note: "切换后约半分钟内，公开页面随之更新。",
-    noCurveYet: (name) => `${name} 已设为公开，但还没有采集到收益曲线；下一次每日采集后才会出现。`,
+    noCurveYet: (name) => `${name} 已设为公开，但还没有收益曲线；下一次每日更新后才会出现。`,
   },
   runs: {
     title: "实盘运行",

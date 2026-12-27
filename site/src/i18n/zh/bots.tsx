@@ -55,7 +55,7 @@ export const bots: typeof en = {
     impliedCap: "配置没写总上限，这是所有仓位都开、每档加仓都成交时的大小。",
     empty: "还没有机器人，添加一个即可开始。",
     note:
-      "“意外停了”是你让它跑、但任务已经停下的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
+      "“意外停了”是你让它跑、但它自己停下了的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
       "收益率按时间加权，已剔除出入金，不含浮动盈亏。" +
       "浮动盈亏按 Bybit 实时标记价格计算，没有扣平仓手续费，百分比是相对账户余额；显示“—”的是还没读到持仓，Hyperliquid 账户暂不支持。" +
       "已实现净利扣掉了手续费和资金费：实盘从上次切换配置算起，没切换过就从添加机器人算起；虚拟盘从开户算起。" +
@@ -70,6 +70,12 @@ export const bots: typeof en = {
     showOff: (n) => `已停用 ${n} 个`,
   },
 
+  engine: {
+    own: (line) => `自研引擎 ${line}`,
+    passivbot: (version, build) => `passivbot${version ? ` ${version}` : ""}（${build}）`,
+    builds: { py: "Python 版", rs: "Rust 版" },
+  },
+
   status: {
     running: "运行中",
     starting: "启动中",
@@ -77,21 +83,19 @@ export const bots: typeof en = {
     alarm: "意外停了",
     leaving: "在跑，不会自动重启",
     off: "已停用",
-    unknown: "还没看到任务",
+    unknown: "还没启动过",
   },
 
   // --- BotDetail：头部、图表、配置与危险操作 ---
   detail: {
     loadingWhat: "机器人",
-    startRequested: "已请求启动，任务稍后会上报为运行中。",
+    startRequested: "已请求启动，稍后会显示为运行中。",
     alreadyRunning: "机器人已在运行中。",
     alreadyStarting: "机器人正在启动中。",
     engineLine: (runtime) => `引擎：${runtime}`,
-    alarm: "这个机器人本该在跑，但它的任务停了。",
-    taskObserved: (when) => `上次观测到任务：${when}`,
-    noTaskObserved: "尚未观测到任务",
-    imageLine: (image: string, digest: string | null, td: string) =>
-      `镜像：${image}${digest ? ` @ ${digest}` : ""} · 任务定义：${td}`,
+    alarm: "这个机器人本该在跑，但现在停了。",
+    taskObserved: (when) => `上次状态变化：${when}`,
+    noTaskObserved: "还没启动过",
     stopBot: "停止机器人",
     restartBot: "重启",
     runBot: "启动机器人",
@@ -102,7 +106,7 @@ export const bots: typeof en = {
     monthly: "按月收益",
     monthlyNote: "每个月相对上月最后一天。",
     noReturnData: "该机器人还没有收益数据。",
-    noReturnDataHint: "机器人开始交易后，每日采集任务会发布收益序列。",
+    noReturnDataHint: "机器人开始交易后，收益每天更新一次。",
     template: "模板",
     tunedOn: "回测于",
     tunedOnValue: (source) => `${source} 数据`,
@@ -117,7 +121,7 @@ export const bots: typeof en = {
     noConfig: "还没有配置，选择一个后机器人才能运行。",
     changeConfig: "更换配置",
     runtime: "执行程序",
-    configHint: "改动会在机器人下次启动或重启时生效。正在运行的任务仍使用启动时的配置。",
+    configHint: "改动会在机器人下次启动或重启时生效。在那之前仍按原来的配置跑。",
     deleteBot: "删除机器人和 API Key",
     deleteHint: "删除时需要输入机器人 ID，这会移除已存储的 API Key 和配置，但不会改动交易所账户。",
   },
@@ -253,7 +257,7 @@ export const bots: typeof en = {
   // --- BotDetail：停止确认 ---
   stopModal: {
     title: "停止这个机器人？",
-    body: "任务会停止，机器人被标记为已停用，不再自动重启。已有持仓按原样留在交易所。",
+    body: "机器人会停下并标记为已停用，不再自动重启。已有持仓按原样留在交易所。",
     stopped: "已请求停止。",
     notRunning: "机器人当时未在运行，现已标记为已停用。",
     alreadyStopping: "机器人正在停止中。",
@@ -262,8 +266,8 @@ export const bots: typeof en = {
   // --- BotDetail：重启确认 ---
   restartModal: {
     title: "重启这个机器人？",
-    body: "任务会停止并用当前配置重新启动，机器人仍会自动保持运行。已有持仓按原样留在交易所。",
-    restarting: "已请求重启。任务先停止，随后会依次上报为启动中、运行中。",
+    body: "机器人会停下，再用当前配置重新启动，之后仍会自动保持运行。已有持仓按原样留在交易所。",
+    restarting: "已请求重启。会先停下，随后依次显示为启动中、运行中。",
     started: "机器人当时未在运行，现已开始启动。",
   },
 
@@ -309,9 +313,9 @@ export const bots: typeof en = {
     cleared: "交易员主页已去掉。",
   },
 
-  // --- BotDetail：机器人启动所用的镜像 ---
+  // --- BotDetail：选 passivbot 的 Python 版或 Rust 版 ---
   runtimeModal: {
-    hint: "机器人在其引擎线内启动时使用的镜像。正在运行的任务仍使用启动时的二进制。",
+    hint: "同一套策略由哪个版本的程序来跑。下次启动或重启时生效。",
     saved: (runtime) => `执行程序已设为 ${runtime}。`,
   },
 
@@ -335,7 +339,7 @@ export const bots: typeof en = {
         keyHint: (ip) => <>需要读取 + 交易权限。IP 白名单：{ip}。</>,
         secretLabel: "API Secret",
         secretPlaceholder: "粘贴 API Secret",
-        secretHint: "通过 TLS 一次性发送给 API，加密存储，不会回显。",
+        secretHint: "加密传输和保存，之后不会再显示。",
       },
       hyperliquid: {
         keyLabel: "账户地址",
@@ -344,7 +348,7 @@ export const bots: typeof en = {
         secretLabel: "API 钱包私钥",
         secretPlaceholder: "0x…（64 位十六进制）",
         secretHint:
-          "在 app.hyperliquid.xyz（More → API）创建 API 钱包并粘贴它的私钥，不要用账户本身的私钥：API 钱包能交易但不能提币。每个机器人用一个独立的 API 钱包。通过 TLS 一次性发送，加密存储，不会回显。",
+          "在 app.hyperliquid.xyz（More → API）创建 API 钱包并粘贴它的私钥，不要用账户本身的私钥：API 钱包能交易但不能提币。每个机器人用一个独立的 API 钱包。加密传输和保存，之后不会再显示。",
       },
     },
     replaceKey: "替换已存储的密钥",

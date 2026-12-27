@@ -189,7 +189,7 @@ export function Bots() {
                           {configName(b.config)}
                         </div>
                         <div className="hide-sm muted">
-                          {runtimeLabel(b.runtime, b.config?.engine ?? null)}
+                          {runtimeLabel(t.bots.engine, b.runtime, b.config?.engine ?? null)}
                         </div>
                       </div>
                     );

@@ -27,7 +27,7 @@ export const showcase = {
     empty: "No bots yet.",
     note: "The public page follows a switch within about half a minute.",
     noCurveYet: (name: string) =>
-      `${name} is set to public but has no collected curve yet; it appears after the next daily collection.`,
+      `${name} is set to public but has no curve yet; it appears after the next daily update.`,
   },
   runs: {
     title: "Live runs",

@@ -114,9 +114,6 @@ export function Account() {
             <button type="button" className="btn" onClick={signOut}>
               {t.account.session.signOut}
             </button>
-            <div className="hint" style={{ marginTop: 10 }}>
-              {t.account.session.scopes(me.data.scopes.join(", ") || t.account.session.noScopes)}
-            </div>
           </section>
         </div>
       </div>

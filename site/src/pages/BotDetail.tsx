@@ -30,7 +30,7 @@ import {
   templateTitle,
 } from "../components/ui";
 import { exchangeLabel, exchangeLink } from "../data/exchange";
-import { isPbtbEngine, runtimeLabel, shortDigest } from "../data/runtime";
+import { isPbtbEngine, runtimeLabel } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { AccountDesk } from "./AccountDesk";
@@ -257,16 +257,11 @@ function BotPage({ id }: { id: string }) {
       <div className="hint">
         {[
           exchangeLabel(d.exchange),
-          t.bots.detail.engineLine(runtimeLabel(d.runtime, config?.engine)),
+          t.bots.detail.engineLine(runtimeLabel(t.bots.engine, d.runtime, config?.engine)),
           d.observed_at
             ? t.bots.detail.taskObserved(relativeTime(d.observed_at, lang))
             : t.bots.detail.noTaskObserved,
         ].join(" · ")}
-        {d.image && (
-          <div className="mono">
-            {t.bots.detail.imageLine(d.image.image, shortDigest(d.image.digest), d.image.task_definition)}
-          </div>
-        )}
         {ok?.caption && (
           <div>
             <ChartCaption caption={ok.caption} />
@@ -653,7 +648,7 @@ function RuntimeDialog({ bot, onClose, onDone }: { bot: Detail; onClose: () => v
       <div className="hint">{t.bots.runtimeModal.hint}</div>
       {(["py", "rs"] as const).map((v) => (
         <label key={v} className="check">
-          <input type="radio" name="rt" checked={rt === v} onChange={() => setRt(v)} /> {runtimeLabel(v)}
+          <input type="radio" name="rt" checked={rt === v} onChange={() => setRt(v)} /> {runtimeLabel(t.bots.engine, v)}
         </label>
       ))}
       <ErrorBanner error={action.error} onDismiss={action.clear} />
@@ -668,7 +663,7 @@ function RuntimeDialog({ bot, onClose, onDone }: { bot: Detail; onClose: () => v
           onClick={() =>
             void action.run(async () => {
               await api.setRuntime(bot.bot_id, rt);
-              onDone(t.bots.runtimeModal.saved(runtimeLabel(rt)));
+              onDone(t.bots.runtimeModal.saved(runtimeLabel(t.bots.engine, rt)));
             })
           }
         >

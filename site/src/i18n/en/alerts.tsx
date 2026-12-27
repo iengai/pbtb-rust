@@ -16,7 +16,7 @@ export const alerts = {
   missed: (lastDay: string | null) =>
     `${lastDay ? `The last day checked is ${lastDay}.` : "No check has been stored."} Until it runs again, no BTC alert does not mean that all is well. This goes away once the check is back.`,
   downTitle: (name: string, paper: boolean) => `${name} has stopped${paper ? " (paper)" : ""}`,
-  down: (ago: string) => `It is switched on, but its task ended ${ago} and nothing will start it again by itself.`,
+  down: (ago: string) => `It is switched on, but it stopped ${ago} and nothing will start it again by itself.`,
   openBot: "Open the bot",
   unavailable: "Alerts have not loaded for a while; still retrying.",
 };

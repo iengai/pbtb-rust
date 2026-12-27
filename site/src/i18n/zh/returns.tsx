@@ -2,9 +2,9 @@ import { returns as en } from "../en/returns";
 
 export const returns: typeof en = {
   title: "收益曲线",
-  lead: "你的机器人的时间加权收益率和已实现净利，每日从各自的交易所采集。不展示账户余额。",
+  lead: "你的机器人的时间加权收益率和已实现净利，每天从各自的交易所更新。不展示账户余额。",
   noBots: "你还没有机器人。",
-  noData: "这个机器人还没有收益数据——它有交易后，每日采集器会生成曲线。",
+  noData: "这个机器人还没有收益数据——它有交易后，收益每天更新一次。",
   botLabel: "机器人",
   loadingBots: "机器人",
   tile: {

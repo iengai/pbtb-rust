@@ -14,7 +14,7 @@ export const configs = {
   // cannot run its engine line.
   noBacktestBadge: "no backtest yet",
   noBacktestNote:
-    "Published, but no backtest of it is on this site yet. Its numbers appear once the backtest pipeline has run it.",
+    "Published, but no backtest of it is on this site yet. Its numbers appear once it has been backtested.",
   // How many coins a template holds at once, as a class: the list's first split
   // and a tag beside its title.
   positions: { single: "Single position", multi: "Multi position" },
@@ -89,7 +89,7 @@ export const configs = {
     generation: "Generation",
     engine: "Engine",
     engineValue: (version: string) =>
-      isPbtbEngine(version) ? `${version} · our own engine` : `passivbot ${version} · runs on py or rs`,
+      isPbtbEngine(version) ? `Our own engine ${version}` : `passivbot ${version}`,
     // The capital in a template's title: the least it is offered for, which the
     // backtest started with.
     minCapital: "Min capital",
