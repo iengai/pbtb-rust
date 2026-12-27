@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError, AuthRefused } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
@@ -7,6 +8,8 @@ import { Alert } from "./icons";
 import { ErrorBanner, relativeTime } from "./ui";
 
 const POLL_MS = 60_000;
+/** How long reads may keep failing before the page says so. */
+const UNREAD_MS = 10 * 60_000;
 
 const usd = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 0 });
 /** A UTC day as the exchange counts it, whatever the reader's time zone. */
@@ -16,25 +19,28 @@ const utcDay = (sec: number) => new Date(sec * 1000).toISOString().slice(0, 10);
 export function AlertBar() {
   const t = useT();
   const { data, error, reload } = useLoad(api.alerts, "alerts", POLL_MS);
-  // A failed read must not look like a quiet day, so it says so itself.
-  const failed = error !== null && !(error instanceof AuthRefused);
-  if (!failed && !data?.alerts.length) return null;
+  const unread = useLasting(error !== null && !(error instanceof AuthRefused), UNREAD_MS);
+  if (!unread && !data?.alerts.length) return null;
   return (
     <section className="alerts" aria-label={t.alerts.label}>
-      {failed && (
-        <div className="banner error" role="alert">
-          <div className="ico">
-            <Alert />
-          </div>
-          <div className="body">{t.alerts.unavailable}</div>
-          <button type="button" className="btn act" onClick={reload}>
-            {t.common.retry}
-          </button>
-        </div>
-      )}
+      {unread && <p className="hint">{t.alerts.unavailable}</p>}
       {data?.alerts.map((a) => <Row key={a.id ?? a.kind} alert={a} onConfirmed={reload} />)}
     </section>
   );
+}
+
+/** Whether `on` has held for `ms` without a break. */
+function useLasting(on: boolean, ms: number): boolean {
+  const [lasted, setLasted] = useState(false);
+  useEffect(() => {
+    if (!on) return;
+    const id = setTimeout(() => setLasted(true), ms);
+    return () => {
+      clearTimeout(id);
+      setLasted(false);
+    };
+  }, [on, ms]);
+  return lasted;
 }
 
 function Row({ alert, onConfirmed }: { alert: AlertItem; onConfirmed: () => void }) {
