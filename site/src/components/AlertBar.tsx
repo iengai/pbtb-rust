@@ -9,7 +9,7 @@ import { ErrorBanner, relativeTime } from "./ui";
 
 const POLL_MS = 60_000;
 /** How long reads may keep failing before the page says so. */
-const UNREAD_MS = 10 * 60_000;
+const FAILING_MS = 10 * 60_000;
 
 const usd = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: 0 });
 /** A UTC day as the exchange counts it, whatever the reader's time zone. */
@@ -19,11 +19,11 @@ const utcDay = (sec: number) => new Date(sec * 1000).toISOString().slice(0, 10);
 export function AlertBar() {
   const t = useT();
   const { data, error, reload } = useLoad(api.alerts, "alerts", POLL_MS);
-  const unread = useLasting(error !== null && !(error instanceof AuthRefused), UNREAD_MS);
-  if (!unread && !data?.alerts.length) return null;
+  const failing = useLasting(error !== null && !(error instanceof AuthRefused), FAILING_MS);
+  if (!failing && !data?.alerts.length) return null;
   return (
     <section className="alerts" aria-label={t.alerts.label}>
-      {unread && <p className="hint">{t.alerts.unavailable}</p>}
+      {failing && <p className="hint">{t.alerts.unavailable}</p>}
       {data?.alerts.map((a) => <Row key={a.id ?? a.kind} alert={a} onConfirmed={reload} />)}
     </section>
   );
