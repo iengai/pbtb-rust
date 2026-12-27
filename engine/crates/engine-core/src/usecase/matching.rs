@@ -8,8 +8,9 @@
 //! candles, so the price moved through the level while it rested. An add,
 //! stop or take-profit already past the price it was placed at fills at that
 //! price as taker. Otherwise a stop fills as taker at its trigger, or at the
-//! open when the candle opens past it. When a scale-out part fills, the next part is planned at once and
-//! fills in the same candle if the candle reaches it ([`further_parts`]).
+//! open when the candle opens past it. When a scale-out part fills, the next
+//! part is planned at once, placed at that fill's price, and fills in the
+//! same candle ([`further_parts`]).
 //! Fees and slippage are the caller's: `liquidity` says which rate applies.
 
 use serde::{Deserialize, Serialize};
@@ -182,12 +183,14 @@ pub fn last_take_profit(orders: &[Order], fills: &[BarFill], side: Side) -> Opti
 }
 
 /// The fill in `bar` of `next`, a take-profit planned when the previous one
-/// filled at `filled`: a scale-out's next part rests a moment after a part
-/// fills, as on the exchange, so a candle that reaches several parts takes
-/// them all. It fills as maker at its own price when it lies beyond `filled`
-/// and the candle's favourable extreme reaches it. `held` caps the quantity.
-/// Adds and stops planned at the same moment rest from the next candle: the
-/// candle's adverse leg came before its favourable one.
+/// filled at `filled` and placed at that price: a scale-out's next part
+/// rests a moment after a part fills, as on the exchange, so a candle that
+/// reaches several parts takes them all. When `filled` is strictly beyond
+/// its level it fills at `filled` as taker (an order past its placement
+/// price); otherwise at its own level as maker when the candle's favourable
+/// extreme reaches it. `held` caps the quantity. Adds and stops planned at
+/// the same moment rest from the next candle: the candle's adverse leg came
+/// before its favourable one.
 pub fn part_in_bar(
     next: &Order,
     side: Side,
@@ -198,12 +201,23 @@ pub fn part_in_bar(
     let (OrderKind::Limit { price }, Reason::TakeProfit) = (next.kind, next.reason) else {
         return None;
     };
-    let (beyond, reached) = match side {
-        Side::Long => (price > filled, bar.high >= price),
-        Side::Short => (price < filled, bar.low <= price),
-    };
     let qty = held.min(next.qty);
-    (beyond && reached && qty > 0.0).then_some(BarFill {
+    if qty <= 0.0 {
+        return None;
+    }
+    let (past, reached) = match side {
+        Side::Long => (filled > price, bar.high >= price),
+        Side::Short => (filled < price, bar.low <= price),
+    };
+    if past {
+        return Some(BarFill {
+            order: 0,
+            qty,
+            price: filled,
+            liquidity: Liquidity::Taker,
+        });
+    }
+    reached.then_some(BarFill {
         order: 0,
         qty,
         price,
@@ -213,8 +227,9 @@ pub fn part_in_bar(
 
 /// The scale-out parts that follow the take-profit `fills` of `orders` in
 /// `bar`, booked one by one: `next` re-plans on the account after the last
-/// booking with the symbol priced at `level` and returns the plan's
-/// take-profit and the quantity held; `book` books a fill. Stops at the first
+/// booking with the symbol priced at the last fill's price (before slippage)
+/// and returns the plan's take-profit and the quantity held; `book` books a
+/// fill. Stops at the first
 /// part the bar does not reach ([`part_in_bar`]) or when nothing is held.
 /// The caller books `fills` first; `next` keeps only the take-profit, so the
 /// re-add and stop planned with it rest from the next candle.
@@ -227,15 +242,15 @@ pub fn further_parts<S>(
     mut next: impl FnMut(&S, f64) -> Option<(Order, f64)>,
     mut book: impl FnMut(&mut S, &Order, &BarFill),
 ) {
-    let Some(mut level) = last_take_profit(orders, fills, side) else {
+    let Some(mut filled) = last_take_profit(orders, fills, side) else {
         return;
     };
-    while let Some((o, held)) = next(state, level) {
-        let Some(f) = part_in_bar(&o, side, bar, level, held) else {
+    while let Some((o, held)) = next(state, filled) {
+        let Some(f) = part_in_bar(&o, side, bar, filled, held) else {
             return;
         };
         book(state, &o, &f);
-        level = f.price;
+        filled = f.price;
     }
 }
 
@@ -449,7 +464,9 @@ mod tests {
         let f = part_in_bar(&tp(94.0), Side::Short, &b, 97.0, 0.5).unwrap();
         assert_eq!((f.price, f.qty, f.liquidity), (94.0, 0.5, Liquidity::Maker));
         assert!(part_in_bar(&tp(92.0), Side::Short, &b, 97.0, 1.0).is_none());
-        assert!(part_in_bar(&tp(97.0), Side::Short, &b, 97.0, 1.0).is_none());
+        // Placed at 96.5, already under its level of 98: taker at 96.5.
+        let f = part_in_bar(&tp(98.0), Side::Short, &b, 96.5, 1.0).unwrap();
+        assert_eq!((f.price, f.liquidity), (96.5, Liquidity::Taker));
         let add = order(
             Side::Short,
             OrderKind::Limit { price: 94.0 },

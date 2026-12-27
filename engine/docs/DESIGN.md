@@ -119,7 +119,8 @@ trigger hour's 1m candles; a held or pending symbol is skipped. A row that
 passes opens in the minute of its `due_ts`, after that minute's
 liquidation test and take-profits, through `spike_entries` at the row's
 `due_price` as taker with slippage and the first-leg jitter keyed by the
-trigger's time; its resting orders are placed at that minute's close. The
+trigger's time; its resting orders are placed at its `due_price` and rest
+from the next minute. The
 run-up is not judged again at the due time, since the backtest's bars are
 complete when the trigger is judged. In an hour without a minute walk the
 hour's triggers are judged with the account at the hour's start; there,
@@ -172,8 +173,13 @@ profit in that bar. A resting limit fills at its own price as maker, also
 when the bar opens past it (the price moved through it between bars); an
 add, stop or take-profit already past the price it was placed at fills at
 that price as taker, on the first bar after placement; otherwise a stop the
-bar opens past fills at the open. A scale-out part that fills is followed in
-the same bar by the next part, if the bar reaches it. Intrabar equity
+bar opens past fills at the open. Orders re-planned after a fill are placed
+at that fill's price before slippage (a timed entry's: its due price), and
+at the bar's close after a refused add or when a timed exit moves; a
+placement that has not met a bar is kept over the hour's start. A
+scale-out part that fills is followed in the same bar by the next part,
+placed at the part's fill price: past its level it fills there as taker,
+otherwise at its level as maker if the bar reaches it. Intrabar equity
 with every position at its bar's adverse extreme drives the worst drawdown and
 liquidation: the run ends when that equity falls to the maintenance margin
 of the positions at those prices (each instrument's risk-limit tiers, or
@@ -380,11 +386,12 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots: it takes its jumps from a trigger file (`pbtb-bt fp-run --triggers`).
 - `exit.scale_out` places one part at a time. When a part fills, the next is
-  planned at once on the reduced position, placed at the level just filled,
+  planned at once on the reduced position, placed at the part's fill price,
   and fills in the same candle if the candle's favourable extreme reaches it
   (`matching::part_in_bar`), as a live bot's next part rests seconds after a
   fill; the re-add and stop planned at that moment rest from the next
-  candle. A re-add and a part reached in one minute fill the add first
+  candle, placed at the fill's price, so a re-add the candle reached after
+  the fill fills a candle later or not at all (FIRST_PASSAGE limit 13). A re-add and a part reached in one minute fill the add first
   (adverse first). A spike entry's orders match from the minute after its
   fill.
 - Bybit's 5 USDT minimum notional is not applied to our broker-tagged orders

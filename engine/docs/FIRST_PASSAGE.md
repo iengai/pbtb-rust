@@ -64,8 +64,9 @@ account is liquidated: `t_liq` is the open time of that minute, equity is 0 from
 1. Fills on each position's adverse path: the entries, adds and stops that the bar reaches on the way to
    the adverse extreme. A stop closes its position here.
 2. The liquidation test of 3.4.
-3. Fills on the favourable path (take-profits). A symbol with an adverse fill in this minute takes no
-   profit in it. An add that the margin check refuses (3.7) is not a fill.
+3. Fills on the favourable path (take-profits). A symbol with an adverse fill in this minute takes no profit
+   in it. An add that the margin check refuses (3.7) is not a fill. The parts of a scale-out that follow a
+   take-profit of this step in the same bar (3.6) are booked in this step.
 4. Timed market entries due in this minute (section 9). The minute's extreme may predate such a fill, so
    the new position takes no part in step 2 of its entry minute. It enters equity at this minute's close
    and the liquidation test from the next minute.
@@ -84,16 +85,22 @@ of the same minute sees the wallet and the positions as the earlier fills left t
   price as maker, also when the bar opens through it. It fills as soon as the bar's extreme is at or beyond
   its price: a touch is a fill. Stops, market entries, time-limit exits and stale closes are taker fills.
 - A stop fills at its trigger price, or at the bar's open when the bar opens beyond the trigger.
-- Orders are decided at the start of every hour, and again at the close of a minute in which their symbol
-  had a fill or a refused add or in which a timed exit moves. An order is placed at the price of that
-  moment: the minute's close, or the previous hour's close at the start of an hour. An add, a stop or a
-  take-profit whose level that price is strictly beyond fills at that price as taker, in the first bar the
-  order meets, also when that bar is a minute without trades: such an order trades against the book the
-  moment it is placed.
-- When a scale-out part fills, the next part is decided at once on the reduced position, placed at the
-  level just filled, and fills in the same bar as maker when the bar's favourable extreme reaches it; this
-  repeats until a part is not reached or the position is closed. The re-add and the stop decided with it
-  rest from the next bar.
+- Orders are decided at the start of every hour, and again when their symbol has a fill, when an add is
+  refused (3.7) and when a timed exit moves. An order is placed at the price of the moment that made it:
+  - after a fill of its symbol: that fill's price, before slippage and jitter. A scale-out's next part is
+    decided at once and is matched against the rest of the same bar: it fills at its own level as maker
+    when the bar's favourable extreme reaches it, and the part after it follows in the same way, until a
+    part is not reached or the position is closed. Every other order decided after a fill, and a part the
+    bar does not reach, rests from the next bar;
+  - at the close of a bar in which an add was refused or at which a timed exit moves: that close, also
+    when the symbol had a fill in the bar;
+  - at the start of an hour: the previous hour's close. A symbol whose orders have not met a bar since a
+    fill keeps that fill's price.
+
+  An add, a stop or a take-profit whose level its placement price is strictly beyond fills at that price
+  as taker, in the first bar the order meets, also when that bar is a minute without trades: such an order
+  trades against the book the moment it is placed. For a scale-out's next part the first bar is the bar of
+  the fill.
 - Time limit: a position is closed at the first decision at or after its opening fill time plus
   `max_hold_hours`. The opening fill time of a timed entry is its `due_ts`, and an add does not move it. For
   a symbol that has its minutes in that hour, the decision is the close of the first minute that ends at or
@@ -490,7 +497,7 @@ Rules:
    them: they are sized on the same equity, and a slot given to one that margin or the minimum quantity then
    refuses is not passed on. An entry that is not taken then is dropped. It is not tried again.
 7. The entry fills at `due_price` with the taker fee, the slippage of 3.6 and the jitter factor of 3.9.
-   Exits start with the next minute.
+   Its exits are placed at `due_price` and start with the next minute.
 8. A trigger whose symbol has no bar in the hour of `due_ts` is dropped and counted in `dropped_triggers`.
 9. From live bots' logs: rows come from the `trigger` records, with `ath` as the larger of the logged
    `ath` and `high`. `due_ts` and `due_price` come from the matching `due` record when there is one, else
@@ -580,21 +587,32 @@ Rules:
     lows it has read, so the backtest refuses slightly more often near the limit.
 12. passivbot-family ladders are not run by the engine. Their simulators write fp1 records and use the
     same report.
-13. Orders are decided at minute closes (at the hour's start for a symbol on its hour bar), except a
-    scale-out's next part, which is decided when the previous part fills (3.6), as a live bot's next part
-    rests within seconds of a fill. After any other fill the symbol's next orders rest from the next bar. A
-    part placed at a bar's close whose level the close has already passed fills at that close as taker
-    (3.6).
-14. Inside a minute, events follow the order of 3.5 and not their true times. A timed entry can take a slot
-    or margin that a take-profit of the same minute freed, even when the entry was due first, and a trigger
-    is judged with the account of the minute's start. A time-limit exit is booked at the minute's close,
-    after a timed entry of the same minute, so that entry cannot use the slot the exit frees. The live loop
-    has the same order: it decides a time limit on closed minutes, so its exit goes out a few seconds after the
-    close of the minute in which the limit falls. An add is tested before the take-profits and the time
-    exits of its minute, so it cannot use the margin they free and fills a bar later. Symbols are taken in
-    the order of their names, which has no meaning on the exchange: when two adds of one minute compete for
-    the last margin, the name decides. In the six acceptance sets these were the first difference from the
-    reference engine at 4, 5 and 1 events.
+13. A fill is known at once here. A live bot learns of it and places the next orders within seconds. After
+    a fill a scale-out's next part can fill in the same bar, and every other order decided after it rests
+    from the next bar, placed at the fill's price (3.6). Three things differ from a live account. A re-add,
+    or the first part of a new cycle, that the price reaches inside the bar of the fill is filled one bar
+    later at the same price if that bar still reaches it, and not at all if it does not. A price that
+    passes two levels within the seconds a live bot needs gives a maker fill at the second level here and
+    a taker fill at the price of that moment there. The exits of a timed entry start with the next minute
+    (9.7). All three leave a fill out or book it later, and none books a price better than the level. Up
+    to 0.2.31 an order decided after a fill was placed at the bar's close and a scale-out took one part
+    per bar, which booked fills at closes beyond their level; the sizes are in the acceptance record. A
+    search does not vary the step or the number of parts of a scale-out until the comparison of real and
+    paper fills has measured what remains.
+14. Inside a minute, events follow the order of 3.5 and not their true times. A timed entry can take a slot or
+    margin that a take-profit of the same minute freed, even when the entry was due first, and a trigger is
+    judged with the account of the minute's start. A time-limit exit is booked at the minute's close, after a
+    timed entry of the same minute, so that entry cannot use the slot the exit frees. The live loop has the
+    same order: it decides a time limit on closed minutes, so its exit goes out a few seconds after the close
+    of the minute in which the limit falls. An add is tested before the take-profits and the time exits of its
+    minute, so it cannot use the margin they free and fills a bar later. Symbols are taken in the order of
+    their names, which has no meaning on the exchange: when two adds of one minute compete for the last
+    margin, the name decides. In the six acceptance sets these were the first difference from the reference
+    engine at 4, 5 and 1 events. A symbol with an adverse fill takes no profit in the same minute (3.5),
+    although the price may have gone to the add first and to the new take-profit level afterwards. The
+    exchange's trades in the acceptance record show the level touched after the add in three of ten such
+    minutes and only before it in the rest, so the rule is right more often than a model that fills both, and
+    it books the others a minute later or not at all.
 15. A resting order fills as soon as the price touches its level. The queue at that price is not modelled,
     so a take-profit can fill here on a touch that would not have filled it on the exchange. For the same
     reason a resting order whose level equals the price of a minute without trades fills in that minute.
@@ -615,8 +633,8 @@ reference engine at its last step.
 | # | rule | reference engine | this backtest | aligned by |
 |---|---|---|---|---|
 | 1 | a symbol's data stops | closed at its last minute, taker | closed at the start of the first hour after its last bar, taker (3.10) | the close of 3.10 |
-| 2 | scale-out parts | every part rests; one minute can fill all of them | at 0.2.29: one part per bar (since 0.2.31 the next part is decided when a part fills, 3.6) | one fill per position and minute |
-| 3 | a level already passed when placed | fills at its own level as maker | fills at the placement price as taker (3.6) | placement at the close of a bar that filled, and at every hour's start |
+| 2 | scale-out parts | every part rests; one minute can fill all of them | up to 0.2.31 one part per bar; since 0.2.32 every part the bar reaches after a part fills (3.6), and none in a minute with an adverse fill (3.5) | up to 0.2.31 one fill per position and minute; since 0.2.32 no take-profit in a minute with a re-add |
+| 3 | a level already passed when placed | fills at its own level as maker | the placement price as taker (3.6). Up to 0.2.31 an order was placed at the close of a bar that filled; since 0.2.32 an order that follows a fill is placed at the fill's price | up to 0.2.31 placement at the close of a bar that filled and at every hour's start; since 0.2.32 placement at the close after a refused add, and at an hour's start for orders that have met a bar |
 | 4 | order inside a minute | by candle colour | adverse path first (3.5) | adverse path first |
 | 5 | `held` | judged after the minute's fills | at the start of the trigger minute (9.5) | judged at the start of the minute |
 | 6 | entry minute | the trigger's minute | the minute of `due_ts` (9.6) | entry at `due_ts` |

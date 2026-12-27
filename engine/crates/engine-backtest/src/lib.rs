@@ -10,7 +10,8 @@
 //! the hour's 1m candles instead, all symbols minute by minute together.
 //! Forced exits (stops, risk closes, trailing, max hold) are checked at every
 //! minute's close, and a fill re-plans its symbol's resting orders there the
-//! way a live runner does, so a take-profit follows the new average at once.
+//! way a live runner does, so a take-profit follows the new average at once;
+//! they are placed at the fill's price (`docs/FIRST_PASSAGE.md` 3.6).
 //! A scale-out part that fills is followed in the same candle by the next
 //! part, when the candle reaches it (`matching::further_parts`).
 //! Decisions on entries stay hourly, except for `entry.every_minute`
@@ -337,6 +338,7 @@ struct HourBar {
     symbol: String,
     orders: Vec<Order>,
     favourable: Vec<BarFill>,
+    placed_at: Option<f64>,
 }
 
 /// What [`Sim::match_resting`] hands back to the hour step.
@@ -406,6 +408,15 @@ struct Sim<'a> {
     trigger_next: usize,
     /// Triggers that passed, waiting for their due time.
     pending: Vec<TriggerRow>,
+    /// Price of each symbol's last fill in the current bar, before slippage
+    /// and jitter: where the orders that follow it are placed (3.6).
+    last_px: BTreeMap<String, f64>,
+    /// Symbols with an add the margin refused in the current bar: their
+    /// orders are placed at the bar's close.
+    refused_now: BTreeSet<String>,
+    /// Placement prices from a fill whose orders have not met a bar yet,
+    /// carried over an hour's start.
+    carry: BTreeMap<String, f64>,
 }
 
 /// The plan at `now` with the given latest prices; every walked symbol takes
@@ -558,6 +569,9 @@ pub fn run_with(
         triggers: &data.triggers,
         trigger_next: data.triggers.partition_point(|r| r.ts < p.start_ms),
         pending: Vec::new(),
+        last_px: BTreeMap::new(),
+        refused_now: BTreeSet::new(),
+        carry: BTreeMap::new(),
     };
     let mut t = start;
     while t < p.end_ms {
@@ -697,6 +711,17 @@ pub fn run_with(
         // Entries due in an hour without a minute walk; a position they
         // open has no resting orders until the next hour.
         sim.execute_due(t + HOUR_MS, &prices, &spike, &|_| true);
+        // Orders that follow a fill outside the walk are placed at that fill
+        // at the next hour's start.
+        for (s, px) in std::mem::take(&mut sim.last_px) {
+            if !walked.contains(&s)
+                && !sim.refused_now.contains(&s)
+                && !cfg.exits_move_at(&s, t + HOUR_MS)
+            {
+                sim.carry.insert(s, px);
+            }
+        }
+        sim.refused_now.clear();
 
         for (s, bars) in &data.bars {
             let Some(i) = cursor.get_mut(s.as_str()) else {
@@ -1037,6 +1062,8 @@ impl Sim<'_> {
         replan: &Replan,
         spike: &SpikePlan,
     ) -> Result<Resting, BacktestError> {
+        let carry = std::mem::take(&mut self.carry);
+        let placed = |s: &str| carry.get(s).or(live.get(s)).copied();
         let mut by_symbol: BTreeMap<&str, Vec<Order>> = BTreeMap::new();
         for o in &plan.resting {
             by_symbol
@@ -1088,8 +1115,9 @@ impl Sim<'_> {
                     walk.push(Walk {
                         symbol: symbol.to_string(),
                         orders,
-                        // Placed at the live prices, as in paper.
-                        placed_at: live.get(symbol).copied(),
+                        // Placed at the live prices, as in paper, or at
+                        // a fill whose orders have not met a bar yet.
+                        placed_at: placed(symbol),
                         minutes,
                         too_small,
                     });
@@ -1104,7 +1132,7 @@ impl Sim<'_> {
                     if holds && !edge {
                         self.report.hourly_hours += 1;
                     }
-                    let placed_at = live.get(symbol).copied();
+                    let placed_at = placed(symbol);
                     let mut too_small = too_small;
                     self.count_too_small(&mut too_small, symbol, &bar, placed_at);
                     let fills = self.bar_fills(&orders, symbol, &bar, placed_at);
@@ -1116,6 +1144,7 @@ impl Sim<'_> {
                     });
                     hourly.push(HourBar {
                         symbol: symbol.to_string(),
+                        placed_at,
                         favourable: if takes_profit(&orders, &fills) {
                             fills
                         } else {
@@ -1147,7 +1176,7 @@ impl Sim<'_> {
             let Some(bar) = bar_at(&h.symbol) else {
                 continue;
             };
-            let placed_at = live.get(&h.symbol).copied();
+            let placed_at = h.placed_at;
             if let Some((rest, again)) =
                 self.take_profits_without(&h.orders, &refused, fills, &h.symbol, &bar, placed_at)
             {
@@ -1246,6 +1275,7 @@ impl Sim<'_> {
                         reason: f.reason,
                     };
                     self.fill(&o, f.qty, f.price, self.p.taker_fee, f.ts);
+                    self.last_px.insert(o.symbol.clone(), f.price);
                     self.report.replay_applied += 1;
                     applied = true;
                 }
@@ -1276,8 +1306,8 @@ impl Sim<'_> {
 
     /// After the take-profit `fills` of `orders` in `bar` are booked: each
     /// next scale-out part, planned at once on the reduced position and
-    /// placed at the level just filled, fills in the same bar when the bar
-    /// reaches it (matching's [`further_parts`]).
+    /// placed at the previous part's fill price, fills in the same bar
+    /// (matching's [`further_parts`]).
     fn fill_further_parts(
         &mut self,
         orders: &[Order],
@@ -1300,16 +1330,23 @@ impl Sim<'_> {
             fills,
             side,
             bar,
-            |sim, level| {
+            |sim, filled| {
                 let held = sim.acct.positions.get(symbol)?.qty;
-                at.insert(symbol.to_string(), level);
+                at.insert(symbol.to_string(), filled);
                 let o = replan(&sim.acct, &at, bar.ts)
                     .resting
                     .into_iter()
                     .find(|o| o.symbol == symbol && o.reason == Reason::TakeProfit)?;
                 Some((o, held))
             },
-            |sim, o, f| sim.fill(o, f.qty, f.price, sim.p.maker_fee, bar.ts),
+            |sim, o, f| {
+                let (px, rate) = match f.liquidity {
+                    Liquidity::Taker => (sim.slipped(o.order_side, f.price), sim.p.taker_fee),
+                    Liquidity::Maker => (f.price, sim.p.maker_fee),
+                };
+                sim.fill(o, f.qty, px, rate, bar.ts);
+                sim.last_px.insert(symbol.to_string(), f.price);
+            },
         );
     }
 
@@ -1338,10 +1375,12 @@ impl Sim<'_> {
                 f.qty
             } else {
                 refused.push(f.order);
+                self.refused_now.insert(symbol.to_string());
                 0.0
             };
             if qty > 0.0 {
                 self.fill(o, qty, px, rate, ts);
+                self.last_px.insert(symbol.to_string(), f.price);
             }
         }
         refused
@@ -1413,6 +1452,11 @@ impl Sim<'_> {
                 self.judge_triggers(close_ts, &minutes_of);
             }
             let mut filled = Vec::new();
+            let mut moved = Vec::new();
+            for w in &walk {
+                self.last_px.remove(&w.symbol);
+                self.refused_now.remove(&w.symbol);
+            }
             let mut favourable: Vec<(usize, Vec<BarFill>)> = Vec::new();
             let held_at_open: Vec<bool> = walk
                 .iter()
@@ -1478,6 +1522,7 @@ impl Sim<'_> {
                         && self.cfg.exits_move_at(&w.symbol, close_ts)
                     {
                         filled.push(k);
+                        moved.push(k);
                     }
                 }
                 // A replay fill inside this minute lands after the minute's
@@ -1488,7 +1533,8 @@ impl Sim<'_> {
                 }
             }
             // Trigger entries due in this minute, after its liquidation test;
-            // their exits rest from the close.
+            // their exits are placed at the due price and rest from the next
+            // minute.
             // A symbol not walked opens after the hour instead, so that
             // the walk never values a position it has no candles for.
             let walked = |s: &str| walk.iter().any(|w| w.symbol == s);
@@ -1525,7 +1571,13 @@ impl Sim<'_> {
                     }
                 }
                 if filled.contains(&k) {
-                    w.placed_at = Some(px);
+                    // At the last fill's price; at the close after a refused
+                    // add or a timed move (3.6).
+                    let at_fill =
+                        self.last_px.get(&w.symbol).copied().filter(|_| {
+                            !moved.contains(&k) && !self.refused_now.contains(&w.symbol)
+                        });
+                    w.placed_at = Some(at_fill.unwrap_or(px));
                     (w.orders, w.too_small) = self.tradable(
                         plan.resting
                             .iter()
@@ -1539,6 +1591,15 @@ impl Sim<'_> {
                 self.enter_at_close(&mut walk, ts, &prices, replan);
             }
             ts = close_ts;
+        }
+        for w in &walk {
+            if let Some(px) = w.placed_at {
+                self.carry.insert(w.symbol.clone(), px);
+            }
+        }
+        for w in &walk {
+            self.last_px.remove(&w.symbol);
+            self.refused_now.remove(&w.symbol);
         }
     }
 
