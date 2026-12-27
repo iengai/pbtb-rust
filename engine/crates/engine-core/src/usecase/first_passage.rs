@@ -1783,6 +1783,55 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_horizon_never_lowers_doubled_plus_liquidated() {
+        let m = none();
+        let horizons = [30u32, 60, 90, 180];
+        let mut rng = Rng::new(7);
+        let mut settled = [0usize; 4];
+        for _ in 0..2000 {
+            let mut r = run(0);
+            // Event times anywhere in 0..200 days, either or both absent; ties included.
+            let at = |rng: &mut Rng| match rng.below(4) {
+                0 => None,
+                _ => Some(S + (rng.below(200 * 24) as Ms) * (DAY_MS / 24)),
+            };
+            r.t_200_ms = at(&mut rng);
+            r.t_liq_ms = if rng.below(8) == 0 {
+                r.t_200_ms
+            } else {
+                at(&mut rng)
+            };
+            for &h in &horizons {
+                r.eq.insert(h, rng.below(300) as f64);
+            }
+            let settled_at = |h: u32| {
+                matches!(
+                    outcome(&r, h, 100.0, &m).class,
+                    Some(Class::Doubled | Class::Liquidated)
+                )
+            };
+            for (i, &h) in horizons.iter().enumerate() {
+                if settled_at(h) {
+                    settled[i] += 1;
+                    for &later in &horizons[i + 1..] {
+                        assert!(
+                            settled_at(later),
+                            "{r:?} settled at {h} d but not at {later} d"
+                        );
+                        assert_eq!(
+                            outcome(&r, h, 100.0, &m).class,
+                            outcome(&r, later, 100.0, &m).class,
+                            "{r:?}: a first event keeps its class"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(settled.windows(2).all(|w| w[0] <= w[1]), "{settled:?}");
+        assert!(settled[0] > 0 && settled[3] < 2000, "{settled:?}");
+    }
+
+    #[test]
     fn classes_follow_the_first_event_and_a_tie_is_liquidated() {
         let m = none();
         let mut r = run(0);
