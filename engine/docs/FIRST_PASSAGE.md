@@ -461,7 +461,7 @@ Rules:
 1. A row holds facts as known at `ts`. No column uses information after `ts`, except `due_ts` and
    `due_price`. A static symbol table does not supply time-varying facts for historical rows.
 2. A fact column may be absent. The backtest refuses to start when the config turns on a rule whose column
-   is absent.
+   is absent, and when it sets `entry.spike.squeeze_guard`, which no column carries.
 3. The run-up low is never read from the file. The backtest computes it from its own bars by the live
    definition: completed 1h bars and 1m bars before the trigger minute, within the configured number of
    days. Where the trigger hour has no 1m bars, the current hour is left out and the check is counted in

@@ -66,6 +66,11 @@ pub fn load(path: &Path, spec: &SpikeEntry) -> Result<Triggers> {
 }
 
 fn check_watch(meta: &Value, spec: &SpikeEntry) -> Result<()> {
+    if spec.squeeze_guard.is_some() {
+        bail!(
+            "entry.spike.squeeze_guard needs live index prices and open interest; a trigger file has neither"
+        );
+    }
     let ours = serde_json::to_value(spec)?;
     for k in WATCH {
         let (a, b) = (meta["watch"][k].as_f64(), ours[k].as_f64());
@@ -262,6 +267,11 @@ mod tests {
         w["minute_lows_above"] = serde_json::json!(0.05);
         write_meta(&w);
         assert!(load(&csv, &lows).is_ok());
+        let guarded = spec(serde_json::json!({
+            "minute_lows_above": 0.05, "squeeze_guard": { "max_index_discount": 0.5 }
+        }));
+        let err = load(&csv, &guarded).err().unwrap();
+        assert!(err.to_string().contains("squeeze_guard"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-27 -- entry.spike can refuse a jump far under its index while open interest rises
+
+**Changed.** Workspace 0.2.31. Optional `entry.spike.squeeze_guard` (`max_index_discount`, optional `min_oi_rise_30m`) refuses a trigger as `squeeze` when the price is at least that fraction under the index price last seen before the trigger's minute and, when set, the open interest at the trigger's 5-minute boundary rose that much over 30 minutes. A value the bot has not seen yet (after a start) does not refuse. The tickers the live loop already polls now carry `indexPrice` and `openInterest`; `SqueezeMarks` keeps them per symbol. Every trigger line in `engine_spikes/` carries `index_discount`, `index_discount_now`, `oi_rise_30m` and `oi_rise_240m`, with or without the guard. `fp-run` refuses a config with the guard: the trigger files have no index or open interest. Without the block no trade decision changes. Why: Fable's squeeze-guard spec (12-27; thresholds stay in runtime config).
+
+**Verified.** Unit tests on the minute and 5-minute boundaries, missing values and the flag; a paper test refuses a jump 7.7% under its index with the guard and opens it without; the ticker parse; fp-run's refusal. Engine clippy and tests pass.
+
+**Next.** A paper bot with the guard on, beside the Mark S. paper bot it copies; the forward log's flag share against the tested ~6%.
+
 ## 2026-12-27 -- recorder: order book depth
 
 **Changed.** `pbtb-rec` keeps order books, which Bybit does not serve afterwards. `bybit/depth`: every perpetual each two minutes, summed into eight distance bands per side. `bybit/orderbook`: the whole 200 levels every ten seconds for at most 20 hot symbols (a move of 3 % in 5 min, 6 % in 1 h or 20 % in 24 h, or funding of 0.3 % either way; kept for an hour after). About 11 requests a second at most on average, against Bybit's 120 per IP; HTTP 403 / 429 or retCode 10006 / 10018 pauses all book requests for 15 minutes and writes a `gaps` row, because the live bots share the IP; ticker silence during that pause does not restart the task. Neither dataset is required by `health`: missing books must not restart the liquidation stream. Workspace stays 0.2.30 (no scorer code). Why: how thin a small coin's book gets in a pump decides how much capital a short can run, and nothing recorded it.
