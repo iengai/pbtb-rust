@@ -119,13 +119,15 @@ module "ecr" {
       # The moving tags of passivbot_engines' `rs` and `pbtb` lines: unpromoted builds
       # can push the live image past the newest 20. The paper-only lines
       # (`8rs-paper`, `9rs-paper`, `pbtb1-paper`) pin immutable tags instead,
-      # protected here under the same names. `rec` is
-      # the market recorder's moving tag (market-recorder.tf).
+      # protected here under the same names;
+      # `pbtb1-88eb836…` is the rollback build of `pbtb1-paper`. `rec` is the
+      # market recorder's moving tag (market-recorder.tf).
       protected_tags = [
         "v810", "v900", "pbtb1", "rec",
         "v810-88eb836c66c8820c647f62413c4a2702e8e53278",
         "v900-88eb836c66c8820c647f62413c4a2702e8e53278",
         "pbtb1-88eb836c66c8820c647f62413c4a2702e8e53278",
+        "pbtb1-2aa32e9832e4a1ac322f2ec64fb9e097d6eadb93",
       ]
     }
   }

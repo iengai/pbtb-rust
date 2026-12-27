@@ -138,7 +138,7 @@ passivbot_engines = {
   "pbtb1" = { image_tag = "pbtb1", memory = 48, cpu = 32, family_suffix = "-pbtb1", image_repo = "pb_runner" }
   # The build the line's paper bots launch on, pinned like `8rs-paper`, so an
   # update for them never moves `pbtb1`.
-  "pbtb1-paper" = { image_tag = "pbtb1-88eb836c66c8820c647f62413c4a2702e8e53278", memory = 48, cpu = 32, family_suffix = "-pbtb1-paper", image_repo = "pb_runner" }
+  "pbtb1-paper" = { image_tag = "pbtb1-2aa32e9832e4a1ac322f2ec64fb9e097d6eadb93", memory = 48, cpu = 32, family_suffix = "-pbtb1-paper", image_repo = "pb_runner" }
 }
 
 # pb-runner shadow runs (P5.2): dry-run tasks watching a live bot's account,
