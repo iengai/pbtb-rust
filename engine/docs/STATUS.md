@@ -4,7 +4,7 @@ Newest entry first: what changed, what was verified, next action.
 
 ## 2026-12-27 -- example configs carry neutral names and made-up values
 
-**Changed.** Fixtures and docs only; workspace stays 0.2.30. `configs/passive_income.json`, `passive_income_scan.json` and `top_trading.json` become `example_short_ladder.json`, `example_short_scan.json` and `example_long_grid.json` with new take-profits and some new distances and multiples. Kept because tests pin them: the long grid's 0.6 USDT first order and 60 legs, its DOGE/ONDO/HYPE symbols, the short ladder's first-leg multiple 1.0 and 9 legs; the tests that load them and the configs README follow, DESIGN.md, the BC scorer's leader id, a root `botconfig.rs` test and a `terraform.tfvars` comment name no account. Why: tuned or copied values stay out of the repo; these files are format examples and test fixtures.
+**Changed.** Fixtures and docs only; workspace stays 0.2.30. `configs/passive_income.json`, `passive_income_scan.json` and `top_trading.json` become `example_short_ladder.json`, `example_short_scan.json` and `example_long_grid.json` with new take-profits and some new distances and multiples. Kept because tests pin them: the long grid's 0.6 USDT first order and 60 legs, its DOGE/ONDO/HYPE symbols, the short ladder's first-leg multiple 1.0 and 9 legs; the tests that load them and the configs README follow, DESIGN.md, the BC scorer's leader id, root test literals (`botconfig.rs`, `add_bot.rs`, `mcp_tools.rs`) and a `terraform.tfvars` comment name no account. Why: tuned or copied values stay out of the repo; these files are format examples and test fixtures.
 
 **Verified.** Engine tests pass; engine gate green.
 

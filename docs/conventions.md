@@ -149,7 +149,7 @@ A change to an input that a bootstrap script, a terraform comment or an ops scri
 
 A change to a sizing value in `terraform.tfvars` (memory, cpu, instance type, or a line's `environment` that changes RSS) greps `terraform/envs/dev/RUNBOOK.md`, `docs/` and `.claude/skills/` for the old number, and for any check those files name to measure it, in the same PR.
 
-A name or value scrub greps the whole tree (`src/`, `terraform/`, `site/`, `scripts/`, `engine/`, `runner/`, docs) for each name in its snake, kebab and joined forms and short ids, and its STATUS entry names the values it kept.
+A name or value scrub greps the whole tree (`src/`, `terraform/`, `site/`, `scripts/`, `engine/`, `runner/`, docs) for each name in its snake, kebab and joined forms and short ids, and its STATUS entry names the values it kept; dated STATUS entries stay as history.
 
 A change to any other tuned constant (a rate, gap, timeout or limit) greps `docs/`, `engine/docs/`, `runner/docs/` and `.claude/skills/` for the old value and edits each mention in the same PR.
 
