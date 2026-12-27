@@ -302,9 +302,10 @@ on the next request, not eventually.
 Two providers map onto an account (`docs/data-model.md`): `workos`, the subject
 a token presents, written once at signup and never released; and `telegram`,
 the sender id the bot sees, bound by a one-time ticket minted for the signed-in
-account (from the console or `issue_telegram_bind_ticket`, redeemed once by
+account (`issue_telegram_bind_ticket` or its web route, redeemed once by
 `/start <token>` in the bot, which has no deployment:
-[deployment/telebot.md](deployment/telebot.md)) and released from the account page or by `unbind_telegram`. One account holds at most one Telegram
+[deployment/telebot.md](deployment/telebot.md)) and released by `unbind_telegram`
+or its web route. One account holds at most one Telegram
 id, and a Telegram id names one account.
 
 ### The bot-initiated link flow (retired)
@@ -377,7 +378,7 @@ aws ssm put-parameter --overwrite --type SecureString \
 
 ### Unbinding
 
-The account page or `unbind_telegram` releases the caller's own Telegram id; the `workos` identity has no release path, because it is
+`unbind_telegram` (web: `DELETE /me/telegram`) releases the caller's own Telegram id; the `workos` identity has no release path, because it is
 the account. Releasing is scoped to the caller's own links by a condition on
 the delete, so it is not a way to take an identity off someone else.
 

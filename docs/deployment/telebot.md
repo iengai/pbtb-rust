@@ -12,8 +12,9 @@ or a button press there goes unanswered.
 - **Stop notifications**: the task-state lambda sends them itself with the bot
   token, `/scalable-cluster/dev/telebot/teloxide-token`
   (`terraform/envs/dev/telebot.tf`), to the account's `identity#telegram#<id>` row.
-  Neither the parameter nor the row may go. A row is bound through the bot, so
-  the account page's bind never completes; after an unbind there,
+  Neither the parameter nor the row may go. A bind ticket is
+  redeemed in the bot, so the account page shows the bound id and offers neither
+  bind nor unbind. After an unbind through the API or `unbind_telegram`,
   `pbtb_ops.py user-create <user_id> --telegram <tg_id>` writes the row back.
 - **The NAT host's bootstrap** (`telebot-userdata.sh.tftpl`) still installs
   `run-telebot.sh` and `telebot.service`: changing `user_data` replaces the sole

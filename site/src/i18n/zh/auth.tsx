@@ -18,7 +18,7 @@ export const auth: typeof en = {
     </>
   ),
   continueWithGoogle: "使用 Google 登录",
-  newHere: "第一次来？用 Google 登录后，在下一页创建账户。Telegram 之后在账户页绑定。",
+  newHere: "第一次来？用 Google 登录后，在下一页创建账户。",
   callbackFailed: "登录未完成。",
   backToSignIn: "返回登录",
   completing: "正在完成登录…",
@@ -31,7 +31,7 @@ export const auth: typeof en = {
     ),
     whatTitle: "你将获得",
     whatBody:
-      "一个属于你自己的空间，初始为 0 级：用自己的交易所 API Key 添加机器人、选择配置，同一时间运行一个机器人。绑定 Telegram 是可选的，之后在账户页完成。",
+      "一个属于你自己的空间，初始为 0 级：用自己的交易所 API Key 添加机器人、选择配置，同一时间运行一个机器人。",
     create: "创建账户",
     notYou: "不是你？",
     signOut: "退出登录",

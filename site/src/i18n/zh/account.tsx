@@ -2,10 +2,10 @@ import { account as en } from "../en/account";
 
 export const account: typeof en = {
   loading: "账户",
-  linked: "Google 登录，Telegram 遥控",
-  linkedLead: "两头都连着，网页和聊天里都能操作机器人。",
+  linked: "Google 登录，Telegram 收通知",
+  linkedLead: "在网页里操作机器人，有机器人意外停掉时 Telegram 会通知你。",
   unlinked: "还没有绑定 Telegram",
-  unlinkedLead: "现在只能在网页里操作机器人。",
+  unlinkedLead: "在网页里操作机器人，有机器人意外停掉时不会发通知。",
   signIn: {
     role: "登录身份",
     title: "登录方式",
@@ -13,17 +13,9 @@ export const account: typeof en = {
   },
   telegram: {
     title: "Telegram",
-    lead: "可以在机器人聊天里操作你机器人的 Telegram 账户。每个账户只能绑一个；要换绑先解绑。",
+    lead: "你的机器人意外停掉又没有自动恢复时，会通知这个 Telegram 账户。要更换请联系运维。",
     off: "未绑定",
-    waiting: "等你确认",
-    unbind: "解绑",
-    none: "绑定后，在机器人聊天里就能启动、停止和查看。",
-    bind: "绑定 Telegram 账户",
-    ticketLead: (minutes) => `用你要绑定的 Telegram 账户打开下面的链接。链接只能用一次，${minutes} 分钟后失效。`,
-    open: "在 Telegram 中打开",
-    ifNotOpen: "如果链接打不开，把它携带的 /start 命令发给机器人。",
-    sendThis: "在与机器人的私聊里发送这条命令。",
-    done: "已完成 — 检查绑定",
+    none: "想在机器人意外停掉时收到 Telegram 通知，请联系运维绑定账户。",
   },
   summary: {
     title: "账户",
@@ -48,9 +40,5 @@ export const account: typeof en = {
     scopes: (scopes) => `权限范围：${scopes}`,
     noScopes: "无",
     signOut: "退出登录",
-  },
-  unbind: {
-    title: "解绑 Telegram？",
-    body: "已绑定的 Telegram 账户将不能再操作你的机器人。你的账户、机器人和这个登录方式都不受影响，之后可以再绑定另一个 Telegram 账户。",
   },
 };

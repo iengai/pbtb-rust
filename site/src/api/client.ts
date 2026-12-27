@@ -135,9 +135,6 @@ export const api = {
   /** Create the account behind the signed-in subject, or find the one it has. */
   signup: () =>
     request<{ status: "created" | "existing"; user_id: string; vip_level: number }>("POST", "/signup"),
-  bindTicket: () =>
-    request<{ token: string; url: string | null; expires_in: number }>("POST", "/me/telegram/bind-ticket"),
-  unbindTelegram: () => request<{ released: number }>("DELETE", "/me/telegram"),
 
   /** Every bot with its config and return series in one request: what a page opens with. */
   overview: () => request<{ bots: BotOverview[] }>("GET", "/overview"),
