@@ -368,9 +368,9 @@ mod tests {
         .unwrap()
     }
 
-    /// Two Monday starts on 80 days of a coin falling 1% a day, with BUSDT
-    /// stopped before either warm-up: data, the first start, BUSDT's end, and
-    /// the simulation's base parameters.
+    /// 80 days of hourly bars of a coin falling 1% a day, with BUSDT stopped
+    /// before the warm-up of either start of [`falling_coin_plan`]: the data,
+    /// the first Monday start, BUSDT's end and the simulation's base parameters.
     fn falling_coin() -> (BacktestData, Ms, Ms, SimParams) {
         use engine_core::domain::market::{Candle, Instrument};
         let monday = 4 * DAY_MS + 2800 * 7 * DAY_MS;
@@ -413,6 +413,7 @@ mod tests {
         (data, monday, ended_at, base)
     }
 
+    /// Two Monday starts a week apart, two seeds each.
     fn falling_coin_plan<'a>(
         cfg: &'a StrategyConfig,
         data: &'a BacktestData,
