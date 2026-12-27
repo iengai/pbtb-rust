@@ -947,7 +947,8 @@ mod tests {
     #[test]
     fn funding_is_paid_at_the_latest_price_and_counted() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut t = PaperTrader::new(cfg, params());
         let mut state = short_with_take_profit();
         let sym = state.account.positions.keys().next().unwrap().clone();
@@ -970,7 +971,8 @@ mod tests {
     #[test]
     fn a_liquidation_closes_everything_and_leaves_nothing() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut state = PaperState::new(100.0, 0);
         let mut t = PaperTrader::new(cfg, params());
         t.prices = BTreeMap::from([("A".to_string(), 100.0), ("B".to_string(), 100.0)]);
@@ -1033,7 +1035,8 @@ mod tests {
     #[test]
     fn a_held_symbol_without_bars_is_closed_and_its_orders_dropped() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, params());
         let mut state = PaperState::new(1000.0, 0);
         trader.prices.insert("A".into(), 100.0);
@@ -1114,7 +1117,8 @@ mod tests {
         let mut state = short_with_take_profit();
         state.resting.clear();
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let trader = PaperTrader::new(cfg, params());
         assert!(trader.watched(&state).contains("A"));
     }
@@ -1122,7 +1126,8 @@ mod tests {
     #[test]
     fn every_watched_symbol_s_minute_close_is_recorded() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         trader.prices.insert("A".into(), 100.0);
         let mut state = short_with_take_profit();
@@ -1174,7 +1179,8 @@ mod tests {
     #[test]
     fn risk_closes_are_checked_at_every_minute_close_without_a_fill() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         trader.prices.insert("A".into(), 100.0);
         let mut state = short_with_take_profit();
@@ -1191,7 +1197,8 @@ mod tests {
     #[test]
     fn a_take_profit_fills_as_maker_on_the_first_bar_through_it_then_replans() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         trader.prices.insert("A".into(), 100.0);
         let mut state = short_with_take_profit();
@@ -1222,7 +1229,8 @@ mod tests {
     #[test]
     fn a_take_profit_already_reached_when_placed_fills_at_that_price_as_taker() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         trader.prices.insert("A".into(), 100.0);
         let mut state = short_with_take_profit();
@@ -1242,7 +1250,8 @@ mod tests {
     #[test]
     fn a_late_plan_never_fills_on_bars_from_before_it_was_made() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         trader.prices.insert("A".into(), 100.0);
         let mut state = short_with_take_profit();
@@ -1274,7 +1283,8 @@ mod tests {
     #[test]
     fn a_fill_on_one_symbol_does_not_hide_that_minute_from_another() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         let mut state = PaperState::new(1000.0, 0);
         let prices = BTreeMap::from([("A".to_string(), 100.0), ("B".to_string(), 100.0)]);
@@ -1321,7 +1331,8 @@ mod tests {
     #[test]
     fn minute_bars_before_the_orders_were_placed_are_not_matched() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, params());
         let mut state = PaperState::new(1000.0, 0);
         state.resting = vec![order(
@@ -1351,7 +1362,7 @@ mod tests {
     #[test]
     fn every_minute_entries_fill_at_the_close_and_pullbacks_wait() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/top_trading.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_long_grid.json")).unwrap();
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         let inst = |s: &str, min: f64| Instrument {
             symbol: s.into(),
@@ -1381,14 +1392,14 @@ mod tests {
             .map(|f| (f.symbol.as_str(), f.ts, f.price, f.qty))
             .collect();
         // DOGE: 0.6 USDT rounds to 0, raised to its 1-unit minimum. HYPE waits
-        // for a pullback of 1% under its high of 101: the first minute's low
-        // of 100 is not one, the second's low of 98 passes 99.99 and enters
+        // for a pullback of 1.2% under its high of 101: the first minute's low
+        // of 100 is not one, the second's low of 98 passes 99.788 and enters
         // there.
         assert_eq!(
             got,
             vec![
                 ("DOGEUSDT", t + MINUTE_MS, 100.0, 1.0),
-                ("HYPEUSDT", t + 2 * MINUTE_MS, 101.0 * 0.99, 0.01),
+                ("HYPEUSDT", t + 2 * MINUTE_MS, 101.0 * 0.988, 0.01),
             ]
         );
         for s in ["DOGEUSDT", "HYPEUSDT"] {
@@ -1468,7 +1479,8 @@ mod tests {
     #[test]
     fn bars_from_before_a_late_hourly_fill_do_not_touch_its_position() {
         let cfg: StrategyConfig =
-            serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap();
+            serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
+                .unwrap();
         let mut trader = PaperTrader::new(cfg, PaperParams::default());
         trader.prices.insert("A".into(), 100.0);
         let mut state = short_with_take_profit();

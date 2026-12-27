@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn finds_a_step_in_the_take_profit() {
-        // 3.8% for 40 positions, then 7.5% (the Passive-Income 10-27 change).
+        // 3.8% for 40 positions, then 7.5%.
         let r = rows(&[(40, 3.8), (30, 7.5)]);
         let p = SegmentParams {
             min_len: 10,

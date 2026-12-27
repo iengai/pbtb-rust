@@ -1303,16 +1303,16 @@ mod tests {
     }
 
     #[test]
-    fn passive_income_scan_config_loads() {
-        let s = include_str!("../../../../configs/passive_income_scan.json");
+    fn example_short_scan_config_loads() {
+        let s = include_str!("../../../../configs/example_short_scan.json");
         let c = StrategyConfig::from_json(s).unwrap();
         assert_eq!(c.ladder.add_mode, AddMode::Scan);
         assert!(c.entry.sessions.is_some());
     }
 
     #[test]
-    fn passive_income_config_loads() {
-        let s = include_str!("../../../../configs/passive_income.json");
+    fn example_short_ladder_config_loads() {
+        let s = include_str!("../../../../configs/example_short_ladder.json");
         let c = StrategyConfig::from_json(s).unwrap();
         assert_eq!(c.leg(0).unwrap().qty_mult, 1.0);
         assert_eq!(c.leg(7).unwrap().from, LegAnchor::LastFill);
