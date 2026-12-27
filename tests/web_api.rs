@@ -1865,8 +1865,8 @@ async fn a_bind_ticket_is_a_deep_link_the_bot_redeems_for_the_caller() {
     let h = harness!();
     let api = h.http_api(TOKEN);
 
-    // The operator already speaks through a Telegram id; release it first, as
-    // the account page does before offering a new bind.
+    // The operator already speaks through a Telegram id; release it first:
+    // an account holds one.
     let released = api
         .handle(request("DELETE", "/me/telegram", Some(TOKEN), None))
         .await;

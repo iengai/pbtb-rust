@@ -33,4 +33,5 @@ command that points Telegram at it. The function launches bots, so its engine ta
 makes it a consumer again (`scripts/ops/engine_consumers.py`), and `max_connections`
 stays 1: the handlers rely on a chat's order. Telegram keeps unanswered updates for
 24 hours and delivers them once a webhook is set; pass `drop_pending_updates` so an
-old Run or Stop is not carried out then.
+old Run or Stop is not carried out then. The bot's replies send people to bind and
+unbind controls on the web account page, so that page needs them again too.
