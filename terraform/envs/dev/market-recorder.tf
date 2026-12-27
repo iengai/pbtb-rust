@@ -3,10 +3,12 @@
 #
 # One always-on task on the shared ECS pool that keeps the Bybit and
 # Hyperliquid data that cannot be downloaded later (liquidations, ticker and
-# asset-context snapshots, the Hyperliquid leaderboard and its top accounts'
-# positions) as gzip JSON lines under `live/` in the market-data bucket
-# (hl-candles.tf). It trades nothing and holds no keys; its egress is the NAT,
-# so its Bybit REST use is kept to about one request a minute.
+# asset-context snapshots, order book depth, the Hyperliquid leaderboard and
+# its top accounts' positions) as gzip JSON lines under `live/` in the
+# market-data bucket (hl-candles.tf). It trades nothing and holds no keys; its
+# egress is the NAT, whose IP the live bots share, so its Bybit REST use stays
+# near a tenth of the per-IP limit, and its order book requests stop for 15
+# minutes when Bybit reports a rate limit.
 #
 # Kept alive by the service (desired_count 1: ECS starts a new task whenever
 # one stops) and by the binary, which exits when a required dataset goes

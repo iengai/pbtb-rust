@@ -2,12 +2,12 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Loaded } from "../api/hooks";
 import type { LiveFills, PaperFill, PaperFills } from "../api/types";
 import { Chevron, Cross } from "../components/icons";
-import { ErrorBanner, Loading } from "../components/ui";
+import { Loading } from "../components/ui";
 import { Facts, Seg } from "../components/Sea";
 import { useT } from "../i18n/locale";
 import { fillAction, fillKind, filterChoices, filterFills, withoutFunding, type KindChoice } from "./fillKind";
 import { paperFillsCsv } from "./paperFillsCsv";
-import { coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, when } from "./paperFormat";
+import { coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, when, whenMinute } from "./paperFormat";
 
 // How many rows the page lists at first and adds per press; the export carries every row the filters keep.
 const PAGE = 20;
@@ -136,16 +136,64 @@ const Net = ({ v }: { v: number }) => <span className={`fill${pnlTone(v)}`}>{fmt
 /** The sums over some of a history's rows. */
 type Totals = Pick<PaperFills, "total" | "trades" | "fees" | "funding" | "realized_pnl">;
 
+/**
+ * What a bot's trades add up to, for the top of its page: a paper bot's over its whole account, a real one's
+ * over its present config, with the moment that counts from. Dashes hold its place while the trades load;
+ * nothing is shown if no sums come of it.
+ */
+export function FillSums({
+  totals,
+  loading,
+  since = null,
+}: {
+  totals: Totals | null;
+  loading: boolean;
+  /** From when a real bot's sums count, Unix milliseconds; it also gets the net the bot list shows. */
+  since?: number | null;
+}) {
+  const t = useT().bots;
+  const p = t.paperFills;
+  if (!totals && !loading) return null;
+  const pnl = totals?.realized_pnl ?? null;
+  return (
+    <div className="sums">
+      <Facts
+        items={[
+          {
+            k: p.trades,
+            v: totals ? (totals.trades ?? totals.total) : "—",
+            note: since != null && t.liveFills.from(whenMinute(since)),
+          },
+          { k: p.fees, v: totals ? fmtUsd(totals.fees) : "—" },
+          { k: p.realizedPnl, v: pnl == null ? "—" : <Net v={pnl} /> },
+          {
+            k: p.funding,
+            v:
+              totals?.funding == null ? (
+                "—"
+              ) : (
+                <span className={`fill${pnlTone(totals.funding)}`}>{fmtFunding(totals.funding)}</span>
+              ),
+          },
+          ...(totals && since != null && pnl != null
+            ? [{ k: p.net, v: <Net v={pnl - totals.fees + (totals.funding ?? 0)} /> }]
+            : []),
+        ]}
+      />
+    </div>
+  );
+}
+
 /** A paper bot's simulated trades: they reach no exchange, so the console is where they are read. */
 export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<PaperFills | null> }) {
   const p = useT().bots.paperFills;
-  return <FillsCard name={`${botId}-paper-fills`} hint={p.hint} none={p.none} fills={fills} totals={fills.data} />;
+  return <FillsCard name={`${botId}-paper-fills`} hint={p.hint} none={p.none} fills={fills} />;
 }
 
 /**
  * A real account's trades, read from its exchange by the collector. They reach back past the bot's present
  * config, to whatever traded the account before it: the list opens on the present config's own, and the
- * whole history is a press away, without sums, which would mix strategies.
+ * whole history is a press away, in no sum, which would mix strategies.
  */
 export function LiveFillsCard({ botId, fills }: { botId: string; fills: Loaded<LiveFills | null> }) {
   const p = useT().bots.liveFills;
@@ -179,8 +227,8 @@ export function LiveFillsCard({ botId, fills }: { botId: string; fills: Loaded<L
         none={!through ? p.unread : since == null ? p.none : p.noneSince}
         fills={fills}
         since={since}
-        totals={since == null ? null : (current ?? null)}
-        net
+        total={since == null ? undefined : current?.total}
+        summed={since != null}
       />
     </>
   );
@@ -192,8 +240,8 @@ function FillsCard({
   none,
   fills,
   since = null,
-  totals,
-  net = false,
+  total: counted,
+  summed = true,
 }: {
   /** What an exported file's name starts with. */
   name: string;
@@ -202,10 +250,10 @@ function FillsCard({
   fills: Loaded<PaperFills | null>;
   /** Lists the rows from this moment on, Unix milliseconds; null lists all. */
   since?: number | null;
-  /** The sums over the rows listed, also those past the API's cap; null shows none. */
-  totals: Totals | null;
-  /** Adds what the sums leave after fees and funding, the figure the bot list shows. */
-  net?: boolean;
+  /** How many rows there are from `since` on, also past the API's cap; the whole history's own count if left out. */
+  total?: number;
+  /** Whether the rows a filter keeps are summed. */
+  summed?: boolean;
 }) {
   const p = useT().bots.paperFills;
   const [shown, setShown] = useState(PAGE);
@@ -214,7 +262,7 @@ function FillsCard({
   const d = fills.data;
   const [funding, setFunding] = useState(true);
   const all = useMemo(() => (d?.fills ?? []).filter((f) => since == null || f.ts_ms >= since), [d, since]);
-  const total = totals?.total ?? d?.total ?? 0;
+  const total = counted ?? d?.total ?? 0;
   const places = useMemo(() => new Map(all.map((f, i) => [f, i])), [all]);
   const listed = funding ? all : withoutFunding(all);
   const hasFunding = filterChoices(all).kinds.includes("funding");
@@ -246,38 +294,9 @@ function FillsCard({
       <div className="sec-head">
         <div className="hint">{hint}</div>
       </div>
-      <ErrorBanner error={fills.error} onRetry={fills.reload} />
       {!d && fills.loading && <Loading what={p.loading} />}
       {d && (
         <>
-          {totals && (
-            <Facts
-              items={[
-                { k: p.trades, v: totals.trades ?? totals.total },
-                { k: p.fees, v: fmtUsd(totals.fees) },
-                {
-                  k: p.realizedPnl,
-                  v:
-                    totals.realized_pnl == null ? (
-                      "—"
-                    ) : (
-                      <span className={`fill${pnlTone(totals.realized_pnl)}`}>{fmtPnl(totals.realized_pnl)}</span>
-                    ),
-                },
-                ...(totals.funding == null
-                  ? []
-                  : [
-                      {
-                        k: p.funding,
-                        v: <span className={`fill${pnlTone(totals.funding)}`}>{fmtFunding(totals.funding)}</span>,
-                      },
-                    ]),
-                ...(net && totals.realized_pnl != null
-                  ? [{ k: p.net, v: <Net v={totals.realized_pnl - totals.fees + (totals.funding ?? 0)} /> }]
-                  : []),
-              ]}
-            />
-          )}
           {all.length === 0 ? (
             <div className="msg">{none}</div>
           ) : (
@@ -357,7 +376,7 @@ function FillsCard({
               )}
               <div className="hint" style={{ marginTop: 8 }}>
                 {p.showing(newestFirst.length, filtered ? kept.length : total)}
-                {totals && filtered && keptPnl != null && kept.length > 0 && ` ${p.matching(fmtFunding(keptPnl))}`}
+                {summed && filtered && keptPnl != null && kept.length > 0 && ` ${p.matching(fmtFunding(keptPnl))}`}
                 {all.length < total && ` ${p.truncated(all.length)}`}
               </div>
             </>

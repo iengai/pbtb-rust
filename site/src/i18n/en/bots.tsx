@@ -207,7 +207,8 @@ export const bots = {
     sinceSwitch: (time: string) => `Counted from the config switch at ${time}. Until the bot restarted, it still traded the earlier config.`,
     sinceAdded: (time: string) => `No config switch is recorded, so counted from ${time}, when the bot was added.`,
     wholeNote:
-      "Every trade of this account in the last two years, those of earlier configs and by hand included, so nothing is summed.",
+      "Every trade of this account in the last two years, those of earlier configs and by hand included. The sums above cover the current config alone.",
+    from: (time: string) => `since ${time}`,
     none: "No trades in the last two years.",
     noneSince: "No trades with the current config yet.",
     unread: "Nothing has been read from the exchange yet. A new account takes a few minutes; Hyperliquid accounts are not supported yet.",
