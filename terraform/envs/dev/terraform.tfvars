@@ -78,7 +78,7 @@ passivbot_engines = {
     }
   }
   # pb-runner (pure-Rust) image of line 8, used only by bots whose runtime is
-  # `rs` (/runtime <bot_id> rs). Enabled 2026-09-08: the image is in the
+  # `rs`. Enabled 2026-09-08: the image is in the
   # pb-runner ECR repo and the lambda binaries that parse `8rs` are
   # live (an older lambda binary given a table with this key fails at config
   # load).

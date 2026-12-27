@@ -13,12 +13,12 @@ or a button press there goes unanswered.
   token, `/scalable-cluster/dev/telebot/teloxide-token`
   (`terraform/envs/dev/telebot.tf`), to the account's `identity#telegram#<id>` row.
   Neither the parameter nor the row may go. A row is bound through the bot, so
-  after an unbind on the account page only
-  `pbtb_ops.py user-create --telegram` on a new account can write one.
+  the account page's bind never completes; after an unbind there,
+  `pbtb_ops.py user-create <user_id> --telegram <tg_id>` writes the row back.
 - **The NAT host's bootstrap** (`telebot-userdata.sh.tftpl`) still installs
   `run-telebot.sh` and `telebot.service`: changing `user_data` replaces the sole
-  egress for trading traffic. The host has no `/etc/telebot/telebot.env`, without which the
-  unit exits before it reaches Telegram. On a rebuilt host it is enabled and
+  egress for trading traffic. Nothing writes `/etc/telebot/telebot.env`, without which
+  the unit exits before it reaches Telegram. On a rebuilt host it is enabled and
   retries every 30 s; `systemctl disable --now telebot` quiets it.
 
 `/public` is the one thing only the bot did; `pbtb_ops.py set-public-url` writes the

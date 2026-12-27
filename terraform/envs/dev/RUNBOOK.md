@@ -372,12 +372,11 @@ embeds the same passivbot engine crate and speaks the same container contract
 (env `BUCKET`/`USER_ID`/`BOT_ID`, downloads `<user>/<bot>/<bot>.json` +
 `api-keys.json` from S3 itself, exit codes 10/20/21/22). Which image a bot
 launches on is a **per-bot attribute**, `runtime` on the bot row (`py`
-default, `rs`), set in Telegram with `/runtime <bot_id> rs` (back with
-`/runtime <bot_id> py`, shown by State and `/runtime <bot_id>`). The attribute
+default, `rs`), set in the web console (`PUT /bots/{id}/runtime`). The attribute
 is read at launch, so a change applies on the next Run; rollback is flipping it
 back and restarting. Both launchers (Run and the lambda auto-restart) route on
 `(config line, runtime)`, and a bot set to `rs` whose line has no `rs` entry
-gets a user-facing refusal (at `/runtime`, at "Choose config", and at Run)
+gets a user-facing refusal (at the switch, at choosing a config, and at Run)
 rather than silently launching the Python image.
 
 A paper bot (API key `paper`) on a line before 9 is routed apart: it runs on

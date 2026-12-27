@@ -200,8 +200,7 @@ def consumers(env_dir: Path = ENV_DIR) -> set[str]:
 
 def dependents(env_dir: Path = ENV_DIR) -> set[str]:
     """Every block whose apply drags the task definitions in: the consumers and
-    whatever reads them (a lambda permission naming the function, a policy
-    naming the base-env parameter), to a fixed point."""
+    whatever reads them (a lambda permission or a policy naming the function), to a fixed point."""
     parsed = _parse(env_dir)
     tokens = {SOURCE}
     found: set[str] = set()

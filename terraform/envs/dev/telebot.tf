@@ -1,8 +1,7 @@
 # ---------------------------------------------------------------------------
-# What the Telegram bot's deployment leaves in place. The bot itself has no
-# deployment (docs/deployment/telebot.md); this file holds the bot token the
-# task-state lambda sends stop notifications with, the NAT host's role and
-# user_data, and the GitHub OIDC provider the CI roles share.
+# The Telegram bot token the task-state lambda sends stop notifications with,
+# the NAT host's role and user_data, and the GitHub OIDC provider the CI roles
+# share. The bot itself has no deployment (docs/deployment/telebot.md).
 #
 # Cycle avoidance: anything feeding `module.network` (which `module.ecs` depends
 # on) must not transitively depend on the network module. The ECS cluster ARN is
@@ -25,9 +24,9 @@ locals {
 
   s3_bucket_arn = "arn:aws:s3:::${module.s3_bucket.bucket_name}"
 
-  # The NAT host's bootstrap. It still installs the telebot unit, which finds no
-  # /etc/telebot/telebot.env on a new host and exits; the text stays as it is
-  # because any change to user_data replaces the sole egress for trading traffic.
+  # The NAT host's bootstrap. The telebot unit it installs cannot start, as nothing
+  # writes /etc/telebot/telebot.env. Keep the text as it is: any change to
+  # user_data replaces the sole egress for trading traffic.
   telebot_user_data = templatefile("${path.module}/telebot-userdata.sh.tftpl", {
     nat_setup_script = file("${path.module}/../../modules/network/nat-userdata-al2023.sh")
   })
