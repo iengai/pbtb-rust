@@ -3,6 +3,7 @@ mod apply_template;
 mod bind_telegram;
 mod delete_bot;
 mod engine_routing;
+mod get_alerts;
 mod get_bot_accounts;
 mod get_bot_config;
 mod get_bot_returns;
@@ -46,6 +47,7 @@ pub use delete_bot::{DeleteBotUseCase, DeleteOutcome};
 pub use engine_routing::{
     EngineRoutedResolver, EngineTaskDefinitions, LaunchTarget, LaunchTargetResolver,
 };
+pub use get_alerts::AlertsUseCase;
 pub use get_bot_accounts::{BotAccount, GetBotAccountsUseCase};
 pub use get_bot_config::GetBotConfigUseCase;
 pub use get_bot_returns::GetBotReturnsUseCase;

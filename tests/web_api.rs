@@ -26,6 +26,7 @@ use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
 use pbtb_rust::domain::livefill::{LiveHistory, PeriodTotals};
+use pbtb_rust::domain::markettrend::{DAY_SECS, MarketTrend, Spell};
 use pbtb_rust::domain::paperfill::{PaperAccount, PaperFill, PaperPosition, PaperTotals};
 use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
 use pbtb_rust::domain::user::Role;
@@ -129,6 +130,7 @@ async fn nothing_answers_without_a_bearer() {
         "/me",
         "/overview",
         "/accounts",
+        "/alerts",
         "/bots",
         "/templates",
         "/bots/x",
@@ -2105,4 +2107,119 @@ async fn a_ladder_in_usdt_is_read_against_a_paper_bots_starting_balance() {
         of_real,
         json!([{ "side": "short", "limit": null, "usdt": 300.0, "implied": true }])
     );
+}
+
+// ---------------------------------------------------------------- alerts
+
+fn confirm_alert(id: &Value) -> Request<Bytes> {
+    request(
+        "POST",
+        "/alerts/confirm",
+        Some(TOKEN),
+        Some(json!({ "id": id })),
+    )
+}
+
+/// A check of yesterday's close, whose spell began `days` closes ago.
+fn above_average(days: u32) -> MarketTrend {
+    let last_day = NOW / DAY_SECS - 1;
+    MarketTrend {
+        last_day,
+        close: 110.0,
+        average: 100.0,
+        spells: vec![Spell {
+            first_day: last_day + 1 - i64::from(days),
+            days,
+            ended: false,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn a_market_alert_stays_until_confirmed_and_the_review_comes_as_another() {
+    let h = harness!();
+    let api = h.http_api(TOKEN);
+    *h.market_trend.0.lock().unwrap() = Some(above_average(3));
+
+    let first = body(&api.handle(get("/alerts")).await)["alerts"].clone();
+    assert_eq!(first.as_array().map(Vec::len), Some(1), "{first}");
+    assert_eq!(first[0]["kind"], json!("btc_above_average"));
+    assert_eq!(first[0]["review"], json!(false));
+    assert_eq!(first[0]["days"], json!(3));
+    assert_eq!(body(&api.handle(get("/alerts")).await)["alerts"], first);
+
+    let confirmed = api.handle(confirm_alert(&first[0]["id"])).await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    assert_eq!(body(&api.handle(get("/alerts")).await)["alerts"], json!([]));
+
+    *h.market_trend.0.lock().unwrap() = Some(above_average(14));
+    let review = body(&api.handle(get("/alerts")).await)["alerts"].clone();
+    assert_eq!(review[0]["review"], json!(true));
+
+    // The confirmations sit beside the bots without being read as any.
+    assert_eq!(body(&api.handle(get("/bots")).await)["bots"], json!([]));
+}
+
+#[tokio::test]
+async fn a_check_that_was_not_made_is_shown_and_cannot_be_confirmed() {
+    let h = harness!();
+    let api = h.http_api(TOKEN);
+
+    let never = body(&api.handle(get("/alerts")).await)["alerts"].clone();
+    assert_eq!(
+        never,
+        json!([{ "kind": "check_missing", "id": null, "last_day": null }])
+    );
+
+    let mut late = above_average(3);
+    late.last_day -= 3;
+    late.spells.clear();
+    let day = late.last_day * DAY_SECS;
+    *h.market_trend.0.lock().unwrap() = Some(late);
+    let overdue = body(&api.handle(get("/alerts")).await)["alerts"].clone();
+    assert_eq!(overdue[0]["last_day"], json!(day));
+
+    let refused = api.handle(confirm_alert(&json!("check_missing"))).await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_member_is_told_of_their_own_stopped_bot_and_nothing_else() {
+    let h = harness!();
+    let mut down = a_bot(USER, "down");
+    down.enabled = true;
+    let mut off = a_bot(USER, "off");
+    off.enabled = false;
+    let mut theirs = a_bot(SOMEONE_ELSE, "theirs");
+    theirs.enabled = true;
+    for bot in [&down, &off, &theirs] {
+        h.given_bot(bot.clone()).await;
+        let row = BotRuntime::stopped(bot.user_id.clone(), bot.id.clone(), 1, NOW - 60);
+        seen(&h, &row).await;
+    }
+    let api = h.http_api_with(at_level(USER, 0));
+
+    let alerts = body(&api.handle(get("/alerts")).await)["alerts"].clone();
+    assert_eq!(alerts.as_array().map(Vec::len), Some(1), "{alerts}");
+    assert_eq!(alerts[0]["kind"], json!("bot_down"));
+    assert_eq!(alerts[0]["bot_id"], json!(down.id));
+    assert_eq!(alerts[0]["since"], json!(NOW - 60));
+
+    let confirmed = api.handle(confirm_alert(&alerts[0]["id"])).await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    assert_eq!(body(&api.handle(get("/alerts")).await)["alerts"], json!([]));
+
+    // Stopping again is news again.
+    let again = BotRuntime::stopped(USER.into(), down.id.clone(), 2, NOW);
+    seen(&h, &again).await;
+    let alerts = body(&api.handle(get("/alerts")).await)["alerts"].clone();
+    assert_eq!(alerts[0]["since"], json!(NOW));
+}
+
+#[tokio::test]
+async fn confirming_an_alert_needs_the_write_scope() {
+    let h = harness!();
+    let api = h.http_api_with(read_only(USER));
+    let refused = api.handle(confirm_alert(&json!("x"))).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
 }

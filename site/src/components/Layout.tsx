@@ -1,13 +1,14 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { LangSwitch, useT } from "../i18n/locale";
+import { AlertBar } from "./AlertBar";
 import { Logo } from "./icons";
 
 // The header every page shares. Signed out it offers only what needs no
 // account (the catalogue, the showcase, the sign-in) and its brand link lands
 // on the showcase; signed in, the account's pages and Bots as home.
 export function Layout() {
-  const { session } = useAuth();
+  const { session, reason } = useAuth();
   const t = useT();
   const who = session?.claims.email ?? session?.claims.sub ?? null;
   const on = ({ isActive }: { isActive: boolean }) => (isActive ? "on" : "");
@@ -52,6 +53,7 @@ export function Layout() {
           )}
         </div>
       </header>
+      {session && reason !== "unlinked" && <AlertBar />}
       <main>
         <Outlet />
       </main>

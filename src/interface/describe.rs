@@ -8,13 +8,53 @@
 
 use serde_json::{Value, json};
 
+use crate::domain::alert::Alert;
 use crate::domain::bot::Bot;
 use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
 use crate::domain::configswitch::ConfigStart;
 use crate::domain::configtemplate::Audience;
 use crate::domain::livefill::LiveHistory;
+use crate::domain::markettrend::DAY_SECS;
 use crate::domain::paperfill::{PaperAccount, PaperFill, PaperTotals};
 use crate::usecase::{BotAccount, TaskImage, TemplateListing, TemplatePreview};
+
+/// An alert: `kind`, the `id` to confirm it with, and what the console words it
+/// from. Every time is in Unix seconds; a day is its first second, UTC.
+pub(crate) fn alert(alert: &Alert) -> Value {
+    let mut body = match alert {
+        Alert::AboveAverage {
+            spell,
+            close,
+            average,
+        } => json!({
+            "kind": "btc_above_average",
+            "review": spell.calls_for_review(),
+            "since": spell.first_day * DAY_SECS,
+            "days": spell.days,
+            "ended": spell.ended,
+            "close": close,
+            "average": average,
+        }),
+        Alert::CheckMissing { last_day } => json!({
+            "kind": "check_missing",
+            "last_day": last_day.map(|day| day * DAY_SECS),
+        }),
+        Alert::BotDown {
+            bot_id,
+            name,
+            paper,
+            since,
+        } => json!({
+            "kind": "bot_down",
+            "bot_id": bot_id,
+            "name": name,
+            "paper": paper,
+            "since": since,
+        }),
+    };
+    body["id"] = json!(alert.id());
+    body
+}
 
 /// A bot as every listing shows it. No `api_key` or `secret_key`: they are
 /// never part of a response.

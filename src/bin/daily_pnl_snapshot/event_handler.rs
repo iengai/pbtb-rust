@@ -13,7 +13,7 @@ use pbtb_rust::domain::showcase::{PublicBotSeries, is_published, public_id};
 use pbtb_rust::domain::user::UserRepository;
 
 use crate::{AppState, wall_ms};
-use crate::{archive, bybit, fills, hyperliquid, model, paper, s3_writer};
+use crate::{archive, bybit, fills, hyperliquid, model, paper, s3_writer, trend};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -43,6 +43,7 @@ pub(crate) async fn function_handler(
             .map_err(|e| Error::from(format!("Raw archive failed: {e:#}")));
     }
     if fills::is_fills_event(&payload.detail) {
+        trend::refresh(&state).await;
         return fills::run(&state)
             .await
             .map_err(|e| Error::from(format!("Live trades failed: {e:#}")));

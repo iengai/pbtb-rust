@@ -124,6 +124,17 @@ written by the webhook function before it carries an update out, so a repeated
 delivery is dropped (48 hours). `expires_at` is the table's TTL attribute;
 deletion can lag, so chat state is checked against it on read.
 
+### Alert confirmation rows
+
+```
+Confirmation  pk = "user_id#<user_id>", sk = "alert_confirmed#<alert id>"
+              Attributes: confirmed_at
+```
+
+An alert of the console (`GET /alerts`, [web-api.md](web-api.md)) this account
+has confirmed. The alerts themselves are stored nowhere; their ids name the
+event (`bot_down:<bot_id>:<stopped at>`, `btc_above_average:<first|review>:<first day>`).
+
 ### Row shapes and the readers
 
 Two readers walk rows without a sort-key condition: `find_by_user_id` queries
@@ -131,7 +142,7 @@ a whole tenant partition, and `find_all` scans the table for the daily
 return-curve collector. Both tell bot rows from the rest by shape: a bot row's
 `sk` is the bare `bot_id`, which `Bot::validate_name` keeps free of `#`, and
 every other row in the partition carries a `<kind>#` prefix
-(`ecs_task_metadata#`, `config_switch#`, `identity#`). `is_bot_row` in
+(`ecs_task_metadata#`, `config_switch#`, `identity#`, `alert_confirmed#`). `is_bot_row` in
 `src/infra/botrepository.rs` admits only the former, so a shape added later is
 skipped without being named; `find_all` additionally ignores any `pk` that is
 not a `user_id#` partition, and `scripts/ops/pbtb_ops.py bot-status` applies
@@ -313,6 +324,8 @@ The collector reads each exchange its own way into one neutral ledger: Bybit's s
 The chart bucket (`{project}-{env}-return-charts`) is the collector's, keyed by tenant like the config bucket: `charts/{user_id}/{bot_id}.json` is the series the API serves to the bot's owner (`GET /api/v1/bots/{id}/returns`, `GET /api/v1/overview`), `_state/{user_id}/{bot_id}.json` the accumulated ledger only the collector reads. The prefix is one Terraform local shared by the collector and the API function. The console reads a tenant's curves through the API after sign-in.
 
 `charts/_fills/{user_id}/{bot_id}/` holds a real Bybit account's trades and funding settlements for `GET /bots/{id}/live-fills` (`src/infra/livefillstore.rs`): `{YYYY-MM}.json` is one UTC month's rows, each under Bybit's own entry id, `index.json` each month's totals and `through_ms`, up to when the account was read, and `account.json` its balance (equity less open PnL) and open USDT perpetual positions at `read_ms`, for `GET /accounts`. The collector Lambda refreshes them every five minutes (`detail.job = "live-fills"`): the balance and positions from `/v5/account/wallet-balance` and `/v5/position/list`, the trades from the transaction log, the linear entries of type `TRADE`, `SETTLEMENT`, `LIQUIDATION`, `ADL` and `DELIVERY`; the position side is the sign of the size left. Replaced versions under this prefix expire after a week. It is derived data: deleting a bot's directory makes the next runs read the account again from the start, which a bot whose key is moved to another Bybit account needs, or it keeps the old account's trades and reads the new one's only from then on.
+
+`charts/_market/btc_trend.json` is the daily market check behind the console's BTC alert (`src/infra/markettrendstore.rs`): the last finished UTC day (as a day number from the Unix epoch), Bitcoin's close and 200-day average, and the runs of closes above it that still last or ended within 30 days. The five-minute job makes it from Bybit's public daily candles, first thing in its run, whenever the last finished day is not stored yet; a failed check is tried again by the next run.
 
 `public/` is the one prefix that leaves the bucket: the showcase CDN serves it (`terraform/envs/dev/showcase-cdn.tf`; the bucket's only policy, pinned to this prefix and to that distribution), and the site's showcase and catalogue pages read it from there. It holds `public/index.json` (every showcase bot: opaque id, name, exchange, link or `null`, current return, a 30-day sparkline) and `public/bots/{id}.json` (the curve as index and return per day, the config switches and capital resets each with the rounded capital the bot ran at, never a balance or a realized figure). `{id}` is `sha256("{user_id}#{bot_id}")` cut to twelve hex characters: a collision-safe key across tenants (bot ids are per-tenant names), not a shield for the `user_id`, which a keyed hash would be. The published set is every bot, but a paper bot, whose account row is the operator's and that is on the showcase (`showcase`, or with no choice made, `public_url`); the switch neither lists nor publishes a paper bot. Two writers keep the prefix to it, both in `infra::showcasestore` and both rebuilding `index.json` from the files present, with `Cache-Control: public, max-age=30`: the showcase switch (`PUT /api/v1/bots/{id}/showcase`) writes or removes that one bot's file as it saves the choice, and each collector run writes the day's files and removes the files of bots not published, deciding on the rows as it re-reads them at the end of the run.
 

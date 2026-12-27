@@ -108,6 +108,12 @@ pub(super) struct AudienceBody {
     pub audience: String,
 }
 
+#[derive(Deserialize)]
+pub(super) struct ConfirmAlertBody {
+    /// The `id` of an alert `GET /alerts` lists.
+    pub id: String,
+}
+
 /// How many bots a listing reads the state of at once.
 const READS_AT_ONCE: usize = 8;
 
@@ -290,6 +296,38 @@ impl Handlers<'_> {
         Self::ok(json!({
             "accounts": accounts.iter().map(describe::bot_account).collect::<Vec<_>>()
         }))
+    }
+
+    /// What the console keeps at the top of every page until it is confirmed.
+    pub async fn alerts(&self) -> ApiResult {
+        require(self.principal, READ)?;
+        let alerts = self
+            .deps
+            .alerts_usecase
+            .open(self.role(), self.user_id())
+            .await
+            .map_err(|e| ApiError::from_domain("reading the alerts", e))?;
+        Self::ok(json!({
+            "alerts": alerts.iter().map(describe::alert).collect::<Vec<_>>()
+        }))
+    }
+
+    pub async fn confirm_alert(&self, body: ConfirmAlertBody) -> ApiResult {
+        require(self.principal, WRITE)?;
+        let confirmed = self
+            .deps
+            .alerts_usecase
+            .confirm(self.role(), self.user_id(), &body.id)
+            .await
+            .map_err(|e| {
+                self.audit("confirm_alert", "-", "error");
+                ApiError::from_domain("confirming the alert", e)
+            })?;
+        if !confirmed {
+            return Err(ApiError::NotFound);
+        }
+        self.audit("confirm_alert", "-", "confirmed");
+        Self::ok(json!({ "status": "confirmed" }))
     }
 
     /// One bot the way telebot's State view shows it: identity, desired and

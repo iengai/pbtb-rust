@@ -16,6 +16,7 @@ use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
 use pbtb_rust::domain::livefill::{LiveFillRepository, LiveHistory, PeriodTotals};
+use pbtb_rust::domain::markettrend::{MarketTrend, MarketTrendRepository};
 use pbtb_rust::domain::paperfill::{
     ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository,
 };
@@ -228,6 +229,16 @@ impl PaperFillRepository for InMemoryPaperFills {
         _bot_id: &str,
     ) -> Result<Vec<ClosedPaperAccount>, DomainError> {
         Ok(Vec::new())
+    }
+}
+
+#[derive(Default)]
+pub struct InMemoryMarketTrend(pub Mutex<Option<MarketTrend>>);
+
+#[async_trait]
+impl MarketTrendRepository for InMemoryMarketTrend {
+    async fn latest(&self) -> Result<Option<MarketTrend>, DomainError> {
+        Ok(self.0.lock().unwrap().clone())
     }
 }
 

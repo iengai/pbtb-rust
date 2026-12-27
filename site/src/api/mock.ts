@@ -4,7 +4,7 @@
 
 import { saveSession } from "../auth/oauth";
 import { api, ApiError } from "./client";
-import type { BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
+import type { Alert, BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 import type { TemplateBacktest } from "../data/static";
 
@@ -78,6 +78,23 @@ function fakeSeries(b: BotDetail): BotReturnSeries {
     capital_resets: [],
   };
 }
+
+const day = (ago: number) => (Math.floor(now() / 86400) - ago) * 86400;
+
+let alerts: Alert[] = [
+  {
+    kind: "btc_above_average",
+    id: "btc_above_average:review:1",
+    review: true,
+    since: day(14),
+    days: 14,
+    ended: false,
+    close: 71240.5,
+    average: 68433.9,
+  },
+  { kind: "bot_down", id: "bot_down:b-lowrisk:1", bot_id: "b-lowrisk", name: "Low-Risk Trader", paper: false, since: now() - 7200 },
+  { kind: "check_missing", id: null, last_day: day(4) },
+];
 
 let bots: BotDetail[] = [
   {
@@ -533,6 +550,11 @@ export function installMock(): void {
           source: "rs",
         },
       });
+    },
+    alerts: () => delay({ alerts: [...alerts] }),
+    confirmAlert: (id: string) => {
+      alerts = alerts.filter((a) => a.id !== id);
+      return delay({ status: "confirmed" });
     },
     showcaseCandidates: () =>
       delay({

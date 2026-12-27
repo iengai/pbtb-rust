@@ -22,6 +22,9 @@ the backtest's equity is solid and its balance dashed. A light and a dark theme 
 setting, as tokens at the top of `src/styles.css`; motion stops under
 `prefers-reduced-motion`.
 
+Above every page of a signed-in reader stand the alerts nobody has confirmed (`components/AlertBar.tsx`), read again every
+minute; a list that could not be read says so rather than showing nothing.
+
 A bot's page has every bot beside it to switch to (`BotRail` in
 `pages/BotFleet.tsx`): a column on the left, or below 1180px a strip above the
 page that scrolls sideways. The open tab and the chosen period go along from

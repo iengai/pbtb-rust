@@ -33,9 +33,9 @@ use teloxide::prelude::*;
 use teloxide::types::Me;
 
 use fakes::{
-    FixedClock, InMemoryApiKeys, InMemoryBotConfigs, InMemoryLiveFills, InMemoryPaperFills,
-    InMemoryReturnCurves, InMemoryShowcasePublisher, InMemoryTemplateAudiencePublisher,
-    InMemoryTemplateBacktests, InMemoryTemplates, RecordingEcs,
+    FixedClock, InMemoryApiKeys, InMemoryBotConfigs, InMemoryLiveFills, InMemoryMarketTrend,
+    InMemoryPaperFills, InMemoryReturnCurves, InMemoryShowcasePublisher,
+    InMemoryTemplateAudiencePublisher, InMemoryTemplateBacktests, InMemoryTemplates, RecordingEcs,
 };
 use telegram::FakeTelegram;
 
@@ -69,6 +69,7 @@ pub struct Harness {
     pub curves: Arc<InMemoryReturnCurves>,
     pub paper_fills: Arc<InMemoryPaperFills>,
     pub live_fills: Arc<InMemoryLiveFills>,
+    pub market_trend: Arc<InMemoryMarketTrend>,
     pub showcase: Arc<InMemoryShowcasePublisher>,
     pub template_audiences: Arc<InMemoryTemplateAudiencePublisher>,
     schema: teloxide::dispatching::UpdateHandler<DependencyMap>,
@@ -132,6 +133,7 @@ impl Harness {
             curves: Arc::new(InMemoryReturnCurves::default()),
             paper_fills: Arc::new(InMemoryPaperFills::default()),
             live_fills: Arc::new(InMemoryLiveFills::default()),
+            market_trend: Arc::new(InMemoryMarketTrend::default()),
             showcase: Arc::new(InMemoryShowcasePublisher::default()),
             template_audiences: Arc::new(InMemoryTemplateAudiencePublisher::default()),
             schema: router::schema(SITE_URL.to_string()),
@@ -338,6 +340,13 @@ impl Harness {
                 self.templates.clone(),
                 Arc::new(FixedClock(NOW)),
                 Some(self.template_audiences.clone()),
+            )),
+            alerts_usecase: Arc::new(AlertsUseCase::new(
+                self.bots.clone(),
+                self.bots.clone(),
+                Some(self.market_trend.clone()),
+                self.bots.clone(),
+                Arc::new(FixedClock(NOW)),
             )),
             get_bot_accounts_usecase: Arc::new(GetBotAccountsUseCase::new(
                 self.bots.clone(),
