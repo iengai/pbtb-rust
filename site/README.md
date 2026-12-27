@@ -14,8 +14,8 @@ Every page opens with the same picture (`components/Sea.tsx`): 0% is the
 surface of the water, a gain stands above it and a loss sinks below. A bot's
 line or bead is solid when it trades real money, dashed or hollow when its
 fills are simulated; coral is a loss or an alarm. The open positions and the trade lists alone take an
-exchange's colours, green for a buy, a long or a gain and red for a sell, a short or a loss. A bot's page keeps the account's worth in view and
-puts positions, trades, returns and configuration in tabs under it (`pages/AccountDesk.tsx`); on a real bot's, the balance and positions say when they were read. Its trade list opens on the present config's own trades and sums those alone.
+exchange's colours, green for a buy, a long or a gain and red for a sell, a short or a loss. A bot's page keeps the account's worth and what its trades add up to in view and
+puts positions, trades, returns and configuration in tabs under it (`pages/AccountDesk.tsx`); on a real bot's, the balance and positions say when they were read. Its trade list opens on the present config's own trades, and the sums cover those alone.
 The bot list keeps three ages of figures apart and says how old each is: the return, from the daily curve; a real bot's
 positions, read every five minutes; and what open positions are worth at the live price (`pages/OpenPnl.tsx`). On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
