@@ -576,12 +576,11 @@ Rules:
 12. passivbot-family ladders are not run by the engine. Their simulators write fp1 records and use the
     same report.
 13. Orders are decided at minute closes only (at the hour's start for a symbol on its hour bar). After a
-    fill the symbol's next orders rest from the next bar. A scale-out therefore takes at most one part per
-    bar, and a part whose level the close has already passed fills at that close as taker (3.6). A live bot
-    places the next part within seconds of a fill, and that part usually fills at its level as maker. The
-    two effects have opposite signs and both grow as the steps of the scale-out shrink. Their sizes on the
-    first acceptance set are in the acceptance record. A search does not vary the step or the number of
-    parts of a scale-out while this limit stands.
+    fill the symbol's next orders rest from the next bar, except a scale-out's next part: it is planned when
+    the previous part fills, placed at that level, and fills in the same bar at its own level as maker when
+    the bar's favourable extreme reaches it, as a live bot's next part rests within seconds of a fill. The
+    re-add and stop planned with it rest from the next bar. A part placed at a bar's close whose level the
+    close has already passed still fills at that close as taker (3.6).
 14. Inside a minute, events follow the order of 3.5 and not their true times. A timed entry can take a slot
     or margin that a take-profit of the same minute freed, even when the entry was due first, and a trigger
     is judged with the account of the minute's start. A time-limit exit is booked at the minute's close,
@@ -612,7 +611,7 @@ reference engine at its last step.
 | # | rule | reference engine | this backtest | aligned by |
 |---|---|---|---|---|
 | 1 | a symbol's data stops | closed at its last minute, taker | closed at the start of the first hour after its last bar, taker (3.10) | the close of 3.10 |
-| 2 | scale-out parts | every part rests; one minute can fill all of them | one part per bar (11, limit 13) | one fill per position and minute |
+| 2 | scale-out parts | every part rests; one minute can fill all of them | the next part is placed when a part fills and can fill in the same bar (limit 13) | none needed |
 | 3 | a level already passed when placed | fills at its own level as maker | fills at the placement price as taker (3.6) | placement at the close of a bar that filled, and at every hour's start |
 | 4 | order inside a minute | by candle colour | adverse path first (3.5) | adverse path first |
 | 5 | `held` | judged after the minute's fills | at the start of the trigger minute (9.5) | judged at the start of the minute |

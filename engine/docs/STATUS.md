@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-27 -- a scale-out takes every part a candle reaches
+
+**Changed.** Workspace 0.2.31. When a scale-out part fills, the next part is planned at once on the reduced position (the same `decide()`), placed at the level just filled, and fills in the same candle at its own level as maker when the candle's favourable extreme reaches it (`matching::part_in_bar`, `last_take_profit`); this repeats until a part is not reached or the position is closed. The re-add and stop planned at that moment rest from the next candle, so the adverse-first order is unchanged. Backtest (minute walk and hour bars) and paper (`on_minute_bars`) both apply it; `decide()` and live are unchanged. FIRST_PASSAGE limit 13 and section 12 row 2 follow. Why: live places the next part seconds after a fill, so one part per bar made small steps (2/4/6%) look different from the exchange (A3.15); kk chose to fix the engine before study S1 (12-27).
+
+**Verified.** New tests: a minute through two parts takes both and not the re-add its high passes; an hour bar through every part closes the position; `part_in_bar` and `last_take_profit` unit tests. A paper spike test now takes both parts in the minute that reaches them. Engine clippy and tests pass.
+
+**Next.** Fable's ruling on the change note; then the six acceptance sets and P4-P7 rerun on this commit. Paper bots get it with a new engine image after the 12-30 paper-versus-real comparison.
+
 ## 2026-12-27 -- example configs carry neutral names and made-up values
 
 **Changed.** Fixtures and docs only; workspace stays 0.2.30. `configs/passive_income.json`, `passive_income_scan.json` and `top_trading.json` become `example_short_ladder.json`, `example_short_scan.json` and `example_long_grid.json` with new take-profits and some new distances and multiples. Kept because tests pin them: the long grid's 0.6 USDT first order and 60 legs, its DOGE/ONDO/HYPE symbols, the short ladder's first-leg multiple 1.0 and 9 legs; the tests that load them and the configs README follow, DESIGN.md, the BC scorer's leader id, root test literals (`botconfig.rs`, `add_bot.rs`, `mcp_tools.rs`) and a `terraform.tfvars` comment name no account. Why: tuned or copied values stay out of the repo; these files are format examples and test fixtures.

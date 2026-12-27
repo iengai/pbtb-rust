@@ -172,7 +172,8 @@ profit in that bar. A resting limit fills at its own price as maker, also
 when the bar opens past it (the price moved through it between bars); an
 add, stop or take-profit already past the price it was placed at fills at
 that price as taker, on the first bar after placement; otherwise a stop the
-bar opens past fills at the open. Intrabar equity
+bar opens past fills at the open. A scale-out part that fills is followed in
+the same bar by the next part, if the bar reaches it. Intrabar equity
 with every position at its bar's adverse extreme drives the worst drawdown and
 liquidation: the run ends when that equity falls to the maintenance margin
 of the positions at those prices (each instrument's risk-limit tiers, or
@@ -378,9 +379,13 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   at each snapshot until it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots: it takes its jumps from a trigger file (`pbtb-bt fp-run --triggers`).
-- `exit.scale_out` places one part at a time, so a minute that runs through
-  two levels fills one and the next from the next minute; a re-add and a
-  part reached in one minute fill the add first (adverse first). A spike
-  entry's orders match from the minute after its fill.
+- `exit.scale_out` places one part at a time. When a part fills, the next is
+  planned at once on the reduced position, placed at the level just filled,
+  and fills in the same candle if the candle's favourable extreme reaches it
+  (`matching::part_in_bar`), as a live bot's next part rests seconds after a
+  fill; the re-add and stop planned at that moment rest from the next
+  candle. A re-add and a part reached in one minute fill the add first
+  (adverse first). A spike entry's orders match from the minute after its
+  fill.
 - Bybit's 5 USDT minimum notional is not applied to our broker-tagged orders
   (seen live), so `min_notional` defaults to 0.

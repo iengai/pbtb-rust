@@ -16,7 +16,9 @@ use engine_core::domain::spike::Ticker;
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
-use engine_core::usecase::matching::{Liquidity, match_bar};
+use engine_core::usecase::matching::{
+    BarFill, Liquidity, last_take_profit, match_bar, part_in_bar,
+};
 
 use crate::envelope::PaperParams;
 use crate::intraday;
@@ -641,6 +643,56 @@ impl PaperTrader {
         broker.submit(plan, now).unwrap_or_default()
     }
 
+    /// After the take-profit `hits` of `mine` in `bar` are booked: each next
+    /// scale-out part, planned at once on the reduced position and placed at
+    /// the level just filled, fills in the same minute when the minute
+    /// reaches it (matching's [`part_in_bar`]), as the backtest does. Only
+    /// the plan's take-profit is used; its adds and stops rest from the next
+    /// minute.
+    fn fill_further_parts(
+        &self,
+        state: &mut PaperState,
+        symbol: &str,
+        bar: &Candle,
+        mine: &[Order],
+        hits: &[BarFill],
+    ) -> Vec<Fill> {
+        let mut out = Vec::new();
+        if self.cfg.exit.scale_out.is_none() {
+            return out;
+        }
+        let Some(side) = state.account.positions.get(symbol).map(|p| p.side) else {
+            return out;
+        };
+        let Some(mut level) = last_take_profit(mine, hits, side) else {
+            return out;
+        };
+        let mut at = self.prices.clone();
+        while let Some(held) = state.account.positions.get(symbol).map(|p| p.qty) {
+            at.insert(symbol.to_string(), level);
+            let Some(next) = self
+                .plan(state, bar.ts, &at)
+                .resting
+                .into_iter()
+                .find(|o| o.symbol == symbol && o.reason == Reason::TakeProfit)
+            else {
+                break;
+            };
+            let Some(f) = part_in_bar(&next, side, bar, level, held) else {
+                break;
+            };
+            let mut broker = PaperBroker {
+                state: &mut *state,
+                params: &self.params,
+                prices: &self.prices,
+                min_qty: &self.min_qty,
+            };
+            out.push(broker.execute(&next, f.qty, f.price, self.params.maker_fee, bar.ts));
+            level = f.price;
+        }
+        out
+    }
+
     fn plan(&self, state: &PaperState, now: Ms, prices: &BTreeMap<String, f64>) -> Plan {
         decide(
             &self.cfg,
@@ -787,6 +839,7 @@ impl PaperTrader {
                         };
                         fills.push(broker.execute(o, hit.qty, price, fee_rate, minute));
                     }
+                    fills.extend(self.fill_further_parts(state, symbol, bar, &mine, &hits));
                 }
                 // Matched, then observed, then priced: the backtest's order.
                 if settled {
@@ -1826,7 +1879,8 @@ mod tests {
             (now + 6_000).div_euclid(MINUTE_MS) * MINUTE_MS
         ));
         // The bar of the entry's own minute holds the pre-jump prices: its
-        // low is under the first part but does not fill it; the next does.
+        // low is under both parts but fills neither; the next minute's low
+        // reaches both, the second placed when the first filled.
         let price = f.price;
         let minute = (now + 6_000).div_euclid(MINUTE_MS) * MINUTE_MS;
         let bars = BTreeMap::from([("A".to_string(), vec![bar(minute, 1.3, 1.0)])]);
@@ -1834,8 +1888,10 @@ mod tests {
         let next = minute + MINUTE_MS;
         let bars = BTreeMap::from([("A".to_string(), vec![bar(next, 1.3, 1.0)])]);
         let fills = t.on_minute_bars(&mut state, &bars);
-        assert_eq!(fills.len(), 1);
+        assert_eq!(fills.len(), 2);
         assert!((fills[0].price - price * 0.975).abs() < 1e-9);
-        assert_eq!(fills[0].ts, next);
+        assert!((fills[1].price - price * 0.95).abs() < 1e-9);
+        assert!(fills.iter().all(|f| f.ts == next));
+        assert!(state.account.positions.is_empty());
     }
 }

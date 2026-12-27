@@ -51,7 +51,9 @@ use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Fill, IntrabarSource};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
-use engine_core::usecase::matching::{BarFill, Liquidity, match_bar};
+use engine_core::usecase::matching::{
+    BarFill, Liquidity, last_take_profit, match_bar, part_in_bar,
+};
 use serde::{Deserialize, Serialize};
 
 pub mod first_passage;
@@ -684,6 +686,9 @@ pub fn run_with(
         // the next hour.
         for h in hourly {
             sim.apply_fills(&h.orders, &h.symbol, &h.favourable, t);
+            if let Some(b) = bar_at(&h.symbol) {
+                sim.fill_further_parts(&h.orders, &h.favourable, &h.symbol, &b, &prices, &replan);
+            }
             sim.apply_replay(t + HOUR_MS, Some(&h.symbol));
         }
         // Every fill has a bar at its hour, so the paths above take them
@@ -1269,6 +1274,48 @@ impl Sim<'_> {
         )
     }
 
+    /// After the take-profit `fills` of `orders` in `bar` are booked: each
+    /// next scale-out part, planned at once on the reduced position and
+    /// placed at the level just filled, fills in the same bar when the bar
+    /// reaches it (matching's [`part_in_bar`]). Only the plan's take-profit
+    /// is used; its adds and stops rest from the next bar.
+    fn fill_further_parts(
+        &mut self,
+        orders: &[Order],
+        fills: &[BarFill],
+        symbol: &str,
+        bar: &Candle,
+        prices: &BTreeMap<String, f64>,
+        replan: &Replan,
+    ) {
+        if self.cfg.exit.scale_out.is_none() {
+            return;
+        }
+        let Some(side) = self.acct.positions.get(symbol).map(|p| p.side) else {
+            return;
+        };
+        let Some(mut level) = last_take_profit(orders, fills, side) else {
+            return;
+        };
+        let mut at = prices.clone();
+        while let Some(held) = self.acct.positions.get(symbol).map(|p| p.qty) {
+            at.insert(symbol.to_string(), level);
+            let plan = replan(&self.acct, &at, bar.ts);
+            let Some(next) = plan
+                .resting
+                .into_iter()
+                .find(|o| o.symbol == symbol && o.reason == Reason::TakeProfit)
+            else {
+                return;
+            };
+            let Some(f) = part_in_bar(&next, side, bar, level, held) else {
+                return;
+            };
+            self.fill(&next, f.qty, f.price, self.p.maker_fee, bar.ts);
+            level = f.price;
+        }
+    }
+
     /// Books `fills` of `orders` at `ts`, refusing openings the margin does
     /// not cover; returns the indices of the refused orders.
     fn apply_fills(
@@ -1414,6 +1461,7 @@ impl Sim<'_> {
                     if let Some(i) = favourable.iter().position(|f| f.0 == k) {
                         let (_, fills) = favourable.swap_remove(i);
                         self.apply_fills(&w.orders, &w.symbol, &fills, m.ts);
+                        self.fill_further_parts(&w.orders, &fills, &w.symbol, m, &prices, replan);
                         filled.push(k);
                     }
                     if let Some(pos) = self.acct.positions.get_mut(&w.symbol) {

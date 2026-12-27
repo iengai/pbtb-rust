@@ -167,6 +167,49 @@ pub fn match_bar(
     out
 }
 
+/// The take-profit level of `fills` furthest in the position's favour: where
+/// a scale-out's next part is placed when it is planned inside the candle.
+pub fn last_take_profit(orders: &[Order], fills: &[BarFill], side: Side) -> Option<f64> {
+    fills
+        .iter()
+        .filter(|f| orders[f.order].reason == Reason::TakeProfit)
+        .map(|f| f.price)
+        .reduce(|a, b| match side {
+            Side::Long => a.max(b),
+            Side::Short => a.min(b),
+        })
+}
+
+/// The fill in `bar` of `next`, a take-profit planned when the previous one
+/// filled at `filled`: a scale-out's next part rests a moment after a part
+/// fills, as on the exchange, so a candle that reaches several parts takes
+/// them all. It fills as maker at its own price when it lies beyond `filled`
+/// and the candle's favourable extreme reaches it. `held` caps the quantity.
+/// Adds and stops planned at the same moment rest from the next candle: the
+/// candle's adverse leg came before its favourable one.
+pub fn part_in_bar(
+    next: &Order,
+    side: Side,
+    bar: &Candle,
+    filled: f64,
+    held: f64,
+) -> Option<BarFill> {
+    let (OrderKind::Limit { price }, Reason::TakeProfit) = (next.kind, next.reason) else {
+        return None;
+    };
+    let (beyond, reached) = match side {
+        Side::Long => (price > filled, bar.high >= price),
+        Side::Short => (price < filled, bar.low <= price),
+    };
+    let qty = held.min(next.qty);
+    (beyond && reached && qty > 0.0).then_some(BarFill {
+        order: 0,
+        qty,
+        price,
+        liquidity: Liquidity::Maker,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,5 +404,60 @@ mod tests {
         )];
         assert!(match_bar(&add, Some(&p), &bar(100.0, 100.0, 90.0), None, 5.0).is_empty());
         assert!(match_bar(&add, None, &bar(100.0, 100.0, 90.0), None, 0.0).is_empty());
+    }
+
+    #[test]
+    fn a_part_planned_in_the_bar_fills_beyond_the_last_when_reached() {
+        let tp = |px: f64| {
+            order(
+                Side::Short,
+                OrderKind::Limit { price: px },
+                Reason::TakeProfit,
+                1.0,
+            )
+        };
+        let b = bar(100.0, 100.0, 93.0);
+        let f = part_in_bar(&tp(94.0), Side::Short, &b, 97.0, 0.5).unwrap();
+        assert_eq!((f.price, f.qty, f.liquidity), (94.0, 0.5, Liquidity::Maker));
+        assert!(part_in_bar(&tp(92.0), Side::Short, &b, 97.0, 1.0).is_none());
+        assert!(part_in_bar(&tp(97.0), Side::Short, &b, 97.0, 1.0).is_none());
+        let add = order(
+            Side::Short,
+            OrderKind::Limit { price: 94.0 },
+            Reason::Add,
+            1.0,
+        );
+        assert!(part_in_bar(&add, Side::Short, &b, 97.0, 1.0).is_none());
+        let long = order(
+            Side::Long,
+            OrderKind::Limit { price: 106.0 },
+            Reason::TakeProfit,
+            1.0,
+        );
+        assert!(part_in_bar(&long, Side::Long, &bar(100.0, 106.0, 99.0), 103.0, 1.0).is_some());
+    }
+
+    #[test]
+    fn the_last_take_profit_is_the_one_furthest_in_favour() {
+        let tp = |px: f64| {
+            order(
+                Side::Short,
+                OrderKind::Limit { price: px },
+                Reason::TakeProfit,
+                1.0,
+            )
+        };
+        let orders = [tp(97.0), tp(94.0)];
+        let fill = |order: usize, price: f64| BarFill {
+            order,
+            qty: 1.0,
+            price,
+            liquidity: Liquidity::Maker,
+        };
+        assert_eq!(
+            last_take_profit(&orders, &[fill(0, 97.0), fill(1, 94.0)], Side::Short),
+            Some(94.0)
+        );
+        assert_eq!(last_take_profit(&orders, &[], Side::Short), None);
     }
 }

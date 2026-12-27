@@ -1557,3 +1557,51 @@ fn an_add_the_margin_refuses_leaves_the_take_profit_of_its_bar() {
         assert_eq!(r.take_profits_after_refused_adds, 1);
     }
 }
+
+fn scale_out_cfg() -> StrategyConfig {
+    cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({ "scale_out": { "step": 0.03, "parts": 3, "readd": 0.02 } }),
+    )
+}
+
+#[test]
+fn a_minute_that_reaches_two_parts_takes_both_and_not_the_re_add() {
+    // Minute 1 goes down through parts 1 (97) and 2 (94) but not 3 (91);
+    // its high of 103 passes the re-add at 102, which is planned only after
+    // part 1 filled and so waits for the next minute.
+    let d = data(&[(100.0, 103.0, 93.5, 99.0)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 103.0, 93.5, 99.0),
+        (99.0, 99.0, 99.0, 99.0),
+    ]);
+    let r = run_with(&scale_out_cfg(), &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::TakeProfit, 97.0),
+            (Reason::TakeProfit, 94.0)
+        ]
+    );
+    assert!(r.fills[1..].iter().all(|f| f.ts == 3 * HOUR_MS + MINUTE_MS));
+    assert!((r.fills[1].qty - 1.0 / 3.0).abs() < 1e-12);
+    assert!((r.fills[2].qty - 1.0 / 3.0).abs() < 1e-12);
+}
+
+#[test]
+fn an_hour_bar_that_reaches_every_part_closes_the_position() {
+    let d = data(&[(100.0, 100.0, 90.0, 95.0)]);
+    let r = run(&scale_out_cfg(), &d, &params(1, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::TakeProfit, 97.0),
+            (Reason::TakeProfit, 94.0),
+            (Reason::TakeProfit, 91.0)
+        ]
+    );
+    assert_eq!(r.positions_closed, 1);
+}
