@@ -349,6 +349,7 @@ pub fn warmup_from(starts: &[Ms], warmup_days: i64) -> Ms {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn short_cfg() -> StrategyConfig {
         StrategyConfig::from_json(
@@ -367,12 +368,11 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn written_records_are_read_by_the_report() {
+    /// 80 days of hourly bars of a coin falling 1% a day, with BUSDT stopped
+    /// before the warm-up of either start of [`falling_coin_plan`]: the data,
+    /// the first Monday start, BUSDT's end and the simulation's base parameters.
+    fn falling_coin() -> (BacktestData, Ms, Ms, SimParams) {
         use engine_core::domain::market::{Candle, Instrument};
-        use engine_core::usecase::first_passage::Source;
-        use std::collections::BTreeMap;
-        // Two Monday starts on 80 days of a coin falling 1% a day.
         let monday = 4 * DAY_MS + 2800 * 7 * DAY_MS;
         let bars: Vec<Candle> = (0..80 * 24)
             .map(|h| {
@@ -410,10 +410,20 @@ mod tests {
             "max_leverage": 10, "maker_fee": 0.0, "taker_fee": 0.0
         }))
         .unwrap();
-        let cfg = short_cfg();
-        let plan = Plan {
-            cfg: &cfg,
-            data: &data,
+        (data, monday, ended_at, base)
+    }
+
+    /// Two Monday starts a week apart, two seeds each.
+    fn falling_coin_plan<'a>(
+        cfg: &'a StrategyConfig,
+        data: &'a BacktestData,
+        monday: Ms,
+        base: SimParams,
+        threads: Option<usize>,
+    ) -> Plan<'a> {
+        Plan {
+            cfg,
+            data,
             base,
             starts: vec![monday, monday + 7 * DAY_MS],
             seeds: vec![0, 1],
@@ -425,9 +435,17 @@ mod tests {
             risk_limits_sha: None,
             triggers_sha: None,
             funding: false,
-            threads: None,
+            threads,
             keep_fills: true,
-        };
+        }
+    }
+
+    #[test]
+    fn written_records_are_read_by_the_report() {
+        use engine_core::usecase::first_passage::Source;
+        let (data, monday, ended_at, base) = falling_coin();
+        let cfg = short_cfg();
+        let plan = falling_coin_plan(&cfg, &data, monday, base, None);
         let out = std::env::temp_dir().join(format!("pbtb-fp-run-{}", std::process::id()));
         let fills_dir = out.join("fills");
         run(&plan, None, &out, Some(&fills_dir)).unwrap();
@@ -453,6 +471,49 @@ mod tests {
         assert_eq!(m["jitter"]["kind"], "first_leg_price");
         assert_eq!(m["maintenance_margin"]["rate"], FALLBACK_RATE);
         assert_eq!(m["ended_symbols"], json!([["BUSDT", ended_at]]));
+    }
+
+    /// Every file of an output directory, by name.
+    fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if p.is_dir() {
+                for (k, v) in files_of(&p) {
+                    out.insert(format!("{name}/{k}"), v);
+                }
+            } else {
+                out.insert(name, fs::read(&p).unwrap());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_same_input_writes_the_same_bytes_whatever_the_threads() {
+        let (data, monday, _, base) = falling_coin();
+        let cfg = short_cfg();
+        let root = std::env::temp_dir().join(format!("pbtb-fp-repeat-{}", std::process::id()));
+        let mut outputs = Vec::new();
+        for (k, threads) in [None, None, Some(1), Some(3)].into_iter().enumerate() {
+            let plan = falling_coin_plan(&cfg, &data, monday, base.clone(), threads);
+            let out = root.join(k.to_string());
+            run(&plan, None, &out, Some(&out.join("fills"))).unwrap();
+            outputs.push(files_of(&out));
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(outputs[0].contains_key("runs.csv") && outputs[0].contains_key("meta.json"));
+        assert_eq!(
+            outputs[0]
+                .keys()
+                .filter(|k| k.starts_with("fills/"))
+                .count(),
+            4
+        );
+        for o in &outputs[1..] {
+            assert_eq!(o, &outputs[0]);
+        }
     }
 
     #[test]

@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-27 -- fp1 invariant tests: longer horizons and repeated runs
+
+**Changed.** Tests only; workspace stays 0.2.30 and no non-test code changes, so records made at 1f8ed70 keep their `code_version`. A first-passage test draws 2,000 runs with random first-event times (ties included) and checks that a run doubled or liquidated by 30, 60 or 90 days is so at every later horizon, in the same class. An fp-run test writes the same plan four times (default threads twice, 1 and 3 threads) and requires byte-identical `runs.csv`, `meta.json` and fills. The fp-run fixture moves into two helpers that both tests use. Why: two of the plan's six invariants had no test (gate 3, before the first study's final list).
+
+**Verified.** Both tests pass; engine gate green.
+
+**Next.** Remove the leader names and copied values that current docs, configs and test fixtures still carry.
+
 ## 2026-12-26 -- fp1 sixth round: gap hours after a lagging store's end
 
 **Changed.** Workspace 0.2.30. A held hour with no bar counts in `gap_hours` also after the last bar of a symbol that is not in `ended_symbols` (a store that may only lag), so such a run is provisional (`docs/FIRST_PASSAGE.md` 3.8). FIRST_PASSAGE sections 2 (1m bars from trade records), 3.6 (a level is compared as computed), 3.8 and limits 8, 14 and 16 take the sixth round, section 12 the closing run on complete minutes. Three spike-entry test fixtures carry made-up values, and older entries below no longer name the copied spike-short program or the two band and cadence long programs. Why: the gate-2 closing ruling.
