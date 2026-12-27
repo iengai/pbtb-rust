@@ -1325,7 +1325,7 @@ mod tests {
         let mut config = sample_config(0);
         config.config_data = json!({
             "engine": { "name": "pbtb", "major": 1 },
-            "pbtb": { "name": "passive_income_v1", "exchange": "bybit" },
+            "pbtb": { "name": "example_short_ladder", "exchange": "bybit" },
             "live": {},
             "strategy": { "side": "short" }
         });
@@ -1338,7 +1338,7 @@ mod tests {
         assert_eq!(refs.len(), 1);
         assert_eq!(
             (refs[0].name.as_str(), refs[0].side.as_str()),
-            ("passive_income_v1", "short")
+            ("example_short_ladder", "short")
         );
 
         let before = config.config_data.clone();

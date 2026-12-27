@@ -18,7 +18,7 @@ Results count only with `--minutes`, and only when the reply's `missing_minutes`
 **`leader_events.jsonl`** has one fill per line:
 
 ```
-{"leader":"pi","pos_id":"p17","symbol":"ARIAUSDT","side":"short","kind":"entry",
+{"leader":"l1","pos_id":"p17","symbol":"ARIAUSDT","side":"short","kind":"entry",
  "ts_ms":1760000000000,"price":0.123,"qty":250,"leg_idx":0,"regime_id":2,"source":"history"}
 ```
 

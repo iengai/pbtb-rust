@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "name": "example_long_grid",
+  "side": "long",
+  "features": {
+    "ret_1h": {
+      "kind": "return",
+      "hours": 1
+    }
+  },
+  "universe": {
+    "include": [
+      "DOGEUSDT",
+      "ONDOUSDT",
+      "HYPEUSDT"
+    ]
+  },
+  "score": {
+    "terms": [
+      {
+        "feature": "ret_1h",
+        "weight": 1.0
+      }
+    ]
+  },
+  "entry": {
+    "top_n": 3,
+    "every_minute": true
+  },
+  "ladder": {
+    "initial": {
+      "quote": 0.6
+    },
+    "repeat": {
+      "distance": 0.012,
+      "from": "first_fill",
+      "qty_mult": 1.5
+    },
+    "max_legs": 60,
+    "round_up_to_min_qty": true
+  },
+  "exit": {
+    "take_profit": 0.012
+  },
+  "risk": {
+    "max_positions": 3
+  },
+  "symbols": {
+    "ONDOUSDT": {
+      "leg_distance": 0.011
+    },
+    "HYPEUSDT": {
+      "take_profit": 0.025,
+      "entry_pullback": 0.012
+    }
+  }
+}

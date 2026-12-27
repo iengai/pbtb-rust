@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-27 -- example configs carry neutral names and made-up values
+
+**Changed.** Fixtures and docs only; workspace stays 0.2.30. `configs/passive_income.json`, `passive_income_scan.json` and `top_trading.json` become `example_short_ladder.json`, `example_short_scan.json` and `example_long_grid.json` with new take-profits and some new distances and multiples. Kept because tests pin them: the long grid's 0.6 USDT first order and 60 legs, its DOGE/ONDO/HYPE symbols, the short ladder's first-leg multiple 1.0 and 9 legs; the tests that load them and the configs README follow, DESIGN.md, the BC scorer's leader id, root test literals (`botconfig.rs`, `add_bot.rs`, `mcp_tools.rs`) and a `terraform.tfvars` comment name no account. Why: tuned or copied values stay out of the repo; these files are format examples and test fixtures.
+
+**Verified.** Engine tests pass; engine gate green.
+
+**Next.** Older STATUS entries keep their names as history.
+
 ## 2026-12-27 -- fp1 invariant tests: longer horizons and repeated runs
 
 **Changed.** Tests only; workspace stays 0.2.30 and no non-test code changes, so records made at 1f8ed70 keep their `code_version`. A first-passage test draws 2,000 runs with random first-event times (ties included) and checks that a run doubled or liquidated by 30, 60 or 90 days is so at every later horizon, in the same class. An fp-run test writes the same plan four times (default threads twice, 1 and 3 threads) and requires byte-identical `runs.csv`, `meta.json` and fills. The fp-run fixture moves into two helpers that both tests use. Why: two of the plan's six invariants had no test (gate 3, before the first study's final list).

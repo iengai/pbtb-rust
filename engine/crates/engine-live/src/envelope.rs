@@ -185,13 +185,13 @@ mod tests {
     use super::*;
 
     fn strategy() -> Value {
-        serde_json::from_str(include_str!("../../../configs/passive_income.json")).unwrap()
+        serde_json::from_str(include_str!("../../../configs/example_short_ladder.json")).unwrap()
     }
 
     fn envelope(strategy: Value) -> String {
         serde_json::json!({
             "engine": {"name": "pbtb", "major": 1},
-            "pbtb": {"name": "passive_income_v1", "exchange": "bybit"},
+            "pbtb": {"name": "example_short_ladder", "exchange": "bybit"},
             "live": {"user": "bot1"},
             "strategy": strategy,
         })
@@ -202,7 +202,7 @@ mod tests {
     fn reads_the_envelope_with_backtest_defaults() {
         let cfg = parse_config(&envelope(strategy())).unwrap();
         assert_eq!(cfg.user, "bot1");
-        assert_eq!(cfg.strategy.name, "passive_income_v1");
+        assert_eq!(cfg.strategy.name, "example_short_ladder");
         assert_eq!(cfg.paper, PaperParams::default());
     }
 

@@ -1,7 +1,6 @@
 # Engine design
 
-Plan, specs and the reasoning behind them: the "跟单策略规格与自研引擎方案"
-doc (https://claude.ai/artifact/Ug5xepdsB4i2PwRzajXgrb).
+The reasoning behind the engine's layers, matching and limits.
 
 ## Layers
 
@@ -299,7 +298,7 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 - A 1m candle that reaches both an add and a take-profit fills the add and
   holds the take-profit to the next minute (unless the margin rejects the
   add, which then leaves the take-profit to fill). Against Binance aggTrades
-  (Top_Trading, 2026-09..12) that was right in 10 of 13 such minutes; the 3
+  (one long grid account, 2026-09..12) that was right in 10 of 13 such minutes; the 3
   misses (take-profit first, or add then the new take-profit) are not
   visible in OHLC, and only trade data would resolve them.
 - Without `--minutes`, resting orders match on 1h bars: a ladder leg
@@ -355,7 +354,7 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   taken every `check_seconds`, not from every trade, so a dip between snapshots is not its low and
   a jump can trigger later or not at all. With `minute_lows_above` the
   completed one-minute bars of symbols that far above their low narrow
-  this to dips inside the current minute (measured on Mark S.'s signals of
+  this to dips inside the current minute (measured on one spike-short account's signals of
   2026-11-06..12-23: 89% within 60 s of the trade-based trigger with
   snapshots alone, 98% with the bars). Snapshots pause while paper
   matches a minute (a few seconds) and while a snapshot's bars are read

@@ -128,8 +128,8 @@ passivbot_engines = {
   # whatever the bot's runtime. It trades paper accounts (API key `paper`),
   # and a real key only under a config with `live.real_money` (else exit 24).
   # 48 MiB measured, not guessed: a
-  # strategy naming its symbols fetches only those, and toptrading-paper (3
-  # symbols) runs at 10 MB cgroup / 21.6 MiB peak RSS (heartbeat `mem_mb`,
+  # strategy naming its symbols fetches only those, and a paper bot on 3
+  # symbols runs at 10 MB cgroup / 21.6 MiB peak RSS (heartbeat `mem_mb`,
   # 2026-12-16), so 48 keeps 2x over the peak. A whole-market strategy (all
   # ~846 perps warmed up) needs about 128 and does not fit this line.
   # cpu 32: it wakes once a minute, and CPU, not memory, is what fills a host:
