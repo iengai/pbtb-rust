@@ -178,8 +178,8 @@ mod tests {
     #[test]
     fn parses_lines_and_numbers_legs() {
         let text = r#"
-{"leader":"pi","pos_id":"x","symbol":"A","side":"short","kind":"add","ts_ms":20,"price":110,"qty":1,"leg_idx":7}
-{"leader":"pi","pos_id":"x","symbol":"A","side":"short","kind":"entry","ts_ms":10,"price":100,"qty":1}
+{"leader":"l1","pos_id":"x","symbol":"A","side":"short","kind":"add","ts_ms":20,"price":110,"qty":1,"leg_idx":7}
+{"leader":"l1","pos_id":"x","symbol":"A","side":"short","kind":"entry","ts_ms":10,"price":100,"qty":1}
 {"pos_id":"x","symbol":"A","side":"short","kind":"exit","ts_ms":30,"price":96,"qty":2}
 "#;
         let ev = parse(text).unwrap();

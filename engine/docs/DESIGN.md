@@ -1,7 +1,6 @@
 # Engine design
 
-Plan, specs and the reasoning behind them: the "跟单策略规格与自研引擎方案"
-doc (https://claude.ai/artifact/Ug5xepdsB4i2PwRzajXgrb).
+The reasoning behind the engine's layers, matching and limits.
 
 ## Layers
 
