@@ -9,6 +9,7 @@ Newest entry first: what changed, what was verified, next action.
 **Verified.** Unit tests on the minute and 5-minute boundaries, missing values and the flag; a paper test refuses a jump 7.7% under its index with the guard and opens it without; the ticker parse; fp-run's refusal. Engine clippy and tests pass.
 
 **Next.** A paper bot with the guard on, beside the Mark S. paper bot it copies; the forward log's flag share against the tested ~6%.
+
 ## 2026-12-27 -- recorder: order book depth
 
 **Changed.** `pbtb-rec` keeps order books, which Bybit does not serve afterwards. `bybit/depth`: every perpetual each two minutes, summed into eight distance bands per side. `bybit/orderbook`: the whole 200 levels every ten seconds for at most 20 hot symbols (a move of 3 % in 5 min, 6 % in 1 h or 20 % in 24 h, or funding of 0.3 % either way; kept for an hour after). About 11 requests a second at most on average, against Bybit's 120 per IP; HTTP 403 / 429 or retCode 10006 / 10018 pauses all book requests for 15 minutes and writes a `gaps` row, because the live bots share the IP; ticker silence during that pause does not restart the task. Neither dataset is required by `health`: missing books must not restart the liquidation stream. Workspace stays 0.2.30 (no scorer code). Why: how thin a small coin's book gets in a pump decides how much capital a short can run, and nothing recorded it.
