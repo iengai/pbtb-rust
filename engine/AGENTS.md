@@ -53,7 +53,7 @@ decision), then the check.
   path first, a gapped limit fills at its price, an order already past
   the placement price fills at the placement price as taker, no
   take-profit in a bar that filled an adverse order, a scale-out's next
-  part filling in the candle that filled the previous one) lives in
+  part matching in the candle that filled the previous one) lives in
   `usecase::matching` (`match_bar`, `further_parts`) and is shared by the 1h backtest, the 1m
   refinement and paper trading; only the bar size differs. `engine-lab`'s
   TM-lite models passivbot, not this engine: it labels research data only

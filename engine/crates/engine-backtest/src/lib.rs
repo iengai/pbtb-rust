@@ -11,7 +11,8 @@
 //! Forced exits (stops, risk closes, trailing, max hold) are checked at every
 //! minute's close, and a fill re-plans its symbol's resting orders there the
 //! way a live runner does, so a take-profit follows the new average at once;
-//! they are placed at the fill's price (`docs/FIRST_PASSAGE.md` 3.6).
+//! they are placed at the fill's price, or at the close after a refused add
+//! or a timed exit move (`docs/FIRST_PASSAGE.md` 3.6).
 //! A scale-out part that fills is followed in the same candle by the next
 //! part, when the candle reaches it (`matching::further_parts`).
 //! Decisions on entries stay hourly, except for `entry.every_minute`
@@ -414,8 +415,8 @@ struct Sim<'a> {
     /// Symbols with an add the margin refused in the current bar: their
     /// orders are placed at the bar's close.
     refused_now: BTreeSet<String>,
-    /// Placement prices from a fill whose orders have not met a bar yet,
-    /// carried over an hour's start.
+    /// Placement prices of held symbols' orders that have not met a bar yet
+    /// (usually a fill's), carried over an hour's start.
     carry: BTreeMap<String, f64>,
 }
 
@@ -715,6 +716,7 @@ pub fn run_with(
         // at the next hour's start.
         for (s, px) in std::mem::take(&mut sim.last_px) {
             if !walked.contains(&s)
+                && sim.acct.positions.contains_key(&s)
                 && !sim.refused_now.contains(&s)
                 && !cfg.exits_move_at(&s, t + HOUR_MS)
             {
@@ -1032,6 +1034,8 @@ impl Sim<'_> {
                 continue;
             }
             self.fill(o, qty, px, self.p.taker_fee, t);
+            // Its symbol's orders are placed at this hour's price.
+            self.carry.remove(&o.symbol);
         }
     }
 
@@ -1098,6 +1102,10 @@ impl Sim<'_> {
                     .is_some_and(|b| b.ts > t);
                 if holds && (later || !self.ended.contains(symbol)) {
                     self.report.gap_hours += 1;
+                }
+                // Without a bar its orders keep a fill's placement.
+                if let Some(&px) = carry.get(symbol) {
+                    self.carry.insert(symbol.to_string(), px);
                 }
                 continue;
             };
@@ -1306,8 +1314,9 @@ impl Sim<'_> {
 
     /// After the take-profit `fills` of `orders` in `bar` are booked: each
     /// next scale-out part, planned at once on the reduced position and
-    /// placed at the previous part's fill price, fills in the same bar
-    /// (matching's [`further_parts`]).
+    /// placed at the previous part's fill price, fills in the same bar if the
+    /// bar reaches it or that price is already past its level (matching's
+    /// [`further_parts`]).
     fn fill_further_parts(
         &mut self,
         orders: &[Order],
@@ -1592,7 +1601,10 @@ impl Sim<'_> {
             }
             ts = close_ts;
         }
-        for w in &walk {
+        for w in walk
+            .iter()
+            .filter(|w| self.acct.positions.contains_key(&w.symbol))
+        {
             if let Some(px) = w.placed_at {
                 self.carry.insert(w.symbol.clone(), px);
             }

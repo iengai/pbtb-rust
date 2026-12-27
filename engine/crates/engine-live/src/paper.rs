@@ -660,8 +660,9 @@ impl PaperTrader {
 
     /// After the take-profit `hits` of `mine` in `bar` are booked: each next
     /// scale-out part, planned at once on the reduced position and placed at
-    /// the previous part's fill price, fills in the same minute (matching's
-    /// [`further_parts`]), as the backtest does. Each fill comes with its
+    /// the previous part's fill price, fills in the same minute if the minute
+    /// reaches it or that price is already past its level (matching's
+    /// [`further_parts`]), as in the backtest. Each fill comes with its
     /// price before slippage.
     fn fill_further_parts(
         &self,
@@ -814,9 +815,9 @@ impl PaperTrader {
             let resting = state.resting.clone();
             let mut filled = BTreeSet::new();
             let mut checked = BTreeSet::new();
-            // The last fill's price before slippage, and the symbols whose
-            // timed exits move: where the orders decided at the close rest
-            // from (3.6).
+            // Each symbol's last fill price before slippage, where the orders
+            // decided at the close are placed, except for symbols in `moved`
+            // (their timed exits move): those stay at the close (3.6).
             let mut last_px: BTreeMap<String, f64> = BTreeMap::new();
             let mut moved = BTreeSet::new();
             for (symbol, symbol_bars) in bars {

@@ -1686,3 +1686,23 @@ fn a_fill_in_an_hours_last_minute_places_the_next_hours_orders() {
     );
     assert_eq!(r.fills[2].ts, 4 * HOUR_MS);
 }
+
+#[test]
+fn a_closed_positions_fill_price_does_not_place_the_next_ones_orders() {
+    // Hour 3 takes the profit at 95 and closes at 101; hour 4 enters again
+    // at 101, and its take-profit at 95.95 rests from 101, out of reach.
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({ "take_profit": 0.05 }),
+    );
+    let d = data(&[(100.0, 101.0, 94.0, 101.0), (101.0, 101.0, 100.0, 100.0)]);
+    let r = run(&c, &d, &params(2, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::TakeProfit, 95.0),
+            (Reason::Entry, 101.0)
+        ]
+    );
+}

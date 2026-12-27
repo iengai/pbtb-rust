@@ -9,8 +9,8 @@
 //! stop or take-profit already past the price it was placed at fills at that
 //! price as taker. Otherwise a stop fills as taker at its trigger, or at the
 //! open when the candle opens past it. When a scale-out part fills, the next
-//! part is planned at once, placed at that fill's price, and fills in the
-//! same candle ([`further_parts`]).
+//! part is planned at once, placed at that fill's price, and matched against
+//! the same candle ([`further_parts`]).
 //! Fees and slippage are the caller's: `liquidity` says which rate applies.
 
 use serde::{Deserialize, Serialize};
