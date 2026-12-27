@@ -205,6 +205,34 @@ pub async fn read_late_runup(
     add_runup_hours(market, desk, &late, now, r.span(), Duration::ZERO).await;
 }
 
+/// Under `squeeze_guard`, the open-interest boundaries a pending jump's
+/// rises lacked at its trigger (a start less than 240 minutes ago), read
+/// once from the exchange's 5-minute history: only rows stamped exactly at
+/// a missing boundary count. A failed or slow read leaves them missing;
+/// the jump never waits for it.
+pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &SpikeEntry) {
+    if spec.squeeze_guard.is_none() {
+        return;
+    }
+    for (s, missing) in desk.ask_oi_history() {
+        let (Some(&from), Some(&to)) = (missing.first(), missing.last()) else {
+            continue;
+        };
+        match timeout(SYMBOL_LIMIT, market.open_interest(&s, from, to)).await {
+            Ok(Ok(rows)) => {
+                let rows: Vec<(Ms, f64)> = rows
+                    .into_iter()
+                    .filter(|r| missing.contains(&r.0))
+                    .collect();
+                tracing::info!(symbol = %s, asked = missing.len(), got = rows.len(), "open-interest history");
+                desk.squeeze.fill_oi(&s, &rows);
+            }
+            Ok(Err(e)) => tracing::warn!("open-interest history {s}: {e}"),
+            Err(_) => tracing::warn!("open-interest history {s}: too slow"),
+        }
+    }
+}
+
 /// Gives the watch the completed one-minute bars of its window for
 /// `symbols`; a symbol whose fetch fails keeps what the watch already holds.
 async fn add_minute_lows(

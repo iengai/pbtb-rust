@@ -270,7 +270,7 @@ impl PaperTrader {
         }
         let open: Vec<String> = due
             .iter()
-            .filter(|d| !d.refused)
+            .filter(|d| d.refused.is_none())
             .map(|d| d.symbol.clone())
             .collect();
         let fills = self.open_due(state, &listed, &open, now);
@@ -1960,6 +1960,72 @@ mod tests {
             t.on_tickers(&mut state, &quotes(1.25), now + 3_000, now + 3_000);
             let fills = t.on_tickers(&mut state, &quotes(1.3), now + 6_000, now + 6_000);
             assert_eq!(fills.len(), usize::from(!guarded));
+        }
+    }
+
+    #[test]
+    fn a_jump_missing_open_interest_at_its_trigger_is_judged_on_the_history_when_due() {
+        let quotes = |price: f64| {
+            BTreeMap::from([(
+                "A".to_string(),
+                Ticker {
+                    price,
+                    index: Some(1.3),
+                    open_interest: Some(1000.0),
+                    ..Ticker::default()
+                },
+            )])
+        };
+        let min = 60_000;
+        // None: no history read; then rows at the boundary 30 minutes back,
+        // at a neighbouring stamp only, and a zero.
+        for rows in [
+            None,
+            Some(vec![(-20 * min, 900.0)]),
+            Some(vec![(-25 * min, 900.0)]),
+            Some(vec![(-20 * min, 0.0)]),
+        ] {
+            let mut t = spike_trader();
+            if let Some(s) = t.cfg.entry.spike.as_mut() {
+                s.squeeze_guard = Some(engine_core::domain::strategy::SqueezeGuard {
+                    max_index_discount: 0.05,
+                    min_oi_rise_30m: Some(0.03),
+                });
+            }
+            let mut state = PaperState::new(100.0, 0);
+            let mut now = 0;
+            while now <= 600_000 {
+                t.on_tickers(&mut state, &quotes(1.0), now, now);
+                now += 3_000;
+            }
+            t.on_tickers(&mut state, &quotes(1.2), now, now);
+            let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+            assert_eq!(
+                (e.oi_rise_30m, e.squeeze_flagged, e.refused),
+                (None, Some(false), None)
+            );
+            let asked = t.desk.ask_oi_history();
+            assert_eq!(asked, vec![("A".to_string(), vec![-230 * min, -20 * min])]);
+            assert!(t.desk.ask_oi_history().is_empty(), "asked once");
+            if let Some(r) = &rows {
+                t.desk.squeeze.fill_oi("A", r);
+            }
+            t.on_tickers(&mut state, &quotes(1.25), now + 3_000, now + 3_000);
+            let fills = t.on_tickers(&mut state, &quotes(1.3), now + 6_000, now + 6_000);
+            let due = t.desk.log.iter().find(|e| e.kind == "due").unwrap();
+            let exact = rows.as_ref().is_some_and(|r| r[0] == (-20 * min, 900.0));
+            assert_eq!(fills.len(), usize::from(!exact));
+            assert_eq!(due.squeeze_flagged, Some(exact));
+            assert_eq!(due.refused, exact.then_some("squeeze"));
+            if exact {
+                assert!((due.oi_rise_30m.unwrap() - (1000.0 / 900.0 - 1.0)).abs() < 1e-12);
+                assert_eq!(
+                    serde_json::to_value(due.oi_source).unwrap(),
+                    serde_json::json!({"at": "snapshots", "before_30m": "history"})
+                );
+            } else {
+                assert_eq!(due.oi_rise_30m, None);
+            }
         }
     }
 

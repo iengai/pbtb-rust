@@ -368,6 +368,9 @@ pub struct SqueezeMarks {
     oi_last: BTreeMap<String, (Ms, f64)>,
     /// (boundary, the open interest last seen before it), oldest first.
     oi: BTreeMap<String, VecDeque<(Ms, f64)>>,
+    /// Boundaries of `oi` taken from the exchange's open-interest history
+    /// rather than seen by the bot.
+    oi_history: BTreeMap<String, BTreeSet<Ms>>,
 }
 
 /// The index discounts and open-interest rises at a trigger, logged with
@@ -381,6 +384,34 @@ pub struct SqueezeRead {
     pub discount_now: Option<f64>,
     pub oi_rise_30m: Option<f64>,
     pub oi_rise_240m: Option<f64>,
+    /// Where the open interest at the trigger's boundary and 30 and 240
+    /// minutes before it came from: the bot's snapshots or the exchange's
+    /// history.
+    pub oi_source: OiSource,
+}
+
+/// The source of each open-interest boundary a [`SqueezeRead`] used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct OiSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<OiFrom>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_30m: Option<OiFrom>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_240m: Option<OiFrom>,
+}
+
+impl OiSource {
+    pub fn is_empty(&self) -> bool {
+        *self == OiSource::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OiFrom {
+    Snapshots,
+    History,
 }
 
 impl SqueezeMarks {
@@ -401,7 +432,15 @@ impl SqueezeMarks {
                 let q = self.oi.entry(s.clone()).or_default();
                 match self.oi_last.get_mut(s) {
                     Some(last) if bucket > last.0 => {
-                        q.push_back((bucket, last.1));
+                        let at = q.partition_point(|(b, _)| *b < bucket);
+                        if q.get(at).is_some_and(|(b, _)| *b == bucket) {
+                            q[at].1 = last.1;
+                            if let Some(h) = self.oi_history.get_mut(s) {
+                                h.remove(&bucket);
+                            }
+                        } else {
+                            q.insert(at, (bucket, last.1));
+                        }
                         *last = (bucket, oi);
                     }
                     Some(last) => last.1 = oi,
@@ -411,6 +450,9 @@ impl SqueezeMarks {
                 }
                 while q.front().is_some_and(|(b, _)| *b < bucket - 245 * MINUTE) {
                     q.pop_front();
+                }
+                if let Some(h) = self.oi_history.get_mut(s) {
+                    h.retain(|b| *b >= bucket - 245 * MINUTE);
                 }
             }
         }
@@ -426,19 +468,83 @@ impl SqueezeMarks {
             .get(symbol)
             .filter(|e| e.0 == minute)
             .and_then(|e| e.2);
-        let oi_at = |b: Ms| {
-            self.oi
-                .get(symbol)?
-                .iter()
-                .find(|(x, _)| *x == b)
-                .map(|(_, v)| *v)
-        };
-        let rise = |back: Ms| Some(oi_at(m)? / oi_at(m - back)? - 1.0);
+        let (oi_rise_30m, oi_rise_240m, oi_source) = self.oi_rises(symbol, m);
         SqueezeRead {
             discount: before.map(|ix| t.price / ix - 1.0),
             discount_now: t.index.filter(|x| *x > 0.0).map(|ix| t.price / ix - 1.0),
-            oi_rise_30m: rise(30 * MINUTE),
-            oi_rise_240m: rise(240 * MINUTE),
+            oi_rise_30m,
+            oi_rise_240m,
+            oi_source,
+        }
+    }
+
+    /// The open interest at boundary `b` of `symbol`, and its source.
+    fn oi_at(&self, symbol: &str, b: Ms) -> Option<(f64, OiFrom)> {
+        let v = self
+            .oi
+            .get(symbol)?
+            .iter()
+            .find(|(x, _)| *x == b)
+            .map(|(_, v)| *v)?;
+        let from = if self.oi_history.get(symbol).is_some_and(|h| h.contains(&b)) {
+            OiFrom::History
+        } else {
+            OiFrom::Snapshots
+        };
+        Some((v, from))
+    }
+
+    /// The rises over 30 and 240 minutes to boundary `m`, with the sources
+    /// of the boundaries they read.
+    fn oi_rises(&self, symbol: &str, m: Ms) -> (Option<f64>, Option<f64>, OiSource) {
+        let at = self.oi_at(symbol, m);
+        let b30 = self.oi_at(symbol, m - 30 * MINUTE);
+        let b240 = self.oi_at(symbol, m - 240 * MINUTE);
+        let rise = |b: Option<(f64, OiFrom)>| Some(at?.0 / b?.0 - 1.0);
+        (
+            rise(b30),
+            rise(b240),
+            OiSource {
+                at: at.map(|x| x.1),
+                before_30m: b30.map(|x| x.1),
+                before_240m: b240.map(|x| x.1),
+            },
+        )
+    }
+
+    /// The rises to the 5-minute boundary of a trigger at `ts`, read again
+    /// after [`SqueezeMarks::fill_oi`].
+    pub fn oi_rises_at(&self, symbol: &str, ts: Ms) -> (Option<f64>, Option<f64>, OiSource) {
+        self.oi_rises(symbol, ts.div_euclid(FIVE_MINUTES) * FIVE_MINUTES)
+    }
+
+    /// The boundaries a trigger at `ts` reads (its own, 30 and 240 minutes
+    /// before) that `symbol`'s series lacks, oldest first.
+    pub fn missing_oi(&self, symbol: &str, ts: Ms) -> Vec<Ms> {
+        let m = ts.div_euclid(FIVE_MINUTES) * FIVE_MINUTES;
+        [m - 240 * MINUTE, m - 30 * MINUTE, m]
+            .into_iter()
+            .filter(|b| self.oi_at(symbol, *b).is_none())
+            .collect()
+    }
+
+    /// Fills boundaries of `symbol` that its series lacks with rows of the
+    /// exchange's 5-minute open-interest history `(ts, open interest)`: a
+    /// row counts only for the boundary with exactly its timestamp, and a
+    /// value of 0 is missing. Boundaries the bot saw are kept.
+    pub fn fill_oi(&mut self, symbol: &str, rows: &[(Ms, f64)]) {
+        let q = self.oi.entry(symbol.to_string()).or_default();
+        let hist = self.oi_history.entry(symbol.to_string()).or_default();
+        for &(ts, v) in rows {
+            if ts.rem_euclid(FIVE_MINUTES) != 0 || !(v.is_finite() && v > 0.0) {
+                continue;
+            }
+            let at = q.partition_point(|(b, _)| *b < ts);
+            if q.get(at).is_some_and(|(b, _)| *b == ts) {
+                continue;
+            }
+            q.insert(at, (ts, v));
+            hist.insert(ts);
         }
     }
 }
@@ -776,6 +882,51 @@ mod tests {
                 .oi_rise_30m,
             None
         );
+    }
+
+    #[test]
+    fn the_history_fills_only_missing_boundaries_with_rows_stamped_exactly_there() {
+        let min = 60_000;
+        let mut m = SqueezeMarks::default();
+        // Started 20 minutes in: boundaries 25m..40m are the bot's own.
+        for k in 20..=41 {
+            m.observe(k * min + 1_000, &tk(1.0, None, Some(100.0 + k as f64)));
+        }
+        let at = 41 * min + 1_000;
+        assert_eq!(m.missing_oi("A", at), vec![-200 * min, 10 * min]);
+        m.fill_oi(
+            "A",
+            &[
+                (5 * min, 50.0),
+                (10 * min, 0.0),
+                (12 * min, 60.0),
+                (25 * min, 1.0),
+                (-200 * min, 80.0),
+            ],
+        );
+        // The zero and the off-boundary row do not count; the bot's own
+        // boundary at 25m is kept.
+        assert_eq!(m.missing_oi("A", at), vec![10 * min]);
+        let (r30, r240, src) = m.oi_rises_at("A", at);
+        assert_eq!(r30, None);
+        assert!((r240.unwrap() - (139.0 / 80.0 - 1.0)).abs() < 1e-12);
+        assert_eq!(
+            src,
+            OiSource {
+                at: Some(OiFrom::Snapshots),
+                before_30m: None,
+                before_240m: Some(OiFrom::History),
+            }
+        );
+        m.fill_oi("A", &[(10 * min, 110.0)]);
+        let r = m.read("A", at, &tk(1.0, None, None)["A"]);
+        assert!((r.oi_rise_30m.unwrap() - (139.0 / 110.0 - 1.0)).abs() < 1e-12);
+        assert_eq!(r.oi_source.before_30m, Some(OiFrom::History));
+        // The series goes on after filled boundaries.
+        m.fill_oi("A", &[(15 * min, 120.0)]);
+        m.observe(46 * min, &tk(1.0, None, Some(200.0)));
+        let (r30, _, _) = m.oi_rises_at("A", 46 * min);
+        assert!((r30.unwrap() - (141.0 / 120.0 - 1.0)).abs() < 1e-12);
     }
 
     #[test]
