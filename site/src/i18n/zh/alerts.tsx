@@ -19,5 +19,5 @@ export const alerts: typeof en = {
   downTitle: (name, paper) => `${name}${paper ? "（虚拟盘）" : ""} 停了`,
   down: (ago) => `它是开着的，但任务在${ago}结束了，不会自己重新启动。`,
   openBot: "打开这个机器人",
-  unavailable: "提醒没有加载出来，可能有你没看到的提醒。",
+  unavailable: "提醒有一阵子没加载出来了，还在自动重试。",
 };

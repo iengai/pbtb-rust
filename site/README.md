@@ -23,7 +23,7 @@ setting, as tokens at the top of `src/styles.css`; motion stops under
 `prefers-reduced-motion`.
 
 Above every page of a signed-in reader stand the alerts nobody has confirmed (`components/AlertBar.tsx`), read again every
-minute; a list that could not be read says so rather than showing nothing.
+minute. A failed read is retried without a word; after ten minutes of failures a small line says so.
 
 A bot's page has every bot beside it to switch to (`BotRail` in
 `pages/BotFleet.tsx`): a column on the left, or below 1180px a strip above the

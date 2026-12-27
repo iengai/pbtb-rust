@@ -18,5 +18,5 @@ export const alerts = {
   downTitle: (name: string, paper: boolean) => `${name} has stopped${paper ? " (paper)" : ""}`,
   down: (ago: string) => `It is switched on, but its task ended ${ago} and nothing will start it again by itself.`,
   openBot: "Open the bot",
-  unavailable: "Alerts could not be loaded, so there may be some you do not see here.",
+  unavailable: "Alerts have not loaded for a while; still retrying.",
 };
