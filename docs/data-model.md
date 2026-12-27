@@ -293,10 +293,10 @@ Bucket: {project}-{env}-bot-configs
   fill its PnL, so a log that outlives its account misprices what follows.
 - `{user_id}/{bot_id}/engine_live_state.json` and `engine_live_fills/` — a
   self-built engine bot trading a real key: what the exchange does not report
-  (ladder leg, opening time, best price and close, executions already applied), saved
-  every minute and after every fill, and its fills in the same shape. No other
-  service reads them. Without the state a bot refuses to start on an account
-  that is not flat.
+  (ladder leg, partial closes, the orders behind both, opening time, best price
+  and close, executions already applied), saved every minute and after every
+  fill, and its fills in the same shape. No other service reads them. Without
+  the state a bot refuses to start on an account that is not flat.
 
 ## S3 (market data)
 
