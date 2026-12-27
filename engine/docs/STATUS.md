@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-27 -- recorder: 1000 levels a minute for the hot symbols
+
+**Changed.** The first `bybit/orderbook` round of each minute asks for 1000 levels a side instead of 200; the other five stay at 200. No request is added. Workspace stays 0.2.31. Why: 200 levels ended 2-14 % from the price on the 15 hottest coins (MOVE 4.8 %), short of the asks a squeeze runs through; 1000 reached 12-90 %.
+
+**Verified.** Unit test: rounds 0 and 6 of twelve are deep. Measured from the PC on those coins: about 2.0 KB per 200-level book and 7.6 KB per 1000-level one after gzip, so about 8 MB a day more per hot symbol; 1000 levels every ten seconds would add about 48 MB.
+
+**Next.** Rebuild the recorder image and redeploy; check the task's memory, CPU and bytes per flush.
+
 ## 2026-12-27 -- entry.spike can refuse a jump far under its index while open interest rises
 
 **Changed.** Workspace 0.2.31. Optional `entry.spike.squeeze_guard` (`max_index_discount`, optional `min_oi_rise_30m`) refuses a trigger as `squeeze` when the price is at least that fraction under the index price last seen before the trigger's minute and, when set, the open interest at the trigger's 5-minute boundary rose that much over 30 minutes. A value the bot has not seen yet (after a start) does not refuse. The tickers the live loop already polls now carry `indexPrice` and `openInterest`; `SqueezeMarks` keeps them per symbol. Every trigger line in `engine_spikes/` carries `index_discount`, `index_discount_now`, `oi_rise_30m` and `oi_rise_240m`, with or without the guard. `fp-run` refuses a config with the guard: the trigger files have no index or open interest. Without the block no trade decision changes. Why: Fable's squeeze-guard spec (12-27; thresholds stay in runtime config).

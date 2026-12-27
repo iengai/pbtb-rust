@@ -258,6 +258,7 @@ async fn books_round(
     shared: &Shared,
     pause: &Pause,
     symbols: &[String],
+    levels: usize,
     keep: impl Fn(&str) -> anyhow::Result<()>,
 ) -> Ms {
     let started = now_ms();
@@ -268,7 +269,7 @@ async fn books_round(
         gap.tick().await;
         (!paused(pause)).then_some((symbol, (gap, left)))
     })
-    .map(|symbol| async move { (symbol, bybit::orderbook(http, symbol, depth::LEVELS).await) });
+    .map(|symbol| async move { (symbol, bybit::orderbook(http, symbol, levels).await) });
     let mut answers = std::pin::pin!(requests.buffer_unordered(BOOKS_IN_FLIGHT));
     let mut failed = 0usize;
     let mut last_error = String::new();
@@ -442,7 +443,7 @@ async fn run(put: Box<dyn Put>, prefix: String) -> i32 {
             let (http, shared, pause) = (http.clone(), shared.clone(), pause.clone());
             let symbols = perps.borrow().clone();
             async move {
-                let took = books_round(&http, &shared, &pause, &symbols, |raw| {
+                let took = books_round(&http, &shared, &pause, &symbols, depth::LEVELS, |raw| {
                     if let Some(line) = depth::summary(raw)? {
                         record(&shared, dataset::BYBIT_DEPTH, &line);
                     }
@@ -465,8 +466,9 @@ async fn run(put: Box<dyn Put>, prefix: String) -> i32 {
         every(BOOKS_EVERY, 0, move || {
             let (http, shared, pause) = (http.clone(), shared.clone(), pause.clone());
             let symbols = hot_rx.borrow().clone();
+            let levels = depth::hot_levels(now_ms(), BOOKS_EVERY);
             async move {
-                books_round(&http, &shared, &pause, &symbols, |raw| {
+                books_round(&http, &shared, &pause, &symbols, levels, |raw| {
                     record(&shared, dataset::BYBIT_ORDERBOOK, raw);
                     Ok(())
                 })

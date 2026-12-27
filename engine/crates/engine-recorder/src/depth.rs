@@ -8,8 +8,13 @@ use serde::Deserialize;
 
 use crate::sink::{MINUTE_MS, Ms};
 
-/// Levels per side asked of Bybit.
+/// Levels per side of every book but the `DEEP_LEVELS` ones. `summary` takes a side this long as
+/// cut off, so it must be given books asked for at this size.
 pub const LEVELS: usize = 200;
+/// Levels per side of a hot symbol's first book of each minute, the most
+/// Bybit serves: 200 levels can end a few percent from the price, short of
+/// what a squeeze would run through.
+pub const DEEP_LEVELS: usize = 1000;
 /// Distances from the mid price the summary sums up to.
 pub const BANDS: [f64; 8] = [0.001, 0.0025, 0.005, 0.01, 0.02, 0.03, 0.05, 0.10];
 
@@ -79,6 +84,17 @@ pub fn summary(raw: &str) -> anyhow::Result<Option<String>> {
         "a": band_sums(&book.a, mid)?,
     });
     Ok(Some(line.to_string()))
+}
+
+/// Levels to ask for in the hot round that starts at `now`, rounds being
+/// `every` apart. A deep book holds the shallow one, so it takes its place
+/// and adds no request.
+pub fn hot_levels(now: Ms, every: Ms) -> usize {
+    if now.rem_euclid(MINUTE_MS) < every {
+        DEEP_LEVELS
+    } else {
+        LEVELS
+    }
 }
 
 #[derive(Deserialize)]
@@ -192,6 +208,14 @@ mod tests {
     fn an_empty_side_has_no_summary() {
         let raw = r#"{"s":"X","b":[],"a":[["1","1"]],"ts":1}"#;
         assert!(summary(raw).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_first_hot_round_of_a_minute_is_deep() {
+        let deep = (0..12)
+            .filter(|i| hot_levels(i * 10_000 + 3, 10_000) == DEEP_LEVELS)
+            .collect::<Vec<_>>();
+        assert_eq!(deep, [0, 6]);
     }
 
     fn tickers(rows: &[(&str, f64, f64, f64, &str)]) -> String {
