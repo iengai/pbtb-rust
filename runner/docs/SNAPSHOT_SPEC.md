@@ -153,7 +153,7 @@ a cycle (recording: `effective_min_cost = 5.14` for `min_cost = 5.0`).
 | Field | Python expression (pb line) | Reads | Coercion / notes |
 |---|---|---|---|
 | `mode` | `self._mode_override_to_orchestrator_mode(mode_overrides[pside].get(symbol))` (19921) | config, HSL state, runtime forced modes, markets, ineligibility | `None` -> `null` (forager-eligible default); otherwise one of `normal|panic|graceful_stop|tp_only|manual`; `tp_only_with_active_entry_cancellation` -> `tp_only`; anything else -> `manual` (pb:16931-16939). Section 2.3. |
-| `position.size` | `float(pos["size"])`, `pos = self.positions.get(symbol, {}).get(pside, {"size": 0.0, "price": 0.0})` (19924-19932) | positions | signed? `self.positions[...]["size"]` is stored as returned by the exchange adapter; `has_position` tests `!= 0.0` only. Sign convention **not traced** (the fake recordings have no positions). |
+| `position.size` | `float(pos["size"])`, `pos = self.positions.get(symbol, {}).get(pside, {"size": 0.0, "price": 0.0})` (19924-19932) | positions | signed: a short is negative (every non-zero short in the synthetic recordings is; the fake-exchange ones hold none). `has_position` tests `!= 0.0` only. Bybit reports sizes unsigned, so the runner sets the sign (`Position::signed_size`); with a positive short the engine plans no close. |
 | `position.price` | `float(pos["price"])` | positions | |
 | `trailing` | `_orchestrator_trailing_input(self, symbol, pside)[0]` (19927 -> pb:353-370) | `self.trailing_prices[symbol][pside]` | 4 floats; default bundle = `pbr.trailing_bundle_default_py()` = `(f64::MAX, 0.0, 0.0, f64::MAX)`, serialised as `1.7976931348623157e+308`. Section 4. |
 | `trailing_available` | `pside not in set(self._orchestrator_trailing_unavailable_psides.get(symbol, []))` (pb:353-357) | trailing state | Section 4.3 |
@@ -998,8 +998,9 @@ validated; a per-symbol `forager_score_weights` is canonicalised at use.
    The runner needs at least: chronological net-pnl series over
    `pnls_max_lookback_days`, newest fill per (symbol, side) with timestamp,
    and per-fill signed qty. Bybit specifics **not traced** (PORT_INVENTORY 3).
-5. **Position sign convention** in `self.positions[...]["size"]` and
-   `FillEvent.qty` (4.4) not verified against the Bybit adapter.
+5. **Sign convention** of `FillEvent.qty` (4.4), and of the size Python's own
+   Bybit adapter stores in `self.positions` (1.5 gives the engine's), not
+   verified against that adapter.
 6. **`effective_min_cost` price.** Uses the 600 s-TTL last-price cache
    rather than the planning snapshot; the runner should keep a separate cached
    price to match (1.4).
