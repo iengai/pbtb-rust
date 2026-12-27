@@ -377,7 +377,9 @@ impl LiveTrader {
             true
         });
         state.executed.retain(|id, _| {
-            working.contains_key(id) || state.opening_orders.values().flatten().any(|o| o == id)
+            working.contains_key(id)
+                || state.opening_orders.values().flatten().any(|o| o == id)
+                || state.closing_orders.values().flatten().any(|o| o == id)
         });
     }
 
@@ -432,10 +434,18 @@ impl LiveTrader {
             } else {
                 account.apply_fill(&symbol, &x);
                 orders.push(f.order_id.clone());
+                self.state.closing_orders.remove(&symbol);
             }
         } else {
-            account.apply_fill(&symbol, &x);
+            let orders = self.state.closing_orders.entry(symbol.clone()).or_default();
+            if orders.contains(&f.order_id) {
+                account.extend_close(&symbol, &x);
+            } else {
+                account.apply_fill(&symbol, &x);
+                orders.push(f.order_id.clone());
+            }
             if !account.positions.contains_key(&symbol) {
+                self.state.closing_orders.remove(&symbol);
                 self.state.opening_orders.remove(&symbol);
                 self.state.no_adds.remove(&symbol);
             }
@@ -490,6 +500,9 @@ impl LiveTrader {
             // Executions up to the exchange's time of this size are part of it.
             let as_of = real.and_then(|p| p.updated_ms).map_or(now, |t| t as Ms);
             self.state.adopted.insert(symbol.clone(), as_of);
+            // The rest of a partly filled order was sized for the position
+            // held before the takeover, so it is not kept.
+            self.state.closing_orders.remove(symbol);
             if gap > 0.0 {
                 self.state.no_adds.insert(symbol.clone());
             }
@@ -619,6 +632,8 @@ impl LiveTrader {
             .filter(|o| !matches!(o.kind, OrderKind::Stop { .. }))
             .filter(|o| !self.exits.contains_key(&o.symbol))
             .filter(|o| o.reduce_only || !self.state.no_adds.contains(&o.symbol))
+            // The part being filled finishes before the next one is placed.
+            .filter(|o| !o.reduce_only || self.part_filling(&o.symbol).is_none())
             .filter_map(|o| self.new_order(o))
             .collect();
         due.retain(|s| !self.exits.contains_key(s));
@@ -981,6 +996,16 @@ impl LiveTrader {
         })
     }
 
+    /// The open order of ours that is a scale-out part of `symbol` filled so
+    /// far only in part: its rest stays at its price.
+    fn part_filling(&self, symbol: &str) -> Option<&ex::OpenOrder> {
+        self.cfg.exit.scale_out.as_ref()?;
+        let ids = self.state.closing_orders.get(symbol)?;
+        self.open_orders
+            .iter()
+            .find(|o| ours(o) && ids.contains(&o.id))
+    }
+
     /// The engine's open orders no longer wanted, as `(id, symbol)`, and the
     /// wanted ones not open. Orders placed by hand are left alone.
     /// Nothing of a symbol in `due` changes.
@@ -1013,14 +1038,16 @@ impl LiveTrader {
                         && (d.price - o.price).abs() < spec.price_step / 2.0
                         && (d.qty - o.qty).abs() < spec.qty_step / 2.0
                 });
-                // The rest of an add already counted as a leg.
+                // The rest of an add already counted as a leg, or of a
+                // scale-out part already counted as a partial close.
                 let partly = held
                     && !self.exits.contains_key(symbol)
-                    && self
+                    && (self
                         .state
                         .opening_orders
                         .get(symbol)
-                        .is_some_and(|ids| ids.contains(&o.id));
+                        .is_some_and(|ids| ids.contains(&o.id))
+                        || self.part_filling(symbol).is_some_and(|p| p.id == o.id));
                 match same {
                     Some(i) => {
                         missing.remove(i);

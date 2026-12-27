@@ -595,7 +595,7 @@ Rules:
     passes two levels within the seconds a live bot needs gives a maker fill at the second level here and
     a taker fill at the price of that moment there. The exits of a timed entry start with the next minute
     (9.7). All three leave a fill out or book it later, and none books a price better than the level. Up
-    to 0.2.31 an order decided after a fill was placed at the bar's close and a scale-out took one part
+    to 0.2.33 an order decided after a fill was placed at the bar's close and a scale-out took one part
     per bar, which booked fills at closes beyond their level; the sizes are in the acceptance record. A
     search does not vary the step or the number of parts of a scale-out until the comparison of real and
     paper fills has measured what remains.
@@ -633,8 +633,8 @@ reference engine at its last step.
 | # | rule | reference engine | this backtest | aligned by |
 |---|---|---|---|---|
 | 1 | a symbol's data stops | closed at its last minute, taker | closed at the start of the first hour after its last bar, taker (3.10) | the close of 3.10 |
-| 2 | scale-out parts | every part rests; one minute can fill all of them | up to 0.2.31 one part per bar; since 0.2.32 every part the bar reaches after a part fills (3.6), and none in a minute with an adverse fill (3.5) | up to 0.2.31 one fill per position and minute; since 0.2.32 no take-profit in a minute with a re-add |
-| 3 | a level already passed when placed | fills at its own level as maker | the placement price as taker (3.6). Up to 0.2.31 an order was placed at the close of a bar that filled; since 0.2.32 an order that follows a fill is placed at the fill's price | up to 0.2.31 placement at the close of a bar that filled and at every hour's start; since 0.2.32 placement at the close after a refused add, and at an hour's start for orders that have met a bar |
+| 2 | scale-out parts | every part rests; one minute can fill all of them | up to 0.2.33 one part per bar; since 0.2.34 every part the bar reaches after a part fills (3.6), and none in a minute with an adverse fill (3.5) | up to 0.2.33 one fill per position and minute; since 0.2.34 no take-profit in a minute with a re-add |
+| 3 | a level already passed when placed | fills at its own level as maker | the placement price as taker (3.6). Up to 0.2.33 an order was placed at the close of a bar that filled; since 0.2.34 an order that follows a fill is placed at the fill's price | up to 0.2.33 placement at the close of a bar that filled and at every hour's start; since 0.2.34 placement at the close after a refused add, and at an hour's start for orders that have met a bar |
 | 4 | order inside a minute | by candle colour | adverse path first (3.5) | adverse path first |
 | 5 | `held` | judged after the minute's fills | at the start of the trigger minute (9.5) | judged at the start of the minute |
 | 6 | entry minute | the trigger's minute | the minute of `due_ts` (9.6) | entry at `due_ts` |
