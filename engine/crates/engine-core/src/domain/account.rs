@@ -328,6 +328,17 @@ impl Account {
         }
     }
 
+    /// Applies a further execution of a closing order that already counted as a
+    /// partial close: `reductions` counts orders, not parts.
+    pub fn extend_close(&mut self, symbol: &str, x: &Execution) -> FillEffect {
+        let counted = self.positions.get(symbol).map(|p| p.reductions);
+        let effect = self.apply_fill(symbol, x);
+        if let (Some(p), Some(n)) = (self.positions.get_mut(symbol), counted) {
+            p.reductions = n;
+        }
+        effect
+    }
+
     /// Applies a fill. A fill on the side that opens `side` opens or adds; one
     /// on the other side reduces, and a reduce larger than the position closes
     /// it without reversing.

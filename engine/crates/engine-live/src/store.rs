@@ -90,7 +90,7 @@ pub struct FundingRow {
 
 /// What a live bot must remember between tasks. The exchange holds the money
 /// and the orders; this holds what it does not say: which leg the ladder is
-/// on, when the position opened, its best price
+/// on, which partial closes are done, when the position opened, its best price
 /// and close.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
@@ -104,8 +104,13 @@ pub struct LiveState {
     /// Per held symbol, the orders that opened or added to it, oldest first:
     /// a leg each.
     pub opening_orders: BTreeMap<String, Vec<String>>,
-    /// Quantity executed so far of each engine order still followed or in
-    /// `opening_orders`.
+    /// Per held symbol, the orders that reduced it since its last opening or
+    /// add fill: a partial close each. Empty in state saved before they were
+    /// recorded.
+    #[serde(default)]
+    pub closing_orders: BTreeMap<String, Vec<String>>,
+    /// Quantity executed so far of each engine order still followed, in
+    /// `opening_orders` or in `closing_orders`.
     pub executed: BTreeMap<String, f64>,
     /// Held symbols whose ladder leg is unknown: they take no adds until they
     /// close.
@@ -128,6 +133,7 @@ impl LiveState {
             fills_through_ms: now,
             seen_fills: BTreeMap::new(),
             opening_orders: BTreeMap::new(),
+            closing_orders: BTreeMap::new(),
             executed: BTreeMap::new(),
             no_adds: BTreeSet::new(),
             adopted: BTreeMap::new(),

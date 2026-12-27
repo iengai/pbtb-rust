@@ -231,9 +231,11 @@ side) is skipped and counted.
 `decide()` and `Account` with the backtest and paper; only fills differ:
 
 - Every pass (3 s) reads executions, positions, balance and open orders.
-  Executions go through `Account::apply_fill`, parts of one order as one leg;
-  the balance is the exchange's (equity less unrealised PnL), so funding and
-  fees are in it.
+  Executions go through `Account::apply_fill`, parts of one order as one leg
+  or one partial close; the rest of a scale-out part filled in part stays at
+  its price, and the next part is placed once it is filled or gone. The
+  balance is the exchange's (equity less unrealised PnL), so funding and fees
+  are in it.
 - Open orders are read before executions, and those before positions, so an
   order that fills between two reads is still listed, or its symbol's position
   differs: it is never placed again. A symbol whose position differs, or whose
@@ -247,8 +249,9 @@ side) is skipped and counted.
   only the difference is sent; an add refused with an 11xxx code waits 5
   minutes, a take-profit is sent again at the next pass.
 - A new bot needs a flat account, and a held position must fit the config it
-  restarts with. What the exchange does not say (ladder leg, opening time,
-  best price and close) is in `engine_live_state.json`.
+  restarts with. What the exchange does not say (ladder leg, partial closes,
+  the orders behind both, opening time, best price and close) is in
+  `engine_live_state.json`.
 - `exit.stop_loss` rests on the exchange as a conditional market order
   (reduce-only, close on trigger, last price) for each held position's whole
   size at the decided trigger, replaced when the size or average moves. If
