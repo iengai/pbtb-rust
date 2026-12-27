@@ -184,6 +184,8 @@ impl Sim<'_> {
                     continue;
                 }
                 self.fill(&o, o.qty, fill_px, self.p.taker_fee, at);
+                // Its exits are placed at `due_price` (9.7).
+                self.last_px.insert(o.symbol.clone(), r.due_price);
                 opened.push(o.symbol.clone());
             }
         }

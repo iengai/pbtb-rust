@@ -16,7 +16,7 @@ use engine_core::domain::spike::Ticker;
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
-use engine_core::usecase::matching::{Liquidity, match_bar};
+use engine_core::usecase::matching::{BarFill, Liquidity, further_parts, match_bar};
 
 use crate::envelope::PaperParams;
 use crate::intraday;
@@ -155,6 +155,10 @@ pub struct PaperTrader {
     /// Held symbols, set by the caller; under `entry.spike` their 1h bars
     /// are fetched besides the scope's.
     pub held: BTreeSet<String>,
+    /// Symbols whose placement price is a fill's and has not met a bar yet;
+    /// the hourly step keeps it. Not saved: after a restart the hour's
+    /// price places them.
+    fill_placed: BTreeSet<String>,
 }
 
 impl PaperTrader {
@@ -228,6 +232,7 @@ impl PaperTrader {
             desk: SpikeDesk::default(),
             held: BTreeSet::new(),
             exit_seen: BTreeSet::new(),
+            fill_placed: BTreeSet::new(),
         }
     }
 
@@ -528,6 +533,8 @@ impl PaperTrader {
         let mut plan = self.plan(state, t, &live);
         plan.market
             .retain(|o| o.reduce_only || !self.cfg.enters_by_the_minute(&o.symbol));
+        // A placement from a fill whose orders have not met a bar yet stays.
+        let pending = state.placed_at.clone();
         let mut broker = PaperBroker {
             state,
             params: &self.params,
@@ -535,10 +542,20 @@ impl PaperTrader {
             min_qty: &self.min_qty,
         };
         let now = now.max(t);
-        fills.extend(broker.submit(&plan, now).unwrap_or_default());
+        let mut hour_fills = broker.submit(&plan, now).unwrap_or_default();
         if !plan.market.is_empty() {
-            fills.extend(self.replan(state, now, &live));
+            hour_fills.extend(self.replan(state, now, &live));
         }
+        self.fill_placed.retain(|s| {
+            state.placed_at.contains_key(s) && !hour_fills.iter().any(|f| &f.symbol == s)
+        });
+        for (s, px) in pending
+            .into_iter()
+            .filter(|(s, _)| self.fill_placed.contains(s))
+        {
+            state.placed_at.insert(s, px);
+        }
+        fills.extend(hour_fills);
         state.resting_since_ms = state.resting_since_ms.max(placed);
         state.decided_through_ms = t - HOUR_MS;
         fills
@@ -641,6 +658,63 @@ impl PaperTrader {
         broker.submit(plan, now).unwrap_or_default()
     }
 
+    /// After the take-profit `hits` of `mine` in `bar` are booked: each next
+    /// scale-out part, planned at once on the reduced position and placed at
+    /// the previous part's fill price, fills in the same minute if the minute
+    /// reaches it or that price is already past its level (matching's
+    /// [`further_parts`]), as in the backtest. Each fill comes with its
+    /// price before slippage.
+    fn fill_further_parts(
+        &self,
+        state: &mut PaperState,
+        symbol: &str,
+        bar: &Candle,
+        mine: &[Order],
+        hits: &[BarFill],
+    ) -> Vec<(Fill, f64)> {
+        let mut out = Vec::new();
+        if self.cfg.exit.scale_out.is_none() {
+            return out;
+        }
+        let Some(side) = state.account.positions.get(symbol).map(|p| p.side) else {
+            return out;
+        };
+        let mut at = self.prices.clone();
+        further_parts(
+            state,
+            mine,
+            hits,
+            side,
+            bar,
+            |state, filled| {
+                let held = state.account.positions.get(symbol)?.qty;
+                at.insert(symbol.to_string(), filled);
+                let o = self
+                    .plan(state, bar.ts, &at)
+                    .resting
+                    .into_iter()
+                    .find(|o| o.symbol == symbol && o.reason == Reason::TakeProfit)?;
+                Some((o, held))
+            },
+            |state, o, f| {
+                let mut broker = PaperBroker {
+                    state,
+                    params: &self.params,
+                    prices: &self.prices,
+                    min_qty: &self.min_qty,
+                };
+                let (price, fee_rate) = match f.liquidity {
+                    Liquidity::Maker => (f.price, self.params.maker_fee),
+                    Liquidity::Taker => {
+                        (broker.slipped(o.order_side, f.price), self.params.taker_fee)
+                    }
+                };
+                out.push((broker.execute(o, f.qty, price, fee_rate, bar.ts), f.price));
+            },
+        );
+        out
+    }
+
     fn plan(&self, state: &PaperState, now: Ms, prices: &BTreeMap<String, f64>) -> Plan {
         decide(
             &self.cfg,
@@ -741,6 +815,11 @@ impl PaperTrader {
             let resting = state.resting.clone();
             let mut filled = BTreeSet::new();
             let mut checked = BTreeSet::new();
+            // Each symbol's last fill price before slippage, where the orders
+            // decided at the close are placed, except for symbols in `moved`
+            // (their timed exits move): those stay at the close (3.6).
+            let mut last_px: BTreeMap<String, f64> = BTreeMap::new();
+            let mut moved = BTreeSet::new();
             for (symbol, symbol_bars) in bars {
                 let Some(bar) = symbol_bars.iter().find(|b| b.ts == minute) else {
                     continue;
@@ -752,6 +831,9 @@ impl PaperTrader {
                 let placed_at = (live && settled)
                     .then(|| state.placed_at.remove(symbol))
                     .flatten();
+                if placed_at.is_some() {
+                    self.fill_placed.remove(symbol);
+                }
                 // Resting orders only manage an open position.
                 if settled && state.account.positions.contains_key(symbol) {
                     checked.insert(symbol.clone());
@@ -786,6 +868,11 @@ impl PaperTrader {
                             ),
                         };
                         fills.push(broker.execute(o, hit.qty, price, fee_rate, minute));
+                        last_px.insert(symbol.clone(), hit.price);
+                    }
+                    for (f, px) in self.fill_further_parts(state, symbol, bar, &mine, &hits) {
+                        fills.push(f);
+                        last_px.insert(symbol.clone(), px);
                     }
                 }
                 // Matched, then observed, then priced: the backtest's order.
@@ -807,11 +894,18 @@ impl PaperTrader {
                     && self.cfg.exits_move_at(symbol, close)
                 {
                     filled.insert(symbol.clone());
+                    moved.insert(symbol.clone());
                 }
             }
             if !checked.is_empty() {
                 let prices = self.prices.clone();
                 fills.extend(self.replan_symbols(state, close, &prices, &checked, &filled));
+                for (s, px) in last_px.into_iter().filter(|(s, _)| !moved.contains(s)) {
+                    if let Some(at) = state.placed_at.get_mut(&s) {
+                        *at = px;
+                        self.fill_placed.insert(s);
+                    }
+                }
             }
             let flat: BTreeSet<String> = self
                 .cfg
@@ -1477,6 +1571,69 @@ mod tests {
     }
 
     #[test]
+    fn a_take_profit_planned_by_an_add_rests_from_the_add_over_the_hour() {
+        let cfg = StrategyConfig::from_json(
+            &serde_json::json!({
+                "version": 1, "name": "t", "side": "short",
+                "features": { "rise": { "kind": "rise_from_low", "hours": 2 } },
+                "universe": {},
+                "score": { "terms": [ { "feature": "rise", "weight": 1.0 } ] },
+                "entry": { "top_n": 1 },
+                "ladder": {
+                    "initial": { "quote": 100.0 },
+                    "legs": [ { "distance": 0.10, "from": "avg_price", "qty_mult": 1.0 } ],
+                    "max_legs": 2
+                },
+                "exit": { "take_profit": 0.05 },
+                "risk": { "max_positions": 1 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut trader = PaperTrader::new(cfg, PaperParams::default());
+        let prices = BTreeMap::from([("A".to_string(), 100.0)]);
+        trader.prices = prices.clone();
+        let mut state = short_with_take_profit();
+        trader.replan(&mut state, 0, &prices);
+        let candle = |ts: Ms, high: f64, low: f64, close: f64| Candle {
+            ts,
+            open: 100.0,
+            high,
+            low,
+            close,
+            turnover: 1.0,
+        };
+        // The hour's last minute adds at 110 and closes at 99, under the new
+        // take-profit at 99.75: none in that minute, and its orders rest from
+        // 110 into the next hour.
+        let last = HOUR_MS - MINUTE_MS;
+        let bars = BTreeMap::from([("A".to_string(), vec![candle(last, 110.5, 99.0, 99.0)])]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
+        assert_eq!(fills.len(), 1, "{fills:?}");
+        let add = fills[0].price;
+        assert_eq!(fills[0].reason, Reason::Add);
+        assert!((add - 110.0).abs() < 1e-9);
+        assert_eq!(state.placed_at["A"], add);
+        trader.last_bar.insert("A".into(), 0);
+        let at_hour = trader.on_hour(
+            &mut state,
+            HOUR_MS,
+            &BTreeMap::from([("A".into(), 99.0)]),
+            HOUR_MS,
+            HOUR_MS,
+        );
+        assert!(at_hour.is_empty(), "{at_hour:?}");
+        assert_eq!(state.placed_at["A"], add);
+        let bars = BTreeMap::from([("A".to_string(), vec![candle(HOUR_MS, 99.0, 99.0, 99.0)])]);
+        let fills = trader.on_minute_bars(&mut state, &bars);
+        assert_eq!(fills.len(), 1, "{fills:?}");
+        let f = &fills[0];
+        assert_eq!(f.reason, Reason::TakeProfit);
+        assert!((f.price - 99.75).abs() < 1e-9, "at its level, not at 99");
+        assert!((f.fee - f.qty * f.price * PaperParams::default().maker_fee).abs() < 1e-12);
+    }
+
+    #[test]
     fn bars_from_before_a_late_hourly_fill_do_not_touch_its_position() {
         let cfg: StrategyConfig =
             serde_json::from_str(include_str!("../../../configs/example_short_ladder.json"))
@@ -1866,7 +2023,8 @@ mod tests {
             (now + 6_000).div_euclid(MINUTE_MS) * MINUTE_MS
         ));
         // The bar of the entry's own minute holds the pre-jump prices: its
-        // low is under the first part but does not fill it; the next does.
+        // low is under both parts but fills neither; the next minute's low
+        // reaches both, the second placed when the first filled.
         let price = f.price;
         let minute = (now + 6_000).div_euclid(MINUTE_MS) * MINUTE_MS;
         let bars = BTreeMap::from([("A".to_string(), vec![bar(minute, 1.3, 1.0)])]);
@@ -1874,8 +2032,10 @@ mod tests {
         let next = minute + MINUTE_MS;
         let bars = BTreeMap::from([("A".to_string(), vec![bar(next, 1.3, 1.0)])]);
         let fills = t.on_minute_bars(&mut state, &bars);
-        assert_eq!(fills.len(), 1);
+        assert_eq!(fills.len(), 2);
         assert!((fills[0].price - price * 0.975).abs() < 1e-9);
-        assert_eq!(fills[0].ts, next);
+        assert!((fills[1].price - price * 0.95).abs() < 1e-9);
+        assert!(fills.iter().all(|f| f.ts == next));
+        assert!(state.account.positions.is_empty());
     }
 }

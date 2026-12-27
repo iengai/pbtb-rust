@@ -1557,3 +1557,152 @@ fn an_add_the_margin_refuses_leaves_the_take_profit_of_its_bar() {
         assert_eq!(r.take_profits_after_refused_adds, 1);
     }
 }
+
+fn scale_out_cfg() -> StrategyConfig {
+    cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({ "scale_out": { "step": 0.03, "parts": 3, "readd": 0.02 } }),
+    )
+}
+
+#[test]
+fn a_minute_that_reaches_two_parts_takes_both_and_not_the_re_add() {
+    // Minute 1 goes down through parts 1 (97) and 2 (94) but not 3 (91);
+    // its high of 103 passes the re-add at 102, which is planned only after
+    // part 1 filled and so waits for the next minute.
+    let d = data(&[(100.0, 103.0, 93.5, 99.0)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 103.0, 93.5, 99.0),
+        (99.0, 99.0, 99.0, 99.0),
+    ]);
+    let r = run_with(&scale_out_cfg(), &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::TakeProfit, 97.0),
+            (Reason::TakeProfit, 94.0)
+        ]
+    );
+    assert!(r.fills[1..].iter().all(|f| f.ts == 3 * HOUR_MS + MINUTE_MS));
+    assert!((r.fills[1].qty - 1.0 / 3.0).abs() < 1e-12);
+    assert!((r.fills[2].qty - 1.0 / 3.0).abs() < 1e-12);
+}
+
+#[test]
+fn an_hour_bar_that_reaches_every_part_closes_the_position() {
+    let d = data(&[(100.0, 100.0, 90.0, 95.0)]);
+    let r = run(&scale_out_cfg(), &d, &params(1, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::TakeProfit, 97.0),
+            (Reason::TakeProfit, 94.0),
+            (Reason::TakeProfit, 91.0)
+        ]
+    );
+    assert_eq!(r.positions_closed, 1);
+}
+
+#[test]
+fn exits_after_a_trigger_entry_rest_from_its_due_price() {
+    // Minute 5 enters at 110 and closes at 104, under the take-profit at
+    // 104.5: placed at 110, it fills at its level in minute 6 as maker.
+    let c = spike_cfg(json!({}), json!({ "take_profit": 0.05 }));
+    let mut d = data(&[(100.0, 111.0, 100.0, 104.0)]);
+    d.triggers = vec![trig(5, 110.0, 110.0)];
+    let mut m = vec![(100.0, 100.0, 100.0, 100.0); 5];
+    m.push((100.0, 111.0, 100.0, 104.0));
+    m.resize(60, (104.0, 104.0, 104.0, 104.0));
+    let r = run_with(&c, &d, &params(1, 1000.0), Some(&Minutes(m))).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![(Reason::Entry, 110.0), (Reason::TakeProfit, 104.5)]
+    );
+    assert_eq!(r.fills[1].ts, 3 * HOUR_MS + 6 * MINUTE_MS);
+}
+
+#[test]
+fn a_re_add_rests_from_the_part_that_planned_it() {
+    // Minute 1 takes part 1 at 97 and closes at 102.5, past the re-add at
+    // 102: placed at 97, the re-add fills at 102 in minute 2 as maker.
+    let d = data(&[(100.0, 102.5, 96.9, 102.5)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 102.5, 96.9, 102.5),
+        (102.5, 102.5, 102.5, 102.5),
+    ]);
+    let r = run_with(&scale_out_cfg(), &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r)[..3],
+        [
+            (Reason::Entry, 100.0),
+            (Reason::TakeProfit, 97.0),
+            (Reason::Add, 102.0)
+        ]
+    );
+    assert_eq!(r.fills[2].ts, 3 * HOUR_MS + 2 * MINUTE_MS);
+}
+
+#[test]
+fn a_take_profit_planned_by_an_add_rests_from_the_add() {
+    // Minute 1 adds at 110 and closes at 99, under the new take-profit at
+    // 99.75: none in that minute, then at its level in minute 2 as maker.
+    let d = data(&[(100.0, 110.5, 99.0, 99.0)]);
+    let m = Minutes(vec![
+        (100.0, 100.0, 100.0, 100.0),
+        (100.0, 110.5, 99.0, 99.0),
+        (99.0, 99.0, 99.0, 99.0),
+    ]);
+    let r = run_with(&ladder_cfg(), &d, &params(1, 1000.0), Some(&m)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 110.0),
+            (Reason::TakeProfit, 99.75)
+        ]
+    );
+    assert_eq!(r.fills[2].ts, 3 * HOUR_MS + 2 * MINUTE_MS);
+}
+
+#[test]
+fn a_fill_in_an_hours_last_minute_places_the_next_hours_orders() {
+    // The add at 110 fills in minute 59, which closes at 99; hour 4 (on its
+    // hour bar) takes the take-profit at 99.75 as maker, not at 99 as taker.
+    let d = data(&[(100.0, 110.5, 99.0, 99.0), (99.0, 99.0, 99.0, 99.0)]);
+    let mut m = vec![(100.0, 100.0, 100.0, 100.0); 59];
+    m.push((100.0, 110.5, 99.0, 99.0));
+    let r = run_with(&ladder_cfg(), &d, &params(2, 1000.0), Some(&Minutes(m))).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::Add, 110.0),
+            (Reason::TakeProfit, 99.75)
+        ]
+    );
+    assert_eq!(r.fills[2].ts, 4 * HOUR_MS);
+}
+
+#[test]
+fn a_closed_positions_fill_price_does_not_place_the_next_ones_orders() {
+    // Hour 3 takes the profit at 95 and closes at 101; hour 4 enters again
+    // at 101, and its take-profit at 95.95 rests from 101, out of reach.
+    let c = cfg(
+        json!({ "initial": { "quote": 100.0 }, "max_legs": 1 }),
+        json!({ "take_profit": 0.05 }),
+    );
+    let d = data(&[(100.0, 101.0, 94.0, 101.0), (101.0, 101.0, 100.0, 100.0)]);
+    let r = run(&c, &d, &params(2, 1000.0)).unwrap();
+    assert_eq!(
+        reasons(&r),
+        vec![
+            (Reason::Entry, 100.0),
+            (Reason::TakeProfit, 95.0),
+            (Reason::Entry, 101.0)
+        ]
+    );
+}
