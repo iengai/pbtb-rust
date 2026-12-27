@@ -114,8 +114,7 @@ impl Sim<'_> {
             let ticker = Ticker {
                 price: row.price,
                 change_24h: row.change_24h.unwrap_or(0.0),
-                bid: None,
-                ask: None,
+                ..Ticker::default()
             };
             if refusal(spec, &ticker, row.price, runup_low, Some(&row.facts)).is_none() {
                 self.pending.push(row);

@@ -237,6 +237,24 @@ pub struct SpikeEntry {
     pub minute_lows_above: Option<f64>,
     #[serde(default)]
     pub max_runup: Option<MaxRunup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squeeze_guard: Option<SqueezeGuard>,
+}
+
+/// Refuses a jump on a perpetual that trades well under its index while its
+/// open interest rises: the price at the trigger at least
+/// `max_index_discount` (a fraction) under the index price last seen before
+/// the trigger's minute, and, with `min_oi_rise_30m`, the open
+/// interest at the trigger's 5-minute boundary at least that fraction above
+/// its value 30 minutes earlier. A value the bot has not seen yet (after a
+/// start) does not refuse. Live and paper only: the backtest has no index or
+/// open interest history.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SqueezeGuard {
+    pub max_index_discount: f64,
+    #[serde(default)]
+    pub min_oi_rise_30m: Option<f64>,
 }
 
 /// Skips a jump whose price stands `limit` (a fraction) or more above the
@@ -856,6 +874,14 @@ impl StrategyConfig {
             }
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
                 return err("entry.spike.min_below_ath must be 0-1");
+            }
+            if s.squeeze_guard.is_some_and(|g| {
+                !(positive(g.max_index_discount) && g.max_index_discount < 1.0)
+                    || g.min_oi_rise_30m.is_some_and(|m| !m.is_finite())
+            }) {
+                return err(
+                    "entry.spike.squeeze_guard needs max_index_discount in (0, 1) and a finite min_oi_rise_30m",
+                );
             }
         }
         if let Some(o) = &self.exit.scale_out {

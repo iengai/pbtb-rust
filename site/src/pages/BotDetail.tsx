@@ -36,7 +36,7 @@ import { useLang, useT } from "../i18n/locale";
 import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
 import { GoLiveDialog } from "./GoLive";
-import { LiveFillsCard, PaperFillsCard } from "./PaperFills";
+import { FillSums, LiveFillsCard, PaperFillsCard } from "./PaperFills";
 import { loadLiveFills, loadPaperAccount, loadPaperFills, loadRealAccount, loadReturns } from "./returnsApi";
 import { statusOf } from "../data/status";
 
@@ -332,9 +332,22 @@ function BotPage({ id }: { id: string }) {
                 </button>
               </div>
             )}
+            {/* Above the tabs, as the sums there go missing or stale with it. */}
+            <ErrorBanner error={d.paper ? fills.error : trades.error} onRetry={d.paper ? fills.reload : trades.reload} />
             <AccountDesk
               account={d.paper ? account : held}
               real={!d.paper}
+              sums={
+                d.paper ? (
+                  <FillSums totals={fills.data} loading={fills.loading} />
+                ) : (
+                  <FillSums
+                    totals={trades.data?.current ?? null}
+                    loading={trades.loading && !trades.data}
+                    since={trades.data?.current?.since_ms}
+                  />
+                )
+              }
               buttons={buttons}
               zones={{
                 trades: d.paper ? <PaperFillsCard botId={id} fills={fills} /> : <LiveFillsCard botId={id} fills={trades} />,

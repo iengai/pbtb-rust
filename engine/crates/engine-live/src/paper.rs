@@ -1924,6 +1924,46 @@ mod tests {
     }
 
     #[test]
+    fn a_squeeze_guard_refuses_a_jump_far_under_its_index_and_every_trigger_logs_it() {
+        let quotes = |price: f64| {
+            BTreeMap::from([(
+                "A".to_string(),
+                Ticker {
+                    price,
+                    index: Some(1.3),
+                    open_interest: Some(1000.0),
+                    ..Ticker::default()
+                },
+            )])
+        };
+        for guarded in [false, true] {
+            let mut t = spike_trader();
+            if let Some(s) = t.cfg.entry.spike.as_mut() {
+                s.squeeze_guard = guarded.then_some(engine_core::domain::strategy::SqueezeGuard {
+                    max_index_discount: 0.05,
+                    min_oi_rise_30m: None,
+                });
+            }
+            let mut state = PaperState::new(100.0, 0);
+            let mut now = 0;
+            while now <= 600_000 {
+                t.on_tickers(&mut state, &quotes(1.0), now, now);
+                now += 3_000;
+            }
+            t.on_tickers(&mut state, &quotes(1.2), now, now);
+            let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+            assert!((e.index_discount.unwrap() - (1.2 / 1.3 - 1.0)).abs() < 1e-12);
+            // Ten minutes in, there is no boundary 30 minutes back yet.
+            assert_eq!(e.oi_rise_30m, None);
+            assert_eq!(e.squeeze_flagged, guarded.then_some(true));
+            assert_eq!(e.refused, guarded.then_some("squeeze"));
+            t.on_tickers(&mut state, &quotes(1.25), now + 3_000, now + 3_000);
+            let fills = t.on_tickers(&mut state, &quotes(1.3), now + 6_000, now + 6_000);
+            assert_eq!(fills.len(), usize::from(!guarded));
+        }
+    }
+
+    #[test]
     fn a_spike_opens_after_its_delay_at_that_snapshot_and_rests_the_first_part() {
         let mut t = spike_trader();
         let mut state = PaperState::new(100.0, 0);

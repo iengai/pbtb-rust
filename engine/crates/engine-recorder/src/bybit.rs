@@ -19,6 +19,23 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 /// Pongs arrive every `PING_EVERY`, so this much silence means a dead link.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// One order book request; a book that arrives later than this is stale.
+const BOOK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bybit refused a request for coming too often. An IP over its limit is
+/// banned for at least ten minutes, and the live bots share this IP, so the
+/// caller must stop asking.
+#[derive(Debug)]
+pub struct RateLimited(String);
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "bybit rate limit: {}", self.0)
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
 #[derive(Deserialize)]
 struct Envelope<'a> {
     #[serde(rename = "retCode")]
@@ -32,6 +49,13 @@ struct Envelope<'a> {
 /// The `result` of a v5 response, or an error for a non-zero `retCode`.
 fn result(body: &str) -> anyhow::Result<&str> {
     let env: Envelope = serde_json::from_str(body).context("bybit response")?;
+    // 10006: too many visits; 10018: over the IP limit.
+    if matches!(env.ret_code, 10006 | 10018) {
+        bail!(RateLimited(format!(
+            "retCode {}: {}",
+            env.ret_code, env.ret_msg
+        )));
+    }
     if env.ret_code != 0 {
         bail!("bybit retCode {}: {}", env.ret_code, env.ret_msg);
     }
@@ -39,8 +63,15 @@ fn result(body: &str) -> anyhow::Result<&str> {
 }
 
 async fn get(http: &reqwest::Client, path: &str) -> anyhow::Result<String> {
-    let resp = http.get(format!("{REST}{path}")).send().await?;
+    read(http.get(format!("{REST}{path}")), path).await
+}
+
+async fn read(req: reqwest::RequestBuilder, path: &str) -> anyhow::Result<String> {
+    let resp = req.send().await?;
     let status = resp.status();
+    if matches!(status.as_u16(), 403 | 429) {
+        bail!(RateLimited(format!("{path}: HTTP {status}")));
+    }
     let body = resp.text().await?;
     if !status.is_success() {
         bail!("bybit {path}: HTTP {status}");
@@ -52,6 +83,21 @@ async fn get(http: &reqwest::Client, path: &str) -> anyhow::Result<String> {
 /// raw `result` object.
 pub async fn tickers(http: &reqwest::Client) -> anyhow::Result<String> {
     get(http, "/v5/market/tickers?category=linear").await
+}
+
+/// One symbol's order book, `levels` a side, as the raw `result`.
+pub async fn orderbook(
+    http: &reqwest::Client,
+    symbol: &str,
+    levels: usize,
+) -> anyhow::Result<String> {
+    let symbol = urlencode(symbol);
+    let path = format!("/v5/market/orderbook?category=linear&symbol={symbol}&limit={levels}");
+    read(
+        http.get(format!("{REST}{path}")).timeout(BOOK_TIMEOUT),
+        &path,
+    )
+    .await
 }
 
 /// The raw instrument pages and the perpetuals that are trading.
@@ -217,6 +263,9 @@ mod tests {
         );
         let err = result(r#"{"retCode":10006,"retMsg":"Too many visits!"}"#).unwrap_err();
         assert!(err.to_string().contains("10006"));
+        assert!(err.is::<RateLimited>());
+        let err = result(r#"{"retCode":10001,"retMsg":"params error"}"#).unwrap_err();
+        assert!(!err.is::<RateLimited>());
     }
 
     #[test]

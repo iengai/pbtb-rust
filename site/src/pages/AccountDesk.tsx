@@ -44,18 +44,21 @@ const TABS = ["positions", "trades", "returns", "config"] as const;
 type Tab = (typeof TABS)[number];
 
 /**
- * A bot's page below its curve, laid out like an exchange's: the account's worth on top, always in view,
- * and one zone at a time under it. A real account is read every few minutes, so its figures say when. The tab is in the address, so a reload or the way back keeps it.
+ * A bot's page below its curve, laid out like an exchange's: the account's worth and its trades' sums on top, always in
+ * view, and one zone at a time under it. A real account is read every few minutes, so its figures say when. The tab is in the address, so a reload or the way back keeps it.
  * Prices tick here alone, so the zones handed in are not drawn again with each one.
  */
 export function AccountDesk({
   account,
   real,
+  sums,
   buttons,
   zones,
 }: {
   account: Loaded<PaperAccount | null>;
   real: boolean;
+  /** What the bot's trades add up to, under the account's own figures. */
+  sums: ReactNode;
   buttons: ReactNode;
   zones: Record<Exclude<Tab, "positions">, ReactNode>;
 }) {
@@ -72,28 +75,31 @@ export function AccountDesk({
     <>
       <ErrorBanner error={account.error} onRetry={account.reload} />
       <div className="facts-row">
-        <Facts
-          items={[
-            { k: t.equity, v: orDash(a && a.equity, fmtUsd) },
-            {
-              k: t.unrealized,
-              v: <span className={`fill${pnlTone(a && a.pnl)}`}>{orDash(a && a.pnl, fmtPnl)}</span>,
-              note: a && a.positions.length > 0 && (
-                <span className={`feed${live ? " live" : ""}`}>{live ? t.live : t.connecting}</span>
-              ),
-            },
-            {
-              k: t.positionValue,
-              v: orDash(a && a.value, fmtUsd),
-              note: a?.value && a.equity && a.equity > 0 ? t.timesEquity((a.value / a.equity).toFixed(2)) : undefined,
-            },
-            {
-              k: t.balance,
-              v: orDash(a && a.balance, fmtUsd),
-              note: readAt && <span className={stale ? "stale" : undefined}>{t.readAt(readAt)}</span>,
-            },
-          ]}
-        />
+        <div className="stack">
+          <Facts
+            items={[
+              { k: t.equity, v: orDash(a && a.equity, fmtUsd) },
+              {
+                k: t.unrealized,
+                v: <span className={`fill${pnlTone(a && a.pnl)}`}>{orDash(a && a.pnl, fmtPnl)}</span>,
+                note: a && a.positions.length > 0 && (
+                  <span className={`feed${live ? " live" : ""}`}>{live ? t.live : t.connecting}</span>
+                ),
+              },
+              {
+                k: t.positionValue,
+                v: orDash(a && a.value, fmtUsd),
+                note: a?.value && a.equity && a.equity > 0 ? t.timesEquity((a.value / a.equity).toFixed(2)) : undefined,
+              },
+              {
+                k: t.balance,
+                v: orDash(a && a.balance, fmtUsd),
+                note: readAt && <span className={stale ? "stale" : undefined}>{t.readAt(readAt)}</span>,
+              },
+            ]}
+          />
+          {sums}
+        </div>
         {buttons}
       </div>
       <div className="zone">

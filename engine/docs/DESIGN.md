@@ -15,7 +15,7 @@ The platform's layers: domain, usecase and ports (the interfaces) inside
 | `engine-data` | historical bars behind `HourlySource`/`MinuteSource`: the engine's own 1h store (`NpyDir`), passivbot's 1m caches (`PassivbotCache`, v9 and v8 layouts, mapped from the exchange's instrument list), `Layered` (first source per hour wins), `fill_missing` (downloads only hours no source has, never the open hour); `MinuteStore` (1m blocks of the symbol-hours a backtest needed) and `fill_minutes` (passivbot first, then Bybit); `load_bars` and `parse_time` for the binaries | `engine-core`, ureq |
 | `engine-cli` | binary `pbtb-bt`: `backtest` (several balances in parallel; writes summary.json, equity.csv (hourly close, balance and adverse extreme), fills.csv, missing_1m.csv), `fill` and `fill-1m` | all of the above |
 | `engine-bc` | binary `pbtb-bc`: `serve` (resident JSONL scorer of trade-by-trade overlap with a leader, stage by stage, over replayed backtests; `docs/BC_SCORER.md`) and `segments` (the leader's strategy breakpoints) | all of the above |
-| `engine-recorder` | binary `pbtb-rec`: records live-only market data (Bybit liquidations, tickers and instruments; Hyperliquid asset contexts, leaderboard and its top accounts' positions) as gzip JSON lines in S3; one ECS service task (`terraform/envs/dev/market-recorder.tf`) | no engine crate |
+| `engine-recorder` | binary `pbtb-rec`: records live-only market data (Bybit liquidations, tickers, instruments and order book depth; Hyperliquid asset contexts, leaderboard and its top accounts' positions) as gzip JSON lines in S3; one ECS service task (`terraform/envs/dev/market-recorder.tf`) | no engine crate |
 
 Boundaries carry data, not types: configs are JSON, results are JSON and
 CSV. Replacing a data source or an exchange means a new implementation of
@@ -95,8 +95,12 @@ table's circulating ratio, `circ_ratio` or `circ_fd` by `circulating`; with
 `copy_trading_only` copy trading open both ways, with `crypto_only` a crypto
 asset; with `max_runup` a price under `limit` above the symbol's low over
 the `days` before the trigger's minute, from hour bars read at the start
-plus the snapshots and minute bars since (`RunupLows`); any other missing
-fact fails) and is not within `loss_cooldown_hours` of a
+plus the snapshots and minute bars since (`RunupLows`); with
+`squeeze_guard` a price not `max_index_discount` or more under the index
+price last seen before the trigger's minute while, with `min_oi_rise_30m`,
+the open interest at the trigger's 5-minute boundary rose that much over
+30 minutes (`SqueezeMarks`, from the same tickers; a value not seen yet
+passes); any other missing fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` after its
 `check_seconds` mark (a snapshot answers some ms past it; on a real
@@ -105,7 +109,8 @@ snapshot's price as taker (on paper; a real account sends a market order;
 `spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the table's `ath` and
-circulating ratios, and why it was refused; each jump that came due, with
+circulating ratios, the index discounts and open-interest rises (also
+without `squeeze_guard`), and why it was refused; each jump that came due, with
 whether it opened; and, on paper, once per position per run, the first snapshot at which a
 held symbol reached its resting stop (`stop`, with the trigger) or its
 `max_hold_hours` (`time_limit`). All carry the ticker's best bid and ask.
@@ -115,7 +120,9 @@ The backtest has no snapshots: its jumps come from a trigger file
 `docs/FIRST_PASSAGE.md` section 9). Each row is judged at the start of its
 minute with the same `refusal`, the row's price standing for the highest
 snapshot and the run-up low taken from the backtest's own 1h bars and the
-trigger hour's 1m candles; a held or pending symbol is skipped. A row that
+trigger hour's 1m candles; a held or pending symbol is skipped. A config
+with `squeeze_guard` is refused: a trigger file has no index prices or open
+interest. A row that
 passes opens in the minute of its `due_ts`, after that minute's
 liquidation test and take-profits, through `spike_entries` at the row's
 `due_price` as taker with slippage and the first-leg jitter keyed by the
@@ -385,14 +392,20 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   at each snapshot until it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots: it takes its jumps from a trigger file (`pbtb-bt fp-run --triggers`).
+- `squeeze_guard`'s values are kept in memory only, so after a start it
+  passes every trigger until it has seen them: about a minute for the
+  index discount, and 30 to 35 minutes for the open-interest rise (a
+  5-minute boundary seen and the one 30 minutes later). A 5-minute bucket
+  without a snapshot loses its boundary, which blinds the rise for the 5
+  minutes that start 30 minutes later.
 - `exit.scale_out` places one part at a time. When a part fills, the next is
   planned at once on the reduced position, placed at the part's fill price,
   and fills in the same candle if the candle's favourable extreme reaches it
   (`matching::part_in_bar`), as a live bot's next part rests seconds after a
   fill; the re-add and stop planned at that moment rest from the next
   candle, placed at the fill's price, so a re-add the candle reached after
-  the fill fills a candle later or not at all (FIRST_PASSAGE limit 13). A re-add and a part reached in one minute fill the add first
-  (adverse first). A spike entry's orders match from the minute after its
-  fill.
+  the fill fills a candle later or not at all (FIRST_PASSAGE limit 13). A
+  re-add and a part reached in one minute fill the add first (adverse
+  first). A spike entry's orders match from the minute after its fill.
 - Bybit's 5 USDT minimum notional is not applied to our broker-tagged orders
   (seen live), so `min_notional` defaults to 0.

@@ -10,17 +10,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::market::{HOUR_MS as HOUR, Ms};
-use crate::domain::strategy::{CirculatingRatio, SpikeEntry};
+use crate::domain::strategy::{CirculatingRatio, SpikeEntry, SqueezeGuard};
 
 /// One symbol's last price and its change over the last 24 hours (a
 /// fraction), as the exchange's ticker states them, with the best bid and
-/// ask when it states them.
+/// ask, the index price and the open interest when it states them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ticker {
     pub price: f64,
     pub change_24h: f64,
     pub bid: Option<f64>,
     pub ask: Option<f64>,
+    pub index: Option<f64>,
+    pub open_interest: Option<f64>,
 }
 
 /// What the strategy knows about a coin from outside the exchange, read
@@ -352,6 +354,104 @@ pub fn static_refusal(spec: &SpikeEntry, facts: Option<&SymbolFacts>) -> Option<
     None
 }
 
+const FIVE_MINUTES: Ms = 5 * 60_000;
+
+/// Per symbol, from the snapshots: the index price last seen before the
+/// latest minute boundary, and the open interest last seen before each
+/// 5-minute boundary of the last 245 minutes.
+#[derive(Debug, Default)]
+pub struct SqueezeMarks {
+    /// (minute of the last snapshot, its index, the last index seen before
+    /// that minute).
+    index: BTreeMap<String, (Ms, f64, Option<f64>)>,
+    /// (5-minute bucket of the last snapshot, its open interest).
+    oi_last: BTreeMap<String, (Ms, f64)>,
+    /// (boundary, the open interest last seen before it), oldest first.
+    oi: BTreeMap<String, VecDeque<(Ms, f64)>>,
+}
+
+/// The index discounts and open-interest rises at a trigger, logged with
+/// every jump; `squeeze_guard` judges only `discount` and `oi_rise_30m`.
+/// `None` where the bot has not seen the value.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SqueezeRead {
+    /// Trigger price over the index last seen before the trigger's minute, - 1.
+    pub discount: Option<f64>,
+    /// Trigger price over the snapshot's own index, - 1.
+    pub discount_now: Option<f64>,
+    pub oi_rise_30m: Option<f64>,
+    pub oi_rise_240m: Option<f64>,
+}
+
+impl SqueezeMarks {
+    /// Takes one snapshot at `now`.
+    pub fn observe(&mut self, now: Ms, listed: &BTreeMap<String, Ticker>) {
+        let minute = now.div_euclid(MINUTE) * MINUTE;
+        let bucket = now.div_euclid(FIVE_MINUTES) * FIVE_MINUTES;
+        for (s, t) in listed {
+            if let Some(ix) = t.index.filter(|x| *x > 0.0) {
+                let e = self.index.entry(s.clone()).or_insert((minute, ix, None));
+                if minute > e.0 {
+                    *e = (minute, ix, Some(e.1));
+                } else {
+                    e.1 = ix;
+                }
+            }
+            if let Some(oi) = t.open_interest.filter(|x| *x > 0.0) {
+                let q = self.oi.entry(s.clone()).or_default();
+                match self.oi_last.get_mut(s) {
+                    Some(last) if bucket > last.0 => {
+                        q.push_back((bucket, last.1));
+                        *last = (bucket, oi);
+                    }
+                    Some(last) => last.1 = oi,
+                    None => {
+                        self.oi_last.insert(s.clone(), (bucket, oi));
+                    }
+                }
+                while q.front().is_some_and(|(b, _)| *b < bucket - 245 * MINUTE) {
+                    q.pop_front();
+                }
+            }
+        }
+    }
+
+    /// The discounts and rises for a trigger on `symbol`, with `t` the ticker
+    /// of the snapshot observed at `now`.
+    pub fn read(&self, symbol: &str, now: Ms, t: &Ticker) -> SqueezeRead {
+        let minute = now.div_euclid(MINUTE) * MINUTE;
+        let m = now.div_euclid(FIVE_MINUTES) * FIVE_MINUTES;
+        let before = self
+            .index
+            .get(symbol)
+            .filter(|e| e.0 == minute)
+            .and_then(|e| e.2);
+        let oi_at = |b: Ms| {
+            self.oi
+                .get(symbol)?
+                .iter()
+                .find(|(x, _)| *x == b)
+                .map(|(_, v)| *v)
+        };
+        let rise = |back: Ms| Some(oi_at(m)? / oi_at(m - back)? - 1.0);
+        SqueezeRead {
+            discount: before.map(|ix| t.price / ix - 1.0),
+            discount_now: t.index.filter(|x| *x > 0.0).map(|ix| t.price / ix - 1.0),
+            oi_rise_30m: rise(30 * MINUTE),
+            oi_rise_240m: rise(240 * MINUTE),
+        }
+    }
+}
+
+/// Whether `squeeze_guard` flags a trigger: a discount at or past
+/// `max_index_discount` and, when set, an open-interest rise at or past
+/// `min_oi_rise_30m`. A missing value does not flag.
+pub fn squeeze_flagged(g: &SqueezeGuard, r: &SqueezeRead) -> bool {
+    r.discount.is_some_and(|d| d <= -g.max_index_discount)
+        && g.min_oi_rise_30m
+            .is_none_or(|m| r.oi_rise_30m.is_some_and(|x| x >= m))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +472,7 @@ mod tests {
             loss_cooldown_hours: None,
             minute_lows_above: None,
             max_runup: None,
+            squeeze_guard: None,
         }
     }
 
@@ -614,5 +715,89 @@ mod tests {
             refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&not_crypto)),
             Some("crypto")
         );
+    }
+
+    fn tk(price: f64, index: Option<f64>, oi: Option<f64>) -> BTreeMap<String, Ticker> {
+        BTreeMap::from([(
+            "A".to_string(),
+            Ticker {
+                price,
+                index,
+                open_interest: oi,
+                ..Ticker::default()
+            },
+        )])
+    }
+
+    #[test]
+    fn the_discount_reads_the_index_last_seen_before_the_trigger_minute() {
+        let mut m = SqueezeMarks::default();
+        m.observe(10_000, &tk(1.0, Some(1.00), None));
+        m.observe(57_000, &tk(1.0, Some(1.05), None));
+        // Inside the first minute nothing came before it.
+        assert_eq!(
+            m.read("A", 57_000, &tk(1.0, None, None)["A"]).discount,
+            None
+        );
+        let now = 61_000;
+        m.observe(now, &tk(0.95, Some(1.20), None));
+        let r = m.read("A", now, &tk(0.95, Some(1.20), None)["A"]);
+        assert!((r.discount.unwrap() - (0.95 / 1.05 - 1.0)).abs() < 1e-12);
+        assert!((r.discount_now.unwrap() - (0.95 / 1.20 - 1.0)).abs() < 1e-12);
+        // A later snapshot of the same minute keeps the same boundary value.
+        m.observe(62_000, &tk(0.9, Some(1.3), None));
+        let r = m.read("A", 62_000, &tk(0.9, Some(1.3), None)["A"]);
+        assert!((r.discount.unwrap() - (0.9 / 1.05 - 1.0)).abs() < 1e-12);
+        assert_eq!(
+            m.read("B", now, &tk(1.0, None, None)["A"]),
+            SqueezeRead::default()
+        );
+    }
+
+    #[test]
+    fn the_oi_rise_compares_five_minute_boundaries_30_minutes_apart() {
+        let mut m = SqueezeMarks::default();
+        let min = 60_000;
+        // One snapshot every minute; OI = 100 + minutes elapsed.
+        for k in 0..=41 {
+            m.observe(k * min + 1_000, &tk(1.0, None, Some(100.0 + k as f64)));
+        }
+        // At 41m the boundary is 40m: last seen before it was minute 39 (139);
+        // 30 minutes earlier, 10m: minute 9 (109).
+        let r = m.read("A", 41 * min + 1_000, &tk(1.0, None, None)["A"]);
+        assert!((r.oi_rise_30m.unwrap() - (139.0 / 109.0 - 1.0)).abs() < 1e-12);
+        assert_eq!(r.oi_rise_240m, None);
+        // A boundary the bot did not see (started late) reads nothing.
+        let mut late = SqueezeMarks::default();
+        late.observe(20 * min + 1_000, &tk(1.0, None, Some(1.0)));
+        late.observe(41 * min, &tk(1.0, None, Some(2.0)));
+        assert_eq!(
+            late.read("A", 41 * min, &tk(1.0, None, None)["A"])
+                .oi_rise_30m,
+            None
+        );
+    }
+
+    #[test]
+    fn the_guard_flags_a_deep_discount_with_rising_oi_and_nothing_missing() {
+        let g = SqueezeGuard {
+            max_index_discount: 0.01,
+            min_oi_rise_30m: Some(0.03),
+        };
+        let r = |d: Option<f64>, oi: Option<f64>| SqueezeRead {
+            discount: d,
+            oi_rise_30m: oi,
+            ..SqueezeRead::default()
+        };
+        assert!(squeeze_flagged(&g, &r(Some(-0.01), Some(0.03))));
+        assert!(!squeeze_flagged(&g, &r(Some(-0.009), Some(0.5))));
+        assert!(!squeeze_flagged(&g, &r(Some(-0.2), Some(0.02))));
+        assert!(!squeeze_flagged(&g, &r(None, Some(0.5))));
+        assert!(!squeeze_flagged(&g, &r(Some(-0.2), None)));
+        let discount_only = SqueezeGuard {
+            min_oi_rise_30m: None,
+            ..g
+        };
+        assert!(squeeze_flagged(&discount_only, &r(Some(-0.02), None)));
     }
 }

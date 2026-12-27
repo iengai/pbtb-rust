@@ -10,6 +10,22 @@ Newest entry first: what changed, what was verified, next action.
 
 **Next.** Rerun on the merge commit (six acceptance sets against the reference twin, P4, P5, P7, P2 pairs) for the "Re-acceptance at 0.2.32" paragraph; rerun the console backtest curves of the spike templates.
 
+## 2026-12-27 -- entry.spike can refuse a jump far under its index while open interest rises
+
+**Changed.** Workspace 0.2.31. Optional `entry.spike.squeeze_guard` (`max_index_discount`, optional `min_oi_rise_30m`) refuses a trigger as `squeeze` when the price is at least that fraction under the index price last seen before the trigger's minute and, when set, the open interest at the trigger's 5-minute boundary rose that much over 30 minutes. A value the bot has not seen yet (after a start) does not refuse. The tickers the live loop already polls now carry `indexPrice` and `openInterest`; `SqueezeMarks` keeps them per symbol. Every trigger line in `engine_spikes/` carries `index_discount`, `index_discount_now`, `oi_rise_30m` and `oi_rise_240m`, with or without the guard. `fp-run` refuses a config with the guard: the trigger files have no index or open interest. Without the block no trade decision changes. Why: Fable's squeeze-guard spec (12-27; thresholds stay in runtime config).
+
+**Verified.** Unit tests on the minute and 5-minute boundaries, missing values and the flag; a paper test refuses a jump 7.7% under its index with the guard and opens it without; the ticker parse; fp-run's refusal. Engine clippy and tests pass.
+
+**Next.** A paper bot with the guard on, beside the Mark S. paper bot it copies; the forward log's flag share against the tested ~6%.
+
+## 2026-12-27 -- recorder: order book depth
+
+**Changed.** `pbtb-rec` keeps order books, which Bybit does not serve afterwards. `bybit/depth`: every perpetual each two minutes, summed into eight distance bands per side. `bybit/orderbook`: the whole 200 levels every ten seconds for at most 20 hot symbols (a move of 3 % in 5 min, 6 % in 1 h or 20 % in 24 h, or funding of 0.3 % either way; kept for an hour after). About 11 requests a second at most on average, against Bybit's 120 per IP; HTTP 403 / 429 or retCode 10006 / 10018 pauses all book requests for 15 minutes and writes a `gaps` row, because the live bots share the IP; ticker silence during that pause does not restart the task. Neither dataset is required by `health`: missing books must not restart the liquidation stream. Workspace stays 0.2.30 (no scorer code). Why: how thin a small coin's book gets in a pump decides how much capital a short can run, and nothing recorded it.
+
+**Verified.** Unit tests: bands, `null` past a cut-off book, each hot trigger, the hold and the cap, the rate-limit error. Against a local stand-in for Bybit (910 symbols, 20 hot, three minutes, no TLS): 1.6 s CPU, 15 MB peak RSS; with 300 ms per answer a sweep still takes 100 s, and a 403 stops both loops within the requests in flight and writes the `gaps` row. One real sweep of 910 books from the PC: no failure, 56 KB of summaries after gzip, about 1.9 KB per whole book.
+
+**Next.** Rebuild the recorder image and redeploy the service; check row counts, the task's CPU and memory, and that no `bybit rate limit` line appears.
+
 ## 2026-12-27 -- example configs carry neutral names and made-up values
 
 **Changed.** Fixtures and docs only; workspace stays 0.2.30. `configs/passive_income.json`, `passive_income_scan.json` and `top_trading.json` become `example_short_ladder.json`, `example_short_scan.json` and `example_long_grid.json` with new take-profits and some new distances and multiples. Kept because tests pin them: the long grid's 0.6 USDT first order and 60 legs, its DOGE/ONDO/HYPE symbols, the short ladder's first-leg multiple 1.0 and 9 legs; the tests that load them and the configs README follow, DESIGN.md, the BC scorer's leader id, root test literals (`botconfig.rs`, `add_bot.rs`, `mcp_tools.rs`) and a `terraform.tfvars` comment name no account. Why: tuned or copied values stay out of the repo; these files are format examples and test fixtures.

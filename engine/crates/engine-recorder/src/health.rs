@@ -16,10 +16,15 @@ pub const REQUIRED: &[(&str, Ms)] = &[
 pub const UPLOAD_GRACE_MS: Ms = 30 * MINUTE_MS;
 
 /// The first required dataset silent past its limit, counting from
-/// `started` for one that has had no row yet.
-pub fn stale(sinks: &Sinks, now: Ms, started: Ms) -> Option<&'static str> {
+/// `started` for one that has had no row yet. A rate limit that lasts until
+/// `limited` also refuses the tickers, so their silence counts from its end:
+/// a new task would be refused as well and would drop the streams.
+pub fn stale(sinks: &Sinks, now: Ms, started: Ms, limited: Ms) -> Option<&'static str> {
     REQUIRED.iter().find_map(|&(name, limit)| {
-        let last = sinks.last_row(name).unwrap_or(started).max(started);
+        let mut last = sinks.last_row(name).unwrap_or(started).max(started);
+        if name == dataset::BYBIT_TICKERS {
+            last = last.max(limited);
+        }
         (now - last > limit).then_some(name)
     })
 }
@@ -43,24 +48,40 @@ mod tests {
     fn stale_counts_from_start_then_from_the_last_row() {
         let mut s = Sinks::default();
         let start = 1_000_000;
-        assert_eq!(stale(&s, start + 9 * MINUTE_MS, start), None);
+        assert_eq!(stale(&s, start + 9 * MINUTE_MS, start, 0), None);
         assert_eq!(
-            stale(&s, start + 11 * MINUTE_MS, start),
+            stale(&s, start + 11 * MINUTE_MS, start, 0),
             Some(dataset::BYBIT_TICKERS)
         );
         let t = start + 11 * MINUTE_MS;
         s.push(dataset::BYBIT_TICKERS, t, "{}");
         s.push(dataset::HL_ASSET_CTXS, t, "{}");
-        assert_eq!(stale(&s, t + MINUTE_MS, start), None);
+        assert_eq!(stale(&s, t + MINUTE_MS, start, 0), None);
         assert_eq!(
-            stale(&s, start + 121 * MINUTE_MS, start),
+            stale(&s, start + 121 * MINUTE_MS, start, 0),
             Some(dataset::BYBIT_TICKERS)
         );
         s.push(dataset::BYBIT_TICKERS, start + 120 * MINUTE_MS, "{}");
         s.push(dataset::HL_ASSET_CTXS, start + 120 * MINUTE_MS, "{}");
         assert_eq!(
-            stale(&s, start + 121 * MINUTE_MS, start),
+            stale(&s, start + 121 * MINUTE_MS, start, 0),
             Some(dataset::BYBIT_LIQUIDATION)
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_excuses_the_tickers_only() {
+        let mut s = Sinks::default();
+        let limited = 15 * MINUTE_MS;
+        s.push(dataset::HL_ASSET_CTXS, 20 * MINUTE_MS, "{}");
+        assert_eq!(stale(&s, 25 * MINUTE_MS, 0, limited), None);
+        assert_eq!(
+            stale(&s, 26 * MINUTE_MS, 0, limited),
+            Some(dataset::BYBIT_TICKERS)
+        );
+        assert_eq!(
+            stale(&s, 31 * MINUTE_MS, 0, 40 * MINUTE_MS),
+            Some(dataset::HL_ASSET_CTXS)
         );
     }
 
