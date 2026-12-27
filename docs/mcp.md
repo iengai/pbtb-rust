@@ -228,9 +228,7 @@ install -D artifact/bootstrap target/lambda/mcp_http/bootstrap
 # 3. scoped apply — never a blanket one
 terraform -chdir=terraform/envs/dev apply \
   -target=module.lambda_mcp_http \
-  -target=module.lambda_telebot_webhook \
   -target=module.lambda_task_state_change_handler \
-  -target=aws_ssm_parameter.telebot_base_env \
   -target=aws_lambda_function_url.mcp_http \
   -target=aws_lambda_permission.mcp_http_invoke \
   -target=aws_ssm_parameter.mcp_resource_url \
@@ -371,16 +369,11 @@ authorization server, then:
 terraform -chdir=terraform/envs/dev apply \
   -target=aws_ssm_parameter.link_client_secret \
   -target=module.lambda_mcp_http \
-  -target=module.lambda_telebot_webhook \
   -target=module.lambda_task_state_change_handler \
-  -target=aws_iam_role_policy.mcp_http_app \
-  -target=aws_ssm_parameter.telebot_base_env
+  -target=aws_iam_role_policy.mcp_http_app
 aws ssm put-parameter --overwrite --type SecureString \
   --name /scalable-cluster/dev/mcp/link-client-secret --value "<the client secret>"
 ```
-
-Then `telebot-deploy`, which is what puts `APP__LINK__URL` on the bot. Until it
-has one, the button says linking is not set up rather than producing a dead end.
 
 ### Unbinding
 

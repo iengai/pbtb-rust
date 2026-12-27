@@ -5,22 +5,16 @@ One file, several subcommands, so every skill and every human can get the
 same answers with one command instead of re-deriving where things live:
 
   bot-status [BOT_ID|all] [--memory]   desired vs observed state per bot
-  deploy-audit                         what is deployed vs what main/terraform say (and the
-                                       sha telebot runs: the rollback point)
-  engine-table-check [--skip-telebot] [--deregister FAMILY:REV]
+  deploy-audit                         what is deployed vs what terraform / ECR say
+  engine-table-check [--deregister FAMILY:REV]
                                        exit 1 unless every launcher names the latest ACTIVE
                                        revision of every line (run after each passivbot apply)
-  rollback-plan PR [--running-sha SHA] how to revert a merged PR and redeploy, or why an agent
+  rollback-plan PR                     how to revert a merged PR and redeploy, or why an agent
                                        may not do it alone (exit 2)
-  telebot-logs [--since 30m] [--grep X] [--app] telebot logs on the NAT host (journald, or the app with --app)
   lambda-logs NAME [--since 30m] [--pattern X]
   codebuild-log BUILD_ID [--tail N]    tolerant of the corrupt JSON CloudWatch emits
-  smoke-lambda NAME                    invoke with an event the handler ignores (mcp-http and
-                                       telebot-webhook: an unauthenticated HTTP request, expected
-                                       to be refused 401)
-  telegram-webhook status|new-secret|on|off
-                                       who serves the Telegram bot, and switching it between the
-                                       telebot-webhook lambda (on) and the NAT host's container (off)
+  smoke-lambda NAME                    invoke with an event the handler ignores (mcp-http: an
+                                       unauthenticated HTTP request, expected to be refused 401)
   user-show USER_ID                    the account row and the identities it holds
   user-create USER_ID [--vip N] [--email E] [--telegram TG_ID]
                                        create an account row (and bind a Telegram id)
@@ -32,8 +26,7 @@ same answers with one command instead of re-deriving where things live:
   user-status USER_ID active|suspended
 
 Everything here is read-only except `smoke-lambda`, which invokes a function
-with an event its guard clause discards before any side effect,
-`telegram-webhook` (all but `status`), which moves the live Telegram bot, and the
+with an event its guard clause discards before any side effect, and the
 `user-*` / `set-vip` / `set-role` / `set-public-url` commands, which write account
 and bot rows to the bots table (each is a conditional write: create refuses an
 existing account, the updates refuse a missing row).
@@ -45,8 +38,7 @@ Design notes (the reasons this is Python and not bash):
     JSON parsers; codebuild-log decodes with errors="replace" and salvages.
   - The ECS container host is NOT SSM-managed and Container Insights is off,
     so per-task memory comes from the runners' heartbeat (`mem_mb`), not
-    `docker stats`. The NAT host IS SSM-managed (telebot lives
-    there as a systemd docker service, not in ECS).
+    `docker stats`. The NAT host IS SSM-managed.
 """
 from __future__ import annotations
 
@@ -54,7 +46,6 @@ import argparse
 import json
 import os
 import re
-import secrets
 import shlex
 import shutil
 import subprocess
@@ -62,13 +53,11 @@ import sys
 import tempfile
 import time
 import unicodedata
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 
 # Everything deployment-specific is overridable by env so the same CLI serves a
 # fork of this setup: PBTB_PROJECT, PBTB_ENV, PBTB_REGION, PBTB_AWS_PROFILE,
-# PBTB_NAT_TAG (Name tag of the NAT/telebot host).
+# PBTB_NAT_TAG (Name tag of the NAT host).
 PROJECT = os.environ.get("PBTB_PROJECT", "scalable-cluster")
 DEFAULT_ENV = os.environ.get("PBTB_ENV", "dev")
 DEFAULT_REGION = os.environ.get("PBTB_REGION", "ap-northeast-1")
@@ -87,10 +76,6 @@ def cfg(env: str) -> dict:
         "config_bucket": f"{p}-bot-configs",
         "chart_bucket": f"{p}-return-charts",
         "passivbot_family_prefix": f"{p}-passivbot",
-        "telebot_repo": f"{p}-telebot",
-        "base_env_param": f"/{PROJECT}/{env}/telebot/base-env",
-        "telegram_token_param": f"/{PROJECT}/{env}/telebot/teloxide-token",
-        "webhook_secret_param": f"/{PROJECT}/{env}/telebot/webhook-secret",
         "nat_tag_name": NAT_TAG,
         "lambdas": {
             "task-state": f"{p}-task-state-change-handler",
@@ -99,7 +84,6 @@ def cfg(env: str) -> dict:
             # Created only while `mcp_http_enabled` is set; in an env where it is
             # off the name resolves to a function that does not exist.
             "mcp-http": f"{p}-mcp-http",
-            "telebot-webhook": f"{p}-telebot-webhook",
         },
     }
 
@@ -196,8 +180,8 @@ def family_engine(family: str, prefix: str):
     '…-passivbot-pbtb1-paper' -> 'pbtb1-paper' (its paper bots).
 
     Returned as the key string rather than a number because that string is the
-    contract: it is what var.passivbot_engines is keyed by and what the telebot
-    and the lambda parse out of APP__ECS__TD_PASSIVBOT_BY_ENGINE. A family whose
+    contract: it is what var.passivbot_engines is keyed by and what every
+    launcher parses out of APP__ECS__TD_PASSIVBOT_BY_ENGINE. A family whose
     key does not round-trip is precisely the drift this audit exists to catch.
     """
     suffix = family[len(prefix):]
@@ -430,69 +414,9 @@ def cmd_deploy_audit(a):
     main_sha = git(["ls-remote", "origin", "main"]).split()[0][:40] if git(["ls-remote", "origin", "main"]) else ""
     print(f"main (origin): {main_sha[:7] or '?'}")
 
-    # --- telebot: ECR latest vs what the NAT host runs
-    print("\n== telebot ==")
-    imgs = aws(["ecr", "describe-images", "--repository-name", c["telebot_repo"],
-                "--query", "reverse(sort_by(imageDetails,&imagePushedAt))[:1]"], a.profile, a.region)
-    latest = imgs[0] if imgs else {}
-    latest_tags = latest.get("imageTags") or []
-    latest_sha = next((t for t in latest_tags if re.fullmatch(r"[0-9a-f]{40}", t)), None)
-    print(f"ECR :latest -> {latest_sha[:7] if latest_sha else '?'} pushed {latest.get('imagePushedAt', '?')[:16]}")
-    if main_sha and latest_sha and latest_sha != main_sha:
-        git(["fetch", "origin", "main", "-q"])
-        behind = git(["rev-list", "--count", f"{latest_sha}..origin/main"]) or "?"
-        findings.append(f"telebot image :latest is {behind} commit(s) behind main "
-                        f"(telebot-build only runs on src/Cargo/Dockerfile changes; may be expected)")
-    nat = nat_instance(c, a)
-    host_probe_err, host_probed, standby = None, False, False
-    if nat:
-        # Labelled lines: robust to blank lines and to any one command failing.
-        try:
-            out = ssm(nat, [
-                "echo CREATED=$(docker inspect --format '{{.Created}}' telebot 2>/dev/null)",
-                "echo DIGEST=$(docker image inspect --format '{{index .RepoDigests 0}}' $(docker inspect --format '{{.Image}}' telebot 2>/dev/null) 2>/dev/null)",
-                "echo TABLE=$(grep -E '^APP__ECS__TD_PASSIVBOT_BY_ENGINE=' /etc/telebot/telebot.env 2>/dev/null | cut -d= -f2-)",
-                HOST_UNIT_PROBE,
-            ], a)
-            host_probed = True
-        except RuntimeError as e:
-            # A principal without ssm:SendCommand (the diagnose CI role) still
-            # gets every other section; the host is reported as unprobed, not down.
-            host_probe_err, out = str(e), ""
-        kv = dict(l.split("=", 1) for l in (out or "").splitlines() if "=" in l)
-        created, repo_digest, host_table = kv.get("CREATED", ""), kv.get("DIGEST", ""), kv.get("TABLE") or None
-        host_digest = repo_digest.split("@")[-1] if "@" in repo_digest else None
-        standby = host_on_standby(out) and not created
-        if host_probe_err:
-            print(f"NAT host container: not probed ({host_probe_err})")
-            findings.append("telebot host not probed from here (no SSM access); check telebot via Sentry or from a workstation")
-        elif standby:
-            print("NAT host container: standby (unit disabled; the telebot-webhook lambda serves the bot)")
-        elif not created:
-            print("NAT host container: NOT RUNNING")
-            findings.append("telebot container is not running on the NAT host")
-        else:
-            print(f"NAT host container: started {utc(created)}  digest {(host_digest or '?')[7:19]}")
-            if host_digest:
-                running = aws(["ecr", "describe-images", "--repository-name", c["telebot_repo"],
-                               "--image-ids", f"imageDigest={host_digest}",
-                               "--query", "imageDetails[0].imageTags"], a.profile, a.region) or []
-                running_sha = next((t for t in running if re.fullmatch(r"[0-9a-f]{40}", t)), None)
-                print(f"telebot running sha: {running_sha or '?'}  (record it before a telebot-deploy: "
-                      f"the rollback point, pbtb-deploy § Rolling back)")
-            # Digest is the truth: a rebuild that changes no bytes (docs-only commit) still
-            # re-tags :latest, and timestamps alone would call that "stale".
-            if host_digest and latest.get("imageDigest") and host_digest != latest["imageDigest"]:
-                findings.append(f"telebot on the NAT host runs digest {host_digest[7:19]} but ECR :latest is "
-                                f"{latest['imageDigest'][7:19]} (pushed {utc(latest['imagePushedAt'])}) "
-                                f"-> stale binary; run telebot-deploy")
-            elif host_digest is None:
-                findings.append("could not read the telebot image digest on the NAT host (docker inspect RepoDigests empty)")
-        if host_probed and not standby and not host_table:
-            findings.append("telebot.env on the NAT host has no APP__ECS__TD_PASSIVBOT_BY_ENGINE (pre-#34 env)")
-    else:
+    # --- the NAT host
+    if not nat_instance(c, a):
         findings.append("NAT instance (tag Name=nat-instance) not found / not running")
-        host_table = None
 
     # --- passivbot task definitions per engine line
     print("\n== passivbot task definitions ==")
@@ -516,8 +440,7 @@ def cmd_deploy_audit(a):
 
     # --- the engine table each launcher holds vs the latest revisions
     print("\n== engine table: launchers vs latest revisions ==")
-    findings += engine_table_findings(c, a, latest_by_family, host_table if host_probed else None,
-                                      check_telebot=host_probed and not standby, strict=False)
+    findings += engine_table_findings(c, a, latest_by_family)
 
     # --- other lambdas: just show
     launchers = set(ENGINE_TABLE_CONSUMERS.values())
@@ -559,17 +482,14 @@ def cmd_deploy_audit(a):
 
 # ---------------------------------------------------------------- engine table
 
-# Every terraform block that carries the engine table (or the families it is
-# built from), keyed by address: the lambda short name (cfg()["lambdas"]) that
-# holds it in APP__ECS__TD_PASSIVBOT_BY_ENGINE, or None for the telebot base-env
-# parameter (PBTB_PASSIVBOT_FAMILIES). tests/test_engine_consumers.py pins the
+# Every terraform block that carries the engine table, keyed by address: the
+# lambda short name (cfg()["lambdas"]) that holds it in
+# APP__ECS__TD_PASSIVBOT_BY_ENGINE. tests/test_engine_consumers.py pins the
 # keys to what engine_consumers.py finds in terraform, so a new consumer fails
 # the gate until it is read here.
 ENGINE_TABLE_CONSUMERS = {
     "module.lambda_task_state_change_handler": "task-state",
     "module.lambda_mcp_http": "mcp-http",
-    "module.lambda_telebot_webhook": "telebot-webhook",
-    "aws_ssm_parameter.telebot_base_env": None,
 }
 TABLE_KEY = "APP__ECS__TD_PASSIVBOT_BY_ENGINE"
 
@@ -603,15 +523,6 @@ def table_findings(label: str, table: str | None, expected: dict[str, str], fix:
     return out
 
 
-def families_findings(label: str, families: str | None, expected: dict[str, str], fix: str) -> list[str]:
-    """How base-env's PBTB_PASSIVBOT_FAMILIES differs from the ACTIVE engine families."""
-    got = parse_pairs(families)
-    if got == expected:
-        return []
-    return [f"{label} PBTB_PASSIVBOT_FAMILIES is {families or 'MISSING'} but the ACTIVE engine "
-            f"families are {','.join(f'{k}={v}' for k, v in sorted(expected.items()))} -> {fix}"]
-
-
 def active_passivbot_families(c: dict, a) -> dict:
     """family -> its latest ACTIVE task definition, shadows included."""
     fams = aws(["ecs", "list-task-definition-families", "--family-prefix", c["passivbot_family_prefix"],
@@ -620,39 +531,20 @@ def active_passivbot_families(c: dict, a) -> dict:
                      a.profile, a.region)["taskDefinition"] for fam in sorted(fams)}
 
 
-def engine_table_findings(c: dict, a, latest_by_family: dict, host_table: str | None, *,
-                          check_telebot: bool, deregister: tuple[str, ...] = (),
-                          strict: bool = True) -> list[str]:
+def engine_table_findings(c: dict, a, latest_by_family: dict, *,
+                          deregister: tuple[str, ...] = ()) -> list[str]:
     """Every consumer of the engine table compared with the latest ACTIVE revisions.
 
     A revision bump deregisters the old revision in the same apply, so a
     consumer left out of it launches an INACTIVE revision ("TaskDefinition is
-    inactive") until it is re-applied. Without `strict`, a consumer this
-    principal may not read (the diagnose CI role has no ssm:GetParameter) is
-    reported as unread instead of failing.
+    inactive") until it is re-applied.
     """
     prefix = c["passivbot_family_prefix"]
     expected = {key: td["taskDefinitionArn"] for f, td in latest_by_family.items()
                 if (key := family_engine(f, prefix))}
-    families = {key: f for f in latest_by_family if (key := family_engine(f, prefix))}
     findings = []
     for address, short in ENGINE_TABLE_CONSUMERS.items():
         fix = f"terraform apply -target={address}"
-        if short is None:
-            try:
-                base = aws(["ssm", "get-parameter", "--name", c["base_env_param"],
-                            "--query", "Parameter.Value"], a.profile, a.region) or ""
-            except RuntimeError as e:
-                if strict:
-                    findings.append(f"telebot base-env not read ({e})")
-                else:
-                    print(f"base-env: not read ({e})")
-                continue
-            fam_line = next((l.split("=", 1)[1] for l in base.splitlines()
-                             if l.startswith("PBTB_PASSIVBOT_FAMILIES=")), None)
-            print(f"base-env PBTB_PASSIVBOT_FAMILIES={fam_line}")
-            findings += families_findings("telebot base-env", fam_line, families, fix)
-            continue
         fname = c["lambdas"][short]
         try:
             lam = aws(["lambda", "get-function-configuration", "--function-name", fname], a.profile, a.region)
@@ -669,167 +561,24 @@ def engine_table_findings(c: dict, a, latest_by_family: dict, host_table: str | 
         if "APP__ECS__TD_PASSIVBOT_ARN" in env:
             findings.append(f"lambda {short} still carries APP__ECS__TD_PASSIVBOT_ARN "
                             f"(retired key; the engine table replaces it) -> {fix}")
-    if check_telebot:
-        print(f"telebot host table={host_table}")
-        findings += table_findings("telebot", host_table, expected, "telebot-deploy (passivbot_revisions=latest)",
-                                   deregister)
     return findings
 
 
 def cmd_engine_table_check(a):
     """Fail (exit 1) unless every launcher points at the latest ACTIVE revision of every line."""
     c = cfg(a.env)
-    if a.deregister and a.skip_telebot:
-        raise SystemExit("--deregister needs the telebot host checked too; drop --skip-telebot")
     # A full ARN and `family:rev` name the same revision; the tables are compared by the latter.
     deregister = tuple(d.split("/")[-1] for d in a.deregister or ())
     latest_by_family = active_passivbot_families(c, a)
     for fam, td in latest_by_family.items():
         print(f"{family_engine(fam, c['passivbot_family_prefix']) or '-'}: {fam}:{td['revision']}")
-    findings = []
-    host_table, check_host = None, not a.skip_telebot
-    if check_host:
-        nat = nat_instance(c, a)
-        if not nat:
-            findings.append("NAT instance not found / not running -> the telebot table cannot be checked")
-        else:
-            out = ssm(nat, [f"echo TABLE=$(grep -E '^{TABLE_KEY}=' /etc/telebot/telebot.env 2>/dev/null | cut -d= -f2-)",
-                            HOST_UNIT_PROBE], a)
-            check_host = not host_on_standby(out)
-            host_table = next((l.split("=", 1)[1] for l in out.splitlines() if l.startswith("TABLE=")), "") or None
-    findings += engine_table_findings(c, a, latest_by_family, host_table,
-                                      check_telebot=check_host, deregister=deregister)
+    findings = engine_table_findings(c, a, latest_by_family, deregister=deregister)
     if findings:
         print("\nENGINE TABLE CHECK FAILED")
         for f in findings:
             print(" -", f)
         raise SystemExit(1)
-    print("\nengine table check: every consumer points at the latest ACTIVE revisions"
-          + ("" if check_host else " (telebot host skipped)"))
-
-
-# ---------------------------------------------------------------- telegram webhook
-
-# `telegram-webhook on` disables the host's unit, so an enabled one means the
-# host is meant to be serving. telebot-deploy.yml reads the same state and leaves
-# a disabled unit stopped: starting it deletes the bot's webhook.
-HOST_UNIT_PROBE = "echo UNIT=$(systemctl is-enabled telebot 2>/dev/null)"
-WEBHOOK_UPDATES = ["message", "callback_query"]
-
-
-def host_on_standby(probe: str | None) -> bool:
-    return "UNIT=disabled" in (probe or "").splitlines()
-
-
-def webhook_params(url: str, secret: str) -> dict:
-    """setWebhook's arguments. One connection, so Telegram sends the next update
-    only once this one is answered: the handlers rely on a chat's order."""
-    return {"url": url, "secret_token": secret, "max_connections": 1, "allowed_updates": WEBHOOK_UPDATES}
-
-
-def telegram(token: str, method: str, params: dict | None = None) -> dict | bool:
-    """One Bot API call. The URL carries the token, so it stays out of every error."""
-    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}",
-                                 data=json.dumps(params or {}).encode(),
-                                 headers={"content-type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            body = json.load(r)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"telegram {method}: HTTP {e.code} {e.read().decode('utf-8', 'replace')[:200]}") from None
-    except OSError as e:
-        raise RuntimeError(f"telegram {method}: {getattr(e, 'reason', e)}") from None
-    if not body.get("ok"):
-        raise RuntimeError(f"telegram {method}: {body.get('description')}")
-    return body["result"]
-
-
-def read_secret(name: str, a) -> str:
-    v = (aws(["ssm", "get-parameter", "--name", name, "--with-decryption", "--query", "Parameter.Value"],
-             a.profile, a.region) or "").strip()
-    if not v or v == "REPLACE_ME":
-        raise RuntimeError(f"{name} has no value set")
-    return v
-
-
-def check_function_takes_secret(url: str, secret: str) -> None:
-    """Prove the function would accept Telegram's calls, without sending an update.
-
-    It checks the secret before the method, so a GET answered 405 passed the
-    secret and came in through the public URL."""
-    req = urllib.request.Request(url, headers={"X-Telegram-Bot-Api-Secret-Token": secret})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            code = r.status
-    except urllib.error.HTTPError as e:
-        code = e.code
-    except (urllib.error.URLError, TimeoutError) as e:
-        raise RuntimeError(f"the function URL does not answer: {getattr(e, 'reason', e)}") from None
-    if code == 401:
-        raise RuntimeError("the function holds another secret than SSM: run lambda-deploy "
-                           "(target=telebot-webhook), then retry")
-    if code != 405:
-        raise RuntimeError(f"the function URL answered {code}, not 405")
-
-
-def host_unit(nat: str, action: str, want: str, a) -> None:
-    """Run systemctl on the host's telebot unit and insist on the state it leaves."""
-    out = ssm(nat, [f"systemctl {action} telebot; echo STATE=$(systemctl is-active telebot)", HOST_UNIT_PROBE], a)
-    print(out)
-    lines = out.splitlines()
-    if f"UNIT={want}" not in lines or ("STATE=active" in lines) != (want == "enabled"):
-        raise RuntimeError(f"the telebot unit on the NAT host is not {want} and {'running' if want == 'enabled' else 'stopped'}")
-
-
-def cmd_telegram_webhook(a):
-    c = cfg(a.env)
-    if a.action == "new-secret":
-        # Through a file: an argument would show in the process list.
-        fd, path = tempfile.mkstemp()
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(secrets.token_hex(32))
-            aws(["ssm", "put-parameter", "--name", c["webhook_secret_param"], "--type", "SecureString",
-                 "--overwrite", "--value", f"file://{path}"], a.profile, a.region)
-        finally:
-            os.unlink(path)
-        print(f"{c['webhook_secret_param']} set. The function reads it at cold start: "
-              f"run lambda-deploy (target=telebot-webhook), then `telegram-webhook on`")
-        return
-
-    token = read_secret(c["telegram_token_param"], a)
-    nat = nat_instance(c, a)
-    if a.action == "on":
-        if not nat:
-            raise SystemExit("NAT instance not found: the polling container cannot be stopped")
-        fname = c["lambdas"]["telebot-webhook"]
-        url = aws(["lambda", "get-function-url-config", "--function-name", fname, "--query", "FunctionUrl"],
-                  a.profile, a.region)
-        secret = read_secret(c["webhook_secret_param"], a)
-        check_function_takes_secret(url, secret)
-        # The poller first, so no update is carried out by both. Telegram keeps
-        # what arrives in between and pushes it once the webhook is set.
-        try:
-            host_unit(nat, "disable --now", "disabled", a)
-            telegram(token, "setWebhook", webhook_params(url, secret))
-        except RuntimeError as e:
-            raise SystemExit(f"{e}\nNOBODY may be serving the bot now: retry `on`, or go back with `off`")
-    elif a.action == "off":
-        if not nat:
-            raise SystemExit("NAT instance not found: nothing would serve the bot")
-        try:
-            telegram(token, "deleteWebhook")
-            host_unit(nat, "enable --now", "enabled", a)
-        except RuntimeError as e:
-            raise SystemExit(f"{e}\nNOBODY may be serving the bot now: retry `off`, or go back with `on`")
-
-    info = telegram(token, "getWebhookInfo")
-    print(f"webhook: {info.get('url') or '(none: the bot is polled for)'}")
-    print(f"pending updates: {info.get('pending_update_count')}")
-    if info.get("last_error_message"):
-        print(f"last delivery error: {ts(info.get('last_error_date'))} {info['last_error_message']}")
-    if a.action == "status" and nat:
-        print(ssm(nat, ["echo STATE=$(systemctl is-active telebot)", HOST_UNIT_PROBE], a))
+    print("\nengine table check: every consumer points at the latest ACTIVE revisions")
 
 
 # ---------------------------------------------------------------- SSM helpers
@@ -883,32 +632,6 @@ def ssm(instance: str, commands: list[str], a, timeout_s: int = 60) -> str:
     return "(ssm timed out)"
 
 
-def cmd_telebot_logs(a):
-    c = cfg(a.env)
-    nat = nat_instance(c, a)
-    if not nat:
-        raise SystemExit("NAT instance not found")
-    mins = max(1, (int(time.time() * 1000) - since_to_ms(a.since)) // 60000)
-    cmds = []
-    if a.env_dump:
-        cmds.append("echo '== /etc/telebot/telebot.env (non-secret keys) =='; grep -E '^(APP__|PBTB_)' /etc/telebot/telebot.env")
-    cmds.append("echo '== container =='; docker ps --filter name=telebot --format '{{.Image}} | {{.Status}}'; "
-                "echo restarts=$(docker inspect --format '{{.RestartCount}}' telebot 2>/dev/null)")
-    # journald holds only the wrapper's output (docker login, image pull,
-    # "Starting Telegram bot..."); the application's own lines are in the
-    # container's log.
-    if a.app:
-        source, j = "docker logs", f"docker logs telebot --since {mins}m 2>&1"
-    else:
-        source, j = "journal", f"journalctl -u telebot --since '{mins} minutes ago' --no-pager"
-    if a.grep:
-        j += f" | grep -iE -A {a.context} '{a.grep}'"
-    else:
-        j += f" | tail -n {a.tail}"
-    cmds.append(f"echo '== {source} =='; " + j + " || true")
-    print(ssm(nat, cmds, a, timeout_s=90))
-
-
 def cmd_lambda_logs(a):
     c = cfg(a.env)
     fname = c["lambdas"].get(a.name, a.name)
@@ -958,9 +681,9 @@ def cmd_codebuild_log(a):
 
 
 SMOKE_EVENTBRIDGE = '{"version":"0","source":"pbtb.smoke-test","detail-type":"SmokeTest","detail":{}}'
-# The Function URL handlers: the runtime rejects an EventBridge shape before the
-# handler runs, so they get an HTTP API v2 request without a credential.
-SMOKE_HTTP = ("mcp-http", "telebot-webhook")
+# The Function URL handler: the runtime rejects an EventBridge shape before the
+# handler runs, so it gets an HTTP API v2 request without a credential.
+SMOKE_HTTP = ("mcp-http",)
 SMOKE_HTTP_V2 = ('{"version":"2.0","rawPath":"/","requestContext":{"http":{"method":"POST","path":"/"}},'
                  '"headers":{"content-type":"application/json"},"body":"{}","isBase64Encoded":false}')
 
@@ -1227,14 +950,10 @@ STORED_SHAPE = ("src/domain.rs", "src/domain/*", "src/infra/*repository.rs", "sr
                 "src/bin/daily_pnl_snapshot/archive.rs", "docs/data-model.md")
 ENV_SHAPE = ("src/config.rs", "src/config/*", "src/main.rs", "src/bin/*/main.rs", "src/bin/*/config.rs",
              "src/bin/shared/*", "src/observability.rs")
-# What telebot-build hashes: a commit touching one of these changes the image.
-TELEBOT_SOURCE = ("src", "Cargo.toml", "Cargo.lock", ".devcontainer/Dockerfile", ".dockerignore")
 BINARY_DEPLOY = {
-    "telebot": "gh workflow run telebot-deploy.yml --ref main -f tag={sha} -f passivbot_revisions=latest",
     "daily_pnl_snapshot": "gh workflow run daily-pnl-snapshot-deploy.yml --ref main",
     "task_state_change_handler": "gh workflow run lambda-deploy.yml --ref main -f target=task-state-change-handler",
     "mcp_http": "gh workflow run lambda-deploy.yml --ref main -f target=mcp-http",
-    "telebot_webhook": "gh workflow run lambda-deploy.yml --ref main -f target=telebot-webhook",
     "hl_candle_collector": "gh workflow run lambda-deploy.yml --ref main -f target=hl-candle-collector",
 }
 SQUASHED = re.compile(r"\(#(\d+)\)$")
@@ -1334,27 +1053,6 @@ def rollback_refusals(pr: dict, owned: list[str], invariants: list[str]) -> list
     return found
 
 
-def telebot_pin_problem(running_sha: str | None, pin_is_ancestor: bool, pr_shas: list[str],
-                        image_commits: list[str]) -> str:
-    """Why pinning telebot to `running_sha` is not this PR's rollback, or "".
-
-    A rollback is a rollout to an older binary: every commit between the pin and
-    main that changed the image goes back with it, and the coupling rule holds
-    for each of them, so the pin is the PR's rollback only when the PR's own
-    commits are the only ones (`image_commits`: telebot-source commits in
-    running_sha..origin/main).
-    """
-    if not running_sha:
-        return "it changes telebot: pass --running-sha, the sha deploy-audit printed before the deploy"
-    if not pin_is_ancestor:
-        return f"{running_sha[:7]} is not an ancestor of the PR's base: it is not a sha from before this PR"
-    others = [c for c in image_commits if c not in pr_shas]
-    if others:
-        return (f"{len(others)} other commit(s) changed telebot's source after {running_sha[:7]} "
-                f"({', '.join(c[:7] for c in others[:3])}): pinning it rolls those back too; the owner decides")
-    return ""
-
-
 def lambda_drift_problem(lambdas: set[str], later: list[tuple[str, list[str]]]) -> str:
     """Why redeploying a lambda after the revert would not be this PR's rollback, or "".
 
@@ -1383,7 +1081,7 @@ def later_commits(log: str) -> list[tuple[str, list[str]]]:
 # Files under src/bin/ that are not a binary of their own, and the deployed
 # binaries that compile them in (`#[path = "../shared/…"]`).
 SHARED_BY = {"src/bin/shared/mcp_deps.rs": {"mcp_http"},
-             "src/bin/shared/telebot_deps.rs": {"telebot", "telebot_webhook"}}
+             "src/bin/shared/telebot_deps.rs": set()}
 # What every Rust binary's build reads besides src/ and Cargo.*: the builder
 # image and the toolchain.
 BUILD_INPUTS = (".devcontainer/Dockerfile", ".dockerignore", "rust-toolchain.toml")
@@ -1411,9 +1109,8 @@ def revert_subject(title: str, n: int) -> str:
     return f"revert: {summary}{tail}"
 
 
-def rollback_plan(pr: dict, shas: list[str], running_sha: str | None) -> list[str]:
+def rollback_plan(pr: dict, shas: list[str]) -> list[str]:
     n = pr["number"]
-    sha = running_sha or "<the sha deploy-audit printed before the deploy>"
     subject = shlex.quote(revert_subject(pr["title"], n))
     lines = [f"git switch -c revert/pr-{n} origin/main",
              f"git revert -n {' '.join(shas)}",
@@ -1421,11 +1118,7 @@ def rollback_plan(pr: dict, shas: list[str], running_sha: str | None) -> list[st
              "then pbtb-ship: gate, pr-reviewer, Review-verdict line, PR, gh pr merge <n> --auto --rebase --delete-branch"]
     if any(f.startswith("site/") for f in pr["files"]):
         lines.append("site: pages-publish runs on the push to main")
-    touched = binaries_touched(pr["files"])
-    if "telebot" in touched:
-        lines.append(f"telebot, at once (needs no merge; :latest stays on the bad image, telebot-build skips a "
-                     f"source it has built): {BINARY_DEPLOY['telebot'].format(sha=sha)}")
-    for b in sorted(touched - {"telebot"}):
+    for b in sorted(binaries_touched(pr["files"])):
         lines.append(f"{b}, after the revert merges: {BINARY_DEPLOY[b]}")
     if len(lines) == 4:
         lines.append("nothing deployed to redeploy")
@@ -1467,16 +1160,7 @@ def cmd_rollback_plan(a):
         body = gh_json(["issue", "view", str(issue["number"]), "--json", "body"])["body"]
         invariants += ticked_invariants(body)
     refusals = ([why] if why else []) + rollback_refusals(pr, owned, invariants)
-    if "telebot" in binaries_touched(pr["files"]):
-        pin = a.running_sha
-        ancestor = bool(pin) and subprocess.run(
-            ["git", "merge-base", "--is-ancestor", pin, base], capture_output=True).returncode == 0
-        image_commits = git(["log", "--format=%H", f"{pin}..origin/main", "--", *TELEBOT_SOURCE]).split() \
-            if ancestor else []
-        problem = telebot_pin_problem(pin, ancestor, shas, image_commits)
-        if problem:
-            refusals.append(problem)
-    lambdas = binaries_touched(pr["files"]) - {"telebot"}
+    lambdas = binaries_touched(pr["files"])
     if lambdas:
         log = git(["log", "--format=%x00%H", "--name-only", f"{pr['merge_sha']}..origin/main"])
         problem = lambda_drift_problem(lambdas, later_commits(log))
@@ -1489,7 +1173,7 @@ def cmd_rollback_plan(a):
         for r in refusals:
             print(f"  - {r}")
     print("\nplan:" if not refusals else "\nplan, for the owner to weigh:")
-    for line in rollback_plan(pr, shas or ["<range: see above>"], a.running_sha):
+    for line in rollback_plan(pr, shas or ["<range: see above>"]):
         print(f"  {line}")
     raise SystemExit(2 if refusals else 0)
 
@@ -1503,7 +1187,6 @@ def main(argv=None):
 
     s = sub.add_parser("rollback-plan", help="the revert range, refusals and redeploy commands for a merged PR")
     s.add_argument("pr", type=int)
-    s.add_argument("--running-sha", help="the telebot sha deploy-audit printed before the deploy")
     s.set_defaults(fn=cmd_rollback_plan)
 
     s = sub.add_parser("bot-status", help="desired vs observed state per bot")
@@ -1516,20 +1199,9 @@ def main(argv=None):
 
     s = sub.add_parser("engine-table-check",
                        help="exit 1 unless every launcher's engine table names the latest ACTIVE revisions")
-    s.add_argument("--skip-telebot", action="store_true",
-                   help="right after an apply, before telebot-deploy has refreshed the host's table")
     s.add_argument("--deregister", action="append", metavar="FAMILY:REV",
                    help="also fail while any launcher still names this revision (repeatable)")
     s.set_defaults(fn=cmd_engine_table_check)
-
-    s = sub.add_parser("telebot-logs", help="telebot logs on the NAT host: journald (the wrapper) or, with --app, the application")
-    s.add_argument("--since", default="30m")
-    s.add_argument("--grep", help="regex; e.g. a redaction ref id like ca7f7c90")
-    s.add_argument("--context", type=int, default=6)
-    s.add_argument("--tail", type=int, default=60)
-    s.add_argument("--env-dump", action="store_true", help="also print the non-secret env keys")
-    s.add_argument("--app", action="store_true", help="the application's own output (docker logs telebot) instead of journald")
-    s.set_defaults(fn=cmd_telebot_logs)
 
     s = sub.add_parser("lambda-logs", help="CloudWatch logs of a lambda (task-state | daily-pnl | mcp-http | full name)")
     s.add_argument("name")
@@ -1545,14 +1217,9 @@ def main(argv=None):
     s.add_argument("--after", type=int, default=6)
     s.set_defaults(fn=cmd_codebuild_log)
 
-    s = sub.add_parser("smoke-lambda", help="invoke with an ignored event; expect 200 and no FunctionError (mcp-http, telebot-webhook: a 401 refusal)")
+    s = sub.add_parser("smoke-lambda", help="invoke with an ignored event; expect 200 and no FunctionError (mcp-http: a 401 refusal)")
     s.add_argument("name")
     s.set_defaults(fn=cmd_smoke_lambda)
-
-    s = sub.add_parser("telegram-webhook", help="who serves the Telegram bot; `on` hands it to the telebot-webhook "
-                       "lambda, `off` back to the NAT host's container, `new-secret` rotates the shared secret")
-    s.add_argument("action", choices=["status", "new-secret", "on", "off"])
-    s.set_defaults(fn=cmd_telegram_webhook)
 
     s = sub.add_parser("user-show", help="the account row and the identities it holds")
     s.add_argument("user_id")

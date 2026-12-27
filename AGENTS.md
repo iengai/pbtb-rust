@@ -4,9 +4,9 @@ Guidance for AI agents working in this repo. This file is the agent entry point:
 
 ## Quick Context
 
-- PBTB-Rust is a Telegram bot for managing Passivbot trading bot configurations on AWS.
+- PBTB-Rust manages Passivbot trading bots on AWS, from a web console and MCP tools.
 - Architecture: **Interface → Use Case → Domain ← Infrastructure** (Clean Architecture / DDD). Composition roots: the bins.
-- Binaries: the telebot (`src/main.rs` polls, `src/bin/telebot_webhook` is pushed to); Lambdas and MCP servers under `src/bin/`; the `rs` runner in `runner/`.
+- Binaries: Lambdas and MCP servers under `src/bin/`; the `rs` runner in `runner/`; the Telegram bot (`src/main.rs`, `src/bin/telebot_webhook`), which is not deployed.
 
 ## Documentation map
 
@@ -25,7 +25,7 @@ Detailed docs are flat leaves under `docs/` — open the one for your task direc
 | **Deploying anything** (start here) | [docs/deployment/overview.md](docs/deployment/overview.md) |
 | Terraform infra / NAT | [docs/deployment/infra.md](docs/deployment/infra.md) · [terraform/envs/dev/RUNBOOK.md](terraform/envs/dev/RUNBOOK.md) |
 | Lambda deploy | [docs/deployment/lambda.md](docs/deployment/lambda.md) |
-| telebot deploy | [docs/deployment/telebot.md](docs/deployment/telebot.md) |
+| The Telegram bot (code kept, not deployed) | [docs/deployment/telebot.md](docs/deployment/telebot.md) |
 | **Something is broken / an error ref / a bot not running / CI red** | skill `pbtb-triage` (`.claude/skills/pbtb-triage/`) |
 | Verifying a change before commit/PR/merge | skill `verify` (`bash .github/scripts/gate.sh`) |
 | Rolling a change out, adding a passivbot engine line | skill `pbtb-deploy` (order + coupling rules) |
@@ -35,8 +35,8 @@ Detailed docs are flat leaves under `docs/` — open the one for your task direc
 
 These are irreversible or trading-impacting; they are inline here on purpose, not behind a link.
 
-- 🔴 **Terraform / NAT egress.** In `terraform/envs/dev`, every apply is scoped with `-target`; the `guard-shell` hook refuses an unscoped apply and any destroy. The NAT instance is the **sole egress for all trading traffic** and the telebot host, with `user_data_replace_on_change = true`: any `user_data`/AMI change **destroys + recreates** it, blackholing trading egress and taking telebot down until the next telebot-deploy: a maintenance-window op **with trading quiesced first**. Any plan/apply needs every Lambda's `target/lambda/<bin>/bootstrap` to exist. The two ECR repos are already adopted into state; never let Terraform recreate them. → [docs/deployment/overview.md](docs/deployment/overview.md)
-- 🔴 **No double live-trading task.** A bot must never run two live tasks at once. Every launcher — the telebot "Run bot", the MCP `start_bot` tool and the Lambda auto-restart — claims the **exclusive DynamoDB start lock** (a conditional write, the gate) before `RunTask`. Do not add a launch path that bypasses it. → [docs/architecture.md](docs/architecture.md)
+- 🔴 **Terraform / NAT egress.** In `terraform/envs/dev`, every apply is scoped with `-target`; the `guard-shell` hook refuses an unscoped apply and any destroy. The NAT instance is the **sole egress for all trading traffic**, with `user_data_replace_on_change = true`: any `user_data`/AMI change **destroys + recreates** it, blackholing trading egress: a maintenance-window op **with trading quiesced first**. Any plan/apply needs every Lambda's `target/lambda/<bin>/bootstrap` to exist. The ECR repos are in state; never let Terraform recreate them. → [docs/deployment/overview.md](docs/deployment/overview.md)
+- 🔴 **No double live-trading task.** A bot must never run two live tasks at once. Every launcher — the web console's Run, the MCP `start_bot` tool and the Lambda auto-restart — claims the **exclusive DynamoDB start lock** (a conditional write, the gate) before `RunTask`. Do not add a launch path that bypasses it. → [docs/architecture.md](docs/architecture.md)
 - 🔴 **Tenant isolation + secrets.** Every row lives under `pk = user_id#<user_id>`. Derive `user_id` from the authenticated principal — the account a Telegram sender's identity row resolves to, or a verified token's linked subject — never from client input; treat any cross-`user_id` access as a privilege-escalation bug. Never log or surface `api_key` / `secret_key`.
 - 🔴 **Comments describe code as-is.** No edit/process narration ("previously/now/no longer", "counterpart to X"). Keep comments for the non-obvious *why*. The `comment-reviewer` agent enforces this on diffs. → [docs/conventions.md](docs/conventions.md)
 - **Build/test only inside the Dev Container** (`aws-lc-sys` needs NASM/cmake; the host often can't build). → [docs/development.md](docs/development.md)
@@ -56,6 +56,6 @@ These are irreversible or trading-impacting; they are inline here on purpose, no
 ## Working agreements
 
 - Run the `verify` skill gate (`bash .github/scripts/gate.sh`) before committing; it covers fmt, check, clippy `-D warnings`, tests, terraform/workflow checks and the knowledge budgets.
-- Operational questions (what is deployed, is a bot healthy, why did X fail) go through `scripts/ops/pbtb_ops.py` (`deploy-audit`, `bot-status`, `telebot-logs`, `lambda-logs`) so answers are reproducible.
+- Operational questions (what is deployed, is a bot healthy, why did X fail) go through `scripts/ops/pbtb_ops.py` (`deploy-audit`, `bot-status`, `lambda-logs`) so answers are reproducible.
 - Branch named for its change ([§ Branch Naming](docs/conventions.md#branch-naming)); commit `<type>: <summary>` (lowercase imperative, ≤72 chars). Types and details: [docs/conventions.md](docs/conventions.md).
 - Keep changes minimal and targeted; ask before long or destructive commands; update or add tests when behavior changes.

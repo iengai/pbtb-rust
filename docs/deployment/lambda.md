@@ -22,8 +22,8 @@ config/wiring (role, env vars, runtime, memory/timeout); CI owns only the code.
 ## Why the build reuses the devcontainer builder stage
 
 The binary is built through the `lambda-export` stage of `.devcontainer/Dockerfile`,
-which is `FROM` the same `rust:1.98-bookworm` `builder` stage the devcontainer and
-telebot use. The bootstrap it produces references no symbol above **GLIBC_2.34** —
+which is `FROM` the same `rust:1.98-bookworm` `builder` stage the devcontainer
+uses. The bootstrap it produces references no symbol above **GLIBC_2.34** —
 exactly the glibc **AL2023** ships — so it resolves on the Lambda host. A plain
 `cargo build` on the `ubuntu-24.04` runner links against glibc 2.39 and could
 reference symbols the Lambda runtime host lacks, failing at runtime.
@@ -51,8 +51,7 @@ docker build --target lambda-export \
 Run the **lambda-deploy** workflow manually (`workflow_dispatch`). The
 `publish` input (default `true`) controls whether an immutable Lambda version is
 published for rollback. The `target` input picks the function:
-`task-state-change-handler` (default), `mcp-http`, `telebot-webhook` (the
-Telegram bot, [telebot.md](telebot.md)), or `hl-candle-collector`
+`task-state-change-handler` (default), `mcp-http`, or `hl-candle-collector`
 (the Hyperliquid 1m candle collector, `terraform/envs/dev/hl-candles.tf`; its
 smoke invoke is the same ignored event, which returns before any S3 or
 Hyperliquid call).
@@ -99,9 +98,7 @@ AWS_PROFILE=dev terraform apply \
   -target=aws_iam_role.gh_lambda_deploy \
   -target=aws_iam_role_policy.gh_lambda_deploy \
   -target=module.lambda_task_state_change_handler \
-  -target=module.lambda_mcp_http \
-  -target=module.lambda_telebot_webhook \
-  -target=aws_ssm_parameter.telebot_base_env
+  -target=module.lambda_mcp_http
 ```
 
 Then set the GitHub repository secret **`AWS_LAMBDA_DEPLOY_ROLE_ARN`** to the
@@ -134,8 +131,8 @@ The collector follows the same pattern
 (`module.lambda_daily_pnl_snapshot.module.base.aws_cloudwatch_log_group.this`),
 as does the candle collector
 (`module.lambda_hl_candle_collector.module.base.aws_cloudwatch_log_group.this`);
-`mcp-http` and `telebot-webhook` instantiate `base` directly, so their addresses
-have one module segment (`module.lambda_mcp_http[0].aws_cloudwatch_log_group.this`). Two groups from
+`mcp-http` instantiates `base` directly, so its address
+has one module segment (`module.lambda_mcp_http[0].aws_cloudwatch_log_group.this`). Two groups from
 retired function names (`bot-restarter`, `task-stopped-event-handler`) are
 unmanaged leftovers.
 

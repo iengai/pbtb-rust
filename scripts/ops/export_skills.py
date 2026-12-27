@@ -51,8 +51,7 @@ ALLOWED_NUMERIC = {"20250419", "2012-10-17"}  # dates that look like ids
 README = """# pbtb Claude skills (sanitized export)
 
 Project skills and a read-only ops CLI for running a small AWS trading-bot
-deployment (Telegram control bot on an EC2 host, one ECS task per bot, a restart
-lambda, a collector lambda, a static site) with Claude Code. Extracted from a
+deployment (a NAT host, one ECS task per bot, a restart lambda, a web API lambda, a collector lambda, a static site) with Claude Code. Extracted from a
 live setup and sanitized: every account, region, project and host identifier is
 an angle-bracket placeholder.
 
@@ -63,7 +62,7 @@ an angle-bracket placeholder.
 | `<LOCAL_AGENT_APP>` | the GitHub App local agent sessions act as |
 | `<AWS_ACCOUNT_ID>`, `<REGION>` | AWS account / region |
 | `<PROJECT>`, `<ENV>` | resource-name prefix, e.g. `myproj` + `dev` -> `myproj-dev-cluster` |
-| `<NAT_INSTANCE_TAG>` | `Name` tag of the EC2 host that runs the Telegram bot |
+| `<NAT_INSTANCE_TAG>` | `Name` tag of the EC2 host all trading traffic leaves through |
 | `<PASSIVBOT_SRC_DIR>` | local checkout of the trading-engine source used for image builds |
 
 ## Layout
@@ -74,7 +73,7 @@ an angle-bracket placeholder.
   verify/        how to run and read the verification gate (the script, .github/scripts/gate.sh, is not exported)
   pbtb-deploy/   rollout order and coupling rules
   pbtb-ship/     branch / rebase / PR / merge mechanics
-scripts/ops/pbtb_ops.py   bot-status, deploy-audit, telebot-logs, lambda-logs, codebuild-log, smoke-lambda
+scripts/ops/pbtb_ops.py   bot-status, deploy-audit, lambda-logs, codebuild-log, smoke-lambda
 ```
 
 ## Adapting it

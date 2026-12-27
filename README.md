@@ -33,8 +33,8 @@ Detailed docs live under [`docs/`](docs/). Start here:
 | **Deployment** — map + safety rules (read first) | [docs/deployment/overview.md](docs/deployment/overview.md) |
 | ↳ Terraform infra + the NAT maintenance window | [docs/deployment/infra.md](docs/deployment/infra.md) |
 | ↳ Lambda (`task_state_change_handler`) | [docs/deployment/lambda.md](docs/deployment/lambda.md) |
-| ↳ telebot (build + deploy) | [docs/deployment/telebot.md](docs/deployment/telebot.md) |
-| dev env runbook — NAT / telebot / passivbot ops | [terraform/envs/dev/RUNBOOK.md](terraform/envs/dev/RUNBOOK.md) |
+| ↳ telebot (not deployed) | [docs/deployment/telebot.md](docs/deployment/telebot.md) |
+| dev env runbook — NAT / passivbot ops | [terraform/envs/dev/RUNBOOK.md](terraform/envs/dev/RUNBOOK.md) |
 
 Working in this repo with an AI agent? See [AGENTS.md](AGENTS.md).
 

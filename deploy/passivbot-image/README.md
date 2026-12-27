@@ -47,8 +47,7 @@ CodeBuild project with `IMAGE_TAG` overridden.
 
 Then roll it out (see `terraform/envs/dev/RUNBOOK.md` → "Bump the passivbot
 version"): set the line's `image_tag` in `passivbot_engines` (`terraform.tfvars`; a new major is a new entry) → `terraform apply`
-(registers a new `…-passivbot` task-def revision) → run **telebot-deploy**
-(`passivbot_revisions=latest`) so telebot launches the new revision too.
+targeting every launcher (registers a new `…-passivbot` task-def revision).
 
 ## One-time AWS setup (already done)
 

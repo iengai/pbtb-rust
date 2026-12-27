@@ -248,8 +248,7 @@ Our side:
    client id>"`, `web_origins = ["https://iengai.github.io"]`; scoped apply per
    [mcp.md](mcp.md) ("Turning on per-user OAuth" / "Linking an account"); then
    `aws ssm put-parameter --overwrite --type SecureString --name
-   /scalable-cluster/dev/mcp/link-client-secret --value "<secret>"` and a
-   `telebot-deploy` (it carries `APP__LINK__URL`).
+   /scalable-cluster/dev/mcp/link-client-secret --value "<secret>"`.
 8. `pages-publish.yml`: `VITE_OAUTH_ISSUER`, `VITE_OAUTH_CLIENT_ID` (the
    **Web** client id), `VITE_API_URL`; `gh workflow run pages-publish.yml
    --ref main`.

@@ -1,8 +1,7 @@
 """Which terraform blocks consume the passivbot engine table.
 
 Each launcher holds its own copy of the per-engine task-definition table
-(terraform/envs/dev/main.tf, `local.td_passivbot_by_engine` and
-`local.passivbot_families`). A revision bump registers a new revision and
+(terraform/envs/dev/main.tf, `local.td_passivbot_by_engine`). A revision bump registers a new revision and
 deregisters the old one in the same apply, so an apply that leaves out one
 consumer leaves that launcher pointing at an INACTIVE revision: its next
 RunTask fails with "TaskDefinition is inactive".

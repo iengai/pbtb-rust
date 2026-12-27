@@ -22,9 +22,9 @@ body:
         - label: terraform (scoped `-target` only)
         - label: the NAT host (`user_data` / AMI — trading must be quiesced first)
         - label: passivbot task definitions or an engine line
-        - label: an env variable a binary reads (telebot-deploy must follow the apply)
+        - label: an env variable a binary reads (the binary's deploy must follow the apply)
         - label: a workflow, Dockerfile, or IAM
-        - label: only a binary (telebot / lambda / collector) with no shape change
+        - label: only a binary (lambda / collector) with no shape change
   - type: input
     id: window
     attributes:

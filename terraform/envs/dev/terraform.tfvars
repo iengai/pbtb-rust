@@ -28,7 +28,6 @@ common_tags = {
 ecs_cluster_name  = "ecs-self-scaling-cluster"
 ecs_instance_type = "t4g.medium"
 
-# NAT instance is upsized to micro and also hosts the telebot container.
 nat_instance_type = "t4g.micro"
 
 # Temporary standby NAT. Steady state is false / "primary": no standby instance
@@ -37,8 +36,6 @@ nat_instance_type = "t4g.micro"
 # Full procedure: RUNBOOK.md, "Rebuilding the NAT without an egress outage".
 nat_standby_enabled = false
 nat_egress_active   = "primary"
-
-telebot_image_tag = "latest"
 
 # GitHub repo allowed to assume the CI (build/deploy) roles via OIDC.
 github_repo = "iengai/pbtb-rust"
@@ -82,7 +79,7 @@ passivbot_engines = {
   }
   # pb-runner (pure-Rust) image of line 8, used only by bots whose runtime is
   # `rs` (/runtime <bot_id> rs). Enabled 2026-09-08: the image is in the
-  # pb-runner ECR repo and the telebot + lambda binaries that parse `8rs` are
+  # pb-runner ECR repo and the lambda binaries that parse `8rs` are
   # live (an older lambda binary given a table with this key fails at config
   # load).
   #
@@ -92,7 +89,7 @@ passivbot_engines = {
   # the passivbot VERSION LINE the image serves (v8.1.0); the runner-image
   # workflow re-points it on a promote, and ECS re-pulls it on
   # every task start, so shipping a fix is a build plus a bot restart -- no
-  # apply here, no telebot-deploy. What still belongs in terraform is a new
+  # apply here. What still belongs in terraform is a new
   # version line (a v8.2.0 runner: its own tag, its own entry).
   #
   # The cost is that this file no longer records which build is running.
