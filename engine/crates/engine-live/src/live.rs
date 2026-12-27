@@ -427,7 +427,6 @@ impl LiveTrader {
         };
         let account = &mut self.state.account;
         if opening {
-            self.state.closing_orders.remove(&symbol);
             let orders = self.state.opening_orders.entry(symbol.clone()).or_default();
             if orders.contains(&f.order_id) {
                 let latest = orders.last() == Some(&f.order_id);
@@ -435,6 +434,7 @@ impl LiveTrader {
             } else {
                 account.apply_fill(&symbol, &x);
                 orders.push(f.order_id.clone());
+                self.state.closing_orders.remove(&symbol);
             }
         } else {
             let orders = self.state.closing_orders.entry(symbol.clone()).or_default();
@@ -500,7 +500,8 @@ impl LiveTrader {
             // Executions up to the exchange's time of this size are part of it.
             let as_of = real.and_then(|p| p.updated_ms).map_or(now, |t| t as Ms);
             self.state.adopted.insert(symbol.clone(), as_of);
-            // An order's rest was sized for the position it replaces.
+            // The rest of a partly filled order was sized for the position
+            // held before the takeover, so it is not kept.
             self.state.closing_orders.remove(symbol);
             if gap > 0.0 {
                 self.state.no_adds.insert(symbol.clone());

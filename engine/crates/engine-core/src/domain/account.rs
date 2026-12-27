@@ -328,8 +328,9 @@ impl Account {
         }
     }
 
-    /// Applies a further execution of a closing order that already counted as a
-    /// partial close: `reductions` counts orders, not parts.
+    /// Applies a further execution of a closing order already counted as a
+    /// partial close: `reductions` counts closing orders, not their
+    /// executions.
     pub fn extend_close(&mut self, symbol: &str, x: &Execution) -> FillEffect {
         let counted = self.positions.get(symbol).map(|p| p.reductions);
         let effect = self.apply_fill(symbol, x);

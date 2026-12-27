@@ -104,9 +104,9 @@ pub struct LiveState {
     /// Per held symbol, the orders that opened or added to it, oldest first:
     /// a leg each.
     pub opening_orders: BTreeMap<String, Vec<String>>,
-    /// Per held symbol, the orders that reduced it since its last opening or
-    /// add fill: a partial close each. Empty in state saved before they were
-    /// recorded.
+    /// Per held symbol, the orders that reduced it since the first execution
+    /// of its last opening or add order: a partial close each. A saved state
+    /// without this field reads as empty.
     #[serde(default)]
     pub closing_orders: BTreeMap<String, Vec<String>>,
     /// Quantity executed so far of each engine order still followed, in

@@ -958,6 +958,27 @@ async fn the_rest_of_a_scale_out_part_goes_when_the_re_add_fills() {
 }
 
 #[tokio::test]
+async fn a_later_execution_of_the_re_add_leaves_the_part_being_filled() {
+    let fake = exchange();
+    let mut t = spike_short_in_four(&fake).await;
+    fake.fill("pbtb1-p", 5.0, T0 + 4_000);
+    pass(&mut t, T0 + 6_500).await;
+    fake.fill("pbtb1-a", 2.0, T0 + 7_000);
+    pass(&mut t, T0 + 9_500).await;
+    fake.fill("pbtb1-p", 2.0, T0 + 10_000);
+    pass(&mut t, T0 + 12_500).await;
+    log(&fake);
+
+    fake.fill("pbtb1-a", 3.0, T0 + 13_000);
+    pass(&mut t, T0 + 15_500).await;
+    let l = sorted_log(&fake);
+    assert!(!l.iter().any(|x| x.contains("@ 0.9")), "{l:?}");
+    fake.fill("pbtb1-p", 1.0, T0 + 16_000);
+    pass(&mut t, T0 + 18_500).await;
+    assert_eq!(t.state.account.positions[SYM].reductions, 1);
+}
+
+#[tokio::test]
 async fn a_scale_out_part_cancelled_after_a_part_of_it_filled_gives_way_to_the_next() {
     let fake = exchange();
     let mut t = spike_short_in_four(&fake).await;

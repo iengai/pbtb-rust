@@ -233,7 +233,8 @@ side) is skipped and counted.
 - Every pass (3 s) reads executions, positions, balance and open orders.
   Executions go through `Account::apply_fill`, parts of one order as one leg
   or one partial close; the rest of a scale-out part filled in part stays at
-  its price, and the next part is placed once it is filled or gone. The
+  its price, and the next part is placed once it is filled or gone, also
+  after a restart with other `scale_out` steps. The
   balance is the exchange's (equity less unrealised PnL), so funding and fees
   are in it.
 - Open orders are read before executions, and those before positions, so an
