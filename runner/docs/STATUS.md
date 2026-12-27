@@ -8,15 +8,16 @@ Newest entry first. Each entry: what changed, what was verified, next action.
 `position.size`.
 
 **Verified.** short-ena-50u-paper on line 8, 12-24 03:52Z to 12-26 23:59Z:
-entry, four adds, a take-profit of the whole position 12-26 and a re-entry two
-seconds later. All eight quantities, and the resting close and adds after them,
+entry, four adds, a take-profit of the whole position 12-25 15:07Z, a re-entry
+two seconds later and one add. All eight quantities, and the resting close and adds after them,
 equal what the engine's formulas give from the bot's own position. Orders
 within 0.1% of the price went out as market orders
 (`live.market_orders_allowed`), so fills lie up to 0.08% off the order price.
-Line 8 only; no line-9 bot has held a short, and none has a real key.
+Line 8 only: no line-9 short has been checked, so D53 still bars one on a real
+key.
 
-**Next.** A short on a real key is the owner's decision; the ENA one stays on
-paper.
+**Next.** A line-8 short on a real key is the owner's decision; the ENA one
+stays on paper.
 
 ## 2026-12-26 -- paper accounts pay funding and can be liquidated
 
