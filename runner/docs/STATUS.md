@@ -2,6 +2,22 @@
 
 Newest entry first. Each entry: what changed, what was verified, next action.
 
+## 2026-12-27 -- the first paper short went through a full cycle
+
+**Changed.** Nothing in the code. `SNAPSHOT_SPEC.md` 1.5 states the sign of
+`position.size`.
+
+**Verified.** short-ena-50u-paper on line 8, 12-24 03:52Z to 12-26 23:59Z:
+entry, four adds, a take-profit of the whole position 12-26 and a re-entry two
+seconds later. All eight quantities, and the resting close and adds after them,
+equal what the engine's formulas give from the bot's own position. Orders
+within 0.1% of the price went out as market orders
+(`live.market_orders_allowed`), so fills lie up to 0.08% off the order price.
+Line 8 only; no line-9 bot has held a short, and none has a real key.
+
+**Next.** A short on a real key is the owner's decision; the ENA one stays on
+paper.
+
 ## 2026-12-26 -- paper accounts pay funding and can be liquidated
 
 **Changed.** Paper accounts of both lines pay or receive the exchange's
