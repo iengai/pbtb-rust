@@ -271,11 +271,11 @@ mod tests {
         let uc = AddBotUseCase::new(bots.clone(), api_keys.clone(), Arc::new(FixedClock));
 
         let outcome = uc
-            .add_paper("user-1", "pi-paper".to_string(), 1000.0)
+            .add_paper("user-1", "paper-1".to_string(), 1000.0)
             .await
             .expect("add_paper");
         assert!(matches!(outcome, AddOutcome::Added(_)));
-        let saved = bots.get("user-1", "pi-paper").expect("bot saved");
+        let saved = bots.get("user-1", "paper-1").expect("bot saved");
         assert_eq!(saved.exchange, Exchange::Bybit);
         assert_eq!(saved.api_key, PAPER_API_KEY);
         assert_eq!(saved.secret_key, "1000");

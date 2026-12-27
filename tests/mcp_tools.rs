@@ -510,15 +510,15 @@ async fn a_paper_bot_is_added_without_any_credential_crossing_the_tool() {
     let out = payload(
         tools
             .add_paper_bot(params(
-                json!({"name": "pi-paper", "starting_balance_usdt": 1000}),
+                json!({"name": "paper-1", "starting_balance_usdt": 1000}),
             ))
             .await
             .expect("add_paper_bot"),
     );
     assert_eq!(out["status"], "added");
-    assert_eq!(out["bot_id"], "pi-paper");
+    assert_eq!(out["bot_id"], "paper-1");
     assert_eq!(
-        h.api_keys.get(&USER_ID.to_string(), "pi-paper"),
+        h.api_keys.get(&USER_ID.to_string(), "paper-1"),
         Some(("paper".to_string(), "1000".to_string())),
         "a paper bot is keyed `paper` with its balance as the secret"
     );
@@ -526,7 +526,7 @@ async fn a_paper_bot_is_added_without_any_credential_crossing_the_tool() {
     let again = payload(
         tools
             .add_paper_bot(params(
-                json!({"name": "pi-paper", "starting_balance_usdt": 50}),
+                json!({"name": "paper-1", "starting_balance_usdt": 50}),
             ))
             .await
             .expect("add_paper_bot again"),
@@ -534,7 +534,7 @@ async fn a_paper_bot_is_added_without_any_credential_crossing_the_tool() {
     assert_eq!(again["status"], "already_exists");
     assert_eq!(again["paper"], true);
     assert_eq!(
-        h.api_keys.get(&USER_ID.to_string(), "pi-paper"),
+        h.api_keys.get(&USER_ID.to_string(), "paper-1"),
         Some(("paper".to_string(), "1000".to_string())),
         "an existing bot is left as it is"
     );
