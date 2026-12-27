@@ -16,9 +16,7 @@ use engine_core::domain::spike::Ticker;
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
-use engine_core::usecase::matching::{
-    BarFill, Liquidity, last_take_profit, match_bar, part_in_bar,
-};
+use engine_core::usecase::matching::{BarFill, Liquidity, further_parts, match_bar};
 
 use crate::envelope::PaperParams;
 use crate::intraday;
@@ -646,9 +644,7 @@ impl PaperTrader {
     /// After the take-profit `hits` of `mine` in `bar` are booked: each next
     /// scale-out part, planned at once on the reduced position and placed at
     /// the level just filled, fills in the same minute when the minute
-    /// reaches it (matching's [`part_in_bar`]), as the backtest does. Only
-    /// the plan's take-profit is used; its adds and stops rest from the next
-    /// minute.
+    /// reaches it (matching's [`further_parts`]), as the backtest does.
     fn fill_further_parts(
         &self,
         state: &mut PaperState,
@@ -664,32 +660,33 @@ impl PaperTrader {
         let Some(side) = state.account.positions.get(symbol).map(|p| p.side) else {
             return out;
         };
-        let Some(mut level) = last_take_profit(mine, hits, side) else {
-            return out;
-        };
         let mut at = self.prices.clone();
-        while let Some(held) = state.account.positions.get(symbol).map(|p| p.qty) {
-            at.insert(symbol.to_string(), level);
-            let Some(next) = self
-                .plan(state, bar.ts, &at)
-                .resting
-                .into_iter()
-                .find(|o| o.symbol == symbol && o.reason == Reason::TakeProfit)
-            else {
-                break;
-            };
-            let Some(f) = part_in_bar(&next, side, bar, level, held) else {
-                break;
-            };
-            let mut broker = PaperBroker {
-                state: &mut *state,
-                params: &self.params,
-                prices: &self.prices,
-                min_qty: &self.min_qty,
-            };
-            out.push(broker.execute(&next, f.qty, f.price, self.params.maker_fee, bar.ts));
-            level = f.price;
-        }
+        further_parts(
+            state,
+            mine,
+            hits,
+            side,
+            bar,
+            |state, level| {
+                let held = state.account.positions.get(symbol)?.qty;
+                at.insert(symbol.to_string(), level);
+                let o = self
+                    .plan(state, bar.ts, &at)
+                    .resting
+                    .into_iter()
+                    .find(|o| o.symbol == symbol && o.reason == Reason::TakeProfit)?;
+                Some((o, held))
+            },
+            |state, o, f| {
+                let mut broker = PaperBroker {
+                    state,
+                    params: &self.params,
+                    prices: &self.prices,
+                    min_qty: &self.min_qty,
+                };
+                out.push(broker.execute(o, f.qty, f.price, self.params.maker_fee, bar.ts));
+            },
+        );
         out
     }
 

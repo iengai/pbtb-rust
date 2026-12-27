@@ -8,8 +8,9 @@
 //! candles, so the price moved through the level while it rested. An add,
 //! stop or take-profit already past the price it was placed at fills at that
 //! price as taker. Otherwise a stop fills as taker at its trigger, or at the
-//! open when the candle opens past it. Fees and slippage are the caller's:
-//! `liquidity` says which rate applies.
+//! open when the candle opens past it. When a scale-out part fills, the next part is planned at once and
+//! fills in the same candle if the candle reaches it ([`further_parts`]).
+//! Fees and slippage are the caller's: `liquidity` says which rate applies.
 
 use serde::{Deserialize, Serialize};
 
@@ -208,6 +209,34 @@ pub fn part_in_bar(
         price,
         liquidity: Liquidity::Maker,
     })
+}
+
+/// The scale-out parts that follow the take-profit `fills` of `orders` in
+/// `bar`, booked one by one: `next` re-plans on the account after the last
+/// booking with the symbol priced at `level` and returns the plan's
+/// take-profit and the quantity held; `book` books a fill. Stops at the first
+/// part the bar does not reach ([`part_in_bar`]) or when nothing is held.
+/// The caller books `fills` first; `next` keeps only the take-profit, so the
+/// re-add and stop planned with it rest from the next candle.
+pub fn further_parts<S>(
+    state: &mut S,
+    orders: &[Order],
+    fills: &[BarFill],
+    side: Side,
+    bar: &Candle,
+    mut next: impl FnMut(&S, f64) -> Option<(Order, f64)>,
+    mut book: impl FnMut(&mut S, &Order, &BarFill),
+) {
+    let Some(mut level) = last_take_profit(orders, fills, side) else {
+        return;
+    };
+    while let Some((o, held)) = next(state, level) {
+        let Some(f) = part_in_bar(&o, side, bar, level, held) else {
+            return;
+        };
+        book(state, &o, &f);
+        level = f.price;
+    }
 }
 
 #[cfg(test)]

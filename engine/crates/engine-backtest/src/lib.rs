@@ -11,6 +11,8 @@
 //! Forced exits (stops, risk closes, trailing, max hold) are checked at every
 //! minute's close, and a fill re-plans its symbol's resting orders there the
 //! way a live runner does, so a take-profit follows the new average at once.
+//! A scale-out part that fills is followed in the same candle by the next
+//! part, when the candle reaches it (`matching::further_parts`).
 //! Decisions on entries stay hourly, except for `entry.every_minute`
 //! symbols, which are walked every hour and may open at any minute's close
 //! (a pullback or band reached inside the minute: there, `entry_trigger`),
@@ -51,9 +53,7 @@ use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Fill, IntrabarSource};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
-use engine_core::usecase::matching::{
-    BarFill, Liquidity, last_take_profit, match_bar, part_in_bar,
-};
+use engine_core::usecase::matching::{BarFill, Liquidity, further_parts, match_bar};
 use serde::{Deserialize, Serialize};
 
 pub mod first_passage;
@@ -1277,8 +1277,7 @@ impl Sim<'_> {
     /// After the take-profit `fills` of `orders` in `bar` are booked: each
     /// next scale-out part, planned at once on the reduced position and
     /// placed at the level just filled, fills in the same bar when the bar
-    /// reaches it (matching's [`part_in_bar`]). Only the plan's take-profit
-    /// is used; its adds and stops rest from the next bar.
+    /// reaches it (matching's [`further_parts`]).
     fn fill_further_parts(
         &mut self,
         orders: &[Order],
@@ -1294,26 +1293,24 @@ impl Sim<'_> {
         let Some(side) = self.acct.positions.get(symbol).map(|p| p.side) else {
             return;
         };
-        let Some(mut level) = last_take_profit(orders, fills, side) else {
-            return;
-        };
         let mut at = prices.clone();
-        while let Some(held) = self.acct.positions.get(symbol).map(|p| p.qty) {
-            at.insert(symbol.to_string(), level);
-            let plan = replan(&self.acct, &at, bar.ts);
-            let Some(next) = plan
-                .resting
-                .into_iter()
-                .find(|o| o.symbol == symbol && o.reason == Reason::TakeProfit)
-            else {
-                return;
-            };
-            let Some(f) = part_in_bar(&next, side, bar, level, held) else {
-                return;
-            };
-            self.fill(&next, f.qty, f.price, self.p.maker_fee, bar.ts);
-            level = f.price;
-        }
+        further_parts(
+            self,
+            orders,
+            fills,
+            side,
+            bar,
+            |sim, level| {
+                let held = sim.acct.positions.get(symbol)?.qty;
+                at.insert(symbol.to_string(), level);
+                let o = replan(&sim.acct, &at, bar.ts)
+                    .resting
+                    .into_iter()
+                    .find(|o| o.symbol == symbol && o.reason == Reason::TakeProfit)?;
+                Some((o, held))
+            },
+            |sim, o, f| sim.fill(o, f.qty, f.price, sim.p.maker_fee, bar.ts),
+        );
     }
 
     /// Books `fills` of `orders` at `ts`, refusing openings the margin does

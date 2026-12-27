@@ -90,6 +90,10 @@ of the same minute sees the wallet and the positions as the earlier fills left t
   take-profit whose level that price is strictly beyond fills at that price as taker, in the first bar the
   order meets, also when that bar is a minute without trades: such an order trades against the book the
   moment it is placed.
+- When a scale-out part fills, the next part is decided at once on the reduced position, placed at the
+  level just filled, and fills in the same bar as maker when the bar's favourable extreme reaches it; this
+  repeats until a part is not reached or the position is closed. The re-add and the stop decided with it
+  rest from the next bar.
 - Time limit: a position is closed at the first decision at or after its opening fill time plus
   `max_hold_hours`. The opening fill time of a timed entry is its `due_ts`, and an add does not move it. For
   a symbol that has its minutes in that hour, the decision is the close of the first minute that ends at or
@@ -121,7 +125,8 @@ close (3.6). A simulator may add the taker fee to the requirement.
 3.8 **Bars.** Positions are simulated on 1m bars. An hour of a held symbol is complete when it has all 60
 1m bars. In an incomplete hour the symbol is resolved on its 1h bar:
 
-- its fills are matched on the hour bar, with the position and the orders it had at the hour's start. They
+- its fills are matched on the hour bar, with the position and the orders it had at the hour's start (a
+  scale-out's further parts are decided and matched on the same bar, 3.6). They
   are booked after the hour's minutes of the other symbols, in the order of 3.5: adverse fills, the
   liquidation test below, take-profits. A slot or margin that such a fill frees is free from the next hour;
 - the liquidation test is made once, with every held symbol at its adverse extreme of the hour, and a
@@ -575,12 +580,11 @@ Rules:
     lows it has read, so the backtest refuses slightly more often near the limit.
 12. passivbot-family ladders are not run by the engine. Their simulators write fp1 records and use the
     same report.
-13. Orders are decided at minute closes only (at the hour's start for a symbol on its hour bar). After a
-    fill the symbol's next orders rest from the next bar, except a scale-out's next part: it is planned when
-    the previous part fills, placed at that level, and fills in the same bar at its own level as maker when
-    the bar's favourable extreme reaches it, as a live bot's next part rests within seconds of a fill. The
-    re-add and stop planned with it rest from the next bar. A part placed at a bar's close whose level the
-    close has already passed still fills at that close as taker (3.6).
+13. Orders are decided at minute closes (at the hour's start for a symbol on its hour bar), except a
+    scale-out's next part, which is decided when the previous part fills (3.6), as a live bot's next part
+    rests within seconds of a fill. After any other fill the symbol's next orders rest from the next bar. A
+    part placed at a bar's close whose level the close has already passed fills at that close as taker
+    (3.6).
 14. Inside a minute, events follow the order of 3.5 and not their true times. A timed entry can take a slot
     or margin that a take-profit of the same minute freed, even when the entry was due first, and a trigger
     is judged with the account of the minute's start. A time-limit exit is booked at the minute's close,
@@ -611,7 +615,7 @@ reference engine at its last step.
 | # | rule | reference engine | this backtest | aligned by |
 |---|---|---|---|---|
 | 1 | a symbol's data stops | closed at its last minute, taker | closed at the start of the first hour after its last bar, taker (3.10) | the close of 3.10 |
-| 2 | scale-out parts | every part rests; one minute can fill all of them | the next part is placed when a part fills and can fill in the same bar (limit 13) | none needed |
+| 2 | scale-out parts | every part rests; one minute can fill all of them | at 0.2.29: one part per bar (since 0.2.31 the next part is decided when a part fills, 3.6) | one fill per position and minute |
 | 3 | a level already passed when placed | fills at its own level as maker | fills at the placement price as taker (3.6) | placement at the close of a bar that filled, and at every hour's start |
 | 4 | order inside a minute | by candle colour | adverse path first (3.5) | adverse path first |
 | 5 | `held` | judged after the minute's fills | at the start of the trigger minute (9.5) | judged at the start of the minute |
