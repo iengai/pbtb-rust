@@ -413,7 +413,10 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 - `squeeze_guard.release` (paper only: a real key refuses the config at
   start, `fp-run` refuses any guard) defers a flagged jump instead of
   refusing it, one per symbol, saved in `engine_state.json`. Its funding
-  history is read a minute and five minutes after each whole hour; the
+  history is read a minute and five minutes after each whole hour, whatever
+  the symbol's settlement interval (about two requests a read, one after
+  another inside the snapshot step; a settlement published later than
+  five minutes is seen at the next hour's first read); the
   first settlement after the trigger at or above `min_funding` releases
   it, and it is judged then as an entry made at that moment on every
   rule but the guard (held, pending, listed, the symbol table, 24h

@@ -1,7 +1,8 @@
 //! What `entry.spike`'s desk reads from the exchange besides the snapshots:
 //! the symbol table, the start's hour and minute bars, the minute bars of
-//! symbols near a jump, and the hour bars of a late symbol. Paper and real
-//! accounts read the same way.
+//! symbols near a jump, the hour bars of a late symbol, and the
+//! open-interest boundaries a pending jump lacks. Paper and real accounts
+//! read the same way.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -206,7 +207,8 @@ pub async fn read_late_runup(
 }
 
 /// Under `squeeze_guard`, the open-interest boundaries a pending jump's
-/// rises lacked at its trigger (a start less than 240 minutes ago), read
+/// rises lacked at its trigger (after a start, or a 5-minute bucket without a
+/// snapshot), read
 /// once from the exchange's 5-minute history: only rows stamped exactly at
 /// a missing boundary count. A failed or slow read leaves them missing;
 /// the jump never waits for it.

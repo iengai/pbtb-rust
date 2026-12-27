@@ -17,7 +17,9 @@ use engine_core::domain::strategy::SpikeEntry;
 /// discounts and open-interest rises (also without `squeeze_guard`), and why
 /// it was refused (the
 /// first rule failed, `held`, `pending` or `squeeze`), or a jump whose delay
-/// ran out (`due`), with whether it opened. Bid and ask are the ticker's
+/// ran out (`due`), with whether it opened. Under `squeeze_guard.release`,
+/// also a flagged jump held back (`defer`), its release (`release`) or the
+/// end of its wait (`expire`, with no quote). Bid and ask are the ticker's
 /// best.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct SpikeEvent {
@@ -46,7 +48,7 @@ pub struct SpikeEvent {
     /// `stop`: the resting stop's trigger the snapshot reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<f64>,
-    /// Under `max_runup`, at `trigger` and `due`: the symbol's low over its
+    /// Under `max_runup`, at `trigger`, `due` and `release`: the symbol's low over its
     /// span before the trigger's minute.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_low: Option<f64>,
@@ -55,11 +57,11 @@ pub struct SpikeEvent {
     /// read before the trigger comes due, and `due` judges it again).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_hours: Option<bool>,
-    /// `trigger`: price over the index last seen before the trigger's
+    /// `trigger` and `defer`: price over the index last seen before the trigger's
     /// minute, - 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_discount: Option<f64>,
-    /// `trigger`: price over the snapshot's own index, - 1.
+    /// `trigger` and `release`: price over the snapshot's own index, - 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_discount_now: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,8 +78,8 @@ pub struct SpikeEvent {
     /// guard flags it on the boundaries read since from the history.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub squeeze_flagged: Option<bool>,
-    /// `release` and `expire`: the deferred trigger's time and price, and
-    /// the hours since it.
+    /// `defer`, `release` and `expire`: the deferred trigger's time and
+    /// price; `release` and `expire`, the hours since it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deferred_ts: Option<Ms>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,7 +210,7 @@ impl SpikeDesk {
                 index_discount_now: sq.discount_now,
                 oi_rise_30m: sq.oi_rise_30m,
                 oi_rise_240m: sq.oi_rise_240m,
-                oi_source: sq.oi_source,
+                oi_source: flagged.map(|_| sq.oi_source).unwrap_or_default(),
                 squeeze_flagged: flagged,
                 ..SpikeEvent::default()
             });

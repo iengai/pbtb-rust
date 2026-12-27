@@ -409,9 +409,10 @@ pub fn release_settlement(rows: &[(Ms, f64)], t0: Ms, min_funding: f64) -> Optio
         .copied()
 }
 
-/// Per symbol, from the snapshots: the index price last seen before the
-/// latest minute boundary, and the open interest last seen before each
-/// 5-minute boundary of the last 245 minutes.
+/// Per symbol: from the snapshots, the index price last seen before the
+/// latest minute boundary; and the open interest at each 5-minute boundary
+/// of the last 245 minutes, as last seen before it or filled from the
+/// exchange's history.
 #[derive(Debug, Default)]
 pub struct SqueezeMarks {
     /// (minute of the last snapshot, its index, the last index seen before
@@ -428,7 +429,7 @@ pub struct SqueezeMarks {
 
 /// The index discounts and open-interest rises at a trigger, logged with
 /// every jump; `squeeze_guard` judges only `discount` and `oi_rise_30m`.
-/// `None` where the bot has not seen the value.
+/// `None` where the value is missing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SqueezeRead {
     /// Trigger price over the index last seen before the trigger's minute, - 1.
@@ -942,15 +943,15 @@ mod tests {
         let rows = [
             (1_000, 0.01),
             (2_000, -0.02),
-            (3_000, -0.0001),
+            (3_000, -0.0004),
             (4_000, 0.0003),
         ];
         // A settlement at exactly the trigger's time does not count.
         assert_eq!(
-            release_settlement(&rows, 1_000, -0.0001),
-            Some((3_000, -0.0001))
+            release_settlement(&rows, 1_000, -0.0004),
+            Some((3_000, -0.0004))
         );
-        assert_eq!(release_settlement(&rows, 999, -0.0001), Some((1_000, 0.01)));
+        assert_eq!(release_settlement(&rows, 999, -0.0004), Some((1_000, 0.01)));
         assert_eq!(release_settlement(&rows, 3_000, 0.0), Some((4_000, 0.0003)));
         assert_eq!(release_settlement(&rows, 4_000, -1.0), None);
         assert_eq!(release_settlement(&[], 0, -1.0), None);

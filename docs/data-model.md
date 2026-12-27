@@ -265,7 +265,8 @@ Bucket: {project}-{env}-bot-configs
 - `{user_id}/{bot_id}/engine_state.json` — a self-built engine bot's paper
   account (`engine/crates/engine-live`): the engine's `Account`, the resting
   orders, how far the 1h decisions, 1m matching and funding payments have
-  got, and the net funding paid, saved after
+  got, the net funding paid, and under `squeeze_guard.release` the jumps
+  it defers and the symbols a release opened, saved after
   every pass and read back when the task restarts. Deleting the bot leaves it
   behind. Each funding settlement is also a row of `engine_funding/`
   (`{ts, symbol, side, qty, price, rate, paid}`), which is what the trade
@@ -290,7 +291,7 @@ Bucket: {project}-{env}-bot-configs
   bars, and `index_discount`, `index_discount_now`, `oi_rise_30m`,
   `oi_rise_240m` where the bot has seen them, and under `squeeze_guard`
   `squeeze_flagged` (when true, refused as `squeeze` unless an earlier rule
-  refused it), with `oi_source` (per boundary of the rises, `snapshots` or
+  refused it) and `oi_source` (per boundary of the rises, `snapshots` or
   `history`)) or `due` (whether it opened; under `max_runup` judged again, with
   `runup_low` and `refused` `runup`; for a trigger whose rises lacked a
   boundary, the rises filled from the open-interest history, `oi_source`,
@@ -300,7 +301,9 @@ Bucket: {project}-{env}-bot-configs
   settlement in `settlement_ts` / `funding_rate`, `lag_seconds`,
   `wait_hours`, `since_deferred`, `late`, the run-up low, `index_discount_now`,
   the rises, `opened`, and in `refused` why not: a rule, `held`, `pending`,
-  `listed`, `not_taken` or `missed`) or `expire`; or, on paper, once per
+  `listed`, `not_taken` or `missed`; `price` 0 and no quote for a symbol
+  without a ticker) or `expire` (`deferred_ts`, `deferred_price`,
+  `wait_hours`; no quote); or, on paper, once per
   position per run, `stop` (the snapshot that reached the resting stop, with its
   trigger in `stop`) or `time_limit`; each with the price and the ticker's
   best bid and ask. For comparing the bot with a

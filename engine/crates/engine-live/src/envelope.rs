@@ -209,22 +209,22 @@ mod paper_only_tests {
             });
             StrategyConfig::from_json(&v.to_string()).unwrap()
         };
-        let plain = cfg(serde_json::json!({ "max_index_discount": 0.01 }));
+        let plain = cfg(serde_json::json!({ "max_index_discount": 0.05 }));
         assert_eq!(paper_only(&plain), None);
-        let release = cfg(serde_json::json!({ "max_index_discount": 0.01,
-            "release": { "min_funding": -0.0001, "max_wait_hours": 168 } }));
+        let release = cfg(serde_json::json!({ "max_index_discount": 0.05,
+            "release": { "min_funding": -0.0005, "max_wait_hours": 24 } }));
         assert!(paper_only(&release).is_some_and(|e| e.contains("release")));
         for bad in [
-            serde_json::json!({ "min_funding": -0.0001, "max_wait_hours": 0 }),
-            serde_json::json!({ "min_funding": -0.0001 }),
-            serde_json::json!({ "min_funding": -0.0001, "max_wait_hours": 1, "x": 1 }),
+            serde_json::json!({ "min_funding": -0.0005, "max_wait_hours": 0 }),
+            serde_json::json!({ "min_funding": -0.0005 }),
+            serde_json::json!({ "min_funding": -0.0005, "max_wait_hours": 1, "x": 1 }),
         ] {
             let v = serde_json::json!({
                 "version": 1, "name": "t", "side": "short",
                 "features": {}, "universe": {}, "score": { "terms": [] },
                 "entry": { "top_n": 1, "spike": {
                     "rise": 0.12, "window_seconds": 540, "check_seconds": 2, "delay_seconds": 4,
-                    "squeeze_guard": { "max_index_discount": 0.01, "release": bad } } },
+                    "squeeze_guard": { "max_index_discount": 0.05, "release": bad } } },
                 "ladder": { "initial": { "balance_fraction": 0.15 }, "max_legs": 1 },
                 "exit": { "scale_out": { "step": 0.025, "parts": 2, "readd": 0.015 } },
                 "risk": { "max_positions": 6 }

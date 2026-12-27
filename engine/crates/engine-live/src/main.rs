@@ -228,9 +228,8 @@ async fn feed_hours(market: &BybitPublic, trader: &mut impl HourSink, from: Ms, 
     }
 }
 
-/// One fill per line, the backtest report's `Fill` shape, on stdout and in
-/// the day's object in the store.
-/// Records paper fills, each marked when a release opened its position.
+/// Records paper fills as `record` does, each with `released: true` when a
+/// release opened its position.
 async fn record_paper(store: &dyn ObjectStore, state: &mut PaperState, fills: &[Fill]) {
     #[derive(serde::Serialize)]
     struct Marked<'a> {
@@ -254,6 +253,8 @@ async fn record_paper(store: &dyn ObjectStore, state: &mut PaperState, fills: &[
     state.released.retain(|s| held.contains_key(s));
 }
 
+/// One fill per line, the backtest report's `Fill` shape, on stdout and in
+/// the day's object in the store.
 async fn record(store: &dyn ObjectStore, log: &str, fills: &[Fill]) {
     for f in fills {
         tracing::info!(fill = %serde_json::to_string(f).unwrap_or_default(), "[fill]");

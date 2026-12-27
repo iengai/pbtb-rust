@@ -161,8 +161,8 @@ pub struct PaperTrader {
     /// the hourly step keeps it. Not saved: after a restart the hour's
     /// price places them.
     fill_placed: BTreeSet<String>,
-    /// When this run began: a release whose settlement fell before it was
-    /// missed while the bot was down.
+    /// When this run began: a release whose settlement fell before it is
+    /// `late`.
     pub started_ms: Ms,
 }
 
@@ -2138,8 +2138,8 @@ mod tests {
                 max_index_discount: 0.05,
                 min_oi_rise_30m: None,
                 release: Some(engine_core::domain::strategy::SqueezeRelease {
-                    min_funding: -0.0001,
-                    max_wait_hours: 168.0,
+                    min_funding: -0.0005,
+                    max_wait_hours: 24.0,
                 }),
             });
         }
@@ -2279,7 +2279,7 @@ mod tests {
         let mut t = release_trader();
         let mut state = PaperState::new(100.0, 0);
         let t0 = defer_a(&mut t, &mut state);
-        let end = t0 + 168 * HOUR_MS;
+        let end = t0 + 24 * HOUR_MS;
         let rows = BTreeMap::from([("A".to_string(), vec![(HOUR_MS, -0.01)])]);
         t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, end - 1);
         assert!(state.deferred.contains_key("A"));
@@ -2300,9 +2300,9 @@ mod tests {
         let mut t = release_trader();
         let mut state = PaperState::new(100.0, 0);
         let t0 = defer_a(&mut t, &mut state);
-        state.deferred.get_mut("A").unwrap().next_read = t0 + 168 * HOUR_MS - 10;
-        t.deferred_reads(&mut state, t0 + 168 * HOUR_MS - 10);
-        assert_eq!(state.deferred["A"].next_read, t0 + 168 * HOUR_MS);
+        state.deferred.get_mut("A").unwrap().next_read = t0 + 24 * HOUR_MS - 10;
+        t.deferred_reads(&mut state, t0 + 24 * HOUR_MS - 10);
+        assert_eq!(state.deferred["A"].next_read, t0 + 24 * HOUR_MS);
     }
 
     #[test]
