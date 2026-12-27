@@ -61,7 +61,7 @@ export const bots = {
     impliedCap: "The config sets no total cap. This is every position open with every add filled.",
     empty: "No bots yet. Add one to get started.",
     note:
-      "“Down, should be on” is a bot you asked to run whose task is not. It comes back by itself after an " +
+      "“Down, should be on” is a bot you asked to run that has stopped. It comes back by itself after an " +
       "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out. " +
       "Open PnL is priced at Bybit's live mark price, before closing fees, its percentage against the account's balance; “—” means no positions read yet, and Hyperliquid accounts are not supported. " +
       "Realized net is after fees and funding: a real bot's since its last config switch, or since it was added if there was none; a paper bot's since its account opened. " +
@@ -76,6 +76,14 @@ export const bots = {
     showOff: (n: number) => `${n} switched off`,
   },
 
+  // The program that trades for the bot. Its internal names (image, task
+  // definition, repository) mean nothing to the reader and stay off the page.
+  engine: {
+    own: (line: string) => `Our own engine ${line}`,
+    passivbot: (version: string | null, build: string) => `passivbot${version ? ` ${version}` : ""} (${build})`,
+    builds: { py: "Python", rs: "Rust" },
+  },
+
   // A bot's state in one phrase: what was asked for and what the task last
   // reported, together.
   status: {
@@ -85,21 +93,19 @@ export const bots = {
     alarm: "Down, should be on",
     leaving: "Running, won't restart",
     off: "Off",
-    unknown: "No task seen yet",
+    unknown: "Not started yet",
   },
 
   // --- BotDetail: header, chart, configuration and danger zone ---
   detail: {
     loadingWhat: "bot",
-    startRequested: "Start requested. The task will report Running shortly.",
+    startRequested: "Start requested. It will show Running shortly.",
     alreadyRunning: "The bot is already running.",
     alreadyStarting: "The bot is already starting.",
-    engineLine: (runtime: string) => `Engine ${runtime}`,
-    alarm: "This bot should be running, but its task has stopped.",
-    taskObserved: (when: string) => `Task observed ${when}`,
-    noTaskObserved: "No task observed yet",
-    imageLine: (image: string, digest: string | null, td: string) =>
-      `Image ${image}${digest ? ` @ ${digest}` : ""} · task definition ${td}`,
+    engineLine: (runtime: string) => `Engine: ${runtime}`,
+    alarm: "This bot should be running, but it has stopped.",
+    taskObserved: (when: string) => `Last status change ${when}`,
+    noTaskObserved: "Not started yet",
     stopBot: "Stop bot",
     restartBot: "Restart",
     runBot: "Run bot",
@@ -110,7 +116,7 @@ export const bots = {
     monthly: "By month",
     monthlyNote: "Each month against the close before it.",
     noReturnData: "No return data for this bot yet.",
-    noReturnDataHint: "The daily collector publishes a series once the bot has traded.",
+    noReturnDataHint: "Returns update once a day after the bot starts trading.",
     template: "Template",
     tunedOn: "Backtested on",
     tunedOnValue: (source: string) => `${source} data`,
@@ -126,7 +132,7 @@ export const bots = {
     changeConfig: "Change config",
     runtime: "Runtime",
     configHint:
-      "Changes apply on the bot's next start or Restart. The running task keeps the config it started with.",
+      "Changes apply on the bot's next start or Restart. Until then it keeps running on the old one.",
     deleteBot: "Delete bot and API key",
     deleteHint:
       "Deleting asks you to type the bot id. It removes the stored API key and config; it does not touch " +
@@ -278,7 +284,7 @@ export const bots = {
   stopModal: {
     title: "Stop this bot?",
     body:
-      "The task stops and the bot is marked Off, so it is not restarted automatically. Open positions " +
+      "The bot stops and is marked Off, so it is not restarted automatically. Open positions " +
       "stay on the exchange as they are.",
     stopped: "Stop requested.",
     notRunning: "The bot was not running; it is now Off.",
@@ -289,9 +295,9 @@ export const bots = {
   restartModal: {
     title: "Restart this bot?",
     body:
-      "The task stops and comes back with the current config; the bot is still meant to run. Open positions stay " +
+      "The bot stops and starts again with the current config; it is still meant to run. Open positions stay " +
       "on the exchange as they are.",
-    restarting: "Restart requested. The task stops, then reports Starting and Running.",
+    restarting: "Restart requested. It stops, then shows Starting and Running.",
     started: "The bot was not running; it is starting now.",
   },
 
@@ -340,11 +346,9 @@ export const bots = {
     cleared: "Leader's page removed.",
   },
 
-  // --- BotDetail: which image the bot launches on ---
+  // --- BotDetail: the Python or the Rust build of passivbot ---
   runtimeModal: {
-    hint:
-      "Which image the bot launches on within its engine line. A running task keeps the binary it started " +
-      "with.",
+    hint: "Which build runs the strategy. Applies on the next start or Restart.",
     saved: (runtime: string) => `Runtime set to ${runtime}.`,
   },
 
@@ -369,7 +373,7 @@ export const bots = {
         keyHint: (ip: ReactNode) => <>Read + trade permissions. IP whitelist: {ip}.</>,
         secretLabel: "API secret",
         secretPlaceholder: "Paste the API secret",
-        secretHint: "Sent once over TLS to the API, stored encrypted, never echoed back.",
+        secretHint: "Sent and stored encrypted, never shown again.",
       },
       hyperliquid: {
         keyLabel: "Account address",
@@ -378,7 +382,7 @@ export const bots = {
         secretLabel: "API wallet private key",
         secretPlaceholder: "0x… (64 hex characters)",
         secretHint:
-          "Create an API wallet on app.hyperliquid.xyz (More → API) and paste its key, never the account's own: an API wallet can trade but cannot withdraw. One wallet per bot. Sent once over TLS, stored encrypted, never echoed back.",
+          "Create an API wallet on app.hyperliquid.xyz (More → API) and paste its key, never the account's own: an API wallet can trade but cannot withdraw. One wallet per bot. Sent and stored encrypted, never shown again.",
       },
     },
     replaceKey: "Replace the stored key",

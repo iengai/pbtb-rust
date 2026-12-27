@@ -34,13 +34,11 @@ export const account = {
     unpublished: "Not published",
     hint: "Whitelist this IP on every Bybit API key you add. Hyperliquid keys have no IP whitelist.",
     askOperator:
-      "Ask the operator for the NAT egress IP and whitelist it on every Bybit API key you add.",
+      "Ask the operator for the egress IP and whitelist it on every Bybit API key you add.",
   },
   session: {
     title: "Session",
     lead: "Renewed in the background until you sign out.",
-    scopes: (scopes: string) => `Scopes: ${scopes}`,
-    noScopes: "none",
     signOut: "Sign out",
   },
 };

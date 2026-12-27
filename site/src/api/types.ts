@@ -63,8 +63,6 @@ export type BotDetail = BotSummary & {
   observed_at: number | null;
   restarts: number | null;
   config: ConfigDescription | null;
-  /** What the current task runs; null when the bot has no live task or ECS could not say. */
-  image?: TaskImage | null;
 };
 
 export type BotOverview = BotSummary & {
@@ -72,15 +70,6 @@ export type BotOverview = BotSummary & {
   config: ConfigDescription | null;
   /** Null until the daily collector has written a series, or when it could not be read. */
   returns: BotReturnSeries | null;
-};
-
-export type TaskImage = {
-  /** `family:revision`. */
-  task_definition: string;
-  /** `repository:tag`, without the registry host. */
-  image: string;
-  /** The digest ECS resolved the tag to at launch; null until the container pulled it. */
-  digest: string | null;
 };
 
 /** What stays at the top of every page until it is confirmed (`GET /alerts`). Times are Unix seconds; a day is its first second, UTC. */

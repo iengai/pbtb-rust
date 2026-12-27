@@ -110,7 +110,6 @@ let bots: BotDetail[] = [
     task_id: "arn:aws:ecs:ap-northeast-1:000000000000:task/x/abc",
     observed_at: now() - 86400 * 3,
     restarts: 4,
-    image: { task_definition: "pbtb-dev-passivbot-v7:12", image: "passivbot:7", digest: "sha256:0123456789abcdef" },
     config: config("bybit-cap300-iter1-winner-v712", "7.12.0", ["SOL", "XRP", "DOGE", "ADA", "LINK", "AVAX", "SUI", "TON"]),
   },
   {
@@ -435,7 +434,6 @@ export function installMock(): void {
         task_id: null,
         observed_at: null,
         restarts: null,
-        image: null,
         config: paper.config && { ...paper.config, updated_at: now() },
       };
       bots.push(b);

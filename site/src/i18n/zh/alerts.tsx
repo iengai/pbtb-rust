@@ -17,7 +17,7 @@ export const alerts: typeof en = {
   missed: (lastDay) =>
     `${lastDay ? `最后一次检查的是 ${lastDay}。` : "还没有任何检查记录。"}恢复之前，没有 BTC 提醒不代表没事。检查恢复后这条会自己消失。`,
   downTitle: (name, paper) => `${name}${paper ? "（虚拟盘）" : ""} 停了`,
-  down: (ago) => `它是开着的，但任务在${ago}结束了，不会自己重新启动。`,
+  down: (ago) => `它是开着的，但在${ago}停了，不会自己重新启动。`,
   openBot: "打开这个机器人",
   unavailable: "提醒有一阵子没加载出来了，还在自动重试。",
 };

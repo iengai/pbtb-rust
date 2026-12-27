@@ -4,7 +4,7 @@ export const returns = {
   title: "Return Curves",
   lead: "Time-weighted return and realized PnL of your bots, collected daily from each bot's exchange. Balances stay off the page.",
   noBots: "You have no bots yet.",
-  noData: "No return data for this bot yet — the daily collector publishes a series once it has traded.",
+  noData: "No return data for this bot yet — returns update once a day after it starts trading.",
   botLabel: "Bot",
   loadingBots: "bots",
   tile: {
