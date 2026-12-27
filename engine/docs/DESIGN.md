@@ -95,8 +95,12 @@ table's circulating ratio, `circ_ratio` or `circ_fd` by `circulating`; with
 `copy_trading_only` copy trading open both ways, with `crypto_only` a crypto
 asset; with `max_runup` a price under `limit` above the symbol's low over
 the `days` before the trigger's minute, from hour bars read at the start
-plus the snapshots and minute bars since (`RunupLows`); any other missing
-fact fails) and is not within `loss_cooldown_hours` of a
+plus the snapshots and minute bars since (`RunupLows`); with
+`squeeze_guard` a price not `max_index_discount` or more under the index
+price last seen before the trigger's minute while, with `min_oi_rise_30m`,
+the open interest at the trigger's 5-minute boundary rose that much over
+30 minutes (`SqueezeMarks`, from the same tickers; a value not seen yet
+passes); any other missing fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` after its
 `check_seconds` mark (a snapshot answers some ms past it; on a real
@@ -105,7 +109,8 @@ snapshot's price as taker (on paper; a real account sends a market order;
 `spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the table's `ath` and
-circulating ratios, and why it was refused; each jump that came due, with
+circulating ratios, what `squeeze_guard` reads (also without one), and why
+it was refused; each jump that came due, with
 whether it opened; and, on paper, once per position per run, the first snapshot at which a
 held symbol reached its resting stop (`stop`, with the trigger) or its
 `max_hold_hours` (`time_limit`). All carry the ticker's best bid and ask.

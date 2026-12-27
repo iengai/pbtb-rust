@@ -6,14 +6,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine_core::domain::market::{MINUTE_MS, Ms};
-use engine_core::domain::spike::{RunupLows, SpikeWatch, SymbolFacts, Ticker, Trigger, refusal};
+use engine_core::domain::spike::{
+    RunupLows, SpikeWatch, SqueezeMarks, SqueezeRead, SymbolFacts, Ticker, Trigger, refusal,
+    squeeze_flagged,
+};
 use engine_core::domain::strategy::SpikeEntry;
 
 /// One line of a spike bot's log: a jump (`trigger`), with its prices, 24h
-/// change, the table's `ath`, `circ_ratio` and `circ_fd`, and why it was
-/// refused (the first rule failed, `held` or `pending`), or a jump whose
-/// delay ran out (`due`), with whether it opened. Bid and ask are the
-/// ticker's best.
+/// change, the table's `ath`, `circ_ratio` and `circ_fd`, what
+/// `squeeze_guard` reads (also without one), and why it was refused (the
+/// first rule failed, `held`, `pending` or `squeeze`), or a jump whose delay
+/// ran out (`due`), with whether it opened. Bid and ask are the ticker's
+/// best.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct SpikeEvent {
     pub ts: Ms,
@@ -50,6 +54,21 @@ pub struct SpikeEvent {
     /// read before the trigger comes due, and `due` judges it again).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_hours: Option<bool>,
+    /// `trigger`: price over the index at the end of the last complete
+    /// minute, - 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_discount: Option<f64>,
+    /// `trigger`: price over the snapshot's own index, - 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_discount_now: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oi_rise_30m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oi_rise_240m: Option<f64>,
+    /// `trigger`, under `squeeze_guard`: whether it flags the jump (it is
+    /// then refused as `squeeze` unless an earlier rule refused it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub squeeze_flagged: Option<bool>,
 }
 
 /// A jump whose delay ran out at this snapshot, on a listed symbol:
@@ -68,6 +87,9 @@ pub struct SpikeDesk {
     pub runup: RunupLows,
     pub pending: Vec<Trigger>,
     pub facts: BTreeMap<String, SymbolFacts>,
+    /// The index and open interest `squeeze_guard` reads, kept with or
+    /// without one so the log has them.
+    pub squeeze: SqueezeMarks,
     /// What the watch saw and did, for the caller to keep and clear.
     pub log: Vec<SpikeEvent>,
 }
@@ -91,17 +113,21 @@ impl SpikeDesk {
                 self.runup.add(s, minute, t.price);
             }
         }
+        self.squeeze.observe(now, listed);
         for t in self.watch.observe(spec, now, mark, listed) {
             let tk = listed[&t.symbol];
             let runup_low = spec
                 .max_runup
                 .and_then(|r| self.runup.low_before(&t.symbol, minute, r.span()));
+            let sq: SqueezeRead = self.squeeze.read(&t.symbol, now, &tk);
+            let flagged = spec.squeeze_guard.map(|g| squeeze_flagged(&g, &sq));
             let refused = if held.contains(&t.symbol) {
                 Some("held")
             } else if self.pending.iter().any(|p| p.symbol == t.symbol) {
                 Some("pending")
             } else {
                 refusal(spec, &tk, t.high, runup_low, self.facts.get(&t.symbol))
+                    .or(flagged.and_then(|f| f.then_some("squeeze")))
             };
             let f = self.facts.get(&t.symbol);
             self.log.push(SpikeEvent {
@@ -122,6 +148,11 @@ impl SpikeDesk {
                 stop: None,
                 runup_low,
                 runup_hours: spec.max_runup.map(|_| self.runup.has_hours(&t.symbol)),
+                index_discount: sq.discount,
+                index_discount_now: sq.discount_now,
+                oi_rise_30m: sq.oi_rise_30m,
+                oi_rise_240m: sq.oi_rise_240m,
+                squeeze_flagged: flagged,
             });
             if refused.is_none() {
                 self.pending.push(Trigger { runup_low, ..t });

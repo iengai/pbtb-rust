@@ -246,7 +246,8 @@ impl BybitPublic {
         Ok(parse_tickers(&result))
     }
 
-    /// Last traded price and 24h change of every linear contract.
+    /// Last traded price, 24h change, best quotes, index price and open
+    /// interest of every linear contract.
     pub async fn tickers(&self) -> Result<BTreeMap<String, Ticker>, PortError> {
         let result = self
             .get("/v5/market/tickers", &[("category", "linear".to_string())])
@@ -337,6 +338,8 @@ fn parse_full_tickers(result: &Value) -> BTreeMap<String, Ticker> {
                 change_24h: num(&t["price24hPcnt"])?,
                 bid: num(&t["bid1Price"]).filter(|p| *p > 0.0),
                 ask: num(&t["ask1Price"]).filter(|p| *p > 0.0),
+                index: num(&t["indexPrice"]).filter(|p| *p > 0.0),
+                open_interest: num(&t["openInterest"]).filter(|p| *p > 0.0),
             };
             Some((t["symbol"].as_str()?.to_string(), ticker))
         })
@@ -435,7 +438,8 @@ mod tests {
     #[test]
     fn full_tickers_carry_the_24h_change_and_drop_the_incomplete() {
         let r = json!({"list": [
-            {"symbol": "A", "lastPrice": "1.5", "price24hPcnt": "-0.052", "bid1Price": "1.49", "ask1Price": ""},
+            {"symbol": "A", "lastPrice": "1.5", "price24hPcnt": "-0.052", "bid1Price": "1.49", "ask1Price": "",
+             "indexPrice": "1.6", "openInterest": "12345"},
             {"symbol": "B", "lastPrice": "2"},
             {"symbol": "C", "lastPrice": "0", "price24hPcnt": "0.1"}
         ]});
@@ -444,5 +448,9 @@ mod tests {
         assert_eq!(got["A"].price, 1.5);
         assert_eq!(got["A"].change_24h, -0.052);
         assert_eq!((got["A"].bid, got["A"].ask), (Some(1.49), None));
+        assert_eq!(
+            (got["A"].index, got["A"].open_interest),
+            (Some(1.6), Some(12345.0))
+        );
     }
 }
