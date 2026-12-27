@@ -356,6 +356,59 @@ pub fn static_refusal(spec: &SpikeEntry, facts: Option<&SymbolFacts>) -> Option<
 
 const FIVE_MINUTES: Ms = 5 * 60_000;
 
+/// A jump `squeeze_guard.release` holds back: its trigger's time and price,
+/// the guard's read then, and when the funding history is read next.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Deferred {
+    pub ts: Ms,
+    pub price: f64,
+    #[serde(default)]
+    pub index_discount: Option<f64>,
+    #[serde(default)]
+    pub oi_rise_30m: Option<f64>,
+    pub next_read: Ms,
+}
+
+impl Deferred {
+    pub fn new(ts: Ms, price: f64, read: &SqueezeRead) -> Self {
+        Self {
+            ts,
+            price,
+            index_discount: read.discount,
+            oi_rise_30m: read.oi_rise_30m,
+            next_read: next_funding_read(ts),
+        }
+    }
+
+    /// When the wait of `max_wait_hours` runs out.
+    pub fn expires(&self, max_wait_hours: f64) -> Ms {
+        self.ts + (max_wait_hours * HOUR as f64) as Ms
+    }
+}
+
+/// The next time after `now` to look for a settlement: a minute after the
+/// next whole hour, when settlements are published, and once more five
+/// minutes after it for one published late.
+pub fn next_funding_read(now: Ms) -> Ms {
+    let hour = now.div_euclid(HOUR) * HOUR;
+    if now < hour + MINUTE {
+        hour + MINUTE
+    } else if now < hour + 5 * MINUTE {
+        hour + 5 * MINUTE
+    } else {
+        hour + HOUR + MINUTE
+    }
+}
+
+/// The release of a jump deferred at `t0`: the first settlement `(ts, rate)`
+/// after `t0` whose rate is at least `min_funding`.
+pub fn release_settlement(rows: &[(Ms, f64)], t0: Ms, min_funding: f64) -> Option<(Ms, f64)> {
+    rows.iter()
+        .filter(|r| r.0 > t0 && r.1 >= min_funding)
+        .min_by_key(|r| r.0)
+        .copied()
+}
+
 /// Per symbol, from the snapshots: the index price last seen before the
 /// latest minute boundary, and the open interest last seen before each
 /// 5-minute boundary of the last 245 minutes.
@@ -885,6 +938,37 @@ mod tests {
     }
 
     #[test]
+    fn the_release_is_the_first_settlement_after_the_trigger_at_or_above_the_rate() {
+        let rows = [
+            (1_000, 0.01),
+            (2_000, -0.02),
+            (3_000, -0.0001),
+            (4_000, 0.0003),
+        ];
+        // A settlement at exactly the trigger's time does not count.
+        assert_eq!(
+            release_settlement(&rows, 1_000, -0.0001),
+            Some((3_000, -0.0001))
+        );
+        assert_eq!(release_settlement(&rows, 999, -0.0001), Some((1_000, 0.01)));
+        assert_eq!(release_settlement(&rows, 3_000, 0.0), Some((4_000, 0.0003)));
+        assert_eq!(release_settlement(&rows, 4_000, -1.0), None);
+        assert_eq!(release_settlement(&[], 0, -1.0), None);
+    }
+
+    #[test]
+    fn the_funding_history_is_read_a_minute_and_five_minutes_after_each_hour() {
+        let h = HOUR;
+        assert_eq!(next_funding_read(3 * h + 20 * MINUTE), 4 * h + MINUTE);
+        assert_eq!(next_funding_read(4 * h + MINUTE), 4 * h + 5 * MINUTE);
+        assert_eq!(next_funding_read(4 * h + 5 * MINUTE), 5 * h + MINUTE);
+        assert_eq!(next_funding_read(4 * h), 4 * h + MINUTE);
+        let d = Deferred::new(10 * MINUTE, 1.2, &SqueezeRead::default());
+        assert_eq!(d.next_read, h + MINUTE);
+        assert_eq!(d.expires(1.5), 10 * MINUTE + 90 * MINUTE);
+    }
+
+    #[test]
     fn the_history_fills_only_missing_boundaries_with_rows_stamped_exactly_there() {
         let min = 60_000;
         let mut m = SqueezeMarks::default();
@@ -934,6 +1018,7 @@ mod tests {
         let g = SqueezeGuard {
             max_index_discount: 0.01,
             min_oi_rise_30m: Some(0.03),
+            release: None,
         };
         let r = |d: Option<f64>, oi: Option<f64>| SqueezeRead {
             discount: d,

@@ -99,8 +99,10 @@ plus the snapshots and minute bars since (`RunupLows`); with
 `squeeze_guard` a price not `max_index_discount` or more under the index
 price last seen before the trigger's minute while, with `min_oi_rise_30m`,
 the open interest at the trigger's 5-minute boundary rose that much over
-30 minutes (`SqueezeMarks`, from the same tickers; a value not seen yet
-passes); any other missing fact fails) and is not within `loss_cooldown_hours` of a
+30 minutes (`SqueezeMarks`, from the same tickers; an open-interest
+boundary the bot did not see is read from the exchange's 5-minute history
+before the trigger comes due, and the guard judges the trigger again
+then; a value still missing passes); any other missing fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` after its
 `check_seconds` mark (a snapshot answers some ms past it; on a real
@@ -396,12 +398,31 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   at each snapshot until it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots: it takes its jumps from a trigger file (`pbtb-bt fp-run --triggers`).
-- `squeeze_guard`'s values are kept in memory only, so after a start it
-  passes every trigger until it has seen them: about a minute for the
-  index discount, and 30 to 35 minutes for the open-interest rise (a
-  5-minute boundary seen and the one 30 minutes later). A 5-minute bucket
-  without a snapshot loses its boundary, which blinds the rise for the 5
-  minutes that start 30 minutes later.
+- `squeeze_guard`'s values are kept in memory only. After a start the
+  index discount is missing for about a minute. An open-interest boundary
+  the bot did not see (after a start, or a 5-minute bucket without a
+  snapshot) is read once per pending trigger from
+  `/v5/market/open-interest` (5-minute rows; only a row stamped exactly
+  at the boundary counts, a 0 is missing) before the trigger comes due;
+  with `delay_seconds` 0, or a read that fails or is slow, it stays
+  missing and the rise does not flag. Each line logs where its
+  boundaries came from (`oi_source`). The read waits behind the ticker
+  pass of the same step and shares the IP's request limit with every
+  bot behind the NAT; it is made only for a jump that passed every other
+  rule.
+- `squeeze_guard.release` (paper only: a real key refuses the config at
+  start, `fp-run` refuses any guard) defers a flagged jump instead of
+  refusing it, one per symbol, saved in `engine_state.json`. Its funding
+  history is read a minute and five minutes after each whole hour; the
+  first settlement after the trigger at or above `min_funding` releases
+  it, and it is judged then as an entry made at that moment on every
+  rule but the guard (held, pending, listed, the symbol table, 24h
+  change, all-time high, run-up with the price of the moment) and opens
+  at the market without `delay_seconds`, or is dropped; there is no
+  second try. Past `max_wait_hours` it expires. A settlement that fell
+  before this run's start releases late (`late`) up to 60 minutes after
+  it and is dropped as `missed` after. The fills of a released position
+  carry `released`.
 - `exit.scale_out` places one part at a time. When a part fills, the next is
   planned at once on the reduced position, placed at the part's fill price,
   and fills in the same candle if the candle's favourable extreme reaches it
