@@ -636,7 +636,6 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 .egress { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-bottom: 12px; }
 .egress > span { font-size: 30px; font-weight: 300; letter-spacing: -.01em; }
 .egress > .muted { font-size: 18px; }
-.token { margin-bottom: 14px; padding: 14px 16px; border-radius: 14px; background: var(--raise); user-select: all; }
 
 /* ---- the combined backtest chart ---- */
 .combo { position: absolute; inset: 0 var(--pad); }

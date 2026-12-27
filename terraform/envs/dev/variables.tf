@@ -120,7 +120,7 @@ variable "nat_instance_type" {
 }
 
 variable "telegram_bot_username" {
-  description = "The telebot's @username without the @ (APP__TELEGRAM__BOT_USERNAME), for the https://t.me/<username>?start=<token> deep link the web console hands out to bind a Telegram account. Empty hands out the token alone."
+  description = "The telebot's @username without the @ (APP__TELEGRAM__BOT_USERNAME), for the https://t.me/<username>?start=<token> deep link of a Telegram bind ticket (POST /me/telegram/bind-ticket, issue_telegram_bind_ticket). Empty hands out the token alone."
   type        = string
   default     = ""
 }

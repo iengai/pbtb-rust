@@ -1,12 +1,12 @@
-// The account page: the fixed Google sign-in, the Telegram account bound to
-// it, the level, the egress address to whitelist, and the current session.
+// The account page: the fixed Google sign-in, the Telegram account its
+// stop notices go to, the level, the egress address to whitelist, and the current session.
 export const account = {
   loading: "account",
-  // The headline: what the Telegram binding lets the account do.
-  linked: "Google signs you in, Telegram drives",
-  linkedLead: "Both ends are linked: your bots answer on this site and in the chat.",
+  // The headline: whether stop notices reach Telegram.
+  linked: "Google signs you in, Telegram tells you",
+  linkedLead: "You run your bots on this site; Telegram tells you when one stops unexpectedly.",
   unlinked: "Telegram is not bound yet",
-  unlinkedLead: "Your bots answer on this site only.",
+  unlinkedLead: "You run your bots on this site; no Telegram message is sent when one stops unexpectedly.",
   signIn: {
     role: "Your identity",
     title: "Sign-in",
@@ -14,18 +14,9 @@ export const account = {
   },
   telegram: {
     title: "Telegram",
-    lead: "The Telegram account that may drive your bots from the bot chat. One per account; unbind to bind another.",
+    lead: "This Telegram account is told when one of your bots stops unexpectedly and is not relaunched. Ask the operator to change it.",
     off: "Not bound",
-    waiting: "Waiting for you",
-    unbind: "Unbind",
-    none: "Bind an account to start, stop and check your bots from the bot chat.",
-    bind: "Bind a Telegram account",
-    ticketLead: (minutes: number) =>
-      `Open the link below from the Telegram account you want to bind. It works once and expires in ${minutes} minutes.`,
-    open: "Open in Telegram",
-    ifNotOpen: "If the link does not open, send the bot the /start command it carries.",
-    sendThis: "Send this to the bot in a private chat.",
-    done: "Done — check binding",
+    none: "Ask the operator to bind an account if you want to be told in Telegram when a bot stops unexpectedly.",
   },
   summary: {
     title: "Account",
@@ -51,9 +42,5 @@ export const account = {
     scopes: (scopes: string) => `Scopes: ${scopes}`,
     noScopes: "none",
     signOut: "Sign out",
-  },
-  unbind: {
-    title: "Unbind Telegram?",
-    body: "The bound Telegram account stops being able to drive your bots. Your account, bots and this sign-in are untouched; you can bind another Telegram account afterwards.",
   },
 };

@@ -352,13 +352,6 @@ export function installMock(): void {
   Object.assign(api, {
     me: () => delay(me),
     signup: () => delay({ status: "existing", user_id: me.user_id, vip_level: me.vip_level }),
-    bindTicket: () =>
-      delay({ token: "a".repeat(64), url: `https://t.me/pbtb_mock_bot?start=${"a".repeat(64)}`, expires_in: 600 }),
-    unbindTelegram: () => {
-      me.telegram = null;
-      me.identities = me.identities.filter((it) => it.provider !== "telegram");
-      return delay({ released: 1 });
-    },
     overview: () =>
       delay({ bots: bots.map((b) => ({ ...summary(b), config: b.config, returns: b.phase === null ? null : fakeSeries(b) })) }),
     accounts: () =>
