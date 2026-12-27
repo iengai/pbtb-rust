@@ -265,7 +265,8 @@ Bucket: {project}-{env}-bot-configs
 - `{user_id}/{bot_id}/engine_state.json` — a self-built engine bot's paper
   account (`engine/crates/engine-live`): the engine's `Account`, the resting
   orders, how far the 1h decisions, 1m matching and funding payments have
-  got, and the net funding paid, saved after
+  got, the net funding paid, and under `squeeze_guard.release` the jumps
+  it defers and the symbols a release opened, saved after
   every pass and read back when the task restarts. Deleting the bot leaves it
   behind. Each funding settlement is also a row of `engine_funding/`
   (`{ts, symbol, side, qty, price, rate, paid}`), which is what the trade
@@ -290,16 +291,29 @@ Bucket: {project}-{env}-bot-configs
   bars, and `index_discount`, `index_discount_now`, `oi_rise_30m`,
   `oi_rise_240m` where the bot has seen them, and under `squeeze_guard`
   `squeeze_flagged` (when true, refused as `squeeze` unless an earlier rule
-  refused it)) or `due` (whether it opened; under `max_runup` judged again, with
-  `runup_low` and `refused` `runup`), or, on paper, once per
+  refused it) and `oi_source` (per boundary of the rises, `snapshots` or
+  `history`)) or `due` (whether it opened; under `max_runup` judged again, with
+  `runup_low` and `refused` `runup`; for a trigger whose rises lacked a
+  boundary, the rises filled from the open-interest history, `oi_source`,
+  `squeeze_flagged` and `refused` `squeeze`), or, on paper under
+  `squeeze_guard.release`, `defer` (a flagged trigger held back:
+  `deferred_ts`, `deferred_price` and the guard's read), `release` (the
+  settlement in `settlement_ts` / `funding_rate`, `lag_seconds`,
+  `wait_hours`, `since_deferred`, `late`, the run-up low and `runup_hours`,
+  `index_discount_now`, the rises, `positions` held before it, `opened`, and
+  in `refused` why not: a rule, `held`, `pending`, `listed`, `runup_unknown`,
+  `not_taken` (slots, exposure or cooldown) or `missed`; `price` 0 and no quote for a symbol
+  without a ticker) or `expire` (`deferred_ts`, `deferred_price`,
+  `wait_hours`; no quote); or, on paper, once per
   position per run, `stop` (the snapshot that reached the resting stop, with its
   trigger in `stop`) or `time_limit`; each with the price and the ticker's
   best bid and ask. For comparing the bot with a
   replay of the same trades; nothing reads it back.
 - `{user_id}/{bot_id}/engine_fills/<YYYY-MM-DD>.jsonl` — that bot's fills of
   one UTC day, one JSON object per line in the backtest report's `Fill`
-  shape (`ts, symbol, side, order_side, qty, price, fee, reason`), for
-  reconciling paper against a backtest of the same period. The console's
+  shape (`ts, symbol, side, order_side, qty, price, fee, reason`), and
+  `released: true` on the fills of a position a `squeeze_guard.release`
+  opened, for reconciling paper against a backtest of the same period. The console's
   trade history replays the whole log from an empty account to give each
   fill its PnL, so a log that outlives its account misprices what follows.
 - `{user_id}/{bot_id}/engine_live_state.json` and `engine_live_fills/` — a

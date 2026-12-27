@@ -238,6 +238,29 @@ impl BybitPublic {
         Ok(out)
     }
 
+    /// The 5-minute open-interest history `(ts, open interest)` with
+    /// `from <= ts <= to`, oldest first; one page of up to 200 rows.
+    pub async fn open_interest(
+        &self,
+        symbol: &str,
+        from: Ms,
+        to: Ms,
+    ) -> Result<Vec<(Ms, f64)>, PortError> {
+        let q = [
+            ("category", "linear".to_string()),
+            ("symbol", symbol.to_string()),
+            ("intervalTime", "5min".to_string()),
+            ("startTime", from.to_string()),
+            ("endTime", to.to_string()),
+            ("limit", "200".to_string()),
+        ];
+        let mut rows = parse_open_interest(&self.get("/v5/market/open-interest", &q).await?);
+        rows.retain(|r| r.0 >= from && r.0 <= to);
+        rows.sort_by_key(|r| r.0);
+        rows.dedup_by_key(|r| r.0);
+        Ok(rows)
+    }
+
     /// Last traded price of every linear contract.
     pub async fn prices(&self) -> Result<BTreeMap<String, f64>, PortError> {
         let result = self
@@ -290,6 +313,18 @@ fn parse_funding(result: &Value) -> Vec<(Ms, f64)> {
         .filter_map(|r| {
             let ts = r["fundingRateTimestamp"].as_str()?.parse().ok()?;
             Some((ts, num(&r["fundingRate"])?))
+        })
+        .collect()
+}
+
+fn parse_open_interest(result: &Value) -> Vec<(Ms, f64)> {
+    result["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let ts = r["timestamp"].as_str()?.parse().ok()?;
+            Some((ts, num(&r["openInterest"])?))
         })
         .collect()
 }
@@ -412,6 +447,16 @@ mod tests {
         );
         assert_eq!(got[1].turnover, 25.0);
         assert_eq!(got[1].close, 2.5);
+    }
+
+    #[test]
+    fn open_interest_rows_parse_and_skip_malformed() {
+        let v = serde_json::json!({"list": [
+            {"openInterest": "1234.5", "timestamp": "1700000100000"},
+            {"openInterest": "x", "timestamp": "1700000400000"},
+            {"timestamp": "1700000700000"}
+        ]});
+        assert_eq!(parse_open_interest(&v), vec![(1_700_000_100_000, 1234.5)]);
     }
 
     #[test]

@@ -246,15 +246,29 @@ pub struct SpikeEntry {
 /// `max_index_discount` (a fraction) under the index price last seen before
 /// the trigger's minute, and, with `min_oi_rise_30m`, the open
 /// interest at the trigger's 5-minute boundary at least that fraction above
-/// its value 30 minutes earlier. A value the bot has not seen yet (after a
-/// start) does not refuse. Live and paper only: the backtest has no index or
-/// open interest history.
+/// its value 30 minutes earlier. An open-interest boundary the bot did not
+/// see is read from the exchange's history before the jump comes due; a
+/// value still missing does not refuse. Live and paper only: the backtest
+/// has no index or open interest history.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SqueezeGuard {
     pub max_index_discount: f64,
     #[serde(default)]
     pub min_oi_rise_30m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<SqueezeRelease>,
+}
+
+/// Defers a flagged jump instead of refusing it: the symbol opens at the
+/// first funding settlement after the trigger whose rate is at least
+/// `min_funding`, if every entry rule but the guard passes then, and is
+/// dropped after `max_wait_hours` without one. Paper only.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SqueezeRelease {
+    pub min_funding: f64,
+    pub max_wait_hours: f64,
 }
 
 /// Skips a jump whose price stands `limit` (a fraction) or more above the
@@ -881,6 +895,14 @@ impl StrategyConfig {
             }) {
                 return err(
                     "entry.spike.squeeze_guard needs max_index_discount in (0, 1) and a finite min_oi_rise_30m",
+                );
+            }
+            if s.squeeze_guard
+                .and_then(|g| g.release)
+                .is_some_and(|r| !(r.min_funding.is_finite() && positive(r.max_wait_hours)))
+            {
+                return err(
+                    "entry.spike.squeeze_guard.release needs a finite min_funding and max_wait_hours > 0",
                 );
             }
         }

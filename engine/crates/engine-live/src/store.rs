@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use engine_core::domain::account::Account;
 use engine_core::domain::market::{Ms, Side};
 use engine_core::domain::order::Order;
-use engine_core::domain::spike::SymbolFacts;
+use engine_core::domain::spike::{Deferred, SymbolFacts};
 use serde::{Deserialize, Serialize};
 
 /// The paper account between tasks.
@@ -44,6 +44,14 @@ pub struct PaperState {
     /// yet; a row may be written twice, and its reader counts it once.
     #[serde(default)]
     pub funding_unlogged: Vec<FundingRow>,
+    /// Under `squeeze_guard.release`, the symbols whose flagged jump waits
+    /// for its release.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deferred: BTreeMap<String, Deferred>,
+    /// Held symbols whose position a release opened; their fills carry a
+    /// mark.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub released: BTreeSet<String>,
 }
 
 impl PaperState {
@@ -61,6 +69,8 @@ impl PaperState {
             funding_since_ms: now,
             funding_paid: 0.0,
             funding_unlogged: Vec::new(),
+            deferred: BTreeMap::new(),
+            released: BTreeSet::new(),
         }
     }
 

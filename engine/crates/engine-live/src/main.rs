@@ -228,6 +228,31 @@ async fn feed_hours(market: &BybitPublic, trader: &mut impl HourSink, from: Ms, 
     }
 }
 
+/// Records paper fills as `record` does, each with `released: true` when a
+/// release opened its position.
+async fn record_paper(store: &dyn ObjectStore, state: &mut PaperState, fills: &[Fill]) {
+    #[derive(serde::Serialize)]
+    struct Marked<'a> {
+        #[serde(flatten)]
+        fill: &'a Fill,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        released: bool,
+    }
+    let rows: Vec<Marked> = fills
+        .iter()
+        .map(|f| Marked {
+            fill: f,
+            released: state.released.contains(&f.symbol),
+        })
+        .collect();
+    for r in &rows {
+        tracing::info!(fill = %serde_json::to_string(r).unwrap_or_default(), "[fill]");
+    }
+    append_lines(store, store::FILLS_LOG, &rows, |r| r.fill.ts).await;
+    let held = &state.account.positions;
+    state.released.retain(|s| held.contains_key(s));
+}
+
 /// One fill per line, the backtest report's `Fill` shape, on stdout and in
 /// the day's object in the store.
 async fn record(store: &dyn ObjectStore, log: &str, fills: &[Fill]) {
@@ -362,14 +387,31 @@ async fn watch_spikes(
                 )
                 .await;
                 trader.held = state.account.positions.keys().cloned().collect();
-                let fills = trader.on_tickers(state, &t, now, tick);
+                let before = state.deferred.clone();
+                let mut fills = trader.on_tickers(state, &t, now, tick);
+                let mut rows = BTreeMap::new();
+                for (s, from) in trader.deferred_reads(state, now) {
+                    let read = market.funding(&s, from, now);
+                    match tokio::time::timeout(Duration::from_secs(5), read).await {
+                        Ok(Ok(r)) => {
+                            rows.insert(s, r);
+                        }
+                        Ok(Err(e)) => tracing::warn!("funding history {s}: {e}"),
+                        Err(_) => tracing::warn!("funding history {s}: too slow"),
+                    }
+                }
+                fills.extend(trader.on_deferred(state, &t, &rows, now));
                 if !fills.is_empty() {
-                    record(store, store::FILLS_LOG, &fills).await;
+                    record_paper(store, state, &fills).await;
+                }
+                if !fills.is_empty() || state.deferred != before {
                     save(store, state).await;
                 }
                 let events = std::mem::take(&mut trader.desk.log);
                 append_lines(store, store::SPIKES_LOG, &events, |e| e.ts).await;
-                spike_feed::read_late_runup(market, &mut trader.desk, &spec, now).await;
+                let deferred: Vec<String> = state.deferred.keys().cloned().collect();
+                spike_feed::read_late_runup(market, &mut trader.desk, &spec, &deferred, now).await;
+                spike_feed::read_oi_history(market, &mut trader.desk, &spec).await;
             }
             Err(e) => tracing::warn!("tickers: {e}"),
         }
@@ -410,6 +452,10 @@ async fn main() {
     let cfg = envelope::parse_config(&inputs.config).unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
     let balance = match envelope::parse_mode(&inputs.keys, &cfg.user) {
         Ok(Mode::Paper { balance }) => balance,
+        Ok(Mode::Live { .. }) if envelope::paper_only(&cfg.strategy).is_some() => fail(
+            EXIT_BAD_CONFIG,
+            envelope::paper_only(&cfg.strategy).unwrap_or_default(),
+        ),
         Ok(Mode::Live { key, secret }) => match cfg.real_money {
             Some(terms) => live_loop::run(cfg, terms, key, secret, inputs.store).await,
             None => fail(
@@ -445,6 +491,7 @@ async fn main() {
     let market = BybitPublic::new(BASE_URL).unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
     let warmup = i64::from(cfg.paper.warmup_hours) * HOUR_MS;
     let mut trader = PaperTrader::new(cfg.strategy, cfg.paper);
+    trader.started_ms = now_ms();
     trader.held = state.account.positions.keys().cloned().collect();
     if trader.cfg.entry.spike.is_some() {
         spike_feed::load_facts(store, &mut trader.desk).await;
@@ -500,7 +547,7 @@ async fn main() {
                     let fills = trader.on_minute_bars(&mut state, &bars);
                     matched_to = to;
                     state.matched_through_ms = to - MINUTE_MS;
-                    record(store, store::FILLS_LOG, &fills).await;
+                    record_paper(store, &mut state, &fills).await;
                     save(store, &state).await;
                 }
                 None => tracing::warn!(from = matched_to, to, "1m window incomplete; retrying"),
@@ -530,7 +577,7 @@ async fn main() {
             let now = now_ms();
             let placed = (now.div_euclid(MINUTE_MS) + 1) * MINUTE_MS;
             let fills = trader.on_hour(&mut state, hour, &tickers, placed, now);
-            record(store, store::FILLS_LOG, &fills).await;
+            record_paper(store, &mut state, &fills).await;
             save(store, &state).await;
             // After the save: a row never tells of a payment the account lost.
             let rows = &state.funding_unlogged;
@@ -553,7 +600,7 @@ async fn main() {
             );
             if equity <= trader.maintenance_margin(&state) {
                 let fills = trader.liquidate(&mut state, now_ms());
-                record(store, store::FILLS_LOG, &fills).await;
+                record_paper(store, &mut state, &fills).await;
                 save(store, &state).await;
                 fail(
                     EXIT_PAPER_LIQUIDATED,

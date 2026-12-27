@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use engine_core::domain::market::{MINUTE_MS, Ms};
 use engine_core::domain::spike::{
-    RunupLows, SpikeWatch, SqueezeMarks, SqueezeRead, SymbolFacts, Ticker, Trigger, refusal,
-    squeeze_flagged,
+    OiSource, RunupLows, SpikeWatch, SqueezeMarks, SqueezeRead, SymbolFacts, Ticker, Trigger,
+    refusal, squeeze_flagged,
 };
 use engine_core::domain::strategy::SpikeEntry;
 
@@ -17,7 +17,9 @@ use engine_core::domain::strategy::SpikeEntry;
 /// discounts and open-interest rises (also without `squeeze_guard`), and why
 /// it was refused (the
 /// first rule failed, `held`, `pending` or `squeeze`), or a jump whose delay
-/// ran out (`due`), with whether it opened. Bid and ask are the ticker's
+/// ran out (`due`), with whether it opened. Under `squeeze_guard.release`,
+/// also a flagged jump held back (`defer`), its release (`release`) or the
+/// end of its wait (`expire`, with no quote). Bid and ask are the ticker's
 /// best.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct SpikeEvent {
@@ -46,39 +48,84 @@ pub struct SpikeEvent {
     /// `stop`: the resting stop's trigger the snapshot reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<f64>,
-    /// Under `max_runup`, at `trigger` and `due`: the symbol's low over its
+    /// Under `max_runup`, at `trigger`, `due` and `release`: the symbol's low over its
     /// span before the trigger's minute.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_low: Option<f64>,
-    /// `trigger` under `max_runup`: whether that low took the symbol's hour
-    /// bars (`false`: only the snapshots since the start; the hour bars are
-    /// read before the trigger comes due, and `due` judges it again).
+    /// `trigger` and `release` under `max_runup`: whether that low took the
+    /// symbol's hour bars (`false`: only the snapshots since the start; the
+    /// hour bars are read before the trigger comes due, and `due` judges it
+    /// again; a release without them is dropped as `runup_unknown`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_hours: Option<bool>,
-    /// `trigger`: price over the index last seen before the trigger's
+    /// `trigger` and `defer`: price over the index last seen before the trigger's
     /// minute, - 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_discount: Option<f64>,
-    /// `trigger`: price over the snapshot's own index, - 1.
+    /// `trigger` and `release`: price over the snapshot's own index, - 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_discount_now: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oi_rise_30m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oi_rise_240m: Option<f64>,
+    /// Where each open-interest boundary of the rises came from: the bot's
+    /// snapshots or the exchange's history.
+    #[serde(skip_serializing_if = "OiSource::is_empty")]
+    pub oi_source: OiSource,
     /// `trigger`, under `squeeze_guard`: whether it flags the jump (it is
-    /// then refused as `squeeze` unless an earlier rule refused it).
+    /// then refused as `squeeze` unless an earlier rule refused it). `due`,
+    /// for a jump whose rises lacked a boundary at the trigger: whether the
+    /// guard flags it on the boundaries read since from the history.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub squeeze_flagged: Option<bool>,
+    /// `defer`, `release` and `expire`: the deferred trigger's time and
+    /// price; `release` and `expire`, the hours since it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferred_ts: Option<Ms>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferred_price: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_hours: Option<f64>,
+    /// `release`: the settlement that released it, its rate, how long after
+    /// it the bot saw it, the price over the deferred price - 1, and whether
+    /// the settlement fell before this run's start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settlement_ts: Option<Ms>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub funding_rate: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lag_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since_deferred: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late: Option<bool>,
+    /// `release`: the positions held before it opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub positions: Option<usize>,
+}
+
+/// A jump `squeeze_guard` flagged that every other rule let through: its
+/// symbol, trigger time and price, and the guard's read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flagged {
+    pub symbol: String,
+    pub ts: Ms,
+    pub price: f64,
+    pub read: SqueezeRead,
 }
 
 /// A jump whose delay ran out at this snapshot, on a listed symbol:
-/// `refused` when `max_runup`, judged again, refuses it now.
+/// `refused` by `max_runup` judged again (`runup`), or by `squeeze_guard`
+/// on the open-interest boundaries the history filled in (`squeeze`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Due {
     pub symbol: String,
     pub runup_low: Option<f64>,
-    pub refused: bool,
+    pub refused: Option<&'static str>,
+    /// The guard's read at the trigger with the boundaries filled since;
+    /// set only when the trigger's lacked one.
+    pub squeeze: Option<(SqueezeRead, bool)>,
 }
 
 #[derive(Debug, Default)]
@@ -91,6 +138,13 @@ pub struct SpikeDesk {
     /// The index and open interest `squeeze_guard` reads, kept with or
     /// without one so the log has them.
     pub squeeze: SqueezeMarks,
+    /// Under `squeeze_guard`, the read of each pending jump whose rises
+    /// lacked an open-interest boundary, and whether the history was asked
+    /// for it.
+    pub squeeze_missing: BTreeMap<String, (SqueezeRead, bool)>,
+    /// Under `squeeze_guard.release`, the jumps the guard refused since the
+    /// caller last took them.
+    pub flagged: Vec<Flagged>,
     /// What the watch saw and did, for the caller to keep and clear.
     pub log: Vec<SpikeEvent>,
 }
@@ -115,6 +169,7 @@ impl SpikeDesk {
             }
         }
         self.squeeze.observe(now, listed);
+        let release = spec.squeeze_guard.is_some_and(|g| g.release.is_some());
         for t in self.watch.observe(spec, now, mark, listed) {
             let tk = listed[&t.symbol];
             let runup_low = spec
@@ -131,6 +186,14 @@ impl SpikeDesk {
                     .or(flagged.and_then(|f| f.then_some("squeeze")))
             };
             let f = self.facts.get(&t.symbol);
+            if refused == Some("squeeze") && release {
+                self.flagged.push(Flagged {
+                    symbol: t.symbol.clone(),
+                    ts: now,
+                    price: tk.price,
+                    read: sq,
+                });
+            }
             self.log.push(SpikeEvent {
                 ts: now,
                 symbol: t.symbol.clone(),
@@ -145,17 +208,22 @@ impl SpikeDesk {
                 circ_ratio: f.and_then(|f| f.circ_ratio),
                 circ_fd: f.and_then(|f| f.circ_fd),
                 refused,
-                opened: None,
-                stop: None,
                 runup_low,
                 runup_hours: spec.max_runup.map(|_| self.runup.has_hours(&t.symbol)),
                 index_discount: sq.discount,
                 index_discount_now: sq.discount_now,
                 oi_rise_30m: sq.oi_rise_30m,
                 oi_rise_240m: sq.oi_rise_240m,
+                oi_source: flagged.map(|_| sq.oi_source).unwrap_or_default(),
                 squeeze_flagged: flagged,
+                ..SpikeEvent::default()
             });
             if refused.is_none() {
+                if spec.squeeze_guard.is_some()
+                    && !self.squeeze.missing_oi(&t.symbol, t.ts).is_empty()
+                {
+                    self.squeeze_missing.insert(t.symbol.clone(), (sq, false));
+                }
                 self.pending.push(Trigger { runup_low, ..t });
             }
         }
@@ -163,9 +231,24 @@ impl SpikeDesk {
             .into_iter()
             .partition(|t| t.due <= mark);
         self.pending = wait;
-        due.into_iter()
-            .filter(|t| listed.contains_key(&t.symbol))
+        let pending_due = due.clone();
+        let due: Vec<(Trigger, Option<(SqueezeRead, bool)>)> = due
+            .into_iter()
             .map(|t| {
+                let missing = self.squeeze_missing.remove(&t.symbol).map(|(r, _)| r);
+                let sq = missing.zip(spec.squeeze_guard).map(|(mut r, g)| {
+                    (r.oi_rise_30m, r.oi_rise_240m, r.oi_source) =
+                        self.squeeze.oi_rises_at(&t.symbol, t.ts);
+                    (r, squeeze_flagged(&g, &r))
+                });
+                (t, sq)
+            })
+            .collect();
+        let due: Vec<Due> = due
+            .into_iter()
+            .filter(|(t, _)| listed.contains_key(&t.symbol))
+            .map(|(t, squeeze)| {
+                let flagged = squeeze.is_some_and(|s| s.1).then_some("squeeze");
                 // `max_runup` again, with what arrived since the trigger
                 // (the hour bars of a symbol that had none); the trigger's
                 // own low stands for minutes a roll since has folded into an
@@ -174,7 +257,8 @@ impl SpikeDesk {
                     return Due {
                         symbol: t.symbol,
                         runup_low: None,
-                        refused: false,
+                        refused: flagged,
+                        squeeze,
                     };
                 };
                 let minute = t.ts.div_euclid(MINUTE_MS) * MINUTE_MS;
@@ -185,12 +269,48 @@ impl SpikeDesk {
                     .chain(t.runup_low)
                     .reduce(f64::min);
                 Due {
-                    refused: low.is_some_and(|l| t.price / l - 1.0 >= r.limit),
+                    refused: low
+                        .is_some_and(|l| t.price / l - 1.0 >= r.limit)
+                        .then_some("runup")
+                        .or(flagged),
                     symbol: t.symbol,
                     runup_low: low,
+                    squeeze,
                 }
             })
-            .collect()
+            .collect();
+        if release {
+            let at: BTreeMap<&str, &Trigger> =
+                pending_due.iter().map(|t| (t.symbol.as_str(), t)).collect();
+            for d in due.iter().filter(|d| d.refused == Some("squeeze")) {
+                if let (Some(t), Some((read, _))) = (at.get(d.symbol.as_str()), d.squeeze) {
+                    self.flagged.push(Flagged {
+                        symbol: d.symbol.clone(),
+                        ts: t.ts,
+                        price: t.price,
+                        read,
+                    });
+                }
+            }
+        }
+        due
+    }
+
+    /// The pending jumps whose rises lack an open-interest boundary and
+    /// have not had the history asked yet, with the boundaries missing;
+    /// each is marked asked.
+    pub fn ask_oi_history(&mut self) -> Vec<(String, Vec<Ms>)> {
+        let mut out = Vec::new();
+        for t in &self.pending {
+            if let Some(e) = self.squeeze_missing.get_mut(&t.symbol).filter(|e| !e.1) {
+                e.1 = true;
+                let missing = self.squeeze.missing_oi(&t.symbol, t.ts);
+                if !missing.is_empty() {
+                    out.push((t.symbol.clone(), missing));
+                }
+            }
+        }
+        out
     }
 
     /// Logs the `due` jumps at `now`, each with whether it opened.
@@ -203,6 +323,7 @@ impl SpikeDesk {
     ) {
         for d in due {
             let tk = listed[&d.symbol];
+            let sq = d.squeeze.map(|s| s.0).unwrap_or_default();
             self.log.push(SpikeEvent {
                 ts: now,
                 symbol: d.symbol.clone(),
@@ -210,9 +331,13 @@ impl SpikeDesk {
                 price: tk.price,
                 bid: tk.bid,
                 ask: tk.ask,
-                refused: d.refused.then_some("runup"),
+                refused: d.refused,
                 opened: Some(opened(&d.symbol)),
                 runup_low: d.runup_low,
+                oi_rise_30m: sq.oi_rise_30m,
+                oi_rise_240m: sq.oi_rise_240m,
+                oi_source: sq.oi_source,
+                squeeze_flagged: d.squeeze.map(|s| s.1),
                 ..SpikeEvent::default()
             });
         }

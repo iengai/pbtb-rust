@@ -12,7 +12,9 @@ use engine_core::domain::account::{Account, Execution, Position};
 use engine_core::domain::features::FeatureStore;
 use engine_core::domain::market::{Candle, HOUR_MS, Instrument, MINUTE_MS, Ms, OrderSide, Side};
 use engine_core::domain::order::{Order, OrderKind, Plan, Reason};
-use engine_core::domain::spike::Ticker;
+use engine_core::domain::spike::{
+    Deferred, Ticker, next_funding_read, refusal, release_settlement,
+};
 use engine_core::domain::strategy::StrategyConfig;
 use engine_core::ports::{Broker, Fill, PortError};
 use engine_core::usecase::decide::{DecisionInput, decide, entry_trigger, spike_entries};
@@ -159,7 +161,14 @@ pub struct PaperTrader {
     /// the hourly step keeps it. Not saved: after a restart the hour's
     /// price places them.
     fill_placed: BTreeSet<String>,
+    /// When this run began: a release whose settlement fell before it is
+    /// `late`.
+    pub started_ms: Ms,
 }
+
+/// A settlement that fell while the bot was down releases late up to this
+/// long after it, and is missed after.
+const LATE_RELEASE_MS: Ms = HOUR_MS;
 
 impl PaperTrader {
     /// Logs, once per position per run, the first snapshot at which a held symbol
@@ -233,6 +242,7 @@ impl PaperTrader {
             held: BTreeSet::new(),
             exit_seen: BTreeSet::new(),
             fill_placed: BTreeSet::new(),
+            started_ms: 0,
         }
     }
 
@@ -265,12 +275,13 @@ impl PaperTrader {
         self.log_exit_quotes(state, &listed, now);
         let held: BTreeSet<String> = state.account.positions.keys().cloned().collect();
         let due = self.desk.snapshot(&spec, &listed, &held, now, mark);
+        self.defer(state, &listed, now);
         if due.is_empty() {
             return Vec::new();
         }
         let open: Vec<String> = due
             .iter()
-            .filter(|d| !d.refused)
+            .filter(|d| d.refused.is_none())
             .map(|d| d.symbol.clone())
             .collect();
         let fills = self.open_due(state, &listed, &open, now);
@@ -280,6 +291,168 @@ impl PaperTrader {
                 .any(|f| f.symbol == s && f.reason == Reason::Entry)
         };
         self.desk.log_due(&due, &listed, &opened, now);
+        fills
+    }
+
+    /// Under `squeeze_guard.release`, defers each jump the guard refused at
+    /// this snapshot, one per symbol: a symbol already deferred keeps its
+    /// first.
+    fn defer(&mut self, state: &mut PaperState, listed: &BTreeMap<String, Ticker>, now: Ms) {
+        for f in std::mem::take(&mut self.desk.flagged) {
+            if state.deferred.contains_key(&f.symbol) {
+                continue;
+            }
+            let tk = listed.get(&f.symbol).copied().unwrap_or_default();
+            self.desk.log.push(SpikeEvent {
+                ts: now,
+                symbol: f.symbol.clone(),
+                kind: "defer",
+                price: tk.price,
+                bid: tk.bid,
+                ask: tk.ask,
+                deferred_ts: Some(f.ts),
+                deferred_price: Some(f.price),
+                index_discount: f.read.discount,
+                oi_rise_30m: f.read.oi_rise_30m,
+                oi_rise_240m: f.read.oi_rise_240m,
+                oi_source: f.read.oi_source,
+                ..SpikeEvent::default()
+            });
+            state
+                .deferred
+                .insert(f.symbol, Deferred::new(f.ts, f.price, &f.read));
+        }
+    }
+
+    /// The deferred symbols whose funding history is due a read now, each
+    /// with the time after which its settlements count; the next read of
+    /// each is set.
+    pub fn deferred_reads(&self, state: &mut PaperState, now: Ms) -> Vec<(String, Ms)> {
+        let Some(r) = self.release() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (s, d) in &mut state.deferred {
+            if d.next_read <= now {
+                d.next_read = next_funding_read(now).min(d.expires(r.max_wait_hours).max(now + 1));
+                out.push((s.clone(), d.ts));
+            }
+        }
+        out
+    }
+
+    fn release(&self) -> Option<engine_core::domain::strategy::SqueezeRelease> {
+        self.cfg.entry.spike.as_ref()?.squeeze_guard?.release
+    }
+
+    /// Under `squeeze_guard.release`, with `rows` the funding settlements
+    /// read for deferred symbols: a symbol whose release came is judged as
+    /// an entry made now on every rule but the guard and opens at once at
+    /// `tickers`' price, or is dropped; one waiting past `max_wait_hours`
+    /// expires. Either way it is no longer deferred.
+    pub fn on_deferred(
+        &mut self,
+        state: &mut PaperState,
+        tickers: &BTreeMap<String, Ticker>,
+        rows: &BTreeMap<String, Vec<(Ms, f64)>>,
+        now: Ms,
+    ) -> Vec<Fill> {
+        let (Some(spec), Some(rel)) = (self.cfg.entry.spike.clone(), self.release()) else {
+            return Vec::new();
+        };
+        let mut fills = Vec::new();
+        let symbols: Vec<String> = state.deferred.keys().cloned().collect();
+        for s in symbols {
+            let d = state.deferred[&s].clone();
+            let expires = d.expires(rel.max_wait_hours);
+            let release = rows
+                .get(&s)
+                .and_then(|r| release_settlement(r, d.ts, rel.min_funding))
+                .filter(|x| x.0 <= expires);
+            let wait_hours = Some((now - d.ts) as f64 / HOUR_MS as f64);
+            let Some((at, rate)) = release else {
+                if now >= expires {
+                    state.deferred.remove(&s);
+                    self.desk.log.push(SpikeEvent {
+                        ts: now,
+                        symbol: s,
+                        kind: "expire",
+                        deferred_ts: Some(d.ts),
+                        deferred_price: Some(d.price),
+                        wait_hours,
+                        ..SpikeEvent::default()
+                    });
+                }
+                continue;
+            };
+            state.deferred.remove(&s);
+            let late = at < self.started_ms;
+            let tk = tickers.get(&s).copied().filter(|_| self.is_listed(&s));
+            let minute = now.div_euclid(MINUTE_MS) * MINUTE_MS;
+            let runup_low = spec
+                .max_runup
+                .and_then(|r| self.desk.runup.low_before(&s, minute, r.span()));
+            let hours = spec.max_runup.map(|_| self.desk.runup.has_hours(&s));
+            let positions = state.account.positions.len();
+            let mut refused = if late && now - at > LATE_RELEASE_MS {
+                Some("missed")
+            } else if hours == Some(false) {
+                Some("runup_unknown")
+            } else if let Some(tk) = tk {
+                if state.account.positions.contains_key(&s) {
+                    Some("held")
+                } else if self.desk.pending.iter().any(|p| p.symbol == s) {
+                    Some("pending")
+                } else {
+                    refusal(&spec, &tk, tk.price, runup_low, self.desk.facts.get(&s))
+                }
+            } else {
+                Some("listed")
+            };
+            let mut opened = false;
+            if let (None, Some(tk)) = (refused, tk) {
+                let one = BTreeMap::from([(s.clone(), tk)]);
+                let got = self.open_due(state, &one, std::slice::from_ref(&s), now);
+                opened = got
+                    .iter()
+                    .any(|f| f.symbol == s && f.reason == Reason::Entry);
+                if opened {
+                    state.released.insert(s.clone());
+                } else {
+                    refused = Some("not_taken");
+                }
+                fills.extend(got);
+            }
+            let tk = tk.unwrap_or_default();
+            let sq = self.desk.squeeze.read(&s, now, &tk);
+            self.desk.log.push(SpikeEvent {
+                ts: now,
+                symbol: s,
+                kind: "release",
+                price: tk.price,
+                bid: tk.bid,
+                ask: tk.ask,
+                change_24h: Some(tk.change_24h),
+                refused,
+                opened: Some(opened),
+                runup_low,
+                runup_hours: hours,
+                positions: Some(positions),
+                index_discount_now: sq.discount_now,
+                oi_rise_30m: sq.oi_rise_30m,
+                oi_rise_240m: sq.oi_rise_240m,
+                oi_source: sq.oi_source,
+                deferred_ts: Some(d.ts),
+                deferred_price: Some(d.price),
+                wait_hours,
+                settlement_ts: Some(at),
+                funding_rate: Some(rate),
+                lag_seconds: Some((now - at) as f64 / 1000.0),
+                since_deferred: (tk.price > 0.0).then(|| tk.price / d.price - 1.0),
+                late: Some(late),
+                ..SpikeEvent::default()
+            });
+        }
         fills
     }
 
@@ -1942,6 +2115,7 @@ mod tests {
                 s.squeeze_guard = guarded.then_some(engine_core::domain::strategy::SqueezeGuard {
                     max_index_discount: 0.05,
                     min_oi_rise_30m: None,
+                    release: None,
                 });
             }
             let mut state = PaperState::new(100.0, 0);
@@ -1960,6 +2134,306 @@ mod tests {
             t.on_tickers(&mut state, &quotes(1.25), now + 3_000, now + 3_000);
             let fills = t.on_tickers(&mut state, &quotes(1.3), now + 6_000, now + 6_000);
             assert_eq!(fills.len(), usize::from(!guarded));
+        }
+    }
+
+    fn release_trader() -> PaperTrader {
+        let mut t = spike_trader();
+        if let Some(s) = t.cfg.entry.spike.as_mut() {
+            s.squeeze_guard = Some(engine_core::domain::strategy::SqueezeGuard {
+                max_index_discount: 0.05,
+                min_oi_rise_30m: None,
+                release: Some(engine_core::domain::strategy::SqueezeRelease {
+                    min_funding: -0.0005,
+                    max_wait_hours: 24.0,
+                }),
+            });
+        }
+        t
+    }
+
+    fn guarded_quotes(price: f64) -> BTreeMap<String, Ticker> {
+        BTreeMap::from([(
+            "A".to_string(),
+            Ticker {
+                price,
+                index: Some(1.3),
+                open_interest: Some(1000.0),
+                ..Ticker::default()
+            },
+        )])
+    }
+
+    /// Ten minutes of quiet snapshots, then a jump the guard flags; returns
+    /// the trigger's time.
+    fn defer_a(t: &mut PaperTrader, state: &mut PaperState) -> Ms {
+        let mut now = 0;
+        while now <= 600_000 {
+            t.on_tickers(state, &guarded_quotes(1.0), now, now);
+            now += 3_000;
+        }
+        t.on_tickers(state, &guarded_quotes(1.2), now, now);
+        t.on_tickers(state, &guarded_quotes(1.25), now + 3_000, now + 3_000);
+        t.on_tickers(state, &guarded_quotes(1.3), now + 6_000, now + 6_000);
+        now
+    }
+
+    #[test]
+    fn a_released_jump_opens_at_the_first_settlement_back_at_the_rate() {
+        let mut t = release_trader();
+        let mut state = PaperState::new(100.0, 0);
+        let t0 = defer_a(&mut t, &mut state);
+        let kinds: Vec<(&str, Option<&str>)> =
+            t.desk.log.iter().map(|e| (e.kind, e.refused)).collect();
+        assert_eq!(kinds, vec![("trigger", Some("squeeze")), ("defer", None)]);
+        assert!(state.account.positions.is_empty());
+        let d = state.deferred["A"].clone();
+        assert_eq!((d.ts, d.price), (t0, 1.2));
+        // Nothing to read before a minute past the next hour.
+        assert!(t.deferred_reads(&mut state, t0 + 10_000).is_empty());
+        let h = HOUR_MS;
+        assert_eq!(
+            t.deferred_reads(&mut state, h + MINUTE_MS),
+            vec![("A".to_string(), t0)]
+        );
+        assert!(
+            t.deferred_reads(&mut state, h + MINUTE_MS + 1).is_empty(),
+            "once per read time"
+        );
+        // A negative settlement keeps it waiting.
+        let q = guarded_quotes(1.1);
+        let rows = BTreeMap::from([("A".to_string(), vec![(h, -0.002)])]);
+        assert!(
+            t.on_deferred(&mut state, &q, &rows, h + MINUTE_MS)
+                .is_empty()
+        );
+        assert!(state.deferred.contains_key("A"));
+        // The next is back at the rate; it was published late and read 30
+        // minutes after it.
+        let rows = BTreeMap::from([("A".to_string(), vec![(h, -0.002), (2 * h, -0.0001)])]);
+        let now = 2 * h + 30 * MINUTE_MS;
+        let fills = t.on_deferred(&mut state, &q, &rows, now);
+        assert!(
+            fills
+                .iter()
+                .any(|f| f.symbol == "A" && f.reason == Reason::Entry && f.ts == now)
+        );
+        assert!(state.deferred.is_empty());
+        assert!(state.released.contains("A"));
+        let e = t.desk.log.last().unwrap();
+        assert_eq!(
+            (e.kind, e.opened, e.refused, e.late),
+            ("release", Some(true), None, Some(false))
+        );
+        assert_eq!(
+            (e.deferred_ts, e.settlement_ts, e.funding_rate),
+            (Some(t0), Some(2 * h), Some(-0.0001))
+        );
+        assert_eq!(e.lag_seconds, Some(1800.0));
+        assert!((e.since_deferred.unwrap() - (1.1 / 1.2 - 1.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_deferred_jump_is_dropped_without_a_second_try_and_one_waits_per_symbol() {
+        let mut t = release_trader();
+        let mut state = PaperState::new(100.0, 0);
+        let t0 = defer_a(&mut t, &mut state);
+        // A second flagged jump of the same symbol changes nothing.
+        t.desk.flagged.push(crate::spike_desk::Flagged {
+            symbol: "A".into(),
+            ts: t0 + 60_000,
+            price: 2.0,
+            read: engine_core::domain::spike::SqueezeRead::default(),
+        });
+        t.defer(&mut state, &guarded_quotes(2.0), t0 + 60_000);
+        assert_eq!(state.deferred["A"].ts, t0);
+        assert_eq!(t.desk.log.iter().filter(|e| e.kind == "defer").count(), 1);
+        // At the release the symbol is held: dropped.
+        state.account.apply_fill(
+            "A",
+            &Execution {
+                side: Side::Short,
+                order_side: OrderSide::Sell,
+                qty: 1.0,
+                price: 1.0,
+                fee: 0.0,
+                ts: t0 + 1_000,
+            },
+        );
+        let h = HOUR_MS;
+        let rows = BTreeMap::from([("A".to_string(), vec![(h, 0.0001)])]);
+        let fills = t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, h + MINUTE_MS);
+        assert!(fills.is_empty());
+        let e = t.desk.log.last().unwrap();
+        assert_eq!(
+            (e.kind, e.opened, e.refused),
+            ("release", Some(false), Some("held"))
+        );
+        assert!(state.deferred.is_empty());
+        // A later settlement finds nothing deferred.
+        state.account.positions.clear();
+        let rows = BTreeMap::from([("A".to_string(), vec![(h, 0.0001), (2 * h, 0.0001)])]);
+        assert!(
+            t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, 2 * h + MINUTE_MS)
+                .is_empty()
+        );
+        assert_eq!(t.desk.log.iter().filter(|e| e.kind == "release").count(), 1);
+    }
+
+    #[test]
+    fn a_release_without_the_symbols_hour_bars_is_dropped_under_max_runup() {
+        for hours in [false, true] {
+            let mut t = release_trader();
+            if let Some(s) = t.cfg.entry.spike.as_mut() {
+                s.max_runup = Some(engine_core::domain::strategy::MaxRunup {
+                    days: 1.0,
+                    limit: 0.5,
+                });
+            }
+            let mut state = PaperState::new(100.0, 0);
+            defer_a(&mut t, &mut state);
+            assert!(state.deferred.contains_key("A"));
+            if hours {
+                t.desk.runup.mark_hours("A");
+            }
+            let h = HOUR_MS;
+            let rows = BTreeMap::from([("A".to_string(), vec![(h, 0.0)])]);
+            let fills = t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, h + MINUTE_MS);
+            let e = t.desk.log.last().unwrap();
+            assert_eq!(
+                (e.kind, e.runup_hours, e.positions),
+                ("release", Some(hours), Some(0))
+            );
+            assert_eq!(e.refused, (!hours).then_some("runup_unknown"));
+            assert_eq!(fills.is_empty(), !hours);
+        }
+    }
+
+    #[test]
+    fn a_deferred_jump_expires_after_its_wait() {
+        let mut t = release_trader();
+        let mut state = PaperState::new(100.0, 0);
+        let t0 = defer_a(&mut t, &mut state);
+        let end = t0 + 24 * HOUR_MS;
+        let rows = BTreeMap::from([("A".to_string(), vec![(HOUR_MS, -0.01)])]);
+        t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, end - 1);
+        assert!(state.deferred.contains_key("A"));
+        // A settlement after the wait does not release it.
+        let rows = BTreeMap::from([("A".to_string(), vec![(end + 1, 0.01)])]);
+        t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, end + 1);
+        assert!(state.deferred.is_empty());
+        let e = t.desk.log.last().unwrap();
+        assert_eq!(
+            (e.kind, e.deferred_ts, e.wait_hours),
+            (
+                "expire",
+                Some(t0),
+                Some((end + 1 - t0) as f64 / HOUR_MS as f64)
+            )
+        );
+        // The reads stop at the end of the wait.
+        let mut t = release_trader();
+        let mut state = PaperState::new(100.0, 0);
+        let t0 = defer_a(&mut t, &mut state);
+        state.deferred.get_mut("A").unwrap().next_read = t0 + 24 * HOUR_MS - 10;
+        t.deferred_reads(&mut state, t0 + 24 * HOUR_MS - 10);
+        assert_eq!(state.deferred["A"].next_read, t0 + 24 * HOUR_MS);
+    }
+
+    #[test]
+    fn deferred_jumps_survive_a_restart_and_a_release_missed_while_down_is_dropped() {
+        let h = HOUR_MS;
+        for (settled, late_ok) in [(9 * h + 30 * MINUTE_MS, true), (8 * h, false)] {
+            let mut t = release_trader();
+            let mut state = PaperState::new(100.0, 0);
+            let t0 = defer_a(&mut t, &mut state);
+            let saved = serde_json::to_string(&state).unwrap();
+            let mut state: PaperState = serde_json::from_str(&saved).unwrap();
+            assert_eq!(state.deferred["A"].ts, t0);
+            // A new run, started at 10h.
+            let mut t = release_trader();
+            t.started_ms = 10 * h;
+            let now = 10 * h + MINUTE_MS;
+            assert_eq!(t.deferred_reads(&mut state, now).len(), 1);
+            let rows = BTreeMap::from([("A".to_string(), vec![(settled, 0.0)])]);
+            let fills = t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, now);
+            let e = t.desk.log.last().unwrap();
+            assert_eq!((e.kind, e.late), ("release", Some(true)));
+            assert_eq!(e.opened, Some(late_ok));
+            assert_eq!(e.refused, (!late_ok).then_some("missed"));
+            assert_eq!(fills.is_empty(), !late_ok);
+        }
+        // A state saved before the release existed reads with nothing deferred.
+        let mut v = serde_json::to_value(PaperState::new(100.0, 0)).unwrap();
+        v.as_object_mut().unwrap().remove("deferred");
+        let s: PaperState = serde_json::from_value(v).unwrap();
+        assert!(s.deferred.is_empty() && s.released.is_empty());
+    }
+
+    #[test]
+    fn a_jump_missing_open_interest_at_its_trigger_is_judged_on_the_history_when_due() {
+        let quotes = |price: f64| {
+            BTreeMap::from([(
+                "A".to_string(),
+                Ticker {
+                    price,
+                    index: Some(1.3),
+                    open_interest: Some(1000.0),
+                    ..Ticker::default()
+                },
+            )])
+        };
+        let min = 60_000;
+        // None: no history read; then rows at the boundary 30 minutes back,
+        // at a neighbouring stamp only, and a zero.
+        for rows in [
+            None,
+            Some(vec![(-20 * min, 900.0)]),
+            Some(vec![(-25 * min, 900.0)]),
+            Some(vec![(-20 * min, 0.0)]),
+        ] {
+            let mut t = spike_trader();
+            if let Some(s) = t.cfg.entry.spike.as_mut() {
+                s.squeeze_guard = Some(engine_core::domain::strategy::SqueezeGuard {
+                    max_index_discount: 0.05,
+                    min_oi_rise_30m: Some(0.03),
+                    release: None,
+                });
+            }
+            let mut state = PaperState::new(100.0, 0);
+            let mut now = 0;
+            while now <= 600_000 {
+                t.on_tickers(&mut state, &quotes(1.0), now, now);
+                now += 3_000;
+            }
+            t.on_tickers(&mut state, &quotes(1.2), now, now);
+            let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+            assert_eq!(
+                (e.oi_rise_30m, e.squeeze_flagged, e.refused),
+                (None, Some(false), None)
+            );
+            let asked = t.desk.ask_oi_history();
+            assert_eq!(asked, vec![("A".to_string(), vec![-230 * min, -20 * min])]);
+            assert!(t.desk.ask_oi_history().is_empty(), "asked once");
+            if let Some(r) = &rows {
+                t.desk.squeeze.fill_oi("A", r);
+            }
+            t.on_tickers(&mut state, &quotes(1.25), now + 3_000, now + 3_000);
+            let fills = t.on_tickers(&mut state, &quotes(1.3), now + 6_000, now + 6_000);
+            let due = t.desk.log.iter().find(|e| e.kind == "due").unwrap();
+            let exact = rows.as_ref().is_some_and(|r| r[0] == (-20 * min, 900.0));
+            assert_eq!(fills.len(), usize::from(!exact));
+            assert_eq!(due.squeeze_flagged, Some(exact));
+            assert_eq!(due.refused, exact.then_some("squeeze"));
+            if exact {
+                assert!((due.oi_rise_30m.unwrap() - (1000.0 / 900.0 - 1.0)).abs() < 1e-12);
+                assert_eq!(
+                    serde_json::to_value(due.oi_source).unwrap(),
+                    serde_json::json!({"at": "snapshots", "before_30m": "history"})
+                );
+            } else {
+                assert_eq!(due.oi_rise_30m, None);
+            }
         }
     }
 
