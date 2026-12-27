@@ -120,18 +120,15 @@ class ConsumerScanTest(unittest.TestCase):
     def test_every_lambda_consumer_has_a_function_name(self):
         lambdas = pbtb_ops.cfg("dev")["lambdas"]
         for short in pbtb_ops.ENGINE_TABLE_CONSUMERS.values():
-            if short is not None:
-                self.assertIn(short, lambdas)
+            self.assertIn(short, lambdas)
 
 
 class MissingTargetsTest(unittest.TestCase):
-    ALL = ("-target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http "
-           "-target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env")
+    ALL = ("-target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http")
 
     def test_the_incident_apply_is_caught(self):
         cmd = ("terraform apply -target='module.passivbot_task[\"9\"]' "
-               "-target=module.lambda_task_state_change_handler -target=module.lambda_telebot_webhook "
-               "-target=aws_ssm_parameter.telebot_base_env")
+               "-target=module.lambda_task_state_change_handler")
         self.assertEqual(engine_consumers.missing_targets(cmd), ["module.lambda_mcp_http"])
 
     def test_a_complete_apply_passes(self):
@@ -140,14 +137,13 @@ class MissingTargetsTest(unittest.TestCase):
 
     def test_one_consumer_alone_drags_the_task_definitions_in(self):
         self.assertEqual(engine_consumers.missing_targets("terraform apply -target=module.lambda_mcp_http"),
-                         ["aws_ssm_parameter.telebot_base_env", "module.lambda_task_state_change_handler",
-                          "module.lambda_telebot_webhook"])
+                         ["module.lambda_task_state_change_handler"])
 
     def test_a_reader_of_a_consumer_drags_the_task_definitions_in(self):
         self.assertIn("aws_lambda_permission.mcp_http_invoke", engine_consumers.dependents())
-        self.assertIn("aws_iam_role_policy.gh_deploy", engine_consumers.dependents())
+        self.assertIn("aws_iam_role_policy.gh_lambda_deploy", engine_consumers.dependents())
         self.assertEqual(len(engine_consumers.missing_targets(
-            "terraform apply -target=aws_lambda_permission.mcp_http_invoke")), 4)
+            "terraform apply -target=aws_lambda_permission.mcp_http_invoke")), 2)
 
     def test_an_apply_of_an_unrelated_block_is_not_concerned(self):
         self.assertEqual(engine_consumers.missing_targets(
@@ -162,8 +158,7 @@ class MissingTargetsTest(unittest.TestCase):
         cmd = ("bash -lc 'cd /app && terraform apply -target=module.lambda_task_state_change_handler "
                "-target=module.passivbot_task'")
         self.assertEqual(engine_consumers.missing_targets(cmd),
-                         ["aws_ssm_parameter.telebot_base_env", "module.lambda_mcp_http",
-                          "module.lambda_telebot_webhook"])
+                         ["module.lambda_mcp_http"])
 
     def test_target_forms(self):
         self.assertEqual(engine_consumers.targets_of(
@@ -192,10 +187,10 @@ class TableFindingsTest(unittest.TestCase):
         self.assertIn("-target=module.lambda_mcp_http", out[0])
 
     def test_missing_and_unknown_keys(self):
-        out = pbtb_ops.table_findings("telebot", f"8rs={ARN}p-v8-rs:5,7={ARN}p:2", self.EXPECTED, "fix")
+        out = pbtb_ops.table_findings("lambda mcp-http", f"8rs={ARN}p-v8-rs:5,7={ARN}p:2", self.EXPECTED, "fix")
         self.assertEqual(len(out), 2)
-        self.assertEqual(pbtb_ops.table_findings("telebot", None, self.EXPECTED, "fix"),
-                         ["telebot has no engine table -> fix"])
+        self.assertEqual(pbtb_ops.table_findings("lambda mcp-http", None, self.EXPECTED, "fix"),
+                         ["lambda mcp-http has no engine table -> fix"])
 
     def test_a_revision_about_to_be_deregistered_is_refused(self):
         table = f"8rs={ARN}p-v8-rs:5,9={ARN}p-v9:3"
@@ -204,12 +199,6 @@ class TableFindingsTest(unittest.TestCase):
         self.assertIn("about to be deregistered", out[0])
         self.assertEqual(pbtb_ops.table_findings("lambda task-state", table, self.EXPECTED, "fix",
                                                  ("p-v9:1",)), [])
-
-    def test_families(self):
-        fams = {"8rs": "p-v8-rs", "9": "p-v9"}
-        self.assertEqual(pbtb_ops.families_findings("b", "9=p-v9,8rs=p-v8-rs", fams, "fix"), [])
-        self.assertEqual(len(pbtb_ops.families_findings("b", "8rs=p-v8-rs", fams, "fix")), 1)
-        self.assertEqual(len(pbtb_ops.families_findings("b", None, fams, "fix")), 1)
 
 
 if __name__ == "__main__":

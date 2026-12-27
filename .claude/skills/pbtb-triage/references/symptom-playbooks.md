@@ -3,75 +3,12 @@
 Each playbook is the shortest path from the symptom to a confirmed cause. Run the
 commands; do not paraphrase them from memory.
 
-## telegram-ref
-
-Telegram replied `❌ Something went wrong while <action>. (ref: 8-hex)`.
-
-1. `python scripts/ops/pbtb_ops.py telebot-logs --grep <ref> --since 2h`
-   → the unredacted `ERROR … ref_id="<ref>"` line and its source chain.
-2. Classify the logged error:
-   - `corrupt persisted record: bot row … did not parse` → a row type the running
-     binary does not know. Check `deploy-audit` for a stale telebot, and whether
-     anyone wrote new row kinds (`config_switch#`, …) recently. Fix = deploy the
-     binary that skips them (`telebot-deploy`), not deleting rows.
-   - `DynamoDB … AccessDenied` / `ValidationException` → IAM or a condition
-     expression; reproduce with `cargo test --test botrepository_test` against
-     dynamodb-local before touching prod.
-   - `ecs run_task failed` → see **bot-not-running**.
-3. `telebot-logs --env-dump` shows the non-secret env the host actually runs
-   with; compare with what the binary version expects (`APP__ECS__TD_PASSIVBOT_BY_ENGINE`
-   since #34).
-
-## telegram-no-reply
-
-The bot answers nothing, or answers some presses and not others. Three of the
-four boundaries involved are outside this codebase, so work outward from the
-client rather than starting at the server.
-
-1. **Was the message ever delivered?** A 🕐 beside the user's message in their
-   screenshot means their Telegram *client* never got it to the server: no
-   update exists, the bot cannot have seen it, and nothing arrives later — which
-   is why this failure produces no backlog. Only ✓✓ messages are the bot's
-   responsibility. Ask which icon the unanswered ones carry **before** opening
-   anything server-side.
-2. **Who serves the bot?** `pbtb_ops.py telegram-webhook status`. A webhook URL
-   means the `telebot-webhook` lambda: read the pending count and last delivery
-   error it prints, then `lambda-logs telebot-webhook` for step 4's INFO lines
-   (a 401 there is a secret mismatch: `lambda-deploy` target=telebot-webhook so
-   the function rereads it, then `telegram-webhook on`).
-   Skip step 3. No URL and a disabled unit means nobody serves it: `on` or `off`.
-3. **Is the container still polling?** Measure the socket, not the log:
-   ```
-   PID=$(docker inspect -f '{{.State.Pid}}' telebot)
-   nsenter -t $PID -n ss -tani | grep -A1 149.154
-   ```
-   A healthy 10s cycle adds exactly ~131 to `bytes_sent` and ~325 to
-   `bytes_received` every 10 seconds; a larger receive means a real update
-   arrived. **Never infer polling from `409 TerminatedByOtherGetUpdates`** — a
-   host-side `getUpdates` against a provably healthy bot produced zero conflicts
-   in three tries, so its absence proves nothing, and its presence is often your
-   own probe's doing. `getUpdates?offset=-1` is not a read: it acknowledges
-   and drops every update queued before it; to peek without consuming, omit
-   the offset (`limit=3&timeout=0`). `getWebhookInfo.pending_update_count`
-   stays 0 for a long-polling bot and says nothing about who is consuming.
-4. **Did an update reach a handler?** `pbtb_ops.py telebot-logs --app` (docker
-   logs) — application logs are NOT in journald, which is what the command
-   reads without `--app`, so that view looks convincingly empty. Every received
-   update is one INFO line from
-   the `middlewares::install` inspector; compare that count against the number
-   of ✓✓ messages the user sent.
-5. **Did a handler wedge?** `with_deadline` logs
-   `handler <name> exceeded 30s and was abandoned`. teloxide processes one
-   chat's updates strictly in order, so a single stuck handler silences the
-   whole bot and looks exactly like a dead process.
-6. Only now suspect the deployment: `deploy-audit`, the image tag, the env.
-
 ## bot-not-running
 
 1. `python scripts/ops/pbtb_ops.py bot-status <bot_id> --memory` — read
    `enabled`, `runtime`, whether a task exists, its family/revision, and ATTENTION.
 2. No task but `runtime=starting` and `enabled=true`: the launch is in flight or
-   the lock is stale. Check `telebot-logs --grep <bot_id>` for the Run and
+   the lock is stale. Check `lambda-logs mcp-http --pattern <bot_id>` for the Run and
    `lambda-logs task-state --pattern <bot_id>`.
 3. Task exists but keeps stopping: read the container log of the LAST stopped
    task (`aws ecs list-tasks --desired-status STOPPED --family <family>` → stream
@@ -94,7 +31,7 @@ sits Enabled · Stopped (or `🛑 Stopping` for ten minutes).
 2. `Failed to load configs` / missing field → **env/binary skew** (see the lambda
    row in the component map). Mitigate by restoring the key the old binary needs
    (`update-function-configuration` with the FULL variable map), then deploy the
-   right binary, then `terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`
+   right binary, then `terraform apply -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http`
    to drop the key.
 3. `SkippedNotEnabled` → the user turned the bot off; correct behaviour.
 4. `SkippedSuperseded` → the row has moved past the stopped task: a duplicate or
@@ -133,14 +70,13 @@ sits Enabled · Stopped (or `🛑 Stopping` for ten minutes).
 
 ## deployed-behind-main
 
-A merge deploys nothing here: `lambda-deploy`, `daily-pnl-snapshot-deploy` and
-`telebot-deploy` are `workflow_dispatch`, and a lambda's env comes from a
+A merge deploys nothing here: `lambda-deploy` and `daily-pnl-snapshot-deploy` are `workflow_dispatch`, and a lambda's env comes from a
 scoped `terraform apply`. Before reading code:
 
 1. `python scripts/ops/pbtb_ops.py deploy-audit` → each lambda's `sha=` and
    `modified=` against the merge time of the commit in question; a modified
    time before the merge is the whole cause (#82).
-2. `gh run list --workflow=lambda-deploy.yml --limit 3` (and the other two)
+2. `gh run list --workflow=lambda-deploy.yml --limit 3` (and the other one)
    → whether anyone dispatched the rollout at all.
 3. If the change was an env key: `aws lambda get-function-configuration
    --function-name <fn> --query Environment` → whether the apply ran; the
@@ -167,6 +103,6 @@ scoped `terraform apply`. Before reading code:
    and the next Stop/Run; it is a bug only if a *fresh* launch landed on the wrong
    family.
 2. `deploy-audit` — the engine table in each launcher lambda (task-state, mcp-http)
-   and on the telebot host must all match the latest revisions; a stale table launches an old revision.
+   must match the latest revisions; a stale table launches an old revision.
 3. Confirm the config itself: `aws s3 cp s3://scalable-cluster-dev-bot-configs/<uid>/<bot>/<bot>.json - | head -c 400`
    → a top-level `engine` object routes to `pbtb<major>`; else `config_version`. No stamp is legal (legacy) and routes by shape.

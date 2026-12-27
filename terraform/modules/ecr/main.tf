@@ -1,4 +1,4 @@
-# ECR repositories for the project's container images (telebot, passivbot, ...).
+# ECR repositories for the project's container images (passivbot, pb-runner).
 # Encryption is left at the AWS default (AES256); add an encryption_configuration
 # block only if a repo needs KMS, to avoid drift on imported repos.
 resource "aws_ecr_repository" "this" {

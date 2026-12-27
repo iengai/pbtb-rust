@@ -129,7 +129,7 @@ How those variables reach the process is environment-specific and external to th
 
 - **Dev Container:** `.devcontainer/docker-compose.yaml` sets them — DynamoDB points at the `dynamodb-local` service, ECS/S3 are non-functional offline stubs, and dummy AWS credentials keep the SDK off real AWS. Set `TELOXIDE_TOKEN` yourself (e.g. `export TELOXIDE_TOKEN=...`).
 - **Host (no container):** export the `APP__*` vars (and `TELOXIDE_TOKEN`) however you prefer — shell, direnv, your own dotenv loader. The repo neither ships nor loads any env file.
-- **Production:** SSM `base-env` (telebot) and Terraform (Lambda) inject them; the images ship only the binary.
+- **Production:** Terraform injects them into each Lambda; the images ship only the binary.
 
 ### Key environment variables
 

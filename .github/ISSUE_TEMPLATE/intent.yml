@@ -44,7 +44,7 @@ body:
         - label: A launch path (must claim the DynamoDB start lock before `RunTask`)
         - label: Tenant rows or `user_id` derivation, or anything that could log `api_key` / `secret_key`
         - label: A row shape in the bots table (readers before writers; see docs/data-model.md)
-        - label: The env a deployed binary reads (coupled telebot / lambda rollout order)
+        - label: The env a deployed binary reads (coupled env / binary rollout order)
   - type: dropdown
     id: autonomy
     attributes:

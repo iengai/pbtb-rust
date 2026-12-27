@@ -53,7 +53,7 @@ variable "nat_instance_type" {
 }
 
 variable "nat_iam_instance_profile" {
-  description = "IAM instance profile name to attach to the NAT instance (e.g. to also run the telebot container). Null = none."
+  description = "IAM instance profile name to attach to the NAT instance. Null = none."
   type        = string
   default     = null
 }
@@ -66,8 +66,7 @@ variable "nat_user_data" {
 
 # ---- Temporary standby NAT (maintenance-window egress) ----
 #
-# The primary NAT is the sole egress for all trading traffic AND the telebot
-# host, so any user_data/AMI change replaces it and blackholes egress for
+# The primary NAT is the sole egress for all trading traffic, so any user_data/AMI change replaces it and blackholes egress for
 # minutes. These three variables let a throwaway NAT carry egress across that
 # window: bring it up, flip the route + EIP onto it, rebuild the primary, flip
 # back, destroy it. See terraform/envs/dev/RUNBOOK.md.
@@ -79,7 +78,7 @@ variable "nat_standby_enabled" {
 }
 
 variable "nat_standby_instance_type" {
-  description = "EC2 instance type for the standby NAT. It only forwards packets (no telebot), so nano is enough."
+  description = "EC2 instance type for the standby NAT. It only forwards packets, so nano is enough."
   type        = string
   default     = "t4g.nano"
 }

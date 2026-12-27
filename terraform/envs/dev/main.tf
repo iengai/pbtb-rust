@@ -37,11 +37,10 @@ module "network" {
   private_subnet_cidrs = var.private_subnet_cidrs
   tags                 = var.common_tags
   # Plain AL2023 arm64 (8 GB root), not the ECS-optimized image: the NAT is
-  # not an ECS host, and telebot's user_data installs docker itself. The ECS
+  # not an ECS host, and its user_data installs docker itself. The ECS
   # image needs a 30 GB root volume (~$2.1/month extra).
   nat_ami = "ami-0d1f72b012ba277f5"
 
-  # Upsize the NAT to t4g.micro and co-locate the telebot container on it.
   nat_instance_type        = var.nat_instance_type
   nat_iam_instance_profile = aws_iam_instance_profile.telebot.name
   nat_user_data            = local.telebot_user_data
@@ -77,20 +76,14 @@ module "task_base" {
   common_tags = var.common_tags
 }
 
-# Container image registries. Both repos pre-exist in AWS and are adopted into
-# state (telebot via `state mv`, passivbot-live via `import`) — never recreated.
+# Container image registries. passivbot-live pre-exists in AWS and is adopted
+# into state (`import`) — never recreated.
 # See terraform/envs/dev/RUNBOOK.md.
 module "ecr" {
   source = "../../modules/ecr"
   tags   = var.common_tags
 
   repositories = {
-    telebot = {
-      name                 = local.telebot_name # scalable-cluster-dev-telebot
-      image_tag_mutability = "MUTABLE"          # deploy re-points :latest
-      scan_on_push         = true
-      force_delete         = true
-    }
     # Internal map key is left as `passivbot_v741` on purpose: it addresses the
     # imported live repo `passivbot-live` (force_delete=false). Renaming the key
     # would plan a destroy/recreate of that repo. The repo name is already
@@ -135,7 +128,7 @@ module "ecr" {
 
 # One task definition per passivbot engine line and runtime (see
 # var.passivbot_engines). A bot is launched on the line its config targets and
-# the runtime it is set to; telebot and the restart lambda both receive the
+# the runtime it is set to; mcp-http and the restart lambda both receive the
 # whole table (local.td_passivbot_by_engine).
 module "passivbot_task" {
   for_each = var.passivbot_engines
@@ -168,11 +161,6 @@ locals {
   # across applies.
   td_passivbot_by_engine = join(",", [
     for key, td in module.passivbot_task : "${key}=${td.task_definition_arn}"
-  ])
-  # "7=<family>,8=<family>,8rs=<family>" -- telebot-deploy resolves each family's
-  # revision from this.
-  passivbot_families = join(",", [
-    for key, td in module.passivbot_task : "${key}=${td.task_definition_family}"
   ])
 }
 
@@ -237,7 +225,7 @@ module "lambda_task_state_change_handler" {
   bot_config_bucket_name = module.s3_bucket.bucket_name
   bot_config_bucket_arn  = "arn:aws:s3:::${module.s3_bucket.bucket_name}"
   # Pass the container name explicitly so the lambda's RunTask override targets
-  # the same container as the task def + telebot (all from one source of truth).
+  # the same container as the task def + mcp-http (all from one source of truth).
   passivbot_container_name    = var.passivbot_container_name
   lambda_code_bucket          = module.lambda_code_bucket.bucket_name
   ecs_task_execution_role_arn = module.task_base.task_execution_role_arn

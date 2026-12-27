@@ -109,22 +109,6 @@ class RefusalTest(unittest.TestCase):
         self.assertEqual(pbtb_ops.ticked_invariants("### Invariants this change comes near\n\n- [ ] A\n"), [])
 
 
-class TelebotPinTest(unittest.TestCase):
-    def test_no_recorded_sha_refuses(self):
-        self.assertIn("--running-sha", pbtb_ops.telebot_pin_problem(None, False, ["c1"], []))
-
-    def test_a_pin_from_after_the_pr_refuses(self):
-        self.assertIn("not an ancestor", pbtb_ops.telebot_pin_problem("a" * 40, False, ["c1"], []))
-
-    def test_only_the_pr_commits_since_the_pin_pass(self):
-        self.assertEqual(pbtb_ops.telebot_pin_problem("a" * 40, True, ["c1", "c0"], ["c1", "c0"]), "")
-
-    def test_another_image_change_since_the_pin_refuses(self):
-        found = pbtb_ops.telebot_pin_problem("a" * 40, True, ["c1"], ["c2", "c1"])
-        self.assertIn("1 other commit", found)
-        self.assertIn("c2", found)
-
-
 class LambdaDriftTest(unittest.TestCase):
     def test_no_later_change_to_the_lambda_passes(self):
         later = [("d1", ["docs/x.md"]), ("d2", ["src/bin/daily_pnl_snapshot/archive.rs"])]
@@ -140,8 +124,8 @@ class LambdaDriftTest(unittest.TestCase):
         found = pbtb_ops.lambda_drift_problem({"mcp_http"}, [("f2", ["src/bin/shared/mcp_deps.rs"])])
         self.assertIn("mcp_http", found)
 
-    def test_the_telebot_composition_root_belongs_to_both_telebot_binaries(self):
-        self.assertEqual(pbtb_ops.binaries_touched(["src/bin/shared/telebot_deps.rs"]), {"telebot", "telebot_webhook"})
+    def test_the_telegram_bot_has_nothing_to_redeploy(self):
+        self.assertEqual(pbtb_ops.binaries_touched(["src/bin/shared/telebot_deps.rs", "src/bin/telebot_webhook/main.rs"]), set())
 
     def test_the_log_parses_into_commits_with_their_files(self):
         log = "\x00aaa\n\nsrc/a.rs\ndocs/b.md\n\x00bbb\n\x00ccc\n\nsrc/bin/mcp_http/main.rs\n"
@@ -153,13 +137,8 @@ class LambdaDriftTest(unittest.TestCase):
 
 
 class PlanTest(unittest.TestCase):
-    def plan(self, files, sha=None) -> str:
-        return "\n".join(pbtb_ops.rollback_plan(pr(files=files), ["c1"], sha))
-
-    def test_telebot_is_pinned_to_the_recorded_sha_never_latest(self):
-        out = self.plan(("src/usecase/runbot.rs",), sha="a" * 40)
-        self.assertIn("telebot-deploy.yml --ref main -f tag=" + "a" * 40, out)
-        self.assertNotIn("tag=latest", out)
+    def plan(self, files) -> str:
+        return "\n".join(pbtb_ops.rollback_plan(pr(files=files), ["c1"]))
 
     def test_a_shared_rust_change_redeploys_every_lambda_after_the_merge(self):
         out = self.plan(("src/usecase/runbot.rs",))
@@ -169,13 +148,11 @@ class PlanTest(unittest.TestCase):
     def test_a_collector_only_change_redeploys_the_collector_only(self):
         out = self.plan(("src/bin/daily_pnl_snapshot/archive.rs",))
         self.assertIn("daily-pnl-snapshot-deploy.yml", out)
-        self.assertNotIn("telebot", out)
         self.assertNotIn("mcp_http", out)
 
     def test_a_builder_or_toolchain_change_redeploys_every_binary(self):
         for f in (".devcontainer/Dockerfile", ".dockerignore", "rust-toolchain.toml"):
-            out = self.plan((f,), sha="a" * 40)
-            self.assertIn("telebot-deploy.yml", out, f)
+            out = self.plan((f,))
             self.assertIn("mcp_http, after the revert merges", out, f)
 
     def test_site_rides_the_push(self):
@@ -185,7 +162,7 @@ class PlanTest(unittest.TestCase):
         self.assertIn("nothing deployed to redeploy", self.plan(("docs/x.md",)))
 
     def test_a_quote_in_the_title_stays_one_argument(self):
-        out = "\n".join(pbtb_ops.rollback_plan(pr(title="docs: the PR's line"), ["c1"], None))
+        out = "\n".join(pbtb_ops.rollback_plan(pr(title="docs: the PR's line"), ["c1"]))
         self.assertIn("git commit -m 'revert: the PR'\"'\"'s line (#7)'", out)
 
     def test_the_subject_drops_the_type_and_fits_72(self):

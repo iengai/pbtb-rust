@@ -81,14 +81,14 @@ variable "passivbot_engines" {
     shared_closes = optional(bool, false)
   }))
 
-  # The keys are parsed verbatim by the telebot and the lambda
+  # The keys are parsed verbatim by the launchers
   # (`EngineTaskDefinitions::parse`); a key outside `<major>[rs]`,
   # `<major>rs-paper` and `pbtb<major>[-paper]` would pass
   # `terraform validate` and only fail at their config load, taking the
   # auto-restart lambda down. Reject it at plan time instead.
   validation {
     condition     = alltrue([for k in keys(var.passivbot_engines) : can(regex("^([0-9]+(rs(-paper)?)?|pbtb[1-9][0-9]*(-paper)?)$", k))])
-    error_message = "passivbot_engines keys must be <major>[rs] (e.g. \"7\", \"8\", \"8rs\"), <major>rs-paper (e.g. \"8rs-paper\") or pbtb<major>[-paper] (e.g. \"pbtb1\", \"pbtb1-paper\"); the telebot and lambda parse the table with exactly that syntax."
+    error_message = "passivbot_engines keys must be <major>[rs] (e.g. \"7\", \"8\", \"8rs\"), <major>rs-paper (e.g. \"8rs-paper\") or pbtb<major>[-paper] (e.g. \"pbtb1\", \"pbtb1-paper\"); the launchers parse the table with exactly that syntax."
   }
 
   validation {
@@ -98,7 +98,7 @@ variable "passivbot_engines" {
 }
 
 variable "passivbot_container_name" {
-  description = "Container name for the passivbot task (must match the RunTask container override used by telebot + lambda)"
+  description = "Container name for the passivbot task (must match the RunTask container override the launchers use)"
   type        = string
   default     = "passivbot-container"
 }
@@ -114,27 +114,9 @@ variable "s3_bucket_name" {
 }
 
 variable "nat_instance_type" {
-  description = "EC2 instance type for the NAT instance (also hosts the telebot container)"
+  description = "EC2 instance type for the NAT instance"
   type        = string
   default     = "t4g.micro"
-}
-
-variable "telebot_image_tag" {
-  description = "Image tag of the telebot image to provision on the NAT instance"
-  type        = string
-  default     = "latest"
-}
-
-variable "telebot_memory" {
-  description = "Hard memory limit for the telebot container (docker --memory / --memory-swap)"
-  type        = string
-  default     = "256m"
-}
-
-variable "site_url" {
-  description = "The web console (APP__TELEGRAM__SITE_URL): where the bot sends a sender no account has bound."
-  type        = string
-  default     = "https://iengai.github.io/pbtb-rust/"
 }
 
 variable "telegram_bot_username" {

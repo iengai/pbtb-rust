@@ -13,7 +13,7 @@ output "app_sg_id" {
 }
 
 output "nat_instance_id" {
-  description = "ID of the primary NAT instance (also the telebot host)"
+  description = "ID of the primary NAT instance"
   value       = aws_instance.nat.id
 }
 

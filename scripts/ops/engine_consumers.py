@@ -1,8 +1,7 @@
 """Which terraform blocks consume the passivbot engine table.
 
 Each launcher holds its own copy of the per-engine task-definition table
-(terraform/envs/dev/main.tf, `local.td_passivbot_by_engine` and
-`local.passivbot_families`). A revision bump registers a new revision and
+(terraform/envs/dev/main.tf, `local.td_passivbot_by_engine`). A revision bump registers a new revision and
 deregisters the old one in the same apply, so an apply that leaves out one
 consumer leaves that launcher pointing at an INACTIVE revision: its next
 RunTask fails with "TaskDefinition is inactive".
@@ -201,8 +200,7 @@ def consumers(env_dir: Path = ENV_DIR) -> set[str]:
 
 def dependents(env_dir: Path = ENV_DIR) -> set[str]:
     """Every block whose apply drags the task definitions in: the consumers and
-    whatever reads them (a lambda permission naming the function, a policy
-    naming the base-env parameter), to a fixed point."""
+    whatever reads them (a lambda permission or a policy naming the function), to a fixed point."""
     parsed = _parse(env_dir)
     tokens = {SOURCE}
     found: set[str] = set()

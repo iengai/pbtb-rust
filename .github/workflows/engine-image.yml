@@ -240,5 +240,5 @@ jobs:
           {
             echo "### Deployable"
             echo "\`$ECR_REPO:$LINE\` now points at \`$SRC\` (commit \`${{ github.sha }}\`)."
-            echo "Bots pick it up on their next start (Stop, then Run in telebot); no terraform apply, no telebot-deploy."
+            echo "Bots pick it up on their next start (Stop, then Run in the web console); no terraform apply."
           } >> "$GITHUB_STEP_SUMMARY"

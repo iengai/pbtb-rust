@@ -20,7 +20,7 @@ their absence against the tool registry rather than trusting review:
   a thing the surface cannot express, not a check that has to catch it.
 - **No tool takes exchange credentials.** A tool argument lands in the model's
   context and in the transcript. That is why there is no `add_bot`: adding a bot
-  means entering keys, which stays on the Telegram bot and the web console. A
+  means entering keys, which stays on the web console. A
   paper bot has no keys (its key is the fixed `paper` and its secret the starting
   balance, [data-model.md](data-model.md)), so `add_paper_bot` adds one from a
   name and a balance alone.
@@ -228,9 +228,7 @@ install -D artifact/bootstrap target/lambda/mcp_http/bootstrap
 # 3. scoped apply — never a blanket one
 terraform -chdir=terraform/envs/dev apply \
   -target=module.lambda_mcp_http \
-  -target=module.lambda_telebot_webhook \
   -target=module.lambda_task_state_change_handler \
-  -target=aws_ssm_parameter.telebot_base_env \
   -target=aws_lambda_function_url.mcp_http \
   -target=aws_lambda_permission.mcp_http_invoke \
   -target=aws_ssm_parameter.mcp_resource_url \
@@ -305,8 +303,8 @@ Two providers map onto an account (`docs/data-model.md`): `workos`, the subject
 a token presents, written once at signup and never released; and `telegram`,
 the sender id the bot sees, bound by a one-time ticket minted for the signed-in
 account (from the console or `issue_telegram_bind_ticket`, redeemed once by
-`/start <token>` in the bot) and released by `/unlink` in the bot, from the
-account page, or by `unbind_telegram`. One account holds at most one Telegram
+`/start <token>` in the bot, which has no deployment:
+[deployment/telebot.md](deployment/telebot.md)) and released from the account page or by `unbind_telegram`. One account holds at most one Telegram
 id, and a Telegram id names one account.
 
 ### The bot-initiated link flow (retired)
@@ -371,21 +369,15 @@ authorization server, then:
 terraform -chdir=terraform/envs/dev apply \
   -target=aws_ssm_parameter.link_client_secret \
   -target=module.lambda_mcp_http \
-  -target=module.lambda_telebot_webhook \
   -target=module.lambda_task_state_change_handler \
-  -target=aws_iam_role_policy.mcp_http_app \
-  -target=aws_ssm_parameter.telebot_base_env
+  -target=aws_iam_role_policy.mcp_http_app
 aws ssm put-parameter --overwrite --type SecureString \
   --name /scalable-cluster/dev/mcp/link-client-secret --value "<the client secret>"
 ```
 
-Then `telebot-deploy`, which is what puts `APP__LINK__URL` on the bot. Until it
-has one, the button says linking is not set up rather than producing a dead end.
-
 ### Unbinding
 
-`/unlink` in the bot releases the caller's own Telegram id, so another can be
-bound from the web; the `workos` identity has no release path, because it is
+The account page or `unbind_telegram` releases the caller's own Telegram id; the `workos` identity has no release path, because it is
 the account. Releasing is scoped to the caller's own links by a condition on
 the delete, so it is not a way to take an identity off someone else.
 

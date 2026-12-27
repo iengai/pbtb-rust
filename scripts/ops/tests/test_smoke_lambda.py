@@ -18,8 +18,7 @@ OK = {"StatusCode": 200}
 
 class SmokePayloadTest(unittest.TestCase):
     def test_a_function_url_handler_gets_an_http_api_v2_request(self):
-        for short in ("mcp-http", "telebot-webhook"):
-            self.assertTrue(pbtb_ops.smoke_is_http(C["lambdas"][short], C), short)
+        self.assertTrue(pbtb_ops.smoke_is_http(C["lambdas"]["mcp-http"], C))
         event = json.loads(pbtb_ops.SMOKE_HTTP_V2)
         self.assertEqual(event["version"], "2.0")
         self.assertEqual(event["requestContext"]["http"]["method"], "POST")

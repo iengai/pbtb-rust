@@ -117,7 +117,7 @@ resource "aws_route_table_association" "private" {
 #
 # Only the private route table is associated. The NAT host sits in the public
 # subnet and already reaches S3 and DynamoDB over the IGW at no cost, so routing
-# telebot through the endpoints would change its data path for no gain.
+# it through the endpoints would change its data path for no gain.
 #
 # No endpoint policy is set, so the default full-access policy applies. Do not
 # narrow it casually: ECR image pulls resolve to S3 buckets owned by AWS, and a
@@ -212,9 +212,8 @@ resource "aws_instance" "nat" {
   source_dest_check           = false
   iam_instance_profile        = var.nat_iam_instance_profile
 
-  # Enforce IMDSv2. hop_limit=2 (not 1) so the Docker-bridged telebot container
-  # — one hop from the host — can still reach IMDS for the instance-role creds;
-  # hop_limit=1 would block the container entirely and break the bot's AWS access.
+  # Enforce IMDSv2. hop_limit=2 (not 1) so a Docker-bridged container on the
+  # host — one hop away — can still reach IMDS for the instance-role creds.
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
@@ -226,13 +225,11 @@ resource "aws_instance" "nat" {
   # (an in-place instance_type/user_data change would NOT re-execute user-data).
   user_data_replace_on_change = true
 
-  # user_data is the NAT/host bootstrap ONLY — it carries no app-level config
-  # (telebot config is delivered out-of-band via SSM + the telebot-deploy
-  # pipeline), so it changes only on a deliberate bootstrap-script edit.
+  # user_data is the NAT/host bootstrap ONLY — it carries no app-level config,
+  # so it changes only on a deliberate bootstrap-script edit.
   # user_data_replace_on_change then forces a fresh instance so cloud-init
   # re-runs; because this NAT is the sole egress for all trading traffic, this
-  # replaces the egress host and leaves telebot down until the next
-  # telebot-deploy. Run such an apply in a maintenance window — see the
+  # replaces the egress host. Run such an apply in a maintenance window — see the
   # procedure in terraform/envs/dev/RUNBOOK.md.
   tags = {
     Name = "nat-instance"
@@ -244,13 +241,12 @@ resource "aws_instance" "nat" {
 # ---- Temporary standby NAT ----
 #
 # A throwaway egress path used only while the primary NAT is being replaced.
-# It runs the plain NAT bootstrap (no telebot, no app config), so its user_data
+# It runs the plain NAT bootstrap (no app config), so its user_data
 # never changes with app churn and it can be created and destroyed freely.
 #
 # It carries the same instance profile as the primary so it is reachable over
 # SSM for verification, and it is deliberately NOT tagged `nat-instance`: the
-# telebot-deploy role scopes ssm:SendCommand by that exact tag, so a deploy can
-# never land on this host.
+# ops scripts find the primary by that exact tag.
 resource "aws_instance" "nat_standby" {
   count = var.nat_standby_enabled ? 1 : 0
 

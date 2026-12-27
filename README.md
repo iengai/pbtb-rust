@@ -1,10 +1,10 @@
 # PBTB-Rust
 
-A Telegram bot, written in Rust, for managing [Passivbot](https://github.com/enarjord/passivbot) trading bots on AWS. It gives an interactive Telegram interface for creating, configuring, running, and supervising automated cryptocurrency trading bots.
+A control plane, written in Rust, for [Passivbot](https://github.com/enarjord/passivbot) trading bots on AWS: a web console and MCP tools for creating, configuring, running, and supervising automated cryptocurrency trading bots.
 
 ## Features
 
-- **Bot management** — create, delete, and list trading bots through Telegram
+- **Bot management** — create, delete, and list trading bots from the web console
 - **Configuration** — apply predefined configuration templates to bots; a template sets the bot's long/short exposure and leverage, shown read-only
 - **Run / Stop / Restart control** — turn a bot on or off, or restart it with its current config; this sets *desired state* (user intent) **and** actuates the ECS task (`RunTask`/`StopTask`) behind an exclusive start lock
 - **Auto-restart supervision** — a Lambda reconciles stopped ECS tasks, restarting only when the bot is still enabled and the stop was memory-related (OOM), a line 9 plan-stall exit (31) or a requested restart
@@ -33,8 +33,8 @@ Detailed docs live under [`docs/`](docs/). Start here:
 | **Deployment** — map + safety rules (read first) | [docs/deployment/overview.md](docs/deployment/overview.md) |
 | ↳ Terraform infra + the NAT maintenance window | [docs/deployment/infra.md](docs/deployment/infra.md) |
 | ↳ Lambda (`task_state_change_handler`) | [docs/deployment/lambda.md](docs/deployment/lambda.md) |
-| ↳ telebot (build + deploy) | [docs/deployment/telebot.md](docs/deployment/telebot.md) |
-| dev env runbook — NAT / telebot / passivbot ops | [terraform/envs/dev/RUNBOOK.md](terraform/envs/dev/RUNBOOK.md) |
+| ↳ telebot (not deployed) | [docs/deployment/telebot.md](docs/deployment/telebot.md) |
+| dev env runbook — NAT / passivbot ops | [terraform/envs/dev/RUNBOOK.md](terraform/envs/dev/RUNBOOK.md) |
 
 Working in this repo with an AI agent? See [AGENTS.md](AGENTS.md).
 

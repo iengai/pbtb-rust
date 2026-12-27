@@ -1,24 +1,12 @@
-# dev runbook — NAT / telebot / passivbot operations
+# dev runbook — NAT / passivbot operations
 
 The NAT instance (`module.network.aws_instance.nat`, tag `Name=nat-instance`) is
-**both** the telebot host **and** the sole egress for all trading traffic. Read
-this before `terraform apply` on this env.
+the sole egress for all trading traffic. Read this before `terraform apply` on
+this env.
 
-## Config model (who injects what)
-
-- **NAT `user_data`** = NAT/host bootstrap only. **Zero app config.** It installs
-  docker + `run-telebot.sh` + the `telebot.service` unit.
-- **`run-telebot.sh`** reads all config from `/etc/telebot/telebot.env` and
-  fetches the Telegram token from SSM (`/scalable-cluster/dev/telebot/teloxide-token`)
-  at container start. Until that file exists it exits 1 and systemd retries (30s).
-- **terraform** publishes the stable config to the `base-env` SSM String param
-  (`/scalable-cluster/dev/telebot/base-env`) on every apply.
-- **`telebot-deploy`** (GitHub Actions, manual) resolves the passivbot task-def
-  ARN, composes `/etc/telebot/telebot.env` (base-env + that ARN), writes it to the
-  NAT via SSM, and restarts telebot.
-
-So: **terraform owns infra/stable config; telebot-deploy owns the app config that
-lands on the host.** App/image/passivbot churn never touches the NAT lifecycle.
+The Telegram bot has no deployment. The host's bootstrap still installs its unit;
+what that does on a rebuilt host is in
+[docs/deployment/telebot.md](../../../docs/deployment/telebot.md).
 
 ## ⚠️ Applying a change that alters `user_data` → the NAT is REPLACED
 
@@ -26,27 +14,15 @@ lands on the host.** App/image/passivbot churn never touches the NAT lifecycle.
 `ignore_changes`. Any change to the bootstrap script (or the AMI) makes
 `terraform apply` **destroy + recreate** the NAT. During the relaunch + cloud-init
 window **all trading egress is blackholed** (the private route + EIP re-attach to
-the new instance in the same apply), and **telebot stays DOWN until the first
-`telebot-deploy` writes `/etc/telebot/telebot.env`**, unless the
-`telebot-webhook` lambda serves the bot (`pbtb_ops.py telegram-webhook status`).
+the new instance in the same apply).
 
 Procedure **without** a standby NAT — this is the fallback, and it costs the
 bots several minutes of blackholed egress. Prefer the standby procedure in the
 next section, which costs seconds instead.
 
 1. Pause/*quiesce* trading (stop bots; nothing should need egress).
-2. `terraform apply` (scoped if possible, e.g. `-target=module.network.aws_instance.nat`
-   plus `aws_ssm_parameter.telebot_base_env` and the engine-table consumers that
-   come with it, see "Every consumer goes in the same apply"). This rebuilds the NAT and
-   (re)publishes base-env.
-3. **Immediately** run the **telebot-deploy** workflow (tag `latest`,
-   `passivbot_revisions=latest`). This writes the env file and brings telebot up.
-   If the `telebot-webhook` lambda was serving the bot, run
-   `pbtb_ops.py telegram-webhook on` afterwards.
-4. Verify telebot is running and egress works before resuming trading.
-
-> The **first** application of the config-decoupling refactor is exactly this:
-> it changes `user_data`, so it triggers one NAT rebuild. Treat it as the above.
+2. `terraform apply -target=module.network.aws_instance.nat`.
+3. Verify egress works before resuming trading.
 
 ## Rebuilding the NAT without an egress outage (standby NAT)
 
@@ -68,11 +44,10 @@ rebuild:
 | `nat_standby_enabled` | `false` | Whether `module.network.aws_instance.nat_standby` exists (a `t4g.nano`, ~$0.0042/hr, billed only while it is up) |
 | `nat_egress_active` | `"primary"` | Which NAT carries the private default route **and** the EIP: `"primary"` or `"standby"` |
 
-The standby runs the plain `nat-userdata-al2023.sh` — NAT only, **no telebot, no
-app config** — so it never inherits the churn that forces the primary to be
-replaced. It is tagged `…-nat-standby`, deliberately not `nat-instance`, so the
-telebot-deploy role (which scopes `ssm:SendCommand` by `Name = nat-instance`)
-can never land a deploy on it.
+The standby runs the plain `nat-userdata-al2023.sh` — NAT only, **no app
+config** — so it never inherits the churn that forces the primary to be
+replaced. It is tagged `…-nat-standby`, deliberately not `nat-instance`, so a tool
+that finds the primary by its tag never picks the standby.
 
 **Edit these in `terraform.tfvars`, never pass them with `-var`.** Every apply in
 the window has to agree on them; a scoped apply that forgets `-var
@@ -83,10 +58,6 @@ same apply is busy destroying — the exact outage this is meant to avoid.
 
 - **Covered:** trading egress. The bots keep their route out for the whole
   rebuild, through the same whitelisted address.
-- **Not covered:** telebot. It lives on the primary NAT and stays **down** from
-  the moment that instance is replaced until `telebot-deploy` writes
-  `/etc/telebot/telebot.env` on the new host. Auto-restart (the lambda) is
-  unaffected — it does not run on the NAT.
 - **Residual gap:** the exchange API keys are IP-whitelisted, so the EIP has to
   move with the route. Moving it is a disassociate + associate, which leaves a
   **few seconds** where egress exits via a non-whitelisted address and the
@@ -150,14 +121,6 @@ this section rather than trust the script blindly.
    the default route at a NAT it is busy destroying. The abort path now reads
    the EIP holder from AWS and rewrites the switches to match.
 
-Also found, and not caused by the window: telebot could not start on the
-rebuilt host, because `main` carried the app change that made
-`telegram.allowed_user_ids` a required config field while the base-env that
-supplies `APP__TELEGRAM__ALLOWED_USER_IDS` had not been applied. The old
-container kept running, so nothing surfaced it until a fresh host had to start
-one. If step 6 fails with a config error, check that the deployed telebot
-image and the applied base-env come from the same commit.
-
 ### Procedure
 
 1. **Bring the standby up, without touching the live path.** In
@@ -214,17 +177,11 @@ image and the applied base-env come from the same commit.
    trading through the standby:
    ```bash
    AWS_PROFILE=dev terraform apply \
-     -target=module.network.aws_instance.nat \
-     -target=aws_ssm_parameter.telebot_base_env \
-     -target=module.lambda_task_state_change_handler \
-     -target=module.lambda_mcp_http \
-     -target=module.lambda_telebot_webhook
+     -target=module.network.aws_instance.nat
    ```
 
-6. **Bring telebot back.** Wait for the new primary's cloud-init, then run the
-   **telebot-deploy** workflow (`tag=latest`, `passivbot_revisions=latest`).
-   If the `telebot-webhook` lambda was serving the bot, this takes it over: run
-   `pbtb_ops.py telegram-webhook on` afterwards. Verify telebot responds in Telegram.
+6. **Verify the new primary forwards**, with the step-2 command against its own
+   instance id.
 
 7. **Flip back.** Set `nat_egress_active = "primary"` and re-run the step-3
    apply. Same few-second gap; confirm with the step-4 `describe-addresses` that
@@ -251,7 +208,7 @@ image and the applied base-env come from the same commit.
 Egress is already on the standby, so there is no rush: the bots are trading.
 Leave `nat_egress_active = "standby"` and fix the primary at your own pace. The
 standby is a `t4g.nano` running the same NAT rules, so it is a fine place to sit
-for hours — it just costs pennies and leaves telebot down.
+for hours — it just costs pennies.
 
 The one state to never leave behind is `nat_standby_enabled = false` while
 `nat_egress_active = "standby"`; the module rejects that combination at plan
@@ -287,13 +244,9 @@ Two things to know before touching them:
 
 ## Normal operations (no NAT impact)
 
-- **Ship a new telebot build:** push to `main` → `telebot-build` builds+pushes →
-  run **telebot-deploy** (`tag=latest`). Re-pulls the image + rewrites env + restart.
-- **Roll telebot back to an older image:** telebot-deploy with `tag=<git-sha>`.
 - **Bump a passivbot line:** edit that line's `image_tag` in `var.passivbot_engines` → scoped `terraform apply`
-  (registers a new task-def revision; the lambda picks it up at apply) → **then run
-  telebot-deploy** (`passivbot_revisions=latest`) so telebot also launches the new
-  revision. See the divergence rule below.
+  with every consumer targeted (registers a new task-def revision; the launchers
+  pick it up at apply), then `engine-table-check`. See below.
 
 ## passivbot engine lines: which image a bot launches on
 
@@ -308,7 +261,7 @@ the `pbtbN` entry whatever the bot's runtime. Rationale: a strategy is only prov
 -- v8 broke the v7 schema, and a migrated config is not the same strategy.
 
 Both launchers route this way, so they can never disagree:
-- telebot **Run** (`StartBotUseCase`) and the **Choose config** confirmation
+- `mcp-http` (the console and the MCP tools): Run (`StartBotUseCase`) and choosing a config
   (which refuses a config whose line has no registered image),
 - the lambda **auto-restart** (`ReconcileStoppedTaskUseCase`), which reads the
   bot's current config from the config bucket.
@@ -318,16 +271,8 @@ family per line (`…-passivbot` for the inherited "7" line, `…-passivbot-v8`,
 -> `local.td_passivbot_by_engine` = `7=<arn>,8=<arn>` (plus `8rs=<arn>` per
 "pb-runner runtime" below).
 
-Two consumers still resolve that table from **different** sources -- same
-sync rule as before, now per line:
-- **lambda**: `APP__ECS__TD_PASSIVBOT_BY_ENGINE`, revisioned ARNs baked at
-  `terraform apply`.
-- **telebot**: **telebot-deploy** reads the families from base-env
-  (`PBTB_PASSIVBOT_FAMILIES`) and resolves each to its current revision
-  (`passivbot_revisions=latest`), or pins a line (`7=12,8=latest`).
-
-**Rule: every passivbot apply is followed by a telebot-deploy.** A deliberate
-telebot-only pin knowingly diverges from the lambda until the next apply.
+Each launcher (the restart lambda and `mcp-http`) carries that table in
+`APP__ECS__TD_PASSIVBOT_BY_ENGINE`: revisioned ARNs baked at `terraform apply`.
 
 **Every consumer goes in the same apply, and the result is checked.** The
 consumers are every block that reads `module.passivbot_task` directly or through
@@ -337,32 +282,9 @@ launching an INACTIVE revision. A target drags in what it depends on, so an
 apply of any one consumer re-registers a pending task-definition change too:
 the `guard-shell` hook refuses, from an agent session, an apply that targets a
 passivbot line, a consumer or any block reading one without every consumer. After the apply,
-`python scripts/ops/pbtb_ops.py engine-table-check --skip-telebot` must exit 0;
-after the `telebot-deploy`, the same command without `--skip-telebot`. A
+`python scripts/ops/pbtb_ops.py engine-table-check` must exit 0. A
 revision deregistered by hand is checked first:
 `engine-table-check --deregister <family>:<rev> && aws ecs deregister-task-definition …`.
-
-### First apply of the per-engine split
-
-The migration from the single `module.passivbot_task` to the per-line map is
-carried by chained `moved` blocks. Terraform refuses a targeted plan that leaves
-a moved instance out, so this one apply must target the whole map, not a single
-line:
-
-`terraform apply -target=module.passivbot_task -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`
-
-Expected: 3 to add (the "8" family + log group, the lambda's config-read
-policy), 3 to change (the "7" task definition -- only its `Version` tag, family
-and revision untouched; the lambda env; the base-env parameter), 0 to destroy.
-Then `telebot-deploy` (`passivbot_revisions=latest`).
-
-Both binaries change shape with this apply: the lambda now reads
-`APP__ECS__TD_PASSIVBOT_BY_ENGINE` (+ `APP__S3__*`), telebot reads the same
-table. An old binary with the new env -- or the new binary with the old env --
-fails at config load. So do it back-to-back: merge (telebot-build pushes the new
-`:latest`) -> this apply -> `telebot-deploy` -> `lambda-deploy`. Until
-lambda-deploy lands, an OOM in that window is not auto-restarted (telebot Run
-still works once telebot-deploy is done).
 
 ### Adding an engine line (e.g. v9)
 
@@ -370,13 +292,11 @@ still works once telebot-deploy is done).
 2. Add `"9" = { image_tag = "v9.0.0-arm64", memory = <measured MiB> }` to
    `passivbot_engines`. Do NOT set `family_suffix = ""` -- that is reserved for
    the one line that inherited the original family.
-3. Scoped apply -- the new family, the lambda (bakes the table), and the telebot
-   base-env parameter in `telebot.tf` (carries the families):
-   `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`.
+3. Scoped apply -- the new family and every launcher (bakes the table):
+   `terraform apply -target='module.passivbot_task["9"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http`.
    Never a blanket apply (see the NAT section above). Then
-   `pbtb_ops.py engine-table-check --skip-telebot`.
-4. `telebot-deploy` with `passivbot_revisions=latest`, then `pbtb_ops.py engine-table-check`.
-5. Only templates stamped `config_version: v9.x` will launch on it; every
+   `pbtb_ops.py engine-table-check`.
+4. Only templates stamped `config_version: v9.x` will launch on it; every
    existing bot keeps its line until its config is switched.
 
 Memory: size each line from its own observed RSS. The v8 entry starts as a copy
@@ -452,12 +372,11 @@ embeds the same passivbot engine crate and speaks the same container contract
 (env `BUCKET`/`USER_ID`/`BOT_ID`, downloads `<user>/<bot>/<bot>.json` +
 `api-keys.json` from S3 itself, exit codes 10/20/21/22). Which image a bot
 launches on is a **per-bot attribute**, `runtime` on the bot row (`py`
-default, `rs`), set in Telegram with `/runtime <bot_id> rs` (back with
-`/runtime <bot_id> py`, shown by State and `/runtime <bot_id>`). The attribute
+default, `rs`), set in the web console (`PUT /bots/{id}/runtime`). The attribute
 is read at launch, so a change applies on the next Run; rollback is flipping it
 back and restarting. Both launchers (Run and the lambda auto-restart) route on
 `(config line, runtime)`, and a bot set to `rs` whose line has no `rs` entry
-gets a user-facing refusal (at `/runtime`, at "Choose config", and at Run)
+gets a user-facing refusal (at the switch, at choosing a config, and at Run)
 rather than silently launching the Python image.
 
 A paper bot (API key `paper`) on a line before 9 is routed apart: it runs on
@@ -490,25 +409,18 @@ image for paper bots. `var.passivbot_engines` keys are the table keys.
    ["--live"]` -- pb-runner only trades with `--live`; without it it plans and
    logs, except on a paper account. Memory starts at a placeholder (96 MiB, target <= 64) -- measure after
    the first `rs` bot start and adjust.
-3. Get the new binaries live BEFORE `8rs` enters the table: merge to main
-   (telebot-build pushes the new `:latest` image), then run `lambda-deploy.yml`.
+3. Get the new binaries live BEFORE `8rs` enters the table: merge to main,
+   then run `lambda-deploy.yml` for every launcher (its default target and
+   `mcp-http`).
    The new parser reads the old table (`7=…,8=…`) fine, so this step is safe on
    its own; the reverse is not: an old lambda binary given a table with `8rs`
    fails at config load (`EngineTaskDefinitions::parse` on key `8rs`) and
    never boots, taking auto-restart down silently. Step 4's scoped apply bakes
-   the table into the lambda env, so the binary must already be there. Note
-   this ordering is the OPPOSITE of "First apply of the per-engine split":
-   there env and binary changed shape together, so they had to be
-   back-to-back; here only the table gains a key the new binary already
-   understands.
+   the table into the lambda env, so the binary must already be there.
 4. Scoped apply, as for a new line:
-   `terraform apply -target='module.passivbot_task["8rs"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http -target=module.lambda_telebot_webhook -target=aws_ssm_parameter.telebot_base_env`.
-5. `telebot-deploy` with the post-merge image tag (`latest`, or that merge's
-   SHA) and `passivbot_revisions=latest` (pins accept the same keys: `8rs=3`).
-   An older telebot image fails the same way the old lambda does once the
-   families contain `8rs`.
-6. Move one bot: `/runtime <bot_id> rs`, Stop, Run; watch
-   `/ecs/<project>-<env>/passivbot-v8-rs`. Roll back with `/runtime <bot_id> py`
+   `terraform apply -target='module.passivbot_task["8rs"]' -target=module.lambda_task_state_change_handler -target=module.lambda_mcp_http`.
+5. Move one bot: set its runtime to `rs` in the console, Stop, Run; watch
+   `/ecs/<project>-<env>/passivbot-v8-rs`. Roll back by setting `py`
    + restart. Every other bot keeps `py` until moved.
 
 Rollback of the table itself: re-comment `8rs` in `terraform.tfvars` and
@@ -547,9 +459,9 @@ points at the moving tag `v810`, so a fix ships without touching terraform:
    with the one `v810` serves, and re-points `v810` only when they match or
    `accept_binary_change=true` says the change is the point (a fix always
    needs it). Without `promote` it builds and compares, nothing live moves.
-2. Restart the bot from Telegram (Stop, then Run). ECS re-pulls the tag on
+2. Restart the bot from the console (Stop, then Run). ECS re-pulls the tag on
    every task start (the agent's default `ECS_IMAGE_PULL_BEHAVIOR`), so the
-   new task comes up on the new image. No apply, no `telebot-deploy` -- the
+   new task comes up on the new image. No apply -- the
    task definition revision does not change.
 3. Confirm what actually started: `pb-runner` logs
    `pb-runner starting version=… engine_line=8 build=<git sha>` as its first
@@ -609,32 +521,29 @@ the group first, or delete it once its evidence is no longer needed.
 > `module.ecr` (the migration below was performed). The `module.ecr` code must
 > be present in **any** checkout used for `terraform apply`, or terraform will see
 > `module.ecr.*` in state but not in config and try to **destroy/recreate** the
-> repos (telebot has `force_delete=true`; passivbot-live holds the live trading
-> image). **Merge this branch before applying from `main`.**
+> repos (passivbot-live holds the live trading image). **Merge this branch before applying from `main`.**
 
-Both image repos are managed by `module.ecr`:
-- `telebot` → `scalable-cluster-dev-telebot` (scan-on-push, `force_delete=true`).
+The image repos are managed by `module.ecr`; the live trading one:
 - `passivbot_v741` → `passivbot-live` (`scan_on_push=false`, `force_delete=false` —
   matches the live repo so the live trading image is never auto-deleted). The map
   key keeps the legacy `passivbot_v741` name on purpose: renaming it would plan a
   destroy/recreate of the imported `passivbot-live` repo. It is decoupled from the
   task-def family (now version-agnostic `…-passivbot`) and the image tag.
 
-Both **pre-existed** and were adopted into state **without recreation** (done
+It **pre-existed** and was adopted into state **without recreation** (done
 2026-06-20):
 ```
-terraform state mv 'aws_ecr_repository.telebot' 'module.ecr.aws_ecr_repository.this["telebot"]'
 terraform import 'module.ecr.aws_ecr_repository.this["passivbot_v741"]' passivbot-live
 ```
 `terraform plan -target=module.ecr` then showed `0 to destroy` (only a benign
 in-place tag addition on passivbot-live). If you ever rebuild state from scratch,
-re-run those two commands. **Never** let terraform recreate these repos.
+re-run that command. **Never** let terraform recreate these repos.
 
 The passivbot image is composed as
 `module.ecr.repository_urls["passivbot_v741"]:${var.passivbot_engines[<major>].image_tag}`. To
 ship a new passivbot build: push the image to `passivbot-live` under a new tag, set
 that line's `image_tag` in `passivbot_engines` (tfvars), scoped `terraform apply` (registers a new task-def
-revision), then run **telebot-deploy** (the passivbot sync rule above).
+revision) with every consumer targeted.
 
 > NOTE: `terraform plan/apply/import` here evaluates the lambda's `archive_file`
 > data source, which needs `target/lambda/task_state_change_handler/bootstrap` to
@@ -643,7 +552,7 @@ revision), then run **telebot-deploy** (the passivbot sync rule above).
 
 ## Lambda (task-state-change-handler) deploy
 
-The `task_state_change_handler` Lambda ships code out-of-band, like telebot — via the
+The `task_state_change_handler` Lambda ships code out-of-band — via the
 **lambda-deploy** GitHub Actions workflow (manual `workflow_dispatch`), NOT terraform.
 It builds the bootstrap through the devcontainer's `lambda-export` Docker stage
 (`rust:1.98-bookworm`, no symbol above GLIBC_2.34 = AL2023's glibc) and ships it with
@@ -656,9 +565,7 @@ lock, or the NAT.
     -target=aws_iam_role.gh_lambda_deploy \
     -target=aws_iam_role_policy.gh_lambda_deploy \
     -target=module.lambda_task_state_change_handler \
-    -target=module.lambda_mcp_http \
-    -target=module.lambda_telebot_webhook \
-    -target=aws_ssm_parameter.telebot_base_env
+    -target=module.lambda_mcp_http
   ```
   Then set GitHub secret `AWS_LAMBDA_DEPLOY_ROLE_ARN` from the
   `lambda_task_state_change_gh_deploy_role_arn` output. As with any apply here, the
@@ -672,12 +579,5 @@ lock, or the NAT.
 
 ## Recovery
 
-- **telebot down, egress fine:** just re-run **telebot-deploy** (no NAT impact).
-  This is the default fix — do NOT revert+apply.
-- **Reverting the decoupling commit** re-changes `user_data` → a **second** NAT
+- **Reverting a `user_data` change** re-changes `user_data` → a **second** NAT
   replacement + egress blip. Only do this in a maintenance window, rarely.
-
-## Recommended
-
-Add a "telebot container down" alarm (e.g. on the absence of telebot logs / a
-heartbeat) so a forgotten `telebot-deploy` step surfaces instead of failing silent.

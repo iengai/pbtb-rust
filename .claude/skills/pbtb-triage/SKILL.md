@@ -1,6 +1,6 @@
 ---
 name: pbtb-triage
-description: Debug this trading system before proposing any fix: a Telegram error with a "ref:" id, a bot not running or restarting in a loop, a red GitHub Actions or CodeBuild run, the restart lambda not restarting bots, a stale return-curve site — even from only a screenshot or a log line.
+description: Debug this trading system before proposing any fix: a bot not running or restarting in a loop, a red GitHub Actions or CodeBuild run, the restart lambda not restarting bots, a stale return-curve site — even from only a screenshot or a log line.
 ---
 
 # pbtb triage
@@ -14,14 +14,10 @@ both so you spend your time on the actual cause.
 
 1. **Locate the component** — read [references/component-map.md](references/component-map.md)
    for the one involved. It says where it runs, where its logs are, how to reach
-   them, and which quirks will otherwise cost you 20 minutes (telebot is NOT in
-   ECS; the ECS host is NOT SSM-managed; Git Bash mangles `/aws/...` paths).
+   them, and which quirks will otherwise cost you 20 minutes (the ECS host is NOT SSM-managed; Git Bash mangles `/aws/...` paths).
 2. **Get the primary evidence** — the line with the real cause, not the symptom.
-   A Telegram "ref: xxxxxxxx" is a redaction id; the matching line in
-   `docker logs telebot` on the NAT host holds the unredacted error (journald
-   carries only the wrapper's output). Use the scripts, not ad-hoc CLI:
+   Use the scripts, not ad-hoc CLI:
    ```
-   python scripts/ops/pbtb_ops.py telebot-logs --app --grep <ref>
    python scripts/ops/pbtb_ops.py lambda-logs task-state --pattern "?ERROR ?panic"
    python scripts/ops/pbtb_ops.py codebuild-log <build-id>
    ```
@@ -52,8 +48,7 @@ both so you spend your time on the actual cause.
 
 | Symptom | Start here |
 |---|---|
-| Telegram shows `❌ … (ref: xxxxxxxx)` | [playbook: telegram-ref](references/symptom-playbooks.md#telegram-ref) |
-| The bot answers nothing, or answers some presses and not others | [playbook: telegram-no-reply](references/symptom-playbooks.md#telegram-no-reply) |
+| The Telegram bot answers nothing | It has no deployment (docs/deployment/telebot.md); bots are operated from the console |
 | A bot is not running / keeps restarting / "Run" does nothing | [playbook: bot-not-running](references/symptom-playbooks.md#bot-not-running) |
 | A bot stopped (OOM) or was Restarted, and did not come back | [playbook: no-auto-restart](references/symptom-playbooks.md#no-auto-restart) |
 | GitHub Actions or CodeBuild is red | [playbook: ci-red](references/symptom-playbooks.md#ci-red) |
