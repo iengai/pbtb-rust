@@ -8,7 +8,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Verified.** Backtest results do not change: 800 runs on random minute and hour bars (48,869 fills, 9,728 of them a part taken in the bar of the part before) give the same report byte for byte as 0.2.37. Unit tests: part sizes add up to the position and stay the same after a fill, a position too small to split; live, two parts filled between two passes with the second only in part, a re-add that replaces every part, a restart from a single resting part, the stop's fill cancelling what is left. Not seen yet on a real account: several closes beside the conditional stop.
 
-**Next.** Image; the owner restarts the real-money bot; check that all parts and the stop are accepted.
+**Next.** Image; the owner restarts the real-money bot; check that all parts and the stop are accepted. Record the restart's time here: the 12-30 comparison of real and paper fills is split at it.
 
 ## 2026-12-28 -- paper spike bots refuse symbols scheduled to delist
 
