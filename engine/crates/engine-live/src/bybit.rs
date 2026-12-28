@@ -150,7 +150,13 @@ impl BybitPublic {
 
     /// Every trading USDT-settled linear perpetual.
     pub async fn instruments(&self) -> Result<Vec<Instrument>, PortError> {
-        let mut out = Vec::new();
+        Ok(self.listing().await?.instruments)
+    }
+
+    /// Every trading USDT-settled linear perpetual, and the delisting time
+    /// of those the exchange has scheduled to close.
+    pub async fn listing(&self) -> Result<Listing, PortError> {
+        let mut out = Listing::default();
         let mut cursor = String::new();
         loop {
             let mut q = vec![
@@ -162,7 +168,8 @@ impl BybitPublic {
                 q.push(("cursor", cursor.clone()));
             }
             let result = self.get("/v5/market/instruments-info", &q).await?;
-            out.extend(parse_instruments(&result));
+            out.instruments.extend(parse_instruments(&result));
+            out.delisting.extend(parse_delisting(&result));
             cursor = result["nextPageCursor"]
                 .as_str()
                 .unwrap_or_default()
@@ -283,16 +290,40 @@ fn num(v: &Value) -> Option<f64> {
     v.as_str()?.parse::<f64>().ok().filter(|x| x.is_finite())
 }
 
+/// What one read of the instrument list gives.
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub instruments: Vec<Instrument>,
+    /// Symbol -> scheduled delisting time, for the perpetuals whose
+    /// `deliveryTime` is set.
+    pub delisting: BTreeMap<String, Ms>,
+}
+
+fn is_usdt_perpetual(i: &Value) -> bool {
+    i["contractType"] == "LinearPerpetual" && i["settleCoin"] == "USDT" && i["status"] == "Trading"
+}
+
+/// A perpetual's `deliveryTime` is 0 until the exchange schedules its
+/// delisting, then the delisting time.
+fn parse_delisting(result: &Value) -> BTreeMap<String, Ms> {
+    result["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| is_usdt_perpetual(i))
+        .filter_map(|i| {
+            let at: Ms = i["deliveryTime"].as_str()?.parse().ok()?;
+            (at > 0).then(|| Some((i["symbol"].as_str()?.to_string(), at)))?
+        })
+        .collect()
+}
+
 fn parse_instruments(result: &Value) -> Vec<Instrument> {
     result["list"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|i| {
-            i["contractType"] == "LinearPerpetual"
-                && i["settleCoin"] == "USDT"
-                && i["status"] == "Trading"
-        })
+        .filter(|i| is_usdt_perpetual(i))
         .filter_map(|i| {
             Some(Instrument {
                 symbol: i["symbol"].as_str()?.to_string(),
@@ -402,6 +433,29 @@ mod tests {
         pace.back_off(Duration::from_secs(2));
         pace.wait().await;
         assert_eq!(start.elapsed(), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_set_delivery_time_marks_a_perpetual_as_delisting() {
+        let r = json!({"list": [
+            {"symbol": "AUSDT", "contractType": "LinearPerpetual", "settleCoin": "USDT",
+             "status": "Trading", "launchTime": "1", "deliveryTime": "1798106400000"},
+            {"symbol": "BUSDT", "contractType": "LinearPerpetual", "settleCoin": "USDT",
+             "status": "Trading", "launchTime": "1", "deliveryTime": "0"},
+            {"symbol": "CUSDT", "contractType": "LinearPerpetual", "settleCoin": "USDT",
+             "status": "Trading", "launchTime": "1"},
+            {"symbol": "DUSDT-26DEC26", "contractType": "LinearFutures", "settleCoin": "USDT",
+             "status": "Trading", "launchTime": "1", "deliveryTime": "1798272000000"}
+        ]});
+        assert_eq!(
+            parse_delisting(&r),
+            BTreeMap::from([("AUSDT".to_string(), 1_798_106_400_000)])
+        );
+        assert_eq!(
+            parse_instruments(&r).len(),
+            3,
+            "a delisting perpetual still trades"
+        );
     }
 
     #[test]

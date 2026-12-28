@@ -295,13 +295,14 @@ Bucket: {project}-{env}-bot-configs
   `history`)) or `due` (whether it opened; under `max_runup` judged again, with
   `runup_low` and `refused` `runup`; for a trigger whose rises lacked a
   boundary, the rises filled from the open-interest history, `oi_source`,
-  `squeeze_flagged` and `refused` `squeeze`), or, on paper under
+  `squeeze_flagged` and `refused` `squeeze`; on paper, `refused` `delisting`
+  for a symbol the exchange has scheduled to delist), or, on paper under
   `squeeze_guard.release`, `defer` (a flagged trigger held back:
   `deferred_ts`, `deferred_price` and the guard's read), `release` (the
   settlement in `settlement_ts` / `funding_rate`, `lag_seconds`,
   `wait_hours`, `since_deferred`, `late`, the run-up low and `runup_hours`,
   `index_discount_now`, the rises, `positions` held before it, `opened`, and
-  in `refused` why not: a rule, `held`, `pending`, `listed`, `runup_unknown`,
+  in `refused` why not: a rule, `held`, `pending`, `delisting`, `listed`, `runup_unknown`,
   `not_taken` (slots, exposure or cooldown) or `missed`; `price` 0 and no quote for a symbol
   without a ticker) or `expire` (`deferred_ts`, `deferred_price`,
   `wait_hours`; no quote); or, on paper, once per

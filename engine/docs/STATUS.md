@@ -2,6 +2,12 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-28 -- paper spike bots refuse symbols scheduled to delist
+
+**Changed.** Workspace 0.2.37, `engine-live` only. A paper `entry.spike` bot reads which perpetuals the exchange has scheduled to delist (the instrument list's `deliveryTime`, set from the notice on) at each hour and every 5 minutes between, and refuses a due jump or a release on one of them as `delisting`. Why: the owner's rule of 12-28 that a paper bot opens only what the real account can open; Bybit's contract rules (Art. 18.2, 2025-12-01) close a delisting symbol to accounts without a position in it from the notice on. Real accounts are unchanged: the exchange refuses such an order itself.
+
+**Verified.** Unit tests: the instrument parse keeps a perpetual's delisting time and ignores futures; a due jump on a scheduled symbol is refused while another symbol opens, and a release on one is refused. Not verified yet: that `deliveryTime` is set at the moment of the notice. The 12-28 pull had no symbol between notice and delisting; the market recorder's instrument pages (`bybit/instruments`) will show it at the next notice.
+
 ## 2026-12-28 -- squeeze guard: one step's open-interest reads stop after 3 seconds
 
 **Changed.** Workspace 0.2.36, `engine-live` only. The open-interest history reads of one step (one per pending guarded trigger that lacks a boundary, one symbol after another) had a 5-second limit each and none in all: ten slow symbols could hold the loop, and with it fills and order updates, for about 50 seconds. A round now stops after 3 seconds; each read gets what is left, at most 5 seconds; a symbol the round did not reach, or whose read the round cut short after an earlier read, is asked at the next step; a round's first read that runs out the round counts as slow. Why: the abot thread's review of 0.2.35.

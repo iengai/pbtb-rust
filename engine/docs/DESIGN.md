@@ -432,6 +432,13 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   before this run's start releases late (`late`) up to 60 minutes after
   it and is dropped as `missed` after. The fills of a released position
   carry `released`.
+- A paper `entry.spike` bot refuses a jump on a symbol the exchange has
+  scheduled to delist (`refused: delisting` on the `due` or `release`
+  line): from the notice a flat account cannot open it. It reads the
+  scheduled symbols from the instrument list's `deliveryTime` (0 until a
+  perpetual's delisting is scheduled) at each hour and every 5 minutes
+  between. A held position keeps its exits. A real account is refused by
+  the exchange itself and does not read them.
 - `exit.scale_out` places one part at a time. When a part fills, the next is
   planned at once on the reduced position, placed at the part's fill price,
   and fills in the same candle if the candle's favourable extreme reaches it
