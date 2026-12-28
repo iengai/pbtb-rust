@@ -229,6 +229,7 @@ pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &
         return;
     }
     let began = Instant::now();
+    let mut first = true;
     for (s, missing) in desk.ask_oi_history() {
         let Some(left) = OI_ROUND_LIMIT
             .checked_sub(began.elapsed())
@@ -242,6 +243,7 @@ pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &
         };
         let pad = 5 * MINUTE_MS;
         let read = market.open_interest(&s, from - pad, to + pad);
+        let had_round = std::mem::replace(&mut first, false);
         match timeout(left.min(SYMBOL_LIMIT), read).await {
             Ok(Ok(rows)) => {
                 let rows: Vec<(Ms, f64)> = rows
@@ -252,8 +254,9 @@ pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &
                 desk.squeeze.fill_oi(&s, &rows);
             }
             Ok(Err(e)) => tracing::warn!("open-interest history {s}: {e}"),
-            // Cut short by the round, not slow by its own limit: next round.
-            Err(_) if left < SYMBOL_LIMIT => desk.unask_oi_history(&s),
+            // A read after another had only part of the round: next round,
+            // where it is first. The first read had the whole round.
+            Err(_) if !had_round => desk.unask_oi_history(&s),
             Err(_) => tracing::warn!("open-interest history {s}: too slow"),
         }
     }

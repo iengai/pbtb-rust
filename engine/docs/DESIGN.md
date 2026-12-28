@@ -407,8 +407,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   side so that the request's bounds never decide it) before the trigger
   comes due; with `delay_seconds` 0, or a read that fails or is slow, it
   stays missing and the rise does not flag. One step's reads stop after
-  3 seconds in all; a trigger the round did not reach, or whose read it
-  cut short, is read at the next step. Each
+  3 seconds in all; a trigger the round did not reach, or whose read
+  it cut short after an earlier read, is read at the next step (the
+  first read of a round has all 3 seconds and is then slow). Each
   line logs where its boundaries came from (`oi_source`). The read waits
   behind the ticker pass of the same step and shares the IP's request
   limit with every bot behind the NAT; it is made only for a jump that
