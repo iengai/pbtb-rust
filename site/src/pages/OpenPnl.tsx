@@ -53,6 +53,16 @@ export function OpenPnl({ row, paper }: { row: BotAccount | undefined; paper: bo
   );
 }
 
+/** A bot's open PnL in money alone, for the column beside a bot's page. */
+export function RailPnl({ row }: { row: BotAccount | undefined }) {
+  const t = useT().bots.list.openPnl;
+  const { marks } = useContext(Prices);
+  const priced = row?.account && priceAccount(row.account, marks);
+  if (!priced) return null;
+  if (priced.positions.length === 0) return <small>{t.flat}</small>;
+  return <small className={priced.pnl != null && priced.pnl < 0 ? "down" : undefined}>{priced.pnl == null ? "…" : fmtPnl(priced.pnl)}</small>;
+}
+
 /** How old each kind of figure in the list is. */
 export function Freshness({ accounts, failed, returnsAt }: { accounts: BotAccount[]; failed: boolean; returnsAt: number | null }) {
   const t = useT().bots.list.openPnl;

@@ -18,24 +18,15 @@ import { byStatus, statusOf } from "../data/status";
 import { useFleet } from "./BotFleet";
 import { Freshness, OpenPnl, PriceFeed } from "./OpenPnl";
 
-const ACCOUNTS_POLL_MS = 60_000;
-
 type Kind = "all" | "live" | "paper";
 
 export function Bots() {
   const t = useT();
   const { lang } = useLang();
-  const { data, error, loading, reload, refresh, range, setRange } = useFleet();
+  const { data, accounts, error, loading, reload, refresh, range, setRange } = useFleet();
   // Back from a bot's page: what was changed there or elsewhere is asked for again.
   useEffect(refresh, [refresh]);
   const bots = useMemo(() => (data ? byStatus(data) : undefined), [data]);
-  // Asked for once the list is there: beside it, an idle API would make both wait out a cold start.
-  const ready = data != null;
-  const accounts = useLoad(
-    async () => (ready ? (await api.accounts()).accounts : null),
-    ready ? "accounts" : "accounts:waiting",
-    ACCOUNTS_POLL_MS,
-  );
   const held = accounts.data ?? [];
   const returnsAt = Math.max(0, ...(data ?? []).map((b) => b.returns?.generated_at ?? 0)) || null;
   const catalog = useLoad(() => staticData.templates(), "templates:titles");

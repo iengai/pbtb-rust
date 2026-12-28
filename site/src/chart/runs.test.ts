@@ -78,6 +78,12 @@ describe("deriveRuns", () => {
     expect(runs[1]!.points[0]!.return_pct).toBe(0);
   });
 
+  it("counts what the new capital made on the reset day", () => {
+    const b = bot(40, { config_switches: [sw(0, "a")], capital_resets: [{ ts: 30 * DAY, cap_usdt: 500 }] });
+    for (const p of b.points) if (p.ts >= 30 * DAY) Object.assign(p, { index: 103, return_pct: 3 });
+    expect(deriveRuns(b)[0]!.return_pct).toBeCloseTo(3);
+  });
+
   it("is not a run when the base is a wiped-out account", () => {
     const b = bot(100, { config_switches: [sw(10, "a")] });
     for (const p of b.points) if (p.ts < 11 * DAY) p.index = 0;

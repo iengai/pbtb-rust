@@ -171,7 +171,7 @@ export const api = {
     request<{ status: "updated" | "unchanged" }>("PUT", `/bots/${encodeURIComponent(id)}/leader`, { url }),
   applyTemplate: (id: string, name: string) =>
     request<{ status: "applied" }>("POST", `/bots/${encodeURIComponent(id)}/template`, { name }),
-  /** The bot's return series; 404 until the daily collector has written one. */
+  /** The bot's return series; 404 until the collector has written one. */
   botReturns: (id: string) => request<BotReturnSeries>("GET", `/bots/${encodeURIComponent(id)}/returns`),
   /** The exchange trades of a bot on a real key; 409 `paper` for a paper bot. */
   liveFills: (id: string) => request<LiveFills>("GET", `/bots/${encodeURIComponent(id)}/live-fills`),

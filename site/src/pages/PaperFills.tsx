@@ -138,7 +138,7 @@ type Totals = Pick<PaperFills, "total" | "trades" | "fees" | "funding" | "realiz
 
 /**
  * What a bot's trades add up to, for the top of its page: a paper bot's over its whole account, a real one's
- * over its present config, with the moment that counts from. Dashes hold its place while the trades load;
+ * from `LiveFills.current.since_ms` on, with that moment. Dashes hold its place while the trades load;
  * nothing is shown if no sums come of it.
  */
 export function FillSums({
@@ -191,9 +191,9 @@ export function PaperFillsCard({ botId, fills }: { botId: string; fills: Loaded<
 }
 
 /**
- * A real account's trades, read from its exchange by the collector. They reach back past the bot's present
- * config, to whatever traded the account before it: the list opens on the present config's own, and the
- * whole history is a press away, in no sum, which would mix strategies.
+ * A real account's trades, read from its exchange by the collector. The list opens on the rows from
+ * `current.since_ms` on: the day an emptied account was funded again, whatever configs ran since, else the present
+ * config's own. The whole history, with whatever traded the account before, is a press away and in no sum.
  */
 export function LiveFillsCard({ botId, fills }: { botId: string; fills: Loaded<LiveFills | null> }) {
   const p = useT().bots.liveFills;
@@ -209,14 +209,16 @@ export function LiveFillsCard({ botId, fills }: { botId: string; fills: Loaded<L
           <Seg
             label={p.periodLabel}
             options={[
-              { v: "current", label: p.current },
+              { v: "current", label: current.refunded ? p.currentFunds : p.current },
               { v: "whole", label: p.whole },
             ]}
             value={whole ? "whole" : "current"}
             onChange={(v) => setWhole(v === "whole")}
           />
           <span className="hint">
-            {whole ? p.wholeNote : (current.switched ? p.sinceSwitch : p.sinceAdded)(when(current.since_ms))}
+            {(whole ? p.wholeNote : current.refunded ? p.sinceFunding : current.switched ? p.sinceSwitch : p.sinceAdded)(
+              when(current.since_ms),
+            )}
           </span>
         </div>
       )}

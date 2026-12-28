@@ -153,8 +153,8 @@ export function spread(labels: Label[], bottom: number): number[] {
 export type Month = { year: number; month: number; ret: number };
 
 /** The return of each calendar month (UTC), oldest first, at most `count` of them. A month's base is
- *  the last close before it, the account's opening when the series starts inside it, or the re-funding
- *  day's own point when one falls inside it: nothing is measured across a re-funding, which replaced
+ *  the last close before it, the account's opening when the series starts inside it, or where
+ *  the index restarted when a re-funding falls inside it: nothing is measured across a re-funding, which replaced
  *  the capital. */
 export function monthlyReturns(series: BotReturnSeries, count: number): Month[] {
   const points = withOpening(series.points);
@@ -167,13 +167,15 @@ export function monthlyReturns(series: BotReturnSeries, count: number): Month[] 
     const year = d.getUTCFullYear(),
       month = d.getUTCMonth();
     const prev = points[i - 1];
+    // The index restarts at a re-funding, so that day's own return is what stands between its point and its base.
+    const restart = p.index - (p.return_pct ?? 0);
     const refunded = prev != null && resets.some((r) => r > prev.ts && r <= p.ts);
     let cur = months[months.length - 1];
     if (!cur || cur.year !== year || cur.month !== month) {
-      cur = { year, month, ret: 0, base: prev && !refunded ? prev.index : p.index };
+      cur = { year, month, ret: 0, base: refunded ? restart : (prev ?? p).index };
       months.push(cur);
     } else if (refunded) {
-      cur.base = p.index;
+      cur.base = restart;
     }
     cur.ret = cur.base > 0 ? (p.index / cur.base - 1) * 100 : 0;
   });

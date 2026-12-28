@@ -68,7 +68,7 @@ export type BotDetail = BotSummary & {
 export type BotOverview = BotSummary & {
   /** Null on a bot with no config, or whose config could not be read. */
   config: ConfigDescription | null;
-  /** Null until the daily collector has written a series, or when it could not be read. */
+  /** Null until the collector has written a series, or when it could not be read. */
   returns: BotReturnSeries | null;
 };
 
@@ -197,12 +197,13 @@ export type LiveFills = PaperFills & {
   /** Up to when the exchange was read; null before the first read. */
   through_ms: number | null;
   /**
-   * The totals of the bot's present config alone: from its last recorded config switch on (`switched`), or with none
-   * recorded from when the bot was added. Null before the first read, absent from an API that predates it.
+   * The totals from one moment on: the day the account's present capital arrived (`refunded`), on an account never
+   * emptied its last recorded config switch (`switched`), or with none recorded when the bot was added. Null before the first read, absent from an API that predates it.
    */
   current?: {
     since_ms: number;
     switched: boolean;
+    refunded?: boolean;
     total: number;
     trades: number;
     fees: number;
@@ -217,5 +218,5 @@ export type BotAccount = {
   /** Null before the first read, on an exchange that is not read, or when the read failed. */
   account: PaperAccount | null;
   /** Realized PnL after fees and funding: a real bot's since `since_ms`, as `LiveFills.current` counts it, a paper bot's over its whole account (`since_ms` null). */
-  realized: { net: number; since_ms: number | null; switched: boolean } | null;
+  realized: { net: number; since_ms: number | null; switched: boolean; refunded?: boolean } | null;
 };

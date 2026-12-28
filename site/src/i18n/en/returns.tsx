@@ -2,9 +2,9 @@
 // empty states, the pointed day's figures and axis dates.
 export const returns = {
   title: "Return Curves",
-  lead: "Time-weighted return and realized PnL of your bots, collected daily from each bot's exchange. Balances stay off the page.",
+  lead: "Time-weighted return and realized PnL of your bots, updated within minutes of a real bot's trades and daily for a paper bot. Balances stay off the page.",
   noBots: "You have no bots yet.",
-  noData: "No return data for this bot yet — returns update once a day after it starts trading.",
+  noData: "No return data for this bot yet — it appears once the bot has traded.",
   botLabel: "Bot",
   loadingBots: "bots",
   tile: {

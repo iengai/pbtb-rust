@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
@@ -37,6 +37,7 @@ import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
 import { GoLiveDialog } from "./GoLive";
 import { FillSums, LiveFillsCard, PaperFillsCard } from "./PaperFills";
+import { RailGrip, useRailWidth } from "./RailGrip";
 import { loadLiveFills, loadPaperAccount, loadPaperFills, loadRealAccount, loadReturns } from "./returnsApi";
 import { statusOf } from "../data/status";
 
@@ -50,9 +51,12 @@ type Dialog = "stop" | "restart" | "goLive" | "delete" | "template" | "sides" | 
 // the last one, so its name and account never stand over the new bot's buttons.
 export function BotDetail() {
   const { id = "" } = useParams();
+  const [width, setWidth] = useRailWidth();
   return (
-    <div className="with-rail">
-      <BotRail id={id} />
+    <div className="with-rail" style={{ "--rail": `${width}px` } as CSSProperties}>
+      <BotRail id={id}>
+        <RailGrip width={width} onWidth={setWidth} />
+      </BotRail>
       <div>
         <BotPage key={id} id={id} />
       </div>
@@ -118,7 +122,9 @@ function BotPage({ id }: { id: string }) {
 
   const d = bot.data;
   const head = d ?? listed;
-  const series = fetched ?? listed?.returns ?? fetched;
+  // The list keeps its curves up while the page stays open, so the newer of the two is drawn.
+  const kept = listed?.returns;
+  const series = kept && (kept.generated_at ?? 0) > (fetched?.generated_at ?? 0) ? kept : (fetched ?? kept ?? fetched);
   const win = useMemo<ChartWindow | null>(() => (series ? selectWindow(series, range) : null), [series, range]);
   const ok = win?.kind === "ok" ? win : null;
   const label = rangeLabel(ok ? ok.stats.label : { kind: "range", k: RANGES[range]!.k });

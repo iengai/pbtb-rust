@@ -48,7 +48,7 @@ export const bots: typeof en = {
       connecting: "正在连接行情…",
       failed: "浮动盈亏暂时读不到，会自动重试",
       read: (time: string) => `实盘持仓 ${time} 读取，约每 5 分钟一次`,
-      returns: (time: string) => `收益率每天更新一次，截至 ${time}`,
+      returns: (time: string) => `收益率有新成交就更新，最近一次 ${time}`,
     },
     noCap: "未设上限",
     implied: "推算",
@@ -58,7 +58,7 @@ export const bots: typeof en = {
       "“意外停了”是你让它跑、但它自己停下了的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
       "收益率按时间加权，已剔除出入金，不含浮动盈亏。" +
       "浮动盈亏按 Bybit 实时标记价格计算，没有扣平仓手续费，百分比是相对账户余额；显示“—”的是还没读到持仓，Hyperliquid 账户暂不支持。" +
-      "已实现净利扣掉了手续费和资金费：实盘从上次切换配置算起，没切换过就从添加机器人算起；虚拟盘从开户算起。" +
+      "已实现净利扣掉了手续费和资金费：实盘账户清空后重新入过金的，从那天算起，换配置不清零；没有的从上次切换配置算起，也没切换过就从添加机器人算起；虚拟盘从开户算起。" +
       "最大敞口是配置允许单边持仓总价值达到账户资金的多少倍；" +
       "标“推算”的是配置没写总上限，按首单、加仓和持仓数算出的加满值。",
   },
@@ -66,7 +66,8 @@ export const bots: typeof en = {
   // --- 详情页旁边用来切换的那一栏 ---
   rail: {
     label: "切换机器人",
-    returns: (range) => `${range}收益率`,
+    returns: (range) => `${range}收益率 · 浮动盈亏 (USDT)`,
+    resize: "拖动调整宽度，双击恢复",
     showOff: (n) => `已停用 ${n} 个`,
   },
 
@@ -106,7 +107,7 @@ export const bots: typeof en = {
     monthly: "按月收益",
     monthlyNote: "每个月相对上月最后一天。",
     noReturnData: "该机器人还没有收益数据。",
-    noReturnDataHint: "机器人开始交易后，收益每天更新一次。",
+    noReturnDataHint: "机器人开始交易后就会有。",
     template: "模板",
     tunedOn: "回测于",
     tunedOnValue: (source) => `${source} 数据`,
@@ -184,13 +185,15 @@ export const bots: typeof en = {
     hintUnread: "这个账户在 Bybit 上的成交和资金费，约每 5 分钟更新一次。",
     periodLabel: "看哪一段的交易",
     current: "当前配置",
+    currentFunds: "这笔本金",
     whole: "全部历史",
+    sinceFunding: (time: string) => `从 ${time} 这笔本金入账那天起算，中间换过配置也算在内。`,
     sinceSwitch: (time: string) => `从 ${time} 切换配置起算。新配置要等重启后才生效，在那之前的成交还是旧配置的。`,
     sinceAdded: (time: string) => `没有切换配置的记录，从 ${time} 添加机器人起算。`,
-    wholeNote: "这个账户近两年的全部成交，包含以前其他配置和手动的交易。上方的合计只算当前配置。",
+    wholeNote: (time: string) => `这个账户近两年的全部成交，包含以前其他配置和手动的交易。上方的合计只从 ${time} 算起。`,
     from: (time: string) => `${time} 起`,
     none: "近两年没有成交。",
-    noneSince: "用当前配置还没有成交。",
+    noneSince: "从那以后还没有成交。",
     unread: "还没有从交易所读到记录。新加的账户要等几分钟；Hyperliquid 账户暂不支持。",
   },
 
