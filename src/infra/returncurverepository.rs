@@ -60,11 +60,39 @@ impl ReturnCurveRepository for S3ReturnCurveRepository {
             .map_err(|e| repo_err("Failed to parse the return series JSON", e))?;
         Ok(Some(series))
     }
+
+    async fn refunded_at(&self, user_id: &str, bot_id: &str) -> Result<Option<i64>, DomainError> {
+        Ok(self
+            .get(user_id, bot_id)
+            .await?
+            .and_then(|series| last_refunding(&series)))
+    }
+}
+
+/// The newest of a series' `capital_resets`, the collector's record of the days
+/// an emptied account was funded again.
+pub fn last_refunding(series: &Value) -> Option<i64> {
+    series["capital_resets"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_i64)
+        .max()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_newest_refunding_counts() {
+        assert_eq!(
+            last_refunding(&json!({"capital_resets": [86400, 172800]})),
+            Some(172800)
+        );
+        assert_eq!(last_refunding(&json!({"capital_resets": []})), None);
+        assert_eq!(last_refunding(&json!({})), None);
+    }
 
     #[test]
     fn the_series_sits_under_the_tenant() {

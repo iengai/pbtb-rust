@@ -24,6 +24,7 @@ use pbtb_rust::domain::returncurve::ReturnCurveRepository;
 use pbtb_rust::domain::showcase::{Published, ShowcasePublisher};
 use pbtb_rust::domain::templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
 use pbtb_rust::domain::templatebacktest::{TemplateBacktestRepository, TemplateBacktestRow};
+use pbtb_rust::infra::returncurverepository::last_refunding;
 use pbtb_rust::usecase::{TaskController, TaskLiveness, TaskRunner};
 
 /// A clock frozen at a known instant, so timestamps in assertions are exact
@@ -141,6 +142,13 @@ impl ReturnCurveRepository for InMemoryReturnCurves {
             .unwrap()
             .get(&(user_id.to_string(), bot_id.to_string()))
             .cloned())
+    }
+
+    async fn refunded_at(&self, user_id: &str, bot_id: &str) -> Result<Option<i64>, DomainError> {
+        Ok(self
+            .get(user_id, bot_id)
+            .await?
+            .and_then(|s| last_refunding(&s)))
     }
 }
 

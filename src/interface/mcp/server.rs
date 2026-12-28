@@ -271,7 +271,7 @@ impl BotTools {
         Self::ok(body)
     }
 
-    /// The bot's return series as the daily collector wrote it: a normalized
+    /// The bot's return series as the collector wrote it: a normalized
     /// index and cumulative return, no balances.
     #[tool(annotations(read_only_hint = true))]
     pub async fn get_bot_returns(

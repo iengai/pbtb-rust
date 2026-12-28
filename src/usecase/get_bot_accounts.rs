@@ -1,8 +1,9 @@
 use crate::domain::bot::{Bot, BotRepository};
-use crate::domain::configswitch::{ConfigStart, ConfigSwitchRepository};
+use crate::domain::configswitch::{ConfigSwitchRepository, TotalsStart};
 use crate::domain::error::DomainError;
 use crate::domain::livefill::LiveFillRepository;
 use crate::domain::paperfill::{PaperAccount, PaperFillRepository};
+use crate::domain::returncurve::ReturnCurveRepository;
 use futures_util::stream::{self, StreamExt};
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ pub struct BotAccount {
     /// of a paper one since it was opened. `None` where it cannot be told.
     pub realized_net: Option<f64>,
     /// `None` on a paper bot, and where the read failed.
-    pub start: Option<ConfigStart>,
+    pub start: Option<TotalsStart>,
 }
 
 /// The accounts of all of a tenant's bots at once, for a listing. Everything
@@ -31,6 +32,8 @@ pub struct GetBotAccountsUseCase {
     /// account to show.
     live: Option<Arc<dyn LiveFillRepository>>,
     switches: Arc<dyn ConfigSwitchRepository>,
+    /// `None` like `live`.
+    curves: Option<Arc<dyn ReturnCurveRepository>>,
 }
 
 impl GetBotAccountsUseCase {
@@ -39,12 +42,14 @@ impl GetBotAccountsUseCase {
         paper: Arc<dyn PaperFillRepository>,
         live: Option<Arc<dyn LiveFillRepository>>,
         switches: Arc<dyn ConfigSwitchRepository>,
+        curves: Option<Arc<dyn ReturnCurveRepository>>,
     ) -> Self {
         Self {
             bots,
             paper,
             live,
             switches,
+            curves,
         }
     }
 
@@ -88,8 +93,17 @@ impl GetBotAccountsUseCase {
     }
 
     async fn live_account(&self, bot: &Bot) -> Result<BotAccount, DomainError> {
-        let switches = self.switches.list_for_bot(&bot.user_id, &bot.id).await?;
-        let start = ConfigStart::of(&switches, bot.created_at);
+        let refunded_at = async {
+            match &self.curves {
+                Some(curves) => curves.refunded_at(&bot.user_id, &bot.id).await,
+                None => Ok(None),
+            }
+        };
+        let (switches, refunded_at) = tokio::try_join!(
+            self.switches.list_for_bot(&bot.user_id, &bot.id),
+            refunded_at,
+        )?;
+        let start = TotalsStart::of(refunded_at, &switches, bot.created_at);
         let (account, period) = match &self.live {
             Some(live) => tokio::try_join!(
                 live.account(&bot.user_id, &bot.id),
