@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-28 -- squeeze guard: one step's open-interest reads stop after 3 seconds
+
+**Changed.** Workspace 0.2.36, `engine-live` only. The open-interest history reads of one step (one per pending guarded trigger that lacks a boundary, one symbol after another) had a 5-second limit each and none in all: ten slow symbols could hold the loop, and with it fills and order updates, for about 50 seconds. A round now stops after 3 seconds; each read gets what is left, at most 5 seconds; a symbol the round did not reach, or whose read the round cut short after an earlier read, is asked at the next step; a round's first read that runs out the round counts as slow. Why: the abot thread's review of 0.2.35.
+
+**Verified.** The paper test of the history fill checks that a symbol marked not asked is asked again; the round's deadline itself has no test (it needs a slow exchange); gate green.
+
+**Next.** Ships with the next engine image; no separate rollout.
+
 ## 2026-12-28 -- squeeze guard: open interest from the history after a start; paper `release`
 
 **Changed.** Workspace 0.2.35; nothing changes without `entry.spike.squeeze_guard`, and `decide()` and the backtest do not change. (1) A pending trigger whose open-interest rise lacked a 5-minute boundary (the ~35 minutes after a start, 4 hours for the 240-minute rise) has the missing boundaries read once from `/v5/market/open-interest` (5min) before it comes due; only rows stamped exactly at a boundary count, a 0 is missing, a failed or slow read leaves it missing, and the entry never waits. At due the guard judges it again on the filled rises (`refused` `squeeze` on the `due` line). Lines carry `oi_source`. (2) `squeeze_guard.release` {`min_funding`, `max_wait_hours`}, paper only (a real key refuses it at start): a flagged trigger is deferred, one per symbol, saved in the state; the first published settlement after the trigger at or above `min_funding` releases it, judged on every entry rule but the guard with the values of that moment, opened at the market at once or dropped without a second try; past the wait it expires; a release that fell while the bot was down counts up to 60 minutes late and is `missed` after. Lines `defer`, `release`, `expire`; fills of a released position carry `released`. Why: kk 12-27 (the blind time after a start; the release paper bot); definitions in the squeeze thread's SPEC_engine_guard.md Addenda 2 and 3.

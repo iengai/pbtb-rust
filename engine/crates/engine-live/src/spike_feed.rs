@@ -23,6 +23,11 @@ pub const SEED_GAP: Duration = Duration::from_millis(250);
 /// The longest one symbol of the start's reads may hold up a step whose
 /// limit is shorter.
 const SYMBOL_LIMIT: Duration = Duration::from_secs(5);
+/// The longest one round of open-interest history reads may hold up the
+/// step it runs in; symbols left over are read in the next round.
+const OI_ROUND_LIMIT: Duration = Duration::from_secs(3);
+/// A read is not started with less of the round left than this.
+const OI_READ_MIN: Duration = Duration::from_millis(250);
 
 /// Reloads the symbol table; a missing or unreadable one keeps the last
 /// loaded.
@@ -213,22 +218,33 @@ pub async fn read_late_runup(
 
 /// Under `squeeze_guard`, the open-interest boundaries a pending jump's
 /// rises lacked at its trigger (after a start, or a 5-minute bucket without a
-/// snapshot), read
-/// once from the exchange's 5-minute history, asked from 5 minutes before
-/// the first to 5 minutes after the last so that neither bound of the
-/// request decides whether a boundary row comes back: only rows stamped
-/// exactly at a missing boundary count. A failed or slow read leaves them missing;
-/// the jump never waits for it.
+/// snapshot), read once from the exchange's 5-minute history, asked from 5
+/// minutes before the first to 5 minutes after the last so that neither
+/// bound of the request decides whether a boundary row comes back: only
+/// rows stamped exactly at a missing boundary count. A failed or slow read
+/// leaves them missing, and the jump never waits for it; a round that runs
+/// past `OI_ROUND_LIMIT` leaves the rest for the next round.
 pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &SpikeEntry) {
     if spec.squeeze_guard.is_none() {
         return;
     }
+    let began = Instant::now();
+    let mut first = true;
     for (s, missing) in desk.ask_oi_history() {
+        let Some(left) = OI_ROUND_LIMIT
+            .checked_sub(began.elapsed())
+            .filter(|l| *l >= OI_READ_MIN)
+        else {
+            desk.unask_oi_history(&s);
+            continue;
+        };
         let (Some(&from), Some(&to)) = (missing.first(), missing.last()) else {
             continue;
         };
         let pad = 5 * MINUTE_MS;
-        match timeout(SYMBOL_LIMIT, market.open_interest(&s, from - pad, to + pad)).await {
+        let read = market.open_interest(&s, from - pad, to + pad);
+        let had_round = std::mem::replace(&mut first, false);
+        match timeout(left.min(SYMBOL_LIMIT), read).await {
             Ok(Ok(rows)) => {
                 let rows: Vec<(Ms, f64)> = rows
                     .into_iter()
@@ -238,6 +254,9 @@ pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &
                 desk.squeeze.fill_oi(&s, &rows);
             }
             Ok(Err(e)) => tracing::warn!("open-interest history {s}: {e}"),
+            // A read after another had only part of the round: it goes
+            // back for the next round. The first read had the whole round.
+            Err(_) if !had_round => desk.unask_oi_history(&s),
             Err(_) => tracing::warn!("open-interest history {s}: too slow"),
         }
     }

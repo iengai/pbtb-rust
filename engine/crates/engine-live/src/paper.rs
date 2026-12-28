@@ -2415,6 +2415,12 @@ mod tests {
             let asked = t.desk.ask_oi_history();
             assert_eq!(asked, vec![("A".to_string(), vec![-230 * min, -20 * min])]);
             assert!(t.desk.ask_oi_history().is_empty(), "asked once");
+            t.desk.unask_oi_history("A");
+            assert_eq!(
+                t.desk.ask_oi_history(),
+                asked,
+                "a round left over asks again"
+            );
             if let Some(r) = &rows {
                 t.desk.squeeze.fill_oi("A", r);
             }
