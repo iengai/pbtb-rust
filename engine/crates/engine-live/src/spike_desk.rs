@@ -313,6 +313,13 @@ impl SpikeDesk {
         out
     }
 
+    /// Marks `symbol`'s history read as not asked, for the next round.
+    pub fn unask_oi_history(&mut self, symbol: &str) {
+        if let Some(e) = self.squeeze_missing.get_mut(symbol) {
+            e.1 = false;
+        }
+    }
+
     /// Logs the `due` jumps at `now`, each with whether it opened.
     pub fn log_due(
         &mut self,
