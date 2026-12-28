@@ -254,8 +254,8 @@ pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &
                 desk.squeeze.fill_oi(&s, &rows);
             }
             Ok(Err(e)) => tracing::warn!("open-interest history {s}: {e}"),
-            // A read after another had only part of the round: next round,
-            // where it is first. The first read had the whole round.
+            // A read after another had only part of the round: it goes
+            // back for the next round. The first read had the whole round.
             Err(_) if !had_round => desk.unask_oi_history(&s),
             Err(_) => tracing::warn!("open-interest history {s}: too slow"),
         }
