@@ -396,11 +396,12 @@ pub async fn fetch_account(
     }
 }
 
-/// Collect settlement-coin transaction-log entries in `[from_ms, to_ms]`, in
-/// 7-day windows (Bybit's per-request cap) with cursor pagination. The caller
-/// chooses the window — a small incremental slice on routine runs, a wider one
-/// only on a bot's first run — so a long-running deployment relies on its own
-/// accumulated state rather than re-fetching everything each day.
+/// Collect settlement-coin transaction-log entries in `[from_ms, to_ms]`,
+/// oldest first, in 7-day windows (Bybit's per-request cap) with cursor
+/// pagination. The caller chooses the window — a small incremental slice on
+/// routine runs, a wider one only on a bot's first run — so a long-running
+/// deployment relies on its own accumulated state rather than re-fetching
+/// everything each day.
 pub async fn fetch_transaction_log(
     http: &reqwest::Client,
     cfg: &BybitConfig,
@@ -458,6 +459,9 @@ pub async fn fetch_transaction_log(
         win_end = win_start;
     }
 
+    // Read newest first throughout, so reversing also puts the entries of one
+    // millisecond in the order they happened.
+    entries.reverse();
     Ok(entries)
 }
 
