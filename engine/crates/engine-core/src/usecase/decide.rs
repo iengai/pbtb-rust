@@ -143,10 +143,9 @@ pub fn decide(cfg: &StrategyConfig, input: &DecisionInput) -> Plan {
     plan
 }
 
-/// `exit.scale_out`: every partial close still to come, nearest first, and
-/// the re-add of what the partial closes took since the last opening or add
-/// fill. Each part is sized as if the ones before it had filled, so a fill
-/// leaves the later ones as they rest.
+/// `exit.scale_out`: the next partial close, with `rest_all` every one still
+/// to come, nearest first, and the re-add of what the partial closes took
+/// since the last opening or add fill.
 #[allow(clippy::too_many_arguments)]
 fn scale_out(
     cfg: &StrategyConfig,
@@ -170,7 +169,7 @@ fn scale_out(
         let mut close = close_order(symbol, pos, OrderKind::Limit { price }, Reason::TakeProfit);
         close.qty = if last { held } else { part };
         plan.resting.push(close);
-        if last {
+        if last || !so.rest_all {
             break;
         }
         held -= part;
@@ -2255,12 +2254,11 @@ mod tests {
             r.sort_by(|a, b| a.2.total_cmp(&b.2));
             r
         };
-        let tp = |price: f64| (Reason::TakeProfit, 1.0, price);
-        assert_eq!(resting(&acct), vec![tp(91.0), tp(94.0), tp(97.0)]);
+        assert_eq!(resting(&acct), vec![(Reason::TakeProfit, 1.0, 97.0)]);
         acct.apply_fill("S0", &x(Side::Short, OrderSide::Buy, 1.0, 97.0, 0.0, 1));
         assert_eq!(
             resting(&acct),
-            vec![tp(91.0), tp(94.0), (Reason::Add, 1.0, 102.0)]
+            vec![(Reason::TakeProfit, 1.0, 94.0), (Reason::Add, 1.0, 102.0)]
         );
         acct.apply_fill("S0", &x(Side::Short, OrderSide::Buy, 1.0, 94.0, 0.0, 2));
         assert_eq!(
@@ -2270,17 +2268,20 @@ mod tests {
         // The re-add restarts the parts from the new average.
         acct.apply_fill("S0", &x(Side::Short, OrderSide::Sell, 2.0, 102.0, 0.0, 3));
         let avg = (100.0 + 2.0 * 102.0) / 3.0;
-        let at = |x: f64| tp((avg * x * 1e6_f64).round() / 1e6);
-        assert_eq!(resting(&acct), vec![at(0.91), at(0.94), at(0.97)]);
+        let tp = ((avg * 0.97) * 1e6_f64).round() / 1e6;
+        assert_eq!(resting(&acct), vec![(Reason::TakeProfit, 1.0, tp)]);
     }
 
     #[test]
-    fn scale_out_parts_add_up_to_the_position_and_keep_their_size() {
-        let c = spike_cfg(&|_| {}).unwrap();
+    fn resting_parts_add_up_to_the_position_and_keep_their_size() {
+        let c = spike_cfg(&|v| {
+            v["exit"]["scale_out"]["rest_all"] = serde_json::json!(true);
+        })
+        .unwrap();
         let (mut inst, mut prices, store) = world(1, &c);
         inst[0].qty_step = 1.0;
         prices.insert("S0".into(), 100.0);
-        let parts = |acct: &Account| -> Vec<f64> {
+        let parts = |acct: &Account| -> Vec<(f64, f64)> {
             let input = DecisionInput {
                 now: HOUR_MS,
                 instruments: &inst,
@@ -2292,19 +2293,23 @@ mod tests {
                 .resting
                 .iter()
                 .filter(|o| o.reason == Reason::TakeProfit)
-                .map(|o| o.qty)
+                .map(|o| match o.kind {
+                    OrderKind::Limit { price } => (o.qty, (price * 1e6).round() / 1e6),
+                    _ => unreachable!(),
+                })
                 .collect()
         };
         for (qty, want) in [
-            (2011.0, vec![670.0, 671.0, 670.0]),
-            (2.0, vec![1.0, 1.0]),
+            (2011.0, vec![(670.0, 97.0), (671.0, 94.0), (670.0, 91.0)]),
+            (2.0, vec![(1.0, 97.0), (1.0, 94.0)]),
             // Too small to split: whole at the first level.
-            (1.0, vec![1.0]),
+            (1.0, vec![(1.0, 97.0)]),
         ] {
             let mut acct = Account::new(1e6);
             acct.apply_fill("S0", &x(Side::Short, OrderSide::Sell, qty, 100.0, 0.0, 0));
             assert_eq!(parts(&acct), want);
-            acct.apply_fill("S0", &x(Side::Short, OrderSide::Buy, want[0], 97.0, 0.0, 1));
+            let first = want[0].0;
+            acct.apply_fill("S0", &x(Side::Short, OrderSide::Buy, first, 97.0, 0.0, 1));
             assert_eq!(parts(&acct), want[1..]);
         }
     }

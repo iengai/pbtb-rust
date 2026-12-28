@@ -8,10 +8,10 @@
 //! candles, so the price moved through the level while it rested. An add,
 //! stop or take-profit already past the price it was placed at fills at that
 //! price as taker. Otherwise a stop fills as taker at its trigger, or at the
-//! open when the candle opens past it. A scale-out's parts rest together, so
-//! a candle takes each one it reaches; a part that was not resting when
-//! another filled (paper state saved with the nearest part only) is placed at
-//! that fill's price and matched against the same candle ([`further_parts`]).
+//! open when the candle opens past it. A candle that fills a scale-out part
+//! can fill later ones: they rest already with `rest_all`, otherwise each is
+//! planned at once, placed at the fill's price before it, and matched against
+//! the same candle ([`further_parts`]).
 //! Fees and slippage are the caller's: `liquidity` says which rate applies.
 
 use serde::{Deserialize, Serialize};
@@ -184,7 +184,9 @@ pub fn last_take_profit(orders: &[Order], fills: &[BarFill], side: Side) -> Opti
 }
 
 /// The fill in `bar` of `next`, a take-profit planned when the previous one
-/// filled at `filled` and placed at that price. When `filled` is strictly beyond
+/// filled at `filled` and placed at that price: without `rest_all` a scale-out's next part
+/// rests a moment after a part fills, as on the exchange, so a candle that
+/// reaches several parts takes them all. When `filled` is strictly beyond
 /// its level it fills at `filled` as taker (an order past its placement
 /// price); otherwise at its own level as maker when the candle's favourable
 /// extreme reaches it. `held` caps the quantity. Adds and stops planned at

@@ -2,13 +2,21 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-29 -- a scale-out rests one part or all of them, by config
+
+**Changed.** Workspace 0.2.39. New optional `exit.scale_out.rest_all`, default false: one take-profit part rests at a time, as up to 0.2.37; true is what 0.2.38 did for every config. 0.2.38 ran on no bot. An engine before 0.2.39 refuses a config with the field. Why: the owner, told that the old sequence sometimes earns more in a fast fall, asked for both to be selectable (12-29).
+
+**Verified.** Backtest: 800 runs on random minute and hour bars give the same report byte for byte with the field, without it, and on 0.2.37. The live tests of 0.2.37 pass unchanged without the field; those of 0.2.38 pass with it. Not seen yet on a real account: several closes beside the conditional stop.
+
+**Next.** Image; the owner decides which bot sets it and when. When a real bot changes, record the restart's time here: the 12-30 comparison of real and paper fills is split at it.
+
 ## 2026-12-28 -- a scale-out rests every part at once
 
 **Changed.** Workspace 0.2.38. `decide()` emits every `exit.scale_out` part still to come, not only the next, each sized as if the ones before it had filled. A live bot thus has all its take-profits on the book from the entry on: a part's fill leaves the later ones as they rest, a re-add cancels them and places the full set at the new average, and while a part is filled in part none of the closes changes. Why: the owner's request of 12-28; the levels are fixed at the entry, and a dip through two levels that came back within the ~3.4 s a bot needed to place the next part filled only the first. The price of it: in a fall that stays below the later levels those parts now fill at their levels, where the old sequence bought them at the market, lower.
 
 **Verified.** Backtest results do not change: 800 runs on random minute and hour bars (48,869 fills, 9,728 of them a part taken in the bar of the part before) give the same report byte for byte as 0.2.37. Unit tests: part sizes add up to the position and stay the same after a fill, a position too small to split; live, two parts filled between two passes with the second only in part, a re-add that replaces every part, a restart from a single resting part, the stop's fill cancelling what is left. Not seen yet on a real account: several closes beside the conditional stop.
 
-**Next.** Image; the owner restarts the real-money bot; check that all parts and the stop are accepted. Record the restart's time here: the 12-30 comparison of real and paper fills is split at it.
+**Next.** Image; the owner restarts the real-money bot; superseded by the entry above.
 
 ## 2026-12-28 -- paper spike bots refuse symbols scheduled to delist
 

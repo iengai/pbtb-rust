@@ -840,6 +840,16 @@ async fn spike_short_in_four(fake: &Arc<Fake>) -> LiveTrader {
     t
 }
 
+/// [`spike_short_in_four`] with `rest_all`: the four parts rest together.
+async fn spike_short_resting_four(fake: &Arc<Fake>) -> LiveTrader {
+    let mut cfg = spike_cfg();
+    let so = cfg.exit.scale_out.as_mut().unwrap();
+    (so.parts, so.rest_all) = (4, true);
+    let t = spike_short_with(fake, cfg).await;
+    log(fake);
+    t
+}
+
 async fn spike_short_with(fake: &Arc<Fake>, cfg: StrategyConfig) -> LiveTrader {
     let mut t = LiveTrader::start(cfg, fake.clone(), None, 3, T0)
         .await
@@ -864,20 +874,20 @@ async fn a_spike_opens_at_the_market_with_its_parts_and_an_exchange_stop() {
     let mut t = spike_short(&fake).await;
     let mut l = log(&fake);
     l.sort();
-    assert_eq!(l, ["S 20 ^ 1.5", "p 10 @ 0.92", "p 10 @ 0.96"]);
+    assert_eq!(l, ["S 20 ^ 1.5", "p 10 @ 0.96"]);
     pass(&mut t, T0 + 3_500).await;
     assert!(
         log(&fake).is_empty(),
         "the stop listed among the open orders stays"
     );
 
-    // A part fills: the stop shrinks to what is held, the re-add rests, the
-    // other part stays as it was placed.
+    // A part fills: the stop shrinks to what is held, the re-add rests.
     fake.fill("pbtb1-p", 10.0, T0 + 4_000);
     pass(&mut t, T0 + 6_500).await;
     let mut l = log(&fake);
     l.sort();
-    assert_eq!(l, ["S 10 ^ 1.5", "a 10 @ 1.03", "cancel ^ 1.5"]);
+    assert_eq!(l[..3], ["S 10 ^ 1.5", "a 10 @ 1.03", "cancel ^ 1.5"]);
+    assert!(l[3].starts_with("p 10 @ 0.92"), "{l:?}");
 
     // The stop fires: flat, the rest of the orders go.
     fake.trigger(ex::PositionSide::Short, 1.51, T0 + 7_000);
@@ -908,11 +918,90 @@ async fn a_scale_out_part_filled_in_two_executions_is_one_part() {
     pass(&mut t, T0 + 6_500).await;
     let p = &t.state.account.positions[SYM];
     assert_eq!((p.reductions, p.reduced_qty, p.qty), (1, 5.0, 15.0));
+    let l = sorted_log(&fake);
+    assert!(l.iter().any(|x| x.starts_with("p 5 @ 0.92")), "{l:?}");
+}
+
+#[tokio::test]
+async fn the_rest_of_a_scale_out_part_stays_until_it_is_filled() {
+    let fake = exchange();
+    let mut t = spike_short_in_four(&fake).await;
+    fake.fill("pbtb1-p", 2.0, T0 + 4_000);
+    pass(&mut t, T0 + 6_500).await;
     assert_eq!(
         sorted_log(&fake),
-        ["S 15 ^ 1.5", "a 5 @ 1.03", "cancel ^ 1.5"],
-        "the other parts stay as they were placed"
+        ["S 18 ^ 1.5", "a 2 @ 1.03", "cancel ^ 1.5"],
+        "the rest of 3 stays at 0.96 and no further part is placed"
     );
+
+    // A restart keeps it too.
+    let saved = serde_json::from_str(&serde_json::to_string(&t.state).unwrap()).unwrap();
+    let mut t = LiveTrader::start(t.cfg.clone(), fake.clone(), Some(saved), 3, T0 + 7_000)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    t.prices.insert(SYM.to_string(), 1.0);
+    log(&fake);
+    pass(&mut t, T0 + 7_500).await;
+    assert!(sorted_log(&fake).is_empty());
+
+    fake.fill("pbtb1-p", 3.0, T0 + 8_000);
+    pass(&mut t, T0 + 9_500).await;
+    let p = &t.state.account.positions[SYM];
+    assert_eq!((p.reductions, p.reduced_qty, p.qty), (1, 5.0, 15.0));
+    let l = sorted_log(&fake);
+    assert!(l.iter().any(|x| x.starts_with("p 5 @ 0.92")), "{l:?}");
+}
+
+#[tokio::test]
+async fn the_rest_of_a_scale_out_part_goes_when_the_re_add_fills() {
+    let fake = exchange();
+    let mut t = spike_short_in_four(&fake).await;
+    fake.fill("pbtb1-p", 2.0, T0 + 4_000);
+    pass(&mut t, T0 + 6_500).await;
+    log(&fake);
+    fake.fill("pbtb1-a", 2.0, T0 + 7_000);
+    pass(&mut t, T0 + 9_500).await;
+    assert_eq!(t.state.account.positions[SYM].reductions, 0);
+    let l = sorted_log(&fake);
+    assert!(l.iter().any(|x| x == "cancel @ 0.96"), "{l:?}");
+    assert_eq!(l.iter().filter(|x| x.starts_with("p 5 @")).count(), 1);
+}
+
+#[tokio::test]
+async fn a_later_execution_of_the_re_add_leaves_the_part_being_filled() {
+    let fake = exchange();
+    let mut t = spike_short_in_four(&fake).await;
+    fake.fill("pbtb1-p", 5.0, T0 + 4_000);
+    pass(&mut t, T0 + 6_500).await;
+    fake.fill("pbtb1-a", 2.0, T0 + 7_000);
+    pass(&mut t, T0 + 9_500).await;
+    fake.fill("pbtb1-p", 2.0, T0 + 10_000);
+    pass(&mut t, T0 + 12_500).await;
+    log(&fake);
+
+    fake.fill("pbtb1-a", 3.0, T0 + 13_000);
+    pass(&mut t, T0 + 15_500).await;
+    let l = sorted_log(&fake);
+    assert!(!l.iter().any(|x| x.contains("@ 0.9")), "{l:?}");
+    fake.fill("pbtb1-p", 1.0, T0 + 16_000);
+    pass(&mut t, T0 + 18_500).await;
+    assert_eq!(t.state.account.positions[SYM].reductions, 1);
+}
+
+#[tokio::test]
+async fn a_scale_out_part_cancelled_after_a_part_of_it_filled_gives_way_to_the_next() {
+    let fake = exchange();
+    let mut t = spike_short_in_four(&fake).await;
+    fake.fill("pbtb1-p", 2.0, T0 + 4_000);
+    pass(&mut t, T0 + 6_500).await;
+    log(&fake);
+    fake.book()
+        .orders
+        .retain(|o| !o.client_id.as_deref().unwrap().starts_with("pbtb1-p"));
+    pass(&mut t, T0 + 9_500).await;
+    pass(&mut t, T0 + 9_500 + ADOPT_AFTER_MS).await;
+    let l = sorted_log(&fake);
+    assert!(l.iter().any(|x| x.starts_with("p 6 @ 0.92")), "{l:?}");
 }
 
 /// The open take-profits as `(qty, price in cents)`, nearest first.
@@ -931,7 +1020,7 @@ fn take_profits(fake: &Fake) -> Vec<(f64, i64)> {
 #[tokio::test]
 async fn every_part_rests_at_once_and_a_fall_through_two_leaves_the_others() {
     let fake = exchange();
-    let mut t = spike_short_in_four(&fake).await;
+    let mut t = spike_short_resting_four(&fake).await;
     assert_eq!(
         take_profits(&fake),
         [(5.0, 96), (5.0, 92), (5.0, 88), (5.0, 84)]
@@ -961,7 +1050,7 @@ async fn every_part_rests_at_once_and_a_fall_through_two_leaves_the_others() {
 #[tokio::test]
 async fn a_re_add_replaces_every_part_at_the_new_average() {
     let fake = exchange();
-    let mut t = spike_short_in_four(&fake).await;
+    let mut t = spike_short_resting_four(&fake).await;
     for _ in 0..2 {
         fake.fill("pbtb1-p", 5.0, T0 + 4_000);
     }
@@ -983,9 +1072,9 @@ async fn a_re_add_replaces_every_part_at_the_new_average() {
 }
 
 #[tokio::test]
-async fn a_single_resting_part_of_an_older_engine_gets_the_others_beside_it() {
+async fn a_restart_with_rest_all_places_the_other_parts_beside_the_one_resting() {
     let fake = exchange();
-    let mut t = spike_short_in_four(&fake).await;
+    let mut t = spike_short_resting_four(&fake).await;
     let mut parts = 0;
     fake.book().orders.retain(|o| {
         parts += usize::from(o.client_id.as_deref().unwrap().starts_with("pbtb1-p"));
@@ -1006,84 +1095,33 @@ async fn a_single_resting_part_of_an_older_engine_gets_the_others_beside_it() {
 }
 
 #[tokio::test]
-async fn the_rest_of_a_scale_out_part_stays_until_it_is_filled() {
-    let fake = exchange();
-    let mut t = spike_short_in_four(&fake).await;
-    fake.fill("pbtb1-p", 2.0, T0 + 4_000);
-    pass(&mut t, T0 + 6_500).await;
-    assert_eq!(
-        sorted_log(&fake),
-        ["S 18 ^ 1.5", "a 2 @ 1.03", "cancel ^ 1.5"],
-        "the rest of 3 stays at 0.96 and the parts after it as they were"
-    );
-
-    // A restart keeps it too.
-    let saved = serde_json::from_str(&serde_json::to_string(&t.state).unwrap()).unwrap();
-    let mut t = LiveTrader::start(t.cfg.clone(), fake.clone(), Some(saved), 3, T0 + 7_000)
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    t.prices.insert(SYM.to_string(), 1.0);
-    log(&fake);
-    pass(&mut t, T0 + 7_500).await;
-    assert!(sorted_log(&fake).is_empty());
-
-    fake.fill("pbtb1-p", 3.0, T0 + 8_000);
-    pass(&mut t, T0 + 9_500).await;
-    let p = &t.state.account.positions[SYM];
-    assert_eq!((p.reductions, p.reduced_qty, p.qty), (1, 5.0, 15.0));
-    assert_eq!(take_profits(&fake), [(5.0, 92), (5.0, 88), (5.0, 84)]);
-}
-
-#[tokio::test]
-async fn the_rest_of_a_scale_out_part_goes_when_the_re_add_fills() {
-    let fake = exchange();
-    let mut t = spike_short_in_four(&fake).await;
-    fake.fill("pbtb1-p", 2.0, T0 + 4_000);
-    pass(&mut t, T0 + 6_500).await;
-    log(&fake);
-    fake.fill("pbtb1-a", 2.0, T0 + 7_000);
-    pass(&mut t, T0 + 9_500).await;
-    assert_eq!(t.state.account.positions[SYM].reductions, 0);
-    let l = sorted_log(&fake);
-    assert!(l.iter().any(|x| x == "cancel @ 0.96"), "{l:?}");
-    assert_eq!(take_profits(&fake).len(), 4);
-}
-
-#[tokio::test]
-async fn a_later_execution_of_the_re_add_leaves_the_part_being_filled() {
-    let fake = exchange();
-    let mut t = spike_short_in_four(&fake).await;
-    fake.fill("pbtb1-p", 5.0, T0 + 4_000);
-    pass(&mut t, T0 + 6_500).await;
-    fake.fill("pbtb1-a", 2.0, T0 + 7_000);
-    pass(&mut t, T0 + 9_500).await;
-    fake.fill("pbtb1-p", 2.0, T0 + 10_000);
-    pass(&mut t, T0 + 12_500).await;
-    log(&fake);
-
-    fake.fill("pbtb1-a", 3.0, T0 + 13_000);
-    pass(&mut t, T0 + 15_500).await;
-    let l = sorted_log(&fake);
-    assert!(!l.iter().any(|x| x.contains("@ 0.")), "{l:?}");
-    fake.fill("pbtb1-p", 1.0, T0 + 16_000);
-    pass(&mut t, T0 + 18_500).await;
-    assert_eq!(t.state.account.positions[SYM].reductions, 1);
-}
-
-#[tokio::test]
-async fn a_scale_out_part_cancelled_after_a_part_of_it_filled_gives_way_to_the_next() {
-    let fake = exchange();
-    let mut t = spike_short_in_four(&fake).await;
-    fake.fill("pbtb1-p", 2.0, T0 + 4_000);
-    pass(&mut t, T0 + 6_500).await;
-    log(&fake);
-    fake.book()
-        .orders
-        .retain(|o| !o.client_id.as_deref().unwrap().starts_with("pbtb1-p"));
-    pass(&mut t, T0 + 9_500).await;
-    pass(&mut t, T0 + 9_500 + ADOPT_AFTER_MS).await;
-    let l = sorted_log(&fake);
-    assert!(l.iter().any(|x| x.starts_with("p 6 @ 0.92")), "{l:?}");
+async fn a_restart_without_rest_all_cancels_the_parts_after_the_nearest() {
+    // With nothing filled, and with the nearest part filled only in part.
+    for filled in [0.0, 2.0] {
+        let fake = exchange();
+        let mut t = spike_short_resting_four(&fake).await;
+        if filled > 0.0 {
+            fake.fill("pbtb1-p", filled, T0 + 4_000);
+            pass(&mut t, T0 + 6_500).await;
+        }
+        let mut cfg = t.cfg.clone();
+        cfg.exit.scale_out.as_mut().unwrap().rest_all = false;
+        let saved = serde_json::from_str(&serde_json::to_string(&t.state).unwrap()).unwrap();
+        t = LiveTrader::start(cfg, fake.clone(), Some(saved), 3, T0 + 7_000)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        t.prices.insert(SYM.to_string(), 1.0);
+        pass(&mut t, T0 + 7_500).await;
+        if filled > 0.0 {
+            let rest = 5.0 - filled;
+            assert_eq!(take_profits(&fake).len(), 4, "nothing moves yet");
+            fake.fill("pbtb1-p", rest, T0 + 8_000);
+            pass(&mut t, T0 + 9_500).await;
+            assert_eq!(take_profits(&fake), [(5.0, 92)]);
+        } else {
+            assert_eq!(take_profits(&fake), [(5.0, 96)]);
+        }
+    }
 }
 
 #[tokio::test]

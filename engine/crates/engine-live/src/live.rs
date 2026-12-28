@@ -632,7 +632,8 @@ impl LiveTrader {
             .filter(|o| !matches!(o.kind, OrderKind::Stop { .. }))
             .filter(|o| !self.exits.contains_key(&o.symbol))
             .filter(|o| o.reduce_only || !self.state.no_adds.contains(&o.symbol))
-            // No close is placed while a part is filled only in part.
+            // Unless the position is being exited, no close is placed or
+            // cancelled while a part is filled only in part.
             .filter(|o| !o.reduce_only || self.part_filling(&o.symbol).is_none())
             .filter_map(|o| self.new_order(o))
             .collect();
@@ -997,7 +998,8 @@ impl LiveTrader {
     }
 
     /// The open order of ours that is a scale-out part of `symbol` filled so
-    /// far only in part: its rest and the parts after it stay as they are.
+    /// far only in part: its rest, and any parts resting after it, stay as
+    /// they are.
     fn part_filling(&self, symbol: &str) -> Option<&ex::OpenOrder> {
         self.cfg.exit.scale_out.as_ref()?;
         let ids = self.state.closing_orders.get(symbol)?;
