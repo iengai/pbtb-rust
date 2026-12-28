@@ -15,8 +15,12 @@ resource "aws_dynamodb_table" "bots" {
     type = "S"
   }
 
+  # `false` selects the AWS owned key, not an unencrypted table: DynamoDB always
+  # encrypts at rest. `true` is the account's `aws/dynamodb` key, whose KMS
+  # requests are billed for every caller that keeps the table in use. The block
+  # stays because the provider reads a missing one as "keep the current key".
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 
   # Only the link flow's tickets and the Telegram bot's chat state and update
