@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::domain::alert::Alert;
 use crate::domain::bot::Bot;
 use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
-use crate::domain::configswitch::ConfigStart;
+use crate::domain::configswitch::{StartKind, TotalsStart};
 use crate::domain::configtemplate::Audience;
 use crate::domain::livefill::LiveHistory;
 use crate::domain::markettrend::DAY_SECS;
@@ -208,9 +208,8 @@ pub(crate) fn paper_fills(bot_id: &str, fills: &[PaperFill], cap: usize) -> Valu
 
 /// A real account's trades in the shape of [`paper_fills`], with
 /// `through_ms`, when the exchange was last read: `null`, over an empty list,
-/// before the first read. `current` totals the rows of the bot's present
-/// config alone.
-pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>, start: ConfigStart) -> Value {
+/// before the first read. `current` totals the rows from `start` on alone.
+pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>, start: TotalsStart) -> Value {
     let Some(h) = history else {
         let mut empty = paper_fills(bot_id, &[], 0);
         empty["through_ms"] = Value::Null;
@@ -228,7 +227,8 @@ pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>, start: Con
         "realized_pnl": h.totals.realized_pnl,
         "current": {
             "since_ms": h.period.since_ms,
-            "switched": start.switched,
+            "switched": start.kind == StartKind::ConfigSwitch,
+            "refunded": start.kind == StartKind::Refunding,
             "total": h.period.total,
             "trades": h.period.totals.trades,
             "fees": h.period.totals.fees,
@@ -254,7 +254,8 @@ pub(crate) fn bot_account(a: &BotAccount) -> Value {
         "realized": a.realized_net.map(|net| json!({
             "net": net,
             "since_ms": a.start.map(|s| s.since_ms),
-            "switched": a.start.is_some_and(|s| s.switched),
+            "switched": a.start.is_some_and(|s| s.kind == StartKind::ConfigSwitch),
+            "refunded": a.start.is_some_and(|s| s.kind == StartKind::Refunding),
         })),
     })
 }

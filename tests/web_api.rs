@@ -1106,6 +1106,17 @@ async fn live_fills_are_read_for_the_callers_own_real_bot_only() {
         "the last switch opens the period"
     );
 
+    h.curves
+        .put(USER, "real", json!({"capital_resets": [50, 100]}));
+    let refunded = body(&api.handle(get("/bots/real/live-fills")).await);
+    assert_eq!(refunded["current"]["refunded"], json!(true));
+    assert_eq!(refunded["current"]["switched"], json!(false));
+    assert_eq!(
+        refunded["current"]["since_ms"],
+        json!(100_000),
+        "a config switch after the re-funding does not start the count over"
+    );
+
     let fresh = api.handle(get("/bots/fresh/live-fills")).await;
     assert_eq!(fresh.status(), StatusCode::OK, "not read yet is no fault");
     assert_eq!(body(&fresh)["through_ms"], Value::Null);

@@ -62,15 +62,16 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     );
     // The chart bucket is in the same account and region as the config bucket,
     // so the one client serves both; only the bucket differs.
-    let get_bot_returns_usecase = configs.chart.as_ref().map(|chart| {
-        let curves: Arc<dyn domain::ReturnCurveRepository> =
-            Arc::new(S3ReturnCurveRepository::new(
-                s3_client.clone(),
-                chart.bucket_name.clone(),
-                chart.key_prefix.clone(),
-            ));
-        Arc::new(GetBotReturnsUseCase::new(curves))
+    let curves = configs.chart.as_ref().map(|chart| {
+        Arc::new(S3ReturnCurveRepository::new(
+            s3_client.clone(),
+            chart.bucket_name.clone(),
+            chart.key_prefix.clone(),
+        )) as Arc<dyn domain::ReturnCurveRepository>
     });
+    let get_bot_returns_usecase = curves
+        .clone()
+        .map(|curves| Arc::new(GetBotReturnsUseCase::new(curves)));
 
     let market_trend = configs.chart.as_ref().map(|chart| {
         Arc::new(S3MarketTrendStore::new(
@@ -100,13 +101,17 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
             chart.key_prefix.clone(),
         )) as Arc<dyn domain::LiveFillRepository>
     });
-    let get_live_fills_usecase = live_fills.clone().map(|fills| {
-        Arc::new(GetLiveFillsUseCase::new(
-            bots.clone(),
-            fills,
-            bot_repository.clone(),
-        ))
-    });
+    let get_live_fills_usecase = live_fills
+        .clone()
+        .zip(curves.clone())
+        .map(|(fills, curves)| {
+            Arc::new(GetLiveFillsUseCase::new(
+                bots.clone(),
+                fills,
+                bot_repository.clone(),
+                curves,
+            ))
+        });
     let alerts_usecase = Arc::new(AlertsUseCase::new(
         bots.clone(),
         runtimes.clone(),
@@ -119,6 +124,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         paper_fills.clone(),
         live_fills,
         bot_repository.clone(),
+        curves,
     ));
     let start_locks: Arc<dyn domain::StartLockRepository> = bot_repository.clone();
     let config_switches: Arc<dyn domain::ConfigSwitchRepository> = bot_repository.clone();

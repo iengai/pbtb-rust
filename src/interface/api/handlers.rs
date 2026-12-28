@@ -745,7 +745,7 @@ impl Handlers<'_> {
         Self::ok(json!({ "status": "applied", "template_name": body.name }))
     }
 
-    /// The bot's return series as the daily collector wrote it: a normalized
+    /// The bot's return series as the collector wrote it: a normalized
     /// index and cumulative return, no balances. Read under the caller's own
     /// tenant, so it is theirs or it is not found.
     pub async fn bot_returns(&self, bot_id: &str) -> ApiResult {
