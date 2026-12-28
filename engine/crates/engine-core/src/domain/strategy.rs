@@ -549,12 +549,13 @@ pub struct ExitSpec {
     pub scale_out: Option<ScaleOut>,
 }
 
-/// The position closes in `parts` limits that rest together: after `n`
-/// partial closes since its last opening or add fill, those at
-/// `step x (n + 1)` and on in favour of the average, each for an equal share
-/// of what is held, the last one for the rest. With `readd`, a limit rests at `readd` against the average for
+/// The position closes in `parts` limits: after `n` partial closes since
+/// its last opening or add fill, one rests at `step x (n + 1)` in favour of
+/// the average for `1 / (parts - n)` of what is held, so the last one takes
+/// the rest. With `readd`, a limit rests at `readd` against the average for
 /// everything closed since that fill; its fill is an add, from which the
-/// parts count again.
+/// parts count again. With `rest_all`, the parts after that one rest beside
+/// it, each sized as if the ones before it had filled.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScaleOut {
@@ -562,6 +563,11 @@ pub struct ScaleOut {
     pub parts: u32,
     #[serde(default)]
     pub readd: Option<f64>,
+    /// Rest every remaining part at once instead of one at a time. Live, a
+    /// part then fills at its level even when the price reaches it and turns
+    /// within one pass, but gets no better price when the move runs past it.
+    #[serde(default)]
+    pub rest_all: bool,
 }
 
 /// Applies when every signal holds and the bar's close is at least
