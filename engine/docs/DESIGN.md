@@ -399,20 +399,20 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots: it takes its jumps from a trigger file (`pbtb-bt fp-run --triggers`).
 - `squeeze_guard`'s values are kept in memory only. After a start the
-  index discount is missing for about a minute. An open-interest boundary
-  the bot did not see (after a start, or a 5-minute bucket without a
-  snapshot) is read once per pending trigger from
+  index discount is missing for about a minute. An open-interest
+  boundary the bot did not see (after a start, or a 5-minute bucket
+  without a snapshot) is read once per pending trigger from
   `/v5/market/open-interest` (5-minute rows; only a row stamped exactly
   at the boundary counts, a 0 is missing; asked with 5 minutes on each
   side so that the request's bounds never decide it) before the trigger
-  comes due;
-  with `delay_seconds` 0, or a read that fails or is slow, it stays
-  missing and the rise does not flag. One step's reads stop after 3
-  seconds in all; triggers left over are read at the next step. Each line logs where its
-  boundaries came from (`oi_source`). The read waits behind the ticker
-  pass of the same step and shares the IP's request limit with every
-  bot behind the NAT; it is made only for a jump that passed every other
-  rule.
+  comes due; with `delay_seconds` 0, or a read that fails or is slow, it
+  stays missing and the rise does not flag. One step's reads stop after
+  3 seconds in all; a trigger the round did not reach, or whose read it
+  cut short, is read at the next step. Each
+  line logs where its boundaries came from (`oi_source`). The read waits
+  behind the ticker pass of the same step and shares the IP's request
+  limit with every bot behind the NAT; it is made only for a jump that
+  passed every other rule.
 - `squeeze_guard.release` (paper only: a real key refuses the config at
   start, `fp-run` refuses any guard) defers a flagged jump instead of
   refusing it, one per symbol, saved in `engine_state.json`. Its funding

@@ -26,6 +26,8 @@ const SYMBOL_LIMIT: Duration = Duration::from_secs(5);
 /// The longest one round of open-interest history reads may hold up the
 /// step it runs in; symbols left over are read in the next round.
 const OI_ROUND_LIMIT: Duration = Duration::from_secs(3);
+/// A read is not started with less of the round left than this.
+const OI_READ_MIN: Duration = Duration::from_millis(250);
 
 /// Reloads the symbol table; a missing or unreadable one keeps the last
 /// loaded.
@@ -230,7 +232,7 @@ pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &
     for (s, missing) in desk.ask_oi_history() {
         let Some(left) = OI_ROUND_LIMIT
             .checked_sub(began.elapsed())
-            .filter(|l| !l.is_zero())
+            .filter(|l| *l >= OI_READ_MIN)
         else {
             desk.unask_oi_history(&s);
             continue;
@@ -250,6 +252,8 @@ pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &
                 desk.squeeze.fill_oi(&s, &rows);
             }
             Ok(Err(e)) => tracing::warn!("open-interest history {s}: {e}"),
+            // Cut short by the round, not slow by its own limit: next round.
+            Err(_) if left < SYMBOL_LIMIT => desk.unask_oi_history(&s),
             Err(_) => tracing::warn!("open-interest history {s}: too slow"),
         }
     }
