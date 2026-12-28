@@ -343,6 +343,19 @@ async fn pay_funding(market: &BybitPublic, trader: &PaperTrader, state: &mut Pap
     state.funding_through.retain(|s, _| held.contains_key(s));
 }
 
+/// How often `entry.spike` reads the instrument list between hours: a
+/// delisting notice closes a symbol to new positions at once.
+const DELISTING_READ_MS: Ms = 5 * 60_000;
+
+/// Takes the symbols scheduled to delist, logging each change.
+fn set_delisting(trader: &mut PaperTrader, delisting: BTreeMap<String, Ms>) {
+    if delisting != trader.delisting {
+        let symbols: Vec<&String> = delisting.keys().collect();
+        tracing::info!(?symbols, "symbols scheduled to delist");
+    }
+    trader.delisting = delisting;
+}
+
 /// `entry.spike`: whole-market snapshots every `check_seconds`, on the
 /// clock's multiples, until `until`.
 async fn watch_spikes(
@@ -358,7 +371,15 @@ async fn watch_spikes(
     };
     let every = Ms::from(spec.check_seconds) * 1000;
     let mut reads = spike_feed::StartReads::default();
+    let mut listing_read = now_ms();
     loop {
+        if now_ms() - listing_read >= DELISTING_READ_MS {
+            listing_read = now_ms();
+            match market.listing().await {
+                Ok(l) => set_delisting(trader, l.delisting),
+                Err(e) => tracing::warn!("instruments: {e}"),
+            }
+        }
         let held: BTreeSet<String> = state.account.positions.keys().cloned().collect();
         let symbols = spike_feed::start_symbols(&spec, &trader.desk.facts, trader.listed(), &held);
         // All at once: the minutes that close meanwhile are matched after.
@@ -499,10 +520,11 @@ async fn main() {
 
     // Warm up on every 1h bar closed by the current hour.
     let mut hour = now_ms().div_euclid(HOUR_MS) * HOUR_MS;
-    let instruments = retry("instruments", || market.instruments())
+    let listing = retry("instruments", || market.listing())
         .await
         .unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
-    trader.set_instruments(scoped(&trader, &state, instruments));
+    set_delisting(&mut trader, listing.delisting);
+    trader.set_instruments(scoped(&trader, &state, listing.instruments));
     feed_hours(&market, &mut trader, hour - warmup, hour).await;
     let (rss_mib, peak_rss_mib) = memory::resident_mib().unzip();
     tracing::info!(
@@ -557,8 +579,9 @@ async fn main() {
         // Decide at each whole hour once its bars have settled and its last
         // minute has been matched.
         if now_ms() >= hour + SETTLE_MS && matched_to >= hour {
-            if let Ok(list) = retry("instruments", || market.instruments()).await {
-                let list = scoped(&trader, &state, list);
+            if let Ok(listing) = retry("instruments", || market.listing()).await {
+                set_delisting(&mut trader, listing.delisting);
+                let list = scoped(&trader, &state, listing.instruments);
                 trader.set_instruments(list);
             }
             if trader.cfg.entry.spike.is_some() {

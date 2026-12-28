@@ -164,6 +164,11 @@ pub struct PaperTrader {
     /// When this run began: a release whose settlement fell before it is
     /// `late`.
     pub started_ms: Ms,
+    /// Symbols the exchange has scheduled to delist, with the delisting
+    /// time. A flat account cannot open them from the notice on, so a jump
+    /// on one is refused as `delisting`; positions already held keep their
+    /// exits.
+    pub delisting: BTreeMap<String, Ms>,
 }
 
 /// A settlement that fell while the bot was down releases late up to this
@@ -243,6 +248,7 @@ impl PaperTrader {
             exit_seen: BTreeSet::new(),
             fill_placed: BTreeSet::new(),
             started_ms: 0,
+            delisting: BTreeMap::new(),
         }
     }
 
@@ -274,7 +280,12 @@ impl PaperTrader {
         }
         self.log_exit_quotes(state, &listed, now);
         let held: BTreeSet<String> = state.account.positions.keys().cloned().collect();
-        let due = self.desk.snapshot(&spec, &listed, &held, now, mark);
+        let mut due = self.desk.snapshot(&spec, &listed, &held, now, mark);
+        for d in &mut due {
+            if d.refused.is_none() && self.delisting.contains_key(&d.symbol) {
+                d.refused = Some("delisting");
+            }
+        }
         self.defer(state, &listed, now);
         if due.is_empty() {
             return Vec::new();
@@ -403,6 +414,8 @@ impl PaperTrader {
                     Some("held")
                 } else if self.desk.pending.iter().any(|p| p.symbol == s) {
                     Some("pending")
+                } else if self.delisting.contains_key(&s) {
+                    Some("delisting")
                 } else {
                     refusal(&spec, &tk, tk.price, runup_low, self.desk.facts.get(&s))
                 }
@@ -1992,6 +2005,43 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_on_a_symbol_scheduled_to_delist_is_refused_when_due() {
+        let mut t = spike_trader();
+        let a = t.desk.facts["A"].clone();
+        t.desk.facts.insert("B".to_string(), a);
+        t.delisting.insert("A".to_string(), 10 * HOUR_MS);
+        let mut state = PaperState::new(100.0, 0);
+        let mut now = 0;
+        while now <= 600_000 {
+            t.on_tickers(&mut state, &snapshot(1.0, 1.0), now, now);
+            now += 3_000;
+        }
+        t.on_tickers(&mut state, &snapshot(1.2, 1.2), now, now);
+        t.on_tickers(&mut state, &snapshot(1.25, 1.25), now + 3_000, now + 3_000);
+        let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.3), now + 6_000, now + 6_000);
+        assert!(fills.iter().all(|f| f.symbol != "A"));
+        assert!(
+            fills
+                .iter()
+                .any(|f| f.symbol == "B" && f.reason == Reason::Entry)
+        );
+        let due: Vec<(&str, Option<&str>, Option<bool>)> = t
+            .desk
+            .log
+            .iter()
+            .filter(|e| e.kind == "due")
+            .map(|e| (e.symbol.as_str(), e.refused, e.opened))
+            .collect();
+        assert_eq!(
+            due,
+            vec![
+                ("A", Some("delisting"), Some(false)),
+                ("B", None, Some(true))
+            ]
+        );
+    }
+
+    #[test]
     fn hour_bars_read_after_a_trigger_refuse_it_when_due() {
         let mut t = spike_trader();
         if let Some(s) = t.cfg.entry.spike.as_mut() {
@@ -2307,6 +2357,23 @@ mod tests {
             assert_eq!(e.refused, (!hours).then_some("runup_unknown"));
             assert_eq!(fills.is_empty(), !hours);
         }
+    }
+
+    #[test]
+    fn a_release_on_a_symbol_scheduled_to_delist_is_refused() {
+        let mut t = release_trader();
+        let mut state = PaperState::new(100.0, 0);
+        defer_a(&mut t, &mut state);
+        t.delisting.insert("A".to_string(), 10 * HOUR_MS);
+        let rows = BTreeMap::from([("A".to_string(), vec![(HOUR_MS, -0.0001)])]);
+        let fills = t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, HOUR_MS + MINUTE_MS);
+        assert!(fills.is_empty());
+        assert!(state.deferred.is_empty(), "dropped, no second try");
+        let e = t.desk.log.last().unwrap();
+        assert_eq!(
+            (e.kind, e.opened, e.refused),
+            ("release", Some(false), Some("delisting"))
+        );
     }
 
     #[test]
