@@ -632,7 +632,7 @@ impl LiveTrader {
             .filter(|o| !matches!(o.kind, OrderKind::Stop { .. }))
             .filter(|o| !self.exits.contains_key(&o.symbol))
             .filter(|o| o.reduce_only || !self.state.no_adds.contains(&o.symbol))
-            // The parts are sized anew once the one being filled is done.
+            // No close is placed while a part is filled only in part.
             .filter(|o| !o.reduce_only || self.part_filling(&o.symbol).is_none())
             .filter_map(|o| self.new_order(o))
             .collect();

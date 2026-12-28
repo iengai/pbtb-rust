@@ -9,9 +9,9 @@
 //! stop or take-profit already past the price it was placed at fills at that
 //! price as taker. Otherwise a stop fills as taker at its trigger, or at the
 //! open when the candle opens past it. A scale-out's parts rest together, so
-//! a candle takes each one it reaches; a part planned only when another
-//! filled is placed at that fill's price and matched against the same candle
-//! ([`further_parts`]).
+//! a candle takes each one it reaches; a part that was not resting when
+//! another filled (paper state saved with the nearest part only) is placed at
+//! that fill's price and matched against the same candle ([`further_parts`]).
 //! Fees and slippage are the caller's: `liquidity` says which rate applies.
 
 use serde::{Deserialize, Serialize};
@@ -184,8 +184,7 @@ pub fn last_take_profit(orders: &[Order], fills: &[BarFill], side: Side) -> Opti
 }
 
 /// The fill in `bar` of `next`, a take-profit planned when the previous one
-/// filled at `filled` and placed at that price, so a candle that reaches
-/// several parts of a scale-out takes them all. When `filled` is strictly beyond
+/// filled at `filled` and placed at that price. When `filled` is strictly beyond
 /// its level it fills at `filled` as taker (an order past its placement
 /// price); otherwise at its own level as maker when the candle's favourable
 /// extreme reaches it. `held` caps the quantity. Adds and stops planned at
@@ -228,7 +227,7 @@ pub fn part_in_bar(
 /// The scale-out parts that follow the take-profit `fills` of `orders` in
 /// `bar`, booked one by one: `next` re-plans on the account after the last
 /// booking with the symbol priced at the last fill's price (before slippage)
-/// and returns the plan's take-profit and the quantity held; `book` books a
+/// and returns the plan's nearest take-profit and the quantity held; `book` books a
 /// fill. Stops at the first
 /// part the bar does not reach ([`part_in_bar`]) or when nothing is held.
 /// The caller books `fills` first; `next` keeps only the take-profit, so the

@@ -847,9 +847,9 @@ impl PaperTrader {
         broker.submit(plan, now).unwrap_or_default()
     }
 
-    /// After the take-profit `hits` of `mine` in `bar` are booked: each next
-    /// scale-out part, planned at once on the reduced position and placed at
-    /// the previous part's fill price, fills in the same minute if the minute
+    /// After the take-profit `hits` of `mine` in `bar` are booked: each
+    /// scale-out part that was not among `mine`, planned on the reduced
+    /// position and placed at the previous part's fill price, fills in the same minute if the minute
     /// reaches it or that price is already past its level (matching's
     /// [`further_parts`]), as in the backtest. Each fill comes with its
     /// price before slippage.

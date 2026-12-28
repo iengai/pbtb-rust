@@ -13,8 +13,7 @@
 //! way a live runner does, so a take-profit follows the new average at once;
 //! they are placed at the fill's price, or at the close after a refused add
 //! or a timed exit move (`docs/FIRST_PASSAGE.md` 3.6).
-//! A scale-out part that fills is followed in the same candle by the next
-//! part, when the candle reaches it (`matching::further_parts`).
+//! A scale-out's parts rest together: a candle takes each one it reaches.
 //! Decisions on entries stay hourly, except for `entry.every_minute`
 //! symbols, which are walked every hour and may open at any minute's close
 //! (a pullback or band reached inside the minute: there, `entry_trigger`),
@@ -1313,8 +1312,8 @@ impl Sim<'_> {
     }
 
     /// After the take-profit `fills` of `orders` in `bar` are booked: each
-    /// next scale-out part, planned at once on the reduced position and
-    /// placed at the previous part's fill price, fills in the same bar if the
+    /// scale-out part that was not among `orders`, planned on the reduced
+    /// position and placed at the previous part's fill price, fills in the same bar if the
     /// bar reaches it or that price is already past its level (matching's
     /// [`further_parts`]).
     fn fill_further_parts(

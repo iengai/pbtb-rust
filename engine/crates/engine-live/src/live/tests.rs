@@ -949,7 +949,7 @@ async fn every_part_rests_at_once_and_a_fall_through_two_leaves_the_others() {
     );
     assert_eq!(take_profits(&fake), [(3.0, 92), (5.0, 88), (5.0, 84)]);
 
-    // The rest of everything fills: flat, nothing left but the re-add to cancel.
+    // Every remaining part fills: flat, the re-add and the stop are cancelled.
     for qty in [3.0, 5.0, 5.0] {
         fake.fill("pbtb1-p", qty, T0 + 7_000);
     }

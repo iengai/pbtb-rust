@@ -245,7 +245,8 @@ side) is skipped and counted.
   Executions go through `Account::apply_fill`, parts of one order as one leg
   or one partial close; while a scale-out part is filled in part, its rest
   and the parts after it stay as they are, and they are brought in line once
-  it is filled or gone, also after a restart with other `scale_out` steps. The
+  it is filled or gone, also after a restart with other `scale_out` steps (a
+  re-add that fills between two executions of a part waits for that too). The
   balance is the exchange's (equity less unrealised PnL), so funding and fees
   are in it.
 - Open orders are read before executions, and those before positions, so an
