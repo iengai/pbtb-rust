@@ -549,10 +549,10 @@ pub struct ExitSpec {
     pub scale_out: Option<ScaleOut>,
 }
 
-/// The position closes in `parts` limits: after `n` partial closes since
-/// its last opening or add fill, one rests at `step x (n + 1)` in favour of
-/// the average for `1 / (parts - n)` of what is held, so the last one takes
-/// the rest. With `readd`, a limit rests at `readd` against the average for
+/// The position closes in `parts` limits that rest together: after `n`
+/// partial closes since its last opening or add fill, those at
+/// `step x (n + 1)` and on in favour of the average, each for an equal share
+/// of what is held, the last one for the rest. With `readd`, a limit rests at `readd` against the average for
 /// everything closed since that fill; its fill is an add, from which the
 /// parts count again.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

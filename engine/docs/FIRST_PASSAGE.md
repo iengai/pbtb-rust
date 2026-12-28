@@ -592,8 +592,9 @@ Rules:
     from the next bar, placed at the fill's price (3.6). Three things differ from a live account. A re-add,
     or the first part of a new cycle, that the price reaches inside the bar of the fill is filled one bar
     later at the same price if that bar still reaches it, and not at all if it does not. A price that
-    passes two levels within the seconds a live bot needs gives a maker fill at the second level here. A
-    live bot places the second part only after those seconds: if the price is still beyond its level it
+    passes two levels within the seconds a live bot needs gives a maker fill at the second level here. From
+    0.2.38 on a live bot rests every part at once and gets the same fill; the rest of this point is about
+    live bots up to 0.2.37. Such a bot places the second part only after those seconds: if the price is still beyond its level it
     fills at the market, at a better price than the level, and if the price has come back, as in a wick,
     it rests unfilled. The exits of a timed entry start with the next minute (9.7). The first and the
     third leave a fill out or book it later. The second books the level in both of its cases, which is a

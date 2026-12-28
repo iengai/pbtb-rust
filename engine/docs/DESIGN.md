@@ -141,10 +141,13 @@ hour's liquidation test, with resting orders from the next hour.
 then, the last for the rest; with `readd`, a limit at `readd` against the
 average re-opens everything those parts closed, and that add restarts the
 parts from the new average (`Position.reductions`, `Position.reduced_qty`).
+Every part still to come rests at once, each sized as if the ones before it
+had filled, so a fill leaves the later ones as they rest; a re-add replaces
+them all.
 
 For each held position it either forces an exit (max
 hold, per-symbol loss cap, trailing retrace, signal exit) or emits the resting take-profit
-(or the next scale-out part and its re-add), stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
+(or every scale-out part still to come and the re-add), stop and next ladder leg. Then it ranks eligible symbols by the weighted sum
 of cross-sectional percentiles of the score features (with no score terms, in
 the order of `universe.include`), takes the top N, keeps
 those passing every entry condition, and opens them (by market order, or at the
@@ -185,10 +188,9 @@ that price as taker, on the first bar after placement; otherwise a stop the
 bar opens past fills at the open. Orders re-planned after a fill are placed
 at that fill's price before slippage (a timed entry's: its due price), and
 at the bar's close after a refused add or when a timed exit moves; a
-placement that has not met a bar is kept over the hour's start. A
-scale-out part that fills is followed in the same bar by the next part,
-placed at the part's fill price: past its level it fills there as taker,
-otherwise at its level as maker if the bar reaches it. Intrabar equity
+placement that has not met a bar is kept over the hour's start. A bar
+takes every scale-out part it reaches, each at its level as maker, or at the
+placement price as taker when that is past the level. Intrabar equity
 with every position at its bar's adverse extreme drives the worst drawdown and
 liquidation: the run ends when that equity falls to the maintenance margin
 of the positions at those prices (each instrument's risk-limit tiers, or
@@ -241,9 +243,9 @@ side) is skipped and counted.
 
 - Every pass (3 s) reads executions, positions, balance and open orders.
   Executions go through `Account::apply_fill`, parts of one order as one leg
-  or one partial close; the rest of a scale-out part filled in part stays at
-  its price, and the next part is placed once it is filled or gone, also
-  after a restart with other `scale_out` steps. The
+  or one partial close; while a scale-out part is filled in part, its rest
+  and the parts after it stay as they are, and they are brought in line once
+  it is filled or gone, also after a restart with other `scale_out` steps. The
   balance is the exchange's (equity less unrealised PnL), so funding and fees
   are in it.
 - Open orders are read before executions, and those before positions, so an
@@ -439,11 +441,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   perpetual's delisting is scheduled) at each hour and every 5 minutes
   between. A held position keeps its exits. A real account is refused by
   the exchange itself and does not read them.
-- `exit.scale_out` places one part at a time. When a part fills, the next is
-  planned at once on the reduced position, placed at the part's fill price,
-  and fills in the same candle if the candle's favourable extreme reaches it
-  (`matching::part_in_bar`), as a live bot's next part rests seconds after a
-  fill; the re-add and stop planned at that moment rest from the next
+- `exit.scale_out` rests every part at once, live too, so a candle takes each
+  part its favourable extreme reaches; the re-add and stop planned at a
+  part's fill rest from the next
   candle, placed at the fill's price, so a re-add the candle reached after
   the fill fills a candle later or not at all (FIRST_PASSAGE limit 13). A
   re-add and a part reached in one minute fill the add first (adverse

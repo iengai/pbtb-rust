@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-28 -- a scale-out rests every part at once
+
+**Changed.** Workspace 0.2.38. `decide()` emits every `exit.scale_out` part still to come, not only the next, each sized as if the ones before it had filled. A live bot thus has all its take-profits on the book from the entry on: a part's fill leaves the later ones as they rest, a re-add cancels them and places the full set at the new average, and while a part is filled in part none of the closes changes. Why: the owner's request of 12-28; the levels are fixed at the entry, and a dip through two levels that came back within the ~3.4 s a bot needed to place the next part filled only the first. The price of it: in a fall that stays below the later levels those parts now fill at their levels, where the old sequence bought them at the market, lower.
+
+**Verified.** Backtest results do not change: 800 runs on random minute and hour bars (48,869 fills, 9,728 of them a part taken in the bar of the part before) give the same report byte for byte as 0.2.37. Unit tests: part sizes add up to the position and stay the same after a fill, a position too small to split; live, two parts filled between two passes with the second only in part, a re-add that replaces every part, a restart from a single resting part, the stop's fill cancelling what is left. Not seen yet on a real account: several closes beside the conditional stop.
+
+**Next.** Image; the owner restarts the real-money bot; check that all parts and the stop are accepted.
+
 ## 2026-12-28 -- paper spike bots refuse symbols scheduled to delist
 
 **Changed.** Workspace 0.2.37, `engine-live` only. A paper `entry.spike` bot reads which perpetuals the exchange has scheduled to delist (the instrument list's `deliveryTime`, set from the notice on) at each hour and every 5 minutes between, and refuses a due jump or a release on one of them as `delisting`. Why: the owner's rule of 12-28 that a paper bot opens only what the real account can open; Bybit's contract rules (Art. 18.2, 2025-12-01) close a delisting symbol to accounts without a position in it from the notice on. Real accounts are unchanged: the exchange refuses such an order itself.
