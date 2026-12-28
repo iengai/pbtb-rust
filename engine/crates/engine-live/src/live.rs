@@ -632,7 +632,7 @@ impl LiveTrader {
             .filter(|o| !matches!(o.kind, OrderKind::Stop { .. }))
             .filter(|o| !self.exits.contains_key(&o.symbol))
             .filter(|o| o.reduce_only || !self.state.no_adds.contains(&o.symbol))
-            // The part being filled finishes before the next one is placed.
+            // No close is placed while a part is filled only in part.
             .filter(|o| !o.reduce_only || self.part_filling(&o.symbol).is_none())
             .filter_map(|o| self.new_order(o))
             .collect();
@@ -997,7 +997,7 @@ impl LiveTrader {
     }
 
     /// The open order of ours that is a scale-out part of `symbol` filled so
-    /// far only in part: its rest stays at its price.
+    /// far only in part: its rest and the parts after it stay as they are.
     fn part_filling(&self, symbol: &str) -> Option<&ex::OpenOrder> {
         self.cfg.exit.scale_out.as_ref()?;
         let ids = self.state.closing_orders.get(symbol)?;
@@ -1038,8 +1038,10 @@ impl LiveTrader {
                         && (d.price - o.price).abs() < spec.price_step / 2.0
                         && (d.qty - o.qty).abs() < spec.qty_step / 2.0
                 });
-                // The rest of an add already counted as a leg, or of a
-                // scale-out part already counted as a partial close.
+                // The rest of an add already counted as a leg, or the closes
+                // of a scale-out with a part already counted as a partial
+                // close and still filling.
+                let closing = (o.pside == ex::PositionSide::Long) == (o.side == ex::Side::Sell);
                 let partly = held
                     && !self.exits.contains_key(symbol)
                     && (self
@@ -1047,7 +1049,7 @@ impl LiveTrader {
                         .opening_orders
                         .get(symbol)
                         .is_some_and(|ids| ids.contains(&o.id))
-                        || self.part_filling(symbol).is_some_and(|p| p.id == o.id));
+                        || (closing && self.part_filling(symbol).is_some()));
                 match same {
                     Some(i) => {
                         missing.remove(i);

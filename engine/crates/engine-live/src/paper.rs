@@ -847,9 +847,9 @@ impl PaperTrader {
         broker.submit(plan, now).unwrap_or_default()
     }
 
-    /// After the take-profit `hits` of `mine` in `bar` are booked: each next
-    /// scale-out part, planned at once on the reduced position and placed at
-    /// the previous part's fill price, fills in the same minute if the minute
+    /// After the take-profit `hits` of `mine` in `bar` are booked: each
+    /// scale-out part that was not among `mine`, planned on the reduced
+    /// position and placed at the previous part's fill price, fills in the same minute if the minute
     /// reaches it or that price is already past its level (matching's
     /// [`further_parts`]), as in the backtest. Each fill comes with its
     /// price before slippage.
@@ -2514,7 +2514,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spike_opens_after_its_delay_at_that_snapshot_and_rests_the_first_part() {
+    fn a_spike_opens_after_its_delay_at_that_snapshot_and_rests_its_parts() {
         let mut t = spike_trader();
         let mut state = PaperState::new(100.0, 0);
         let mut now = 0;
@@ -2561,12 +2561,13 @@ mod tests {
             (f.qty * 1.3 - 15.0).abs() < 1e-9,
             "15% of the balance at 1.3"
         );
-        assert_eq!(state.resting.len(), 1);
-        let tp = &state.resting[0];
-        assert!(tp.reduce_only && (tp.qty * 2.0 - f.qty).abs() < 1e-9);
-        assert!(
-            matches!(tp.kind, OrderKind::Limit { price } if (price - f.price * 0.975).abs() < 1e-9)
-        );
+        assert_eq!(state.resting.len(), 2);
+        for (tp, level) in state.resting.iter().zip([0.975, 0.95]) {
+            assert!(tp.reduce_only && (tp.qty * 2.0 - f.qty).abs() < 1e-9);
+            assert!(
+                matches!(tp.kind, OrderKind::Limit { price } if (price - f.price * level).abs() < 1e-9)
+            );
+        }
         assert!(!settled_by(
             &state.account,
             "A",
@@ -2574,7 +2575,7 @@ mod tests {
         ));
         // The bar of the entry's own minute holds the pre-jump prices: its
         // low is under both parts but fills neither; the next minute's low
-        // reaches both, the second placed when the first filled.
+        // reaches both.
         let price = f.price;
         let minute = (now + 6_000).div_euclid(MINUTE_MS) * MINUTE_MS;
         let bars = BTreeMap::from([("A".to_string(), vec![bar(minute, 1.3, 1.0)])]);

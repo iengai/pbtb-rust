@@ -587,25 +587,26 @@ Rules:
     lows it has read, so the backtest refuses slightly more often near the limit.
 12. passivbot-family ladders are not run by the engine. Their simulators write fp1 records and use the
     same report.
-13. A fill is known at once here. A live bot learns of it and places the next orders within seconds. After
-    a fill a scale-out's next part can fill in the same bar, and every other order decided after it rests
-    from the next bar, placed at the fill's price (3.6). Three things differ from a live account. A re-add,
-    or the first part of a new cycle, that the price reaches inside the bar of the fill is filled one bar
-    later at the same price if that bar still reaches it, and not at all if it does not. A price that
-    passes two levels within the seconds a live bot needs gives a maker fill at the second level here. A
-    live bot places the second part only after those seconds: if the price is still beyond its level it
-    fills at the market, at a better price than the level, and if the price has come back, as in a wick,
-    it rests unfilled. The exits of a timed entry start with the next minute (9.7). The first and the
-    third leave a fill out or book it later. The second books the level in both of its cases, which is a
-    worse price than the live account's in a fast move and a fill the live account does not get in a
-    wick. On the exchange's trades in the acceptance record, of the parts booked here in the bar of the
-    part before them about seven of ten fill at their level in the live sequence, more than one in five
-    at a better price and about one in twenty not within the hour; followed over whole positions the
-    sequence booked here ends below the live one, by a few percent of equity over 90 to 180 days. None
-    of the three books a price better than the level. Up to 0.2.33 an order decided after a fill was
-    placed at the bar's close and a scale-out took one part per bar, which booked fills at closes beyond
-    their level; the sizes are in the acceptance record. A search does not vary the step or the number
-    of parts of a scale-out until the comparison of real and paper fills has measured what remains.
+13. A fill is known at once here. A live bot learns of it and places the next orders within seconds. After a
+    fill a scale-out's next part can fill in the same bar, and every other order decided after it rests from
+    the next bar, placed at the fill's price (3.6). Three things differ from a live account. A re-add, or
+    the first part of a new cycle, that the price reaches inside the bar of the fill is filled one bar later
+    at the same price if that bar still reaches it, and not at all if it does not. A price that passes two
+    levels within the seconds a live bot needs gives a maker fill at the second level here. A live bot from
+    0.2.38 on rests every part at once and gets the same fill, so for it only the first and the third thing
+    differ. A live bot up to 0.2.37 places the second part only after those seconds: if the price is still
+    beyond its level it fills at the market, at a better price than the level, and if the price has come
+    back, as in a wick, it rests unfilled. The exits of a timed entry start with the next minute (9.7). The
+    first and the third leave a fill out or book it later. For a live bot up to 0.2.37 the second books the
+    level in both of its cases, which is a worse price than that account's in a fast move and a fill that
+    account does not get in a wick. On the exchange's trades in the acceptance record, of the parts booked
+    here in the bar of the part before them about seven of ten fill at their level in the sequence of such a
+    bot, more than one in five at a better price and about one in twenty not within the hour; followed over
+    whole positions the sequence booked here ends below that one, by a few percent of equity over 90 to 180
+    days. None of the three books a price better than the level. Up to 0.2.33 an order decided after a fill
+    was placed at the bar's close and a scale-out took one part per bar, which booked fills at closes beyond
+    their level; the sizes are in the acceptance record. A search does not vary the step or the number of
+    parts of a scale-out until the comparison of real and paper fills has measured what remains.
 14. Inside a minute, events follow the order of 3.5 and not their true times. A timed entry can take a slot or
     margin that a take-profit of the same minute freed, even when the entry was due first, and a trigger is
     judged with the account of the minute's start. A time-limit exit is booked at the minute's close, after a
