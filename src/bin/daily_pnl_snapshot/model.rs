@@ -33,6 +33,11 @@ const DAY_MS: i64 = 86_400_000;
 /// the smallest post-wipeout re-funding ~42x.
 const REVIVE_RATIO: f64 = 20.0;
 
+/// Money moved in or out over a day, as a share of the balance the day opened
+/// with, below which dividing the day's PnL by that opening balance is close
+/// enough: the day's return is then off by about the same small share of itself.
+const FLOW_MATTERS: f64 = 0.01;
+
 /// One day's realized aggregate — the minimal state to (re)compute the return
 /// index. Persisted privately so each run fetches only new data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +48,43 @@ pub struct DayAgg {
     pub realized: f64,
     /// Wallet balance at day close.
     pub end_balance: f64,
+    /// The day's growth factor, each stretch between two capital flows measured
+    /// against the balance it traded with. `None` on a day stored without its
+    /// entries' timing; its return is then read off the opening balance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<f64>,
+}
+
+impl DayAgg {
+    /// The day's growth with its whole PnL set against the balance it opened
+    /// with: exact when no money moved in or out that day.
+    fn growth_on_opening(&self, start: f64) -> f64 {
+        growth(self.realized, start)
+    }
+
+    /// Money that arrived (positive) or left over the day. `aggregate` keeps
+    /// capital flows out of `realized`, so it is whatever else moved the balance.
+    fn flow(&self, start: f64) -> f64 {
+        self.end_balance - start - self.realized
+    }
+
+    /// Whether the day's deposit replaced what was left of the account rather
+    /// than adding to it.
+    fn refunded(&self, start: f64) -> bool {
+        let flow = self.flow(start);
+        flow > 0.0 && self.end_balance > 0.0 && (start <= 0.0 || flow >= REVIVE_RATIO * start)
+    }
+}
+
+/// The factor `realized` moves a stake of `base` by. No stake gives no return,
+/// and a loss past the whole stake stops at zero: a negative factor would flip
+/// the sign of everything compounded after it.
+fn growth(realized: f64, base: f64) -> f64 {
+    if base > 0.0 {
+        (1.0 + realized / base).max(0.0)
+    } else {
+        1.0
+    }
 }
 
 /// Accumulated per-bot collector state, stored privately (never published).
@@ -72,6 +114,51 @@ impl BotState {
         }
         self.days = map.into_values().collect();
     }
+
+    /// The stored days whose return needs their entries read again: money moved
+    /// in or out while the bot was trading, and the day was stored without the
+    /// balance each part of it traded with.
+    pub fn days_to_reread(&self) -> Vec<i64> {
+        self.with_openings()
+            .filter(|(d, start)| {
+                d.growth.is_none()
+                    && d.realized != 0.0
+                    && *start >= 0.0
+                    && d.flow(*start).abs() > FLOW_MATTERS * start
+            })
+            .map(|(d, _)| d.day)
+            .collect()
+    }
+
+    /// Give the days in `reread` that their exchange returned nothing for the
+    /// return their opening balance yields, none on a re-funding day, so they
+    /// are not asked for again.
+    pub fn settle(&mut self, reread: &[i64]) {
+        let settled: Vec<Option<f64>> = self
+            .with_openings()
+            .map(|(d, start)| {
+                d.growth.or_else(|| {
+                    reread.contains(&d.day).then(|| {
+                        if d.refunded(start) {
+                            1.0
+                        } else {
+                            d.growth_on_opening(start)
+                        }
+                    })
+                })
+            })
+            .collect();
+        for (d, g) in self.days.iter_mut().zip(settled) {
+            d.growth = g;
+        }
+    }
+
+    /// Each day with the balance it opened with.
+    fn with_openings(&self) -> impl Iterator<Item = (&DayAgg, f64)> {
+        let openings =
+            std::iter::once(self.first_pre_balance).chain(self.days.iter().map(|d| d.end_balance));
+        self.days.iter().zip(openings)
+    }
 }
 
 /// One point per UTC day: where the return index stands, and the money the
@@ -94,7 +181,7 @@ pub struct DailyPoint {
 #[derive(Debug, Clone, Default)]
 pub struct ReturnSeries {
     pub points: Vec<DailyPoint>,
-    /// Timestamps where the index restarts at 100. The capital before such a
+    /// Days on which the index restarts from 100. The capital before such a
     /// day bears no relation to the capital after it.
     pub capital_resets: Vec<i64>,
 }
@@ -190,42 +277,66 @@ fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
-/// Aggregate a ledger slice into per-day realized/end-balance rows, plus the
+/// Aggregate a ledger slice, oldest entry first, into per-day rows, plus the
 /// pre-balance of the earliest day in the slice (used to seed the index on the
 /// first run). Entries with a non-positive timestamp are dropped.
+///
+/// A capital flow splits its day: the PnL before it was made on the balance
+/// before it, the PnL after it on the balance it left. A stretch traded on
+/// dust that the flow then replaced has no return worth compounding, as
+/// between days (see [`compute_points`]).
+///
+/// A jump in the balance that no entry explains is a flow too: the exchange
+/// need not list every transfer under the filter the ledger was read with.
 pub fn aggregate(ledger: &[LedgerEntry]) -> (Vec<DayAgg>, Option<f64>) {
     struct D {
         realized: f64,
         end_balance: f64,
-        last_ts: i64,
         pre_balance: f64,
-        first_ts: i64,
+        /// Growth over the stretches a flow has closed.
+        growth: f64,
+        /// The running stretch: the balance it opened with and its PnL.
+        base: f64,
+        earned: f64,
     }
 
+    impl D {
+        /// Close the running stretch at a flow and open one on what it left.
+        fn split(&mut self, flow: f64, left: f64) {
+            if flow < REVIVE_RATIO * self.base {
+                self.growth *= growth(self.earned, self.base);
+            }
+            self.base = left;
+            self.earned = 0.0;
+        }
+    }
+
+    let mut entries: Vec<&LedgerEntry> = ledger.iter().filter(|e| e.ts_ms > 0).collect();
+    // Stable, so entries of one millisecond keep the exchange's order.
+    entries.sort_by_key(|e| e.ts_ms);
+
     let mut days: BTreeMap<i64, D> = BTreeMap::new();
-    for e in ledger {
-        if e.ts_ms <= 0 {
-            continue;
-        }
-        let day = e.ts_ms / DAY_MS;
-        let d = days.entry(day).or_insert(D {
+    for e in entries {
+        let before = e.cash_balance - e.change;
+        let d = days.entry(e.ts_ms / DAY_MS).or_insert(D {
             realized: 0.0,
-            end_balance: 0.0,
-            last_ts: i64::MIN,
-            pre_balance: 0.0,
-            first_ts: i64::MAX,
+            end_balance: before,
+            pre_balance: before,
+            growth: 1.0,
+            base: before,
+            earned: 0.0,
         });
-        if !e.flow {
+        let unlisted = before - d.end_balance;
+        if unlisted.abs() > FLOW_MATTERS * d.end_balance.abs() {
+            d.split(unlisted, before);
+        }
+        if e.flow {
+            d.split(e.change, e.cash_balance);
+        } else {
             d.realized += e.change;
+            d.earned += e.change;
         }
-        if e.ts_ms >= d.last_ts {
-            d.last_ts = e.ts_ms;
-            d.end_balance = e.cash_balance;
-        }
-        if e.ts_ms <= d.first_ts {
-            d.first_ts = e.ts_ms;
-            d.pre_balance = e.cash_balance - e.change;
-        }
+        d.end_balance = e.cash_balance;
     }
 
     let first_pre = days.values().next().map(|d| d.pre_balance);
@@ -235,15 +346,16 @@ pub fn aggregate(ledger: &[LedgerEntry]) -> (Vec<DayAgg>, Option<f64>) {
             day,
             realized: d.realized,
             end_balance: d.end_balance,
+            growth: Some(d.growth * growth(d.earned, d.base)),
         })
         .collect();
     (aggs, first_pre)
 }
 
-/// Compute the time-weighted return index over ordered daily aggregates. Each
-/// day's return is realized PnL over the balance at the start of the day (the
-/// previous day's close, or `first_pre_balance` on day 0), compounded. A
-/// non-positive start balance yields a flat day (no div-by-zero / blow-up).
+/// Compute the time-weighted return index over ordered daily aggregates: each
+/// day's `growth`, compounded. A day stored without one is measured against
+/// the balance at its start (the previous day's close, or `first_pre_balance`
+/// on day 0); a non-positive start balance then yields a flat day.
 ///
 /// A multiplicative chain cannot climb back out of zero, so an account that is
 /// wiped out and then re-funded would read −100% for the rest of its life. A
@@ -265,33 +377,15 @@ pub fn compute_points(days: &[DayAgg], first_pre_balance: f64) -> ReturnSeries {
         let realized_usdt = round4(d.realized);
         let cum_realized_usdt = round4(cum);
 
-        // `aggregate` keeps capital flows out of `realized`, so whatever else
-        // moved the balance that day is money arriving or leaving.
-        let flow = d.end_balance - start - d.realized;
-        if flow > 0.0 && d.end_balance > 0.0 && (start <= 0.0 || flow >= REVIVE_RATIO * start) {
-            // The day's own return is dropped: it was earned on the dust that
-            // the deposit replaced, and there is no base to measure it
-            // against. The coins it made are still counted.
-            idx = 100.0;
+        if d.refunded(start) {
+            // What was earned on the dust the deposit replaced has no return;
+            // `growth` holds the new capital's alone. Without it the day has
+            // none, though the coins it made are still counted.
+            idx = 100.0 * d.growth.unwrap_or(1.0);
             capital_resets.push(ts);
-            points.push(DailyPoint {
-                ts,
-                index: 100.0,
-                return_pct: 0.0,
-                realized_usdt,
-                cum_realized_usdt,
-            });
-            continue;
-        }
-
-        let dr = if start > 0.0 { d.realized / start } else { 0.0 };
-        // A day that loses the whole starting balance ends at zero; letting the
-        // factor go negative would flip the sign of every day after it.
-        idx = if 1.0 + dr > 0.0 {
-            idx * (1.0 + dr)
         } else {
-            0.0
-        };
+            idx *= d.growth.unwrap_or_else(|| d.growth_on_opening(start));
+        }
         points.push(DailyPoint {
             ts,
             index: round4(idx),
@@ -442,6 +536,7 @@ mod public_tests {
             day,
             realized,
             end_balance,
+            growth: None,
         }
     }
 
@@ -691,7 +786,131 @@ mod tests {
         let pts = compute_points(&aggs, first_pre.unwrap()).points;
         assert_eq!(pts.len(), 2);
         assert!((pts[0].return_pct - 0.5).abs() < 1e-6); // 5/1000
-        assert!((pts[1].index - 102.5).abs() < 1e-6); // 100.5 * (1 + 20/1005)
+        // The 20 were made on the 1505 the transfer left, not on 1005.
+        assert!((pts[1].index - 100.5 * (1.0 + 20.0 / 1505.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_deposit_splits_the_day_it_lands_in() {
+        // 100 makes 4, 900 arrives, 1004 makes 20.08: 4% then 2%, not 24%.
+        let ledger = vec![
+            entry(1000, "TRADE", 4.0, 104.0),
+            entry(2000, "TRANSFER_IN", 900.0, 1004.0),
+            entry(3000, "TRADE", 20.08, 1024.08),
+        ];
+        let (aggs, pre) = aggregate(&ledger);
+        let s = compute_points(&aggs, pre.unwrap());
+        assert!(s.capital_resets.is_empty());
+        assert!((s.points[0].index - 106.08).abs() < 1e-4);
+        assert!((s.points[0].realized_usdt - 24.08).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_deposit_the_ledger_does_not_list_splits_the_day_too() {
+        // The balance goes from 104 to 1004 between two trades.
+        let ledger = vec![
+            entry(1000, "TRADE", 4.0, 104.0),
+            entry(3000, "TRADE", 20.08, 1024.08),
+        ];
+        let (aggs, pre) = aggregate(&ledger);
+        let s = compute_points(&aggs, pre.unwrap());
+        assert!((s.points[0].index - 106.08).abs() < 1e-4);
+        assert!((s.points[0].realized_usdt - 24.08).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_withdrawal_splits_the_day_it_lands_in() {
+        // 1000 makes 10, 910 leaves, 100 loses 5.
+        let ledger = vec![
+            entry(1000, "TRADE", 10.0, 1010.0),
+            entry(2000, "TRANSFER_OUT", -910.0, 100.0),
+            entry(3000, "TRADE", -5.0, 95.0),
+        ];
+        let (aggs, pre) = aggregate(&ledger);
+        let s = compute_points(&aggs, pre.unwrap());
+        assert!((s.points[0].index - 101.0 * 0.95).abs() < 1e-4);
+    }
+
+    #[test]
+    fn an_emptied_account_refilled_the_same_day_keeps_its_return() {
+        // 0.5 of dust loses 0.4 while the money is out: no −80% day.
+        let ledger = vec![
+            entry(1000, "TRANSFER_OUT", -999.5, 0.5),
+            entry(2000, "SETTLEMENT", -0.4, 0.1),
+            entry(3000, "TRANSFER_IN", 1000.0, 1000.1),
+            entry(4000, "TRADE", 10.001, 1010.101),
+        ];
+        let (aggs, pre) = aggregate(&ledger);
+        let s = compute_points(&aggs, pre.unwrap());
+        assert!((s.points[0].index - 101.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_refunding_day_counts_what_the_new_capital_made() {
+        // 1 of dust loses 0.5, 99.5 arrives and makes 3.
+        let ledger = vec![
+            entry(1000, "TRADE", -0.5, 0.5),
+            entry(2000, "TRANSFER_IN", 99.5, 100.0),
+            entry(3000, "TRADE", 3.0, 103.0),
+        ];
+        let (aggs, pre) = aggregate(&ledger);
+        let s = compute_points(&aggs, pre.unwrap());
+        assert_eq!(s.capital_resets, vec![0]);
+        assert!((s.points[0].return_pct - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn entries_of_one_millisecond_keep_their_order() {
+        let ledger = vec![
+            entry(1000, "TRADE", 1.0, 101.0),
+            entry(1000, "TRADE", 2.0, 103.0),
+        ];
+        let (aggs, pre) = aggregate(&ledger);
+        assert_eq!(pre, Some(100.0));
+        assert_eq!(aggs[0].end_balance, 103.0);
+    }
+
+    #[test]
+    fn only_stored_days_a_flow_distorts_are_read_again() {
+        let mut state = BotState {
+            first_pre_balance: 100.0,
+            days: vec![
+                agg(0, 4.0, 104.0),
+                agg(1, 24.0, 1028.0),
+                agg(2, 0.0, 1528.0),
+                agg(3, 10.0, 1539.0),
+            ],
+        };
+        // Day 2 did not trade; day 3's stray 1 is no share of its balance.
+        assert_eq!(state.days_to_reread(), vec![1]);
+        let old = compute_points(&state.days, 100.0).points;
+        assert!((old[1].index - 104.0 * (1.0 + 24.0 / 104.0)).abs() < 1e-4);
+
+        // The exchange answers for the day: its own figures replace the stored.
+        let (days, pre) = aggregate(&[
+            entry(DAY_MS + 1, "TRANSFER_IN", 900.0, 1004.0),
+            entry(DAY_MS + 2, "TRADE", 24.0, 1028.0),
+        ]);
+        let mut answered = state.clone();
+        answered.merge(days, pre);
+        assert!(answered.days_to_reread().is_empty());
+        let new = compute_points(&answered.days, 100.0).points;
+        assert!((new[1].index - 104.0 * (1.0 + 24.0 / 1004.0)).abs() < 1e-4);
+
+        // It has nothing for the day: the stored reading stands, for good.
+        state.settle(&[1]);
+        assert!(state.days_to_reread().is_empty());
+        assert_eq!(
+            compute_points(&state.days, 100.0).points[1].index,
+            old[1].index
+        );
+    }
+
+    #[test]
+    fn a_state_stored_without_growth_still_reads() {
+        let day: DayAgg =
+            serde_json::from_str(r#"{"day":3,"realized":1.5,"end_balance":101.5}"#).unwrap();
+        assert_eq!(day.growth, None);
     }
 
     #[test]
@@ -726,6 +945,7 @@ mod tests {
             day,
             realized,
             end_balance,
+            growth: None,
         }
     }
 

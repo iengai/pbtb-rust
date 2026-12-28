@@ -6,11 +6,12 @@ use aws_lambda_events::event::eventbridge::EventBridgeEvent;
 use lambda_runtime::{Error, LambdaEvent, tracing};
 
 use pbtb_rust::domain::Bot;
-use pbtb_rust::domain::configswitch::ConfigSwitchRepository;
+use pbtb_rust::domain::configswitch::{ConfigSwitchEvent, ConfigSwitchRepository};
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::paperfill::PaperFillRepository;
 use pbtb_rust::domain::showcase::{PublicBotSeries, is_published, public_id};
 use pbtb_rust::domain::user::UserRepository;
+use pbtb_rust::infra::apikeyrepository::ApiCredentials;
 
 use crate::{AppState, wall_ms};
 use crate::{archive, bybit, fills, hyperliquid, model, paper, s3_writer, trend};
@@ -150,7 +151,41 @@ async fn process_bot(
     if bot.is_paper() {
         return process_paper_bot(state, bot, &creds.secret, now_ms).await;
     }
+    let curve = refresh_curve(state, bot, &creds, now_ms).await?;
+    collect_showcase(
+        state,
+        bot,
+        operators,
+        &curve.returns,
+        &curve.switches,
+        &curve.days,
+        now_ms,
+        built,
+    )
+    .await?;
+    match curve.fetch_fault {
+        Some(e) => Err(e),
+        None => Ok(true),
+    }
+}
 
+/// A real bot's curve as its stored state now yields it.
+pub(crate) struct Curve {
+    returns: model::ReturnSeries,
+    switches: Vec<ConfigSwitchEvent>,
+    days: Vec<model::DayAgg>,
+    /// Why the exchange could not be read. The curve is then the last stored
+    /// one, and nothing was written.
+    pub(crate) fetch_fault: Option<anyhow::Error>,
+}
+
+/// Bring a real bot's return series up to `now_ms` and store it for its owner.
+pub(crate) async fn refresh_curve(
+    state: &AppState,
+    bot: &Bot,
+    creds: &ApiCredentials,
+    now_ms: i64,
+) -> anyhow::Result<Curve> {
     let chart_cfg = &state.configs.chart;
     let backfill_days = match bot.exchange {
         Exchange::Bybit => state.configs.bybit.backfill_days,
@@ -164,33 +199,17 @@ async fn process_bot(
         .await
         .context("read state")?
         .unwrap_or_default();
+    let horizon_ms = now_ms - backfill_days * DAY_MS;
     let from_ms = match bot_state.days.last() {
         Some(last) => last.day * DAY_MS,
-        None => now_ms - backfill_days * DAY_MS,
+        None => horizon_ms,
     };
 
-    // Each adapter produces the same neutral ledger.
-    let fetched = match bot.exchange {
-        Exchange::Bybit => bybit::fetch_transaction_log(
-            &state.http,
-            &state.configs.bybit,
-            &creds.key,
-            &creds.secret,
-            from_ms,
-            now_ms,
-        )
-        .await
-        .context("fetch transaction log"),
-        Exchange::Hyperliquid => {
-            hyperliquid::fetch_ledger(&state.http, &state.configs.hyperliquid, &creds.key, from_ms)
-                .await
-                .context("fetch ledger")
-        }
-    };
-    let fetch_fault = match fetched {
+    let fetch_fault = match fetch_ledger(state, bot, creds, from_ms, now_ms).await {
         Ok(ledger) => {
             let (new_days, new_pre) = model::aggregate(&ledger);
             bot_state.merge(new_days, new_pre);
+            reread_flow_days(state, bot, creds, &mut bot_state, horizon_ms, now_ms).await;
             None
         }
         Err(e) => Some(e),
@@ -201,52 +220,98 @@ async fn process_bot(
         .await
         .context("read config switches")?;
 
-    if let Some(e) = fetch_fault {
-        // Yesterday's curve stands in for today's.
-        collect_showcase(
-            state,
-            bot,
-            operators,
-            &returns,
+    if fetch_fault.is_none() {
+        // The artifact is keyed by the bot's immutable id, so a rename never
+        // orphans the file; the readable name rides inside as mutable data.
+        let series = model::BotReturnSeries::new(
+            &bot.id,
+            &bot.name,
+            bot.exchange.as_str(),
+            returns.clone(),
             &switches,
-            &bot_state.days,
-            now_ms,
-            built,
-        )
-        .await?;
-        return Err(e);
+            now_ms / 1000,
+        );
+        s3_writer::write_state(&state.s3, chart_cfg, &bot.user_id, &bot.id, &bot_state)
+            .await
+            .context("write state")?;
+        s3_writer::put_series(&state.s3, chart_cfg, &bot.user_id, &bot.id, &series)
+            .await
+            .context("write series")?;
     }
+    Ok(Curve {
+        returns,
+        switches,
+        days: bot_state.days,
+        fetch_fault,
+    })
+}
 
-    // The artifact is keyed by the bot's immutable id, so a rename never
-    // orphans the file; the readable name rides inside as mutable data.
-    let series = model::BotReturnSeries::new(
-        &bot.id,
-        &bot.name,
-        bot.exchange.as_str(),
-        returns.clone(),
-        &switches,
-        now_ms / 1000,
-    );
-
-    s3_writer::write_state(&state.s3, chart_cfg, &bot.user_id, &bot.id, &bot_state)
+/// The bot's settlement-coin ledger in `[from_ms, to_ms]`, oldest first. Each
+/// adapter produces the same neutral entries; Hyperliquid's always runs to now,
+/// since its balances are walked back from the present one.
+async fn fetch_ledger(
+    state: &AppState,
+    bot: &Bot,
+    creds: &ApiCredentials,
+    from_ms: i64,
+    to_ms: i64,
+) -> anyhow::Result<Vec<model::LedgerEntry>> {
+    match bot.exchange {
+        Exchange::Bybit => bybit::fetch_transaction_log(
+            &state.http,
+            &state.configs.bybit,
+            &creds.key,
+            &creds.secret,
+            from_ms,
+            to_ms,
+        )
         .await
-        .context("write state")?;
-    s3_writer::put_series(&state.s3, chart_cfg, &bot.user_id, &bot.id, &series)
-        .await
-        .context("write series")?;
+        .context("fetch transaction log"),
+        Exchange::Hyperliquid => {
+            hyperliquid::fetch_ledger(&state.http, &state.configs.hyperliquid, &creds.key, from_ms)
+                .await
+                .context("fetch ledger")
+        }
+    }
+}
 
-    collect_showcase(
-        state,
-        bot,
-        operators,
-        &returns,
-        &switches,
-        &bot_state.days,
-        now_ms,
-        built,
-    )
-    .await?;
-    Ok(true)
+/// Read again the stored days whose return a deposit or withdrawal distorts,
+/// as far back as the exchange still serves. A fault leaves the day as stored
+/// for the next run to retry: it must not cost the bot today's point.
+async fn reread_flow_days(
+    state: &AppState,
+    bot: &Bot,
+    creds: &ApiCredentials,
+    bot_state: &mut model::BotState,
+    horizon_ms: i64,
+    now_ms: i64,
+) {
+    let mut days = bot_state.days_to_reread();
+    days.retain(|day| day * DAY_MS >= horizon_ms);
+    let reads: Vec<Vec<i64>> = match bot.exchange {
+        Exchange::Bybit => days.into_iter().map(|day| vec![day]).collect(),
+        // One read from the earliest answers for all of them.
+        Exchange::Hyperliquid if !days.is_empty() => vec![days],
+        Exchange::Hyperliquid => Vec::new(),
+    };
+    for days in reads {
+        let from_ms = days[0] * DAY_MS;
+        let to_ms = match bot.exchange {
+            Exchange::Bybit => from_ms + DAY_MS - 1,
+            Exchange::Hyperliquid => now_ms,
+        };
+        match fetch_ledger(state, bot, creds, from_ms, to_ms).await {
+            Ok(ledger) => {
+                let (read, _) = model::aggregate(&ledger);
+                bot_state.merge(read, None);
+                bot_state.settle(&days);
+                tracing::info!(bot_id = %bot.id, ?days, "re-read days with a deposit or withdrawal");
+            }
+            Err(e) => {
+                tracing::warn!(bot_id = %bot.id, ?days, "failed to re-read days with a deposit or withdrawal: {e:#}");
+            }
+        }
+    }
 }
 
 /// Build and store a paper bot's return series from its simulated account. The
@@ -308,7 +373,7 @@ async fn collect_showcase(
     bot: &Bot,
     operators: &mut Operators,
     returns: &model::ReturnSeries,
-    switches: &[pbtb_rust::domain::configswitch::ConfigSwitchEvent],
+    switches: &[ConfigSwitchEvent],
     days: &[model::DayAgg],
     now_ms: i64,
     built: &mut Vec<PublicBotSeries>,

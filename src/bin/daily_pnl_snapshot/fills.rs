@@ -1,5 +1,6 @@
-//! The trade list and the holdings of every real Bybit account, refreshed every
-//! few minutes for the console.
+//! The trade list, the holdings and, after new fills or funding settlements, the
+//! return curve of every real Bybit account, refreshed every few minutes for the
+//! console.
 //!
 //! The API function cannot read it from Bybit itself: the keys are bound to
 //! the NAT's address, which only this in-VPC function leaves through. Each run
@@ -18,6 +19,7 @@ use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::infra::livefillstore::{LiveFillIndex, LiveFillRow, S3LiveFillStore};
 
 use crate::archive::Month;
+use crate::event_handler::refresh_curve;
 use crate::{AppState, bybit, wall_ms};
 
 /// The `detail.job` of the rule's event.
@@ -37,6 +39,11 @@ const BUDGET_MS: i64 = 120_000;
 /// How long one account's holdings may take: an exchange that stops answering
 /// must not cost the others theirs, nor any account its trades.
 const HOLDINGS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one account's curve may take, so that a run started just inside its
+/// budget still ends before the rule fires again. A first curve, over the whole
+/// history, may need longer and is left to the daily run.
+const CURVE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Whether an event is this job's.
 pub fn is_fills_event(detail: &serde_json::Value) -> bool {
@@ -99,18 +106,42 @@ pub async fn run(state: &AppState) -> Result<()> {
         }
     }
 
+    let mut traded = Vec::new();
     for (bot, index) in &mut accounts {
         match refresh(state, &store, bot, index, started_ms + BUDGET_MS).await {
-            Ok(n) => added += n,
+            Ok(0) => {}
+            Ok(n) => {
+                added += n;
+                traded.push(*bot);
+            }
             Err(e) => {
                 failed += 1;
                 tracing::warn!(bot_id = %bot.id, "refreshing the trades failed: {e:#}");
             }
         }
     }
+
+    // Only accounts with new rows, fills or funding settlements. A deposit
+    // alone, a re-funding included, waits for the next row or the daily run,
+    // as does an account the time left out.
+    let mut curves = 0;
+    for bot in traded {
+        if wall_ms() >= started_ms + BUDGET_MS {
+            break;
+        }
+        let recorded = tokio::time::timeout(CURVE_TIMEOUT, record_curve(state, bot));
+        match recorded.await.context("timed out").flatten() {
+            Ok(()) => curves += 1,
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(bot_id = %bot.id, "refreshing the return curve failed: {e:#}");
+            }
+        }
+    }
     tracing::info!(
         accounts = accounts.len(),
         added,
+        curves,
         failed,
         "live trades refreshed"
     );
@@ -134,6 +165,22 @@ async fn record_account(state: &AppState, store: &S3LiveFillStore, bot: &Bot) ->
         .put_account(&bot.user_id, &bot.id, &account)
         .await
         .context("record the account")
+}
+
+async fn record_curve(state: &AppState, bot: &Bot) -> Result<()> {
+    let creds = state
+        .api_keys
+        .get(&bot.user_id, &bot.id)
+        .await
+        .context("read api keys")?
+        .context("no api keys stored")?;
+    match refresh_curve(state, bot, &creds, wall_ms())
+        .await?
+        .fetch_fault
+    {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 async fn refresh(
