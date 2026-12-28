@@ -375,7 +375,7 @@ export function installMock(): void {
           realized:
             b.phase === null
               ? null
-              : { net: 14.2 - i * 9, since_ms: b.paper ? null : (now() - 86400 * 2) * 1000, switched: true },
+              : { net: 14.2 - i * 9, since_ms: b.paper ? null : (now() - 86400 * 2) * 1000, switched: i !== 0, refunded: i === 0 },
         })),
       }),
     listBots: () => delay({ bots: bots.map(summary) }),

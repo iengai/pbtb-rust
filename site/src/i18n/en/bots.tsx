@@ -54,7 +54,7 @@ export const bots = {
       connecting: "Connecting to prices…",
       failed: "Open PnL can't be read right now; it retries by itself",
       read: (time: string) => `Live positions read at ${time}, about every 5 minutes`,
-      returns: (time: string) => `Returns update once a day, last at ${time}`,
+      returns: (time: string) => `Returns update after new trades, last at ${time}`,
     },
     noCap: "No cap set",
     implied: "est.",
@@ -64,7 +64,7 @@ export const bots = {
       "“Down, should be on” is a bot you asked to run that has stopped. It comes back by itself after an " +
       "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out. " +
       "Open PnL is priced at Bybit's live mark price, before closing fees, its percentage against the account's balance; “—” means no positions read yet, and Hyperliquid accounts are not supported. " +
-      "Realized net is after fees and funding: a real bot's since its last config switch, or since it was added if there was none; a paper bot's since its account opened. " +
+      "Realized net is after fees and funding: a real bot's since the day its account, once emptied, was funded again, whatever configs it ran since; on an account never emptied, since its last config switch, or since it was added if there was none; a paper bot's since its account opened. " +
       "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds; " +
       "“est.” is worked out from the first order, the adds and the number of positions, because the config sets no total cap.",
   },
@@ -72,7 +72,8 @@ export const bots = {
   // The bots beside an open one, to switch between them.
   rail: {
     label: "Switch bot",
-    returns: (range: string) => `Returns, ${range}`,
+    returns: (range: string) => `Returns, ${range} · Open PnL (USDT)`,
+    resize: "Drag to change the width, double-click to reset",
     showOff: (n: number) => `${n} switched off`,
   },
 
@@ -116,7 +117,7 @@ export const bots = {
     monthly: "By month",
     monthlyNote: "Each month against the close before it.",
     noReturnData: "No return data for this bot yet.",
-    noReturnDataHint: "Returns update once a day after the bot starts trading.",
+    noReturnDataHint: "It appears once the bot has traded.",
     template: "Template",
     tunedOn: "Backtested on",
     tunedOnValue: (source: string) => `${source} data`,
@@ -209,14 +210,16 @@ export const bots = {
     hintUnread: "This account's fills and funding on Bybit, refreshed about every 5 minutes.",
     periodLabel: "Which trades",
     current: "Current config",
+    currentFunds: "Current funds",
     whole: "Whole history",
+    sinceFunding: (time: string) => `Counted from ${time}, the day the present funds arrived, across any config switches since.`,
     sinceSwitch: (time: string) => `Counted from the config switch at ${time}. Until the bot restarted, it still traded the earlier config.`,
     sinceAdded: (time: string) => `No config switch is recorded, so counted from ${time}, when the bot was added.`,
-    wholeNote:
-      "Every trade of this account in the last two years, those of earlier configs and by hand included. The sums above cover the current config alone.",
+    wholeNote: (time: string) =>
+      `Every trade of this account in the last two years, those of earlier configs and by hand included. The sums above count from ${time} alone.`,
     from: (time: string) => `since ${time}`,
     none: "No trades in the last two years.",
-    noneSince: "No trades with the current config yet.",
+    noneSince: "No trades since then yet.",
     unread: "Nothing has been read from the exchange yet. A new account takes a few minutes; Hyperliquid accounts are not supported yet.",
   },
 

@@ -70,10 +70,11 @@ function runOf(bot: ShowcaseBot, points: ShowcaseBot["points"], template: string
   // A span with no daily close yet has nothing to draw.
   if (inside.length === 0) return null;
   // The base is the close the span started from: the last point before a
-  // switch, the reset day's own point after a re-funding (the day before held
+  // switch, where the index restarted after a re-funding (the day before held
   // the dust the deposit replaced).
   const before = span.fromReset ? undefined : points.filter((p) => p.ts < span.start).pop();
-  const base = (before ?? inside[0]!).index;
+  const first = inside[0]!;
+  const base = before ? before.index : span.fromReset ? first.index - (first.return_pct ?? 0) : first.index;
   if (!(base > DEAD_EPS)) return null;
   const view: ViewPoint[] = inside.map((p) => ({ ts: p.ts, return_pct: (p.index / base - 1) * 100 }));
   return {

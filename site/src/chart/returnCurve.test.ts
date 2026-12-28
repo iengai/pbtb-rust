@@ -82,6 +82,13 @@ describe("selectWindow", () => {
     expect(selectWindow({ points, capital_resets: [100 * DAY] }, 1)).toMatchObject({ reason: "resetAfterWindow" });
   });
 
+  it("counts what the new capital made on the day of the re-funding", () => {
+    const points = [traded(99, -80, -9), traded(100, 3, 3), traded(101, 5, 2)];
+    const win = selectWindow({ points, capital_resets: [100 * DAY] }, 1);
+    if (win.kind !== "ok") throw new Error(win.reason);
+    expect([Math.round(win.stats.ret), win.stats.pnl, win.stats.days, win.since! / DAY]).toEqual([5, 5, 2, 100]);
+  });
+
   it("ends an earlier account's curve where the running one opens, each on its own base", () => {
     const config_switches = [{ ts: 85 * DAY, template_name: "a" }];
     const earlier_accounts = [{ points: [traded(90, 1, 1), traded(95, 4, 3), traded(99, 7, 1), traded(100, 5, 1)] }];

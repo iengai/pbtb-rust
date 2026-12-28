@@ -195,7 +195,12 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   // in — never a curve stitched from before and after.
   const winStart = win[0]!.ts;
   const reset = (s.capital_resets || []).filter((t) => t >= winStart && t <= lastTs).pop();
-  if (reset != null) win = win.filter((p) => p.ts >= reset);
+  const refunded = reset == null ? undefined : all.find((p) => p.ts >= reset);
+  if (reset != null) {
+    win = win.filter((p) => p.ts >= reset);
+    // What the new capital made on the day it arrived is measured from where the index restarted.
+    if (refunded?.return_pct) win = [{ ts: refunded.ts - 86400, index: refunded.index - refunded.return_pct, return_pct: 0 }, ...win];
+  }
 
   if (win.length < 2) {
     return { kind: "empty", reason: "resetAfterWindow", resetAt: reset! };
@@ -224,7 +229,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
 
   const last = view[view.length - 1]!;
   // The opening is a base, not a day of data.
-  const opened = win[0] === all[0] && all.length > (s.points ?? []).length;
+  const opened = refunded?.return_pct ? true : win[0] === all[0] && all.length > (s.points ?? []).length;
   const days = opened ? view.length - 1 : view.length;
   const earned = view.slice(1);
   const pnl = earned.every((p) => p.realized_usdt != null)
