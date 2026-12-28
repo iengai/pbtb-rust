@@ -169,6 +169,8 @@ pub struct PaperTrader {
     /// on one is refused as `delisting`; positions already held keep their
     /// exits.
     pub delisting: BTreeMap<String, Ms>,
+    /// When `delisting` was last read.
+    pub delisting_read_ms: Ms,
 }
 
 /// A settlement that fell while the bot was down releases late up to this
@@ -249,6 +251,7 @@ impl PaperTrader {
             fill_placed: BTreeSet::new(),
             started_ms: 0,
             delisting: BTreeMap::new(),
+            delisting_read_ms: 0,
         }
     }
 

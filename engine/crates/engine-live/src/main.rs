@@ -354,6 +354,7 @@ fn set_delisting(trader: &mut PaperTrader, delisting: BTreeMap<String, Ms>) {
         tracing::info!(?symbols, "symbols scheduled to delist");
     }
     trader.delisting = delisting;
+    trader.delisting_read_ms = now_ms();
 }
 
 /// `entry.spike`: whole-market snapshots every `check_seconds`, on the
@@ -371,10 +372,9 @@ async fn watch_spikes(
     };
     let every = Ms::from(spec.check_seconds) * 1000;
     let mut reads = spike_feed::StartReads::default();
-    let mut listing_read = now_ms();
     loop {
-        if now_ms() - listing_read >= DELISTING_READ_MS {
-            listing_read = now_ms();
+        if now_ms() - trader.delisting_read_ms >= DELISTING_READ_MS {
+            trader.delisting_read_ms = now_ms();
             match market.listing().await {
                 Ok(l) => set_delisting(trader, l.delisting),
                 Err(e) => tracing::warn!("instruments: {e}"),

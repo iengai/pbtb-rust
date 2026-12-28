@@ -6,7 +6,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** Workspace 0.2.37, `engine-live` only. A paper `entry.spike` bot reads which perpetuals the exchange has scheduled to delist (the instrument list's `deliveryTime`, set from the notice on) at each hour and every 5 minutes between, and refuses a due jump or a release on one of them as `delisting`. Why: the owner's rule of 12-28 that a paper bot opens only what the real account can open; Bybit's contract rules (Art. 18.2, 2025-12-01) close a delisting symbol to accounts without a position in it from the notice on. Real accounts are unchanged: the exchange refuses such an order itself.
 
-**Verified.** Unit tests: the instrument parse keeps a perpetual's delisting time and ignores futures; a due jump and a release on a scheduled symbol are refused while another symbol opens. Not verified yet: that `deliveryTime` is set at the moment of the notice. The 12-28 pull had no symbol between notice and delisting; the market recorder's instrument pages (`bybit/instruments`) will show it at the next notice.
+**Verified.** Unit tests: the instrument parse keeps a perpetual's delisting time and ignores futures; a due jump on a scheduled symbol is refused while another symbol opens, and a release on one is refused. Not verified yet: that `deliveryTime` is set at the moment of the notice. The 12-28 pull had no symbol between notice and delisting; the market recorder's instrument pages (`bybit/instruments`) will show it at the next notice.
 
 ## 2026-12-28 -- squeeze guard: one step's open-interest reads stop after 3 seconds
 
