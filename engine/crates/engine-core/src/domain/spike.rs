@@ -396,6 +396,14 @@ pub fn turnover_refusal(spec: &SpikeEntry, t14: Option<f64>) -> Option<&'static 
 }
 
 const FIVE_MINUTES: Ms = 5 * 60_000;
+/// The open interest compared with a trigger's own is that of a snapshot
+/// this far from five minutes before it, at most.
+const OI_5M_TOLERANCE: Ms = 15_000;
+/// One snapshot of open interest is kept per clock slot this long, which
+/// leaves at least one inside the tolerance.
+const OI_5M_SLOT: Ms = 15_000;
+/// Slots that the oldest snapshot kept can lie back, and the current one.
+const OI_5M_KEPT: usize = ((FIVE_MINUTES + OI_5M_TOLERANCE) / OI_5M_SLOT + 1) as usize;
 
 /// A jump `squeeze_guard.release` holds back: its trigger's time and price,
 /// the guard's read then, and when the funding history is read next.
@@ -453,7 +461,8 @@ pub fn release_settlement(rows: &[(Ms, f64)], t0: Ms, min_funding: f64) -> Optio
 /// Per symbol: from the snapshots, the index price last seen before the
 /// latest minute boundary; and the open interest at each 5-minute boundary
 /// of the last 245 minutes, as last seen before it or filled from the
-/// exchange's history.
+/// exchange's history; and the open interest of the first snapshot in each
+/// 15 seconds of the last 5 minutes.
 #[derive(Debug, Default)]
 pub struct SqueezeMarks {
     /// (minute of the last snapshot, its index, the last index seen before
@@ -466,6 +475,8 @@ pub struct SqueezeMarks {
     /// Boundaries of `oi` taken from the exchange's open-interest history
     /// rather than seen by the bot.
     oi_history: BTreeMap<String, BTreeSet<Ms>>,
+    /// (snapshot time, its open interest, 0 where it has none), oldest first.
+    oi_recent: BTreeMap<String, VecDeque<(Ms, f64)>>,
 }
 
 /// The index discounts and open-interest rises at a trigger, logged with
@@ -479,6 +490,9 @@ pub struct SqueezeRead {
     pub discount_now: Option<f64>,
     pub oi_rise_30m: Option<f64>,
     pub oi_rise_240m: Option<f64>,
+    /// The trigger snapshot's open interest over that of the kept snapshot
+    /// nearest to five minutes before it, - 1.
+    pub oi_rise_5m_now: Option<f64>,
     /// Where the open interest at the trigger's boundary and 30 and 240
     /// minutes before it came from: the bot's snapshots or the exchange's
     /// history.
@@ -515,6 +529,7 @@ impl SqueezeMarks {
         let minute = now.div_euclid(MINUTE) * MINUTE;
         let bucket = now.div_euclid(FIVE_MINUTES) * FIVE_MINUTES;
         for (s, t) in listed {
+            self.keep_recent_oi(s, now, t.open_interest.unwrap_or(0.0));
             if let Some(ix) = t.index.filter(|x| *x > 0.0) {
                 let e = self.index.entry(s.clone()).or_insert((minute, ix, None));
                 if minute > e.0 {
@@ -553,6 +568,41 @@ impl SqueezeMarks {
         }
     }
 
+    fn keep_recent_oi(&mut self, symbol: &str, now: Ms, oi: f64) {
+        let slot = |ts: Ms| ts.div_euclid(OI_5M_SLOT);
+        let q = match self.oi_recent.get_mut(symbol) {
+            Some(q) => q,
+            None => self
+                .oi_recent
+                .entry(symbol.to_string())
+                .or_insert_with(|| VecDeque::with_capacity(OI_5M_KEPT)),
+        };
+        if q.back().is_some_and(|&(ts, _)| slot(ts) >= slot(now)) {
+            return;
+        }
+        while q
+            .front()
+            .is_some_and(|&(ts, _)| ts < now - FIVE_MINUTES - OI_5M_TOLERANCE)
+        {
+            q.pop_front();
+        }
+        q.push_back((now, oi));
+    }
+
+    /// The rise from the kept snapshot nearest to five minutes before `now`
+    /// to `oi`; `None` where either has no open interest.
+    fn oi_rise_5m(&self, symbol: &str, now: Ms, oi: Option<f64>) -> Option<f64> {
+        let known = |x: &f64| x.is_finite() && *x > 0.0;
+        let off = |ts: Ms| (now - ts - FIVE_MINUTES).abs();
+        let &(_, before) = self
+            .oi_recent
+            .get(symbol)?
+            .iter()
+            .filter(|&&(ts, _)| off(ts) <= OI_5M_TOLERANCE)
+            .min_by_key(|&&(ts, _)| off(ts))?;
+        Some(oi.filter(known)? / Some(before).filter(known)? - 1.0)
+    }
+
     /// The discounts and rises for a trigger on `symbol`, with `t` the ticker
     /// of the snapshot observed at `now`.
     pub fn read(&self, symbol: &str, now: Ms, t: &Ticker) -> SqueezeRead {
@@ -569,6 +619,7 @@ impl SqueezeMarks {
             discount_now: t.index.filter(|x| *x > 0.0).map(|ix| t.price / ix - 1.0),
             oi_rise_30m,
             oi_rise_240m,
+            oi_rise_5m_now: self.oi_rise_5m(symbol, now, t.open_interest),
             oi_source,
         }
     }
@@ -1053,6 +1104,51 @@ mod tests {
                 .oi_rise_30m,
             None
         );
+    }
+
+    #[test]
+    fn the_five_minute_oi_rise_takes_a_snapshot_285_to_315_seconds_old() {
+        let read = |m: &SqueezeMarks, now: Ms, oi: Option<f64>| {
+            m.read("A", now, &tk(1.0, None, oi)["A"]).oi_rise_5m_now
+        };
+        let mut one = SqueezeMarks::default();
+        assert_eq!(read(&one, 300_000, Some(110.0)), None, "no history");
+        one.observe(0, &tk(1.0, None, Some(100.0)));
+        for (age, found) in [
+            (284_000, false),
+            (285_000, true),
+            (300_000, true),
+            (315_000, true),
+            (316_000, false),
+        ] {
+            let rise = read(&one, age, Some(110.0));
+            assert_eq!(rise.is_some(), found, "{age}");
+            assert!(rise.is_none_or(|r| (r - 0.1).abs() < 1e-12));
+        }
+        for oi in [None, Some(0.0), Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(read(&one, 300_000, oi), None);
+            let mut m = SqueezeMarks::default();
+            m.observe(0, &tk(1.0, None, oi));
+            assert_eq!(read(&m, 300_000, Some(110.0)), None);
+        }
+    }
+
+    #[test]
+    fn snapshots_every_three_seconds_always_leave_one_for_the_five_minute_rise() {
+        let mut m = SqueezeMarks::default();
+        for k in 0..600 {
+            // Answered up to a second late.
+            let now = k * 3_000 + (k * 379) % 1_000;
+            m.observe(now, &tk(1.0, None, Some(now as f64 + 1.0)));
+            let q = &m.oi_recent["A"];
+            assert!(q.len() <= OI_5M_KEPT && q.capacity() == OI_5M_KEPT);
+            if now >= 315_000 {
+                let r = m.read("A", now, &tk(1.0, None, Some(1.0))["A"]);
+                let before = 1.0 / (r.oi_rise_5m_now.unwrap() + 1.0) - 1.0;
+                let off = (now as f64 - before - 300_000.0).abs();
+                assert!(off <= 10_000.0, "{off}");
+            }
+        }
     }
 
     #[test]

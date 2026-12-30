@@ -2296,7 +2296,7 @@ mod tests {
                 Ticker {
                     price,
                     index: Some(1.3),
-                    open_interest: Some(1000.0),
+                    open_interest: Some(1000.0 * price),
                     ..Ticker::default()
                 },
             )])
@@ -2321,6 +2321,7 @@ mod tests {
             assert!((e.index_discount.unwrap() - (1.2 / 1.3 - 1.0)).abs() < 1e-12);
             // Ten minutes in, there is no boundary 30 minutes back yet.
             assert_eq!(e.oi_rise_30m, None);
+            assert!((e.oi_rise_5m_now.unwrap() - 0.2).abs() < 1e-12);
             assert_eq!(e.squeeze_flagged, guarded.then_some(true));
             assert_eq!(e.refused, guarded.then_some("squeeze"));
             t.on_tickers(&mut state, &quotes(1.25), now + 3_000, now + 3_000);

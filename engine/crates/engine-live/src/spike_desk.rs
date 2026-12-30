@@ -72,6 +72,10 @@ pub struct SpikeEvent {
     pub oi_rise_30m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oi_rise_240m: Option<f64>,
+    /// `trigger`, judged by no rule: the snapshot's open interest over that
+    /// of one 285 to 315 seconds before it, - 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oi_rise_5m_now: Option<f64>,
     /// Where each open-interest boundary of the rises came from: the bot's
     /// snapshots or the exchange's history.
     #[serde(skip_serializing_if = "OiSource::is_empty")]
@@ -244,6 +248,7 @@ impl SpikeDesk {
                 index_discount_now: sq.discount_now,
                 oi_rise_30m: sq.oi_rise_30m,
                 oi_rise_240m: sq.oi_rise_240m,
+                oi_rise_5m_now: sq.oi_rise_5m_now,
                 oi_source: flagged.map(|_| sq.oi_source).unwrap_or_default(),
                 squeeze_flagged: flagged,
                 ..SpikeEvent::default()
