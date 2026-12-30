@@ -9,6 +9,7 @@ import type {
   BotDetail,
   BotOverview,
   BotSummary,
+  FundingRate,
   GoLiveBody,
   Me,
   PaperAccount,
@@ -141,6 +142,14 @@ export const api = {
   overview: () => request<{ bots: BotOverview[] }>("GET", "/overview"),
   /** What every bot holds and has made, for the list and a real bot's page to price. */
   accounts: () => request<{ accounts: BotAccount[] }>("GET", "/accounts"),
+  /** A Bybit contract's candles as `[start ms, open, high, low, close, volume]`, oldest first; 404 for one it does not list. */
+  klines: (symbol: string, interval: string, limit: number, end?: number) => {
+    const query = new URLSearchParams({ symbol, interval, limit: String(limit) });
+    if (end != null) query.set("end", String(end));
+    return request<{ klines: number[][] }>("GET", `/market/klines?${query}`);
+  },
+  /** A Bybit contract's funding now; 404 for one it does not list. */
+  funding: (symbol: string) => request<FundingRate>("GET", `/market/funding?${new URLSearchParams({ symbol })}`),
   /** What the account has not confirmed yet, kept at the top of every page. */
   alerts: () => request<{ alerts: Alert[] }>("GET", "/alerts"),
   /** 404 once the alert is confirmed or its cause is gone. */
@@ -177,7 +186,7 @@ export const api = {
   liveFills: (id: string) => request<LiveFills>("GET", `/bots/${encodeURIComponent(id)}/live-fills`),
   /** A paper bot's simulated trades; 409 `not_paper` for a bot on a real key. */
   paperFills: (id: string) => request<PaperFills>("GET", `/bots/${encodeURIComponent(id)}/paper-fills`),
-  /** A paper bot's balance and open positions, null before its first run; 409 `not_paper` for a bot on a real key. */
+  /** A paper bot's balance, open positions and waiting orders, null before its first run; 409 `not_paper` for a bot on a real key. */
   paperAccount: (id: string) =>
     request<{ bot_id: string; account: PaperAccount | null }>("GET", `/bots/${encodeURIComponent(id)}/paper-account`),
 

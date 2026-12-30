@@ -338,6 +338,7 @@ function BotPage({ id }: { id: string }) {
             <AccountDesk
               account={d.paper ? account : held}
               real={!d.paper}
+              fills={(d.paper ? fills : trades).data?.fills}
               sums={
                 d.paper ? (
                   <FillSums totals={fills.data} loading={fills.loading} />
@@ -351,7 +352,11 @@ function BotPage({ id }: { id: string }) {
               }
               buttons={buttons}
               zones={{
-                trades: d.paper ? <PaperFillsCard botId={id} fills={fills} /> : <LiveFillsCard botId={id} fills={trades} />,
+                trades: d.paper ? (
+                  <PaperFillsCard botId={id} fills={fills} account={account.data} />
+                ) : (
+                  <LiveFillsCard botId={id} fills={trades} account={held.data} />
+                ),
                 returns: (
                   <>
                     {performance}

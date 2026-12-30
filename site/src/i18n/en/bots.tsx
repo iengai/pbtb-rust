@@ -200,13 +200,40 @@ export const bots = {
     readAt: (time: string) => `Read at ${time}`,
     readHint: (time: string) =>
       `The balance and positions are read from Bybit about every 5 minutes, last at ${time}. A fill since then shows after the next read.`,
-    hint: "Priced at Bybit's live mark price, before closing fees. Percentages are against the entry value, without leverage.",
+    hint: "Priced at Bybit's live mark price, before closing fees. Percentages are against the entry value, without leverage. Press a coin for its chart.",
+  },
+
+  // --- BotDetail: one coin's candles ---
+  coinChart: {
+    title: (coin: string) => `${coin} chart`,
+    loading: "chart",
+    interval: "Candle length",
+    intervals: { "1": "1m", "5": "5m", "15": "15m", "60": "1h", "240": "4h", D: "1D" },
+    source: "Prices come through",
+    local: "My network",
+    server: "Server",
+    fellBack: "Your network cannot reach Bybit, so the prices come through the server. Press My network to try it again.",
+    absent: "Bybit lists no perpetual for this coin.",
+    reload: "The console has been updated. Reload the page to see the chart.",
+    close: "Close the chart",
+    funding: "Funding rate",
+    every: (hours: number) => `every ${hours}h`,
+    nextFunding: "Next settlement",
+    fundingDue: "Expected funding (received is positive, USDT)",
+    orders: "Open orders",
+    order: "Order",
+    price: "Price",
+    away: "From price",
+    wholePosition: "Whole position",
+    noOrders: "No open orders on this coin.",
+    ordersUnread: "The open orders have not been read yet.",
+    readHint: (time: string) => `Position and orders as read at ${time}, about every 5 minutes.`,
   },
 
   // --- BotDetail: a real account's trades ---
   liveFills: {
     hint: (time: string) =>
-      `This account's fills and funding on Bybit, refreshed about every 5 minutes, read up to ${time}. Press a coin to see it alone, and again for all of them.`,
+      `This account's fills and funding on Bybit, refreshed about every 5 minutes, read up to ${time}. Press a coin for its chart and its trades alone, and again for all of them.`,
     hintUnread: "This account's fills and funding on Bybit, refreshed about every 5 minutes.",
     periodLabel: "Which trades",
     current: "Current config",
@@ -225,7 +252,7 @@ export const bots = {
 
   // --- BotDetail: a paper bot's simulated trades ---
   paperFills: {
-    hint: "Simulated fills and funding: they never reach the exchange, so this is the only record of them. Press a coin to see it alone, and again for all of them.",
+    hint: "Simulated fills and funding: they never reach the exchange, so this is the only record of them. Press a coin for its chart and its trades alone, and again for all of them.",
     loading: "trade history",
     none: "No trades yet.",
     trades: "Trades",
@@ -275,7 +302,7 @@ export const bots = {
     allCoins: "All coins",
     allKinds: "All types",
     showFunding: "Show funding",
-    onlyCoin: (coin: string) => `Only ${coin}`,
+    onlyCoin: (coin: string) => `${coin} chart and trades`,
     clear: (filter: string) => `Clear the ${filter.toLowerCase()} filter`,
     noMatch: "Nothing matches the filters.",
     showing: (shown: number, total: number) => `Newest ${shown} of ${total}.`,

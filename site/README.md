@@ -5,8 +5,9 @@ app served from GitHub Pages at `https://iengai.github.io/pbtb-rust/`. It drives
 the REST surface in [`docs/web-api.md`](../docs/web-api.md), which is also where
 the per-bot return curves come from: each account sees its own.
 
-No UI kit and no chart library: the charts are dependency-free SVG in
-`src/chart/`. The design assets beyond the code are the Hanken Grotesk typeface
+No UI kit, and one chart library: a coin's candles are drawn by `lightweight-charts`
+(`chart/CandleChart.tsx`), loaded when the first one is opened; its licence asks for
+the logo in the corner. Every other chart is dependency-free SVG in `src/chart/`. The design assets beyond the code are the Hanken Grotesk typeface
 (`@fontsource-variable/hanken-grotesk`) and a grain texture
 (`src/assets/grain.webp`), both served from the bundle.
 
@@ -16,6 +17,8 @@ line or bead is solid when it trades real money, dashed or hollow when its
 fills are simulated; coral is a loss or an alarm. The open positions and the trade lists alone take an
 exchange's colours, green for a buy, a long or a gain and red for a sell, a short or a loss. A bot's page keeps the account's worth and what its trades add up to in view and
 puts positions, trades, returns and configuration in tabs under it (`pages/AccountDesk.tsx`); on a real bot's, the balance and positions say when they were read. Its trade list opens on the present config's own trades, and the sums cover those alone.
+Pressing a coin's name in the positions or the trades opens its candles above the list (`pages/CoinChart.tsx`),
+with the bot's own trades, average entry and waiting orders on them, and the funding rate, its next settlement and what the position will pay above them; in the trades it also keeps that coin's rows alone, until pressed again.
 The bot list keeps three ages of figures apart and says how old each is: the return, from the daily curve; a real bot's
 positions, read every five minutes; and what open positions are worth at the live price (`pages/OpenPnl.tsx`). On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
@@ -53,13 +56,15 @@ site/
     api/                /api/v1 client, response types, load/action hooks, dev mock
     chart/              return curve (windowing, re-basing), the water pictures' geometry (water.ts) and
                         curves (ReturnSea), replay and pointer reading, the showcase's runs, the config
-                        page's combined chart (backtest + live runs over a chosen period, presets and a brush)
+                        page's combined chart (backtest + live runs over a chosen period, presets and a brush),
+                        a coin's candles (CandleChart) and what is marked on them (coinMarks)
     components/         nav, the sea and its beads, badges, banners, modal, icons, the sign-in scene
     data/               static JSON access (templates/, the showcase), a bot's status in one word, Bybit's
-                        public mark-price stream and what positions are worth at it, the check for a newer build
+                        public mark-price stream and what positions are worth at it, a coin's
+                        candles and funding from Bybit or through the server, the check for a newer build
     i18n/               English + Simplified Chinese catalogs (see Languages below)
     pages/              Login, Signup, Callback, BotFleet (the bots Bots and BotDetail share, and the rail), Bots, BotDetail,
-                        AddBot, Configs, ConfigDetail (+ ConfigChart),
+                        AddBot, CoinChart, Configs, ConfigDetail (+ ConfigChart),
                         Account, Returns, Showcase (+ ShowcaseManage), ShowcaseBot
   templates/            strategy-template backtests (committed; see below)
   dist/                 build output (gitignored)
@@ -88,7 +93,7 @@ word order differs from English); rich text with inline markup (`<b>`, `<span>`)
 returning `ReactNode`, which is why catalog files are `.tsx`. Components read `t.<area>.<key>` via
 `useT()`.
 
-The pure modules — `chart/returnCurve.ts`, `chart/showcase.ts`, `chart/combo.ts`, `chart/water.ts`,
+The pure modules — `chart/returnCurve.ts`, `chart/showcase.ts`, `chart/combo.ts`, `chart/water.ts`, `chart/coinMarks.ts`, `data/klines.ts`,
 `pages/metrics.ts`, `pages/fillKind.ts`, `data/positions.ts` — stay language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
 sentences, and the React side (`ReturnSea.tsx`, `ComboChart.tsx`, the pages) resolves it through
 `t`.
@@ -167,7 +172,8 @@ showcase's, by each public file's latest switch, for everyone but the operator
 curves: concurrent requests to an idle API each wait out a cold start) and then polls `GET /bots` every
 15 s, and `GET /accounts` every minute, once the list is there, for each bot's open positions and realized net PnL; `/bots/:id` shares that list for its rail, and polls its bot and a paper bot's
 `GET /bots/{id}/paper-account` as often. A real bot's trades (`GET /bots/{id}/live-fills`) are asked for every minute, though the collector reads the exchange only every five. A real bot's page takes its balance and positions from the same `GET /accounts`, every minute. The prices of open positions come to the browser from
-Bybit's public WebSocket stream, not from the API. Return curves (`/returns`, and the chart on `/bots/:id`) come
+Bybit's public WebSocket stream, not from the API. A coin's candles are read by the browser from Bybit's public REST API every
+2 s (`data/useCandles.ts`), or every 10 s through `GET /market/klines` once the browser fails to reach it or the reader picks the server; the funding rate comes the same way every 30 s (`data/useFunding.ts`, `GET /market/funding`). Return curves (`/returns`, and the chart on `/bots/:id`) come
 from `GET /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
 return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`,
 `earlier_accounts[{points}]` of a paper bot that was started over)

@@ -1,23 +1,33 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { Loaded } from "../api/hooks";
-import type { PaperAccount } from "../api/types";
+import type { PaperAccount, PaperFill } from "../api/types";
 import { ErrorBanner, Loading } from "../components/ui";
 import { Facts } from "../components/Sea";
 import { useMarkPrices } from "../data/markPrices";
 import { type PricedAccount, type PricedPosition, bybitSymbol, priceAccount } from "../data/positions";
 import { useT } from "../i18n/locale";
+import { CoinChart } from "./CoinChart";
 import { STALE_MS, coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
 
 const orDash = (v: number | null, fmt: (v: number) => string) => (v == null ? "—" : fmt(v));
 
-function PositionRow({ position: p }: { position: PricedPosition }) {
+function PositionRow({ position: p, open, onCoin }: { position: PricedPosition; open: boolean; onCoin: () => void }) {
   const t = useT().bots.paperAccount;
+  const chart = useT().bots.coinChart;
   const short = p.position_side === "short";
   return (
     <div className="tr">
       <div className="what">
-        <b>{coinOf(p.symbol)}</b>
+        <button
+          type="button"
+          className="coin"
+          aria-pressed={open}
+          title={open ? chart.close : chart.title(coinOf(p.symbol))}
+          onClick={onCoin}
+        >
+          {coinOf(p.symbol)}
+        </button>
         <span className={`tag solid ${short ? "sell" : "buy"}`}>{short ? t.short : t.long}</span>
       </div>
       <div className="num cell" data-label={t.qty}>
@@ -51,12 +61,15 @@ type Tab = (typeof TABS)[number];
 export function AccountDesk({
   account,
   real,
+  fills,
   sums,
   buttons,
   zones,
 }: {
   account: Loaded<PaperAccount | null>;
   real: boolean;
+  /** The bot's trades, for a held coin's chart. */
+  fills: PaperFill[] | undefined;
   /** What the bot's trades add up to, under the account's own figures. */
   sums: ReactNode;
   buttons: ReactNode;
@@ -120,7 +133,7 @@ export function AccountDesk({
           ))}
         </div>
         <div className="zone-body" role="tabpanel" id="zone" aria-labelledby={`tab-${tab}`}>
-          {tab === "positions" ? <Positions account={account} priced={a} readAt={readAt} real={real} /> : zones[tab]}
+          {tab === "positions" ? <Positions account={account} priced={a} readAt={readAt} real={real} fills={fills} /> : zones[tab]}
         </div>
       </div>
     </>
@@ -132,16 +145,22 @@ function Positions({
   priced: a,
   readAt,
   real,
+  fills,
 }: {
   account: Loaded<PaperAccount | null>;
   priced: PricedAccount | null;
   /** When a real account was read; null on a paper one, and while there is no account to show. */
   readAt: string | null;
   real: boolean;
+  fills: PaperFill[] | undefined;
 }) {
   const t = useT().bots.paperAccount;
+  const [chart, setChart] = useState<string | null>(null);
   return (
     <section>
+      {chart && (
+        <CoinChart key={chart} symbol={chart} account={account.data} real={real} fills={fills} onClose={() => setChart(null)} />
+      )}
       {!a && account.loading && <Loading what={t.loading} />}
       {!a && !account.loading && !account.error && <div className="msg">{real ? t.noRealAccount : t.noAccount}</div>}
       {a && a.positions.length === 0 && <div className="msg">{t.none}</div>}
@@ -157,7 +176,12 @@ function Positions({
               <div className="num">{t.pnl}</div>
             </div>
             {a.positions.map((p) => (
-              <PositionRow position={p} key={`${p.symbol}-${p.position_side}`} />
+              <PositionRow
+                position={p}
+                key={`${p.symbol}-${p.position_side}`}
+                open={chart === p.symbol}
+                onCoin={() => setChart(chart === p.symbol ? null : p.symbol)}
+              />
             ))}
           </div>
           <div className="hint" style={{ marginTop: 12 }}>

@@ -176,12 +176,39 @@ export const bots: typeof en = {
     noRealAccount: "现在没有账户数据。新加的账户要等几分钟才会读到；Hyperliquid 账户暂不支持。",
     readAt: (time: string) => `${time} 读取`,
     readHint: (time: string) => `余额和持仓约每 5 分钟从 Bybit 读一次，最近一次是 ${time}。刚成交的变化要等下一次读取才会显示。`,
-    hint: "按 Bybit 实时标记价格计算，没有扣平仓手续费。百分比是相对开仓价值的涨跌，没有乘杠杆。",
+    hint: "按 Bybit 实时标记价格计算，没有扣平仓手续费。百分比是相对开仓价值的涨跌，没有乘杠杆。点币名看 K 线图。",
+  },
+
+  // --- BotDetail：单个币的 K 线 ---
+  coinChart: {
+    title: (coin: string) => `${coin} K 线图`,
+    loading: "K 线图",
+    interval: "K 线周期",
+    intervals: { "1": "1分", "5": "5分", "15": "15分", "60": "1小时", "240": "4小时", D: "日线" },
+    source: "行情从哪里拉",
+    local: "本地",
+    server: "服务器",
+    fellBack: "你的网络现在连不上 Bybit，已自动改从服务器拉行情。点“本地”可以再试一次。",
+    absent: "Bybit 上没有这个币的永续合约。",
+    reload: "控制台已更新，刷新页面后就能看图。",
+    close: "关闭 K 线图",
+    funding: "资金费率",
+    every: (hours: number) => `每 ${hours} 小时`,
+    nextFunding: "下次结算",
+    fundingDue: "预计资金费（收为正，USDT）",
+    orders: "当前挂单",
+    order: "挂单",
+    price: "价格",
+    away: "距现价",
+    wholePosition: "全部仓位",
+    noOrders: "这个币现在没有挂单。",
+    ordersUnread: "挂单还没有读到。",
+    readHint: (time: string) => `持仓和挂单是 ${time} 读取的，约每 5 分钟更新一次。`,
   },
 
   // --- BotDetail：实盘成交记录 ---
   liveFills: {
-    hint: (time: string) => `这个账户在 Bybit 上的成交和资金费，约每 5 分钟更新一次，已读到 ${time}。点币名只看这个币，再点一下恢复全部。`,
+    hint: (time: string) => `这个账户在 Bybit 上的成交和资金费，约每 5 分钟更新一次，已读到 ${time}。点币名看这个币的 K 线图和记录，再点一下恢复全部。`,
     hintUnread: "这个账户在 Bybit 上的成交和资金费，约每 5 分钟更新一次。",
     periodLabel: "看哪一段的交易",
     current: "当前配置",
@@ -199,7 +226,7 @@ export const bots: typeof en = {
 
   // --- BotDetail：虚拟盘成交记录 ---
   paperFills: {
-    hint: "模拟成交和资金费，不会发到交易所，所以交易所里查不到，只记录在这里。点币名只看这个币，再点一下恢复全部。",
+    hint: "模拟成交和资金费，不会发到交易所，所以交易所里查不到，只记录在这里。点币名看这个币的 K 线图和记录，再点一下恢复全部。",
     loading: "交易记录",
     none: "还没有成交。",
     trades: "成交笔数",
@@ -249,7 +276,7 @@ export const bots: typeof en = {
     allCoins: "全部币种",
     allKinds: "全部类型",
     showFunding: "显示资金费",
-    onlyCoin: (coin) => `只看 ${coin}`,
+    onlyCoin: (coin) => `看 ${coin} 的 K 线图和记录`,
     clear: (filter) => `清除${filter}筛选`,
     noMatch: "没有符合筛选的记录。",
     showing: (shown, total) => `显示最新 ${shown} 条，共 ${total} 条。`,

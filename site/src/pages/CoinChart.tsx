@@ -1,0 +1,270 @@
+import { type ComponentType, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AccountOrder, FundingRate, PaperAccount, PaperFill, PaperPosition } from "../api/types";
+import type CandleChart from "../chart/CandleChart";
+import type { Level, Mark } from "../chart/CandleChart";
+import { fillMarks, ordersOf } from "../chart/coinMarks";
+import { Cross } from "../components/icons";
+import { ErrorBanner, Loading } from "../components/ui";
+import { NoSuchMarket } from "../data/candleSource";
+import { INTERVALS, type Interval, type Source } from "../data/klines";
+import { bybitSymbol, fundingDue, priceAccount } from "../data/positions";
+import { useCandles } from "../data/useCandles";
+import { useFunding } from "../data/useFunding";
+import { useT } from "../i18n/locale";
+import { fillKind } from "./fillKind";
+import { STALE_MS, coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
+
+// Kept from one coin to the next.
+let lastInterval: Interval = "15";
+
+/** The chart's code, loaded with the first coin pressed; `failed` where it cannot be had, as when a newer build has replaced this one's files. */
+function useChartCode() {
+  const [chart, setChart] = useState<{ view: ComponentType<Parameters<typeof CandleChart>[0]> } | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    import("../chart/CandleChart").then(
+      (m) => alive && setChart({ view: m.default }),
+      () => alive && setFailed(true),
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return { Chart: chart?.view ?? null, failed };
+}
+
+function Choice<V extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: { v: V; name: string }[];
+  value: V;
+  onChange: (v: V) => void;
+}) {
+  return (
+    <div className="choice" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.v} type="button" aria-pressed={o.v === value} onClick={() => onChange(o.v)}>
+          {o.name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function useOrderName() {
+  const kinds = useT().bots.paperFills.kinds;
+  const t = useT().bots.coinChart;
+  return (o: AccountOrder) => {
+    const kind = fillKind({ reason: o.reason, pnl: null });
+    return kind ? kinds[kind] : t.order;
+  };
+}
+
+function Held({ position: p, last }: { position: PaperPosition; last: number | null }) {
+  const t = useT().bots.paperAccount;
+  const short = p.position_side === "short";
+  const marks = last == null ? {} : { [bybitSymbol(p.symbol)]: last };
+  const priced = priceAccount({ saved_ms: 0, balance: 0, positions: [p], source: "" }, marks).positions[0]!;
+  return (
+    <div className="held">
+      <span className={`tag solid ${short ? "sell" : "buy"}`}>{short ? t.short : t.long}</span>
+      <span>
+        {t.qty} <b>{fmtNum(p.qty)}</b>
+      </span>
+      <span>
+        {t.entry} <b>{fmtNum(p.entry_price)}</b>
+      </span>
+      <span>
+        {t.value} <b>{priced.value == null ? "—" : fmtUsd(priced.value)}</b>
+      </span>
+      <span>
+        {t.pnl}{" "}
+        <b className={`fill${pnlTone(priced.pnl)}`}>
+          {priced.pnl == null ? "—" : `${fmtPnl(priced.pnl)} (${fmtPnl(priced.pnlPct ?? 0)}%)`}
+        </b>
+      </span>
+    </div>
+  );
+}
+
+function Funding({ funding: f, positions }: { funding: FundingRate; positions: PaperPosition[] }) {
+  const t = useT().bots.coinChart;
+  const due = fundingDue(positions, f);
+  return (
+    <div className="held">
+      <span>
+        {t.funding} <b>{fmtFunding(f.rate * 100)}%</b>
+        {f.interval_hours != null && ` ${t.every(f.interval_hours)}`}
+      </span>
+      <span>
+        {t.nextFunding} <b>{whenMinute(f.next_ms)}</b>
+      </span>
+      {positions.length > 0 && (
+        <span>
+          {t.fundingDue} <b className={`fill${pnlTone(due)}`}>{fmtFunding(due)}</b>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Orders({ orders, last }: { orders: AccountOrder[]; last: number | null }) {
+  const t = useT().bots.coinChart;
+  const f = useT().bots.paperFills;
+  const name = useOrderName();
+  return (
+    <div className="rows orders">
+      <div className="th">
+        <div>{t.orders}</div>
+        <div className="num">{t.price}</div>
+        <div className="num">{t.away}</div>
+        <div className="num">{f.qty}</div>
+      </div>
+      {orders.map((o, i) => (
+        <div className="tr" key={i}>
+          <div className="what">
+            <span className={`tag solid ${o.side === "buy" ? "buy" : "sell"}`}>
+              {o.side === "buy" ? f.action.buy : f.action.sell}
+            </span>
+            <span className="tag">{name(o)}</span>
+          </div>
+          <div className="num">{fmtNum(o.price)}</div>
+          <div className="num">{last ? `${fmtPnl((o.price / last - 1) * 100)}%` : "—"}</div>
+          <div className="num">{o.qty > 0 ? fmtNum(o.qty) : t.wholePosition}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const NO_FILLS: PaperFill[] = [];
+
+/**
+ * One coin's candles with what the bot did and holds on it: its trades as arrows, its average entry and its waiting
+ * orders as lines, and the same in figures. The account is as old as its last read, the candles are live.
+ */
+export function CoinChart({
+  symbol: raw,
+  account,
+  real,
+  fills,
+  onClose,
+}: {
+  /** As the bot's records spell it. */
+  symbol: string;
+  account: PaperAccount | null;
+  real: boolean;
+  fills: PaperFill[] | undefined;
+  onClose: () => void;
+}) {
+  const t = useT().bots.coinChart;
+  const kinds = useT().bots.paperFills.kinds;
+  const entry = useT().bots.paperAccount.entry;
+  const orderName = useOrderName();
+  const symbol = bybitSymbol(raw);
+  const [interval, setLength] = useState<Interval>(lastInterval);
+  const { candles, error, source, fellBack, setSource, older } = useCandles(symbol, interval);
+  const funding = useFunding(symbol, source);
+  const { Chart, failed } = useChartCode();
+  const box = useRef<HTMLElement>(null);
+  // The coin pressed may be a long way down the list from here.
+  useLayoutEffect(() => {
+    box.current?.scrollIntoView({ block: "nearest" });
+  }, [symbol]);
+
+  const last = candles?.at(-1)?.close ?? null;
+  const positions = useMemo(() => (account?.positions ?? []).filter((p) => bybitSymbol(p.symbol) === symbol), [account, symbol]);
+  const orders = useMemo(() => account?.orders && ordersOf(account.orders, symbol), [account, symbol]);
+  const from = candles?.[0]?.start_ms;
+  const marks = useMemo<Mark[]>(
+    () =>
+      from == null
+        ? []
+        : fillMarks(fills ?? NO_FILLS, symbol, interval, from).map((m) => ({
+            start_ms: m.start_ms,
+            buy: m.buy,
+            text: `${m.kind ? kinds[m.kind] : ""}${m.count > 1 ? ` ×${m.count}` : ""}`.trim(),
+          })),
+    [fills, symbol, interval, from, kinds],
+  );
+  // Compared by what they say, so a new read of the same account does not draw the lines again.
+  const said = JSON.stringify([
+    ...positions.map((p): Level => ({ price: p.entry_price, title: entry, tone: "text", dashed: false })),
+    ...(orders ?? []).map(
+      (o): Level => ({ price: o.price, title: orderName(o), tone: o.side === "buy" ? "buy" : "sell", dashed: true }),
+    ),
+  ]);
+  const levels = useMemo(() => JSON.parse(said) as Level[], [said]);
+  const absent = error instanceof NoSuchMarket;
+  const stale = real && account != null && Date.now() - account.saved_ms > STALE_MS;
+
+  return (
+    <section className="coin-chart" ref={box} aria-label={t.title(coinOf(raw))}>
+      <div className="chart-head">
+        <h3>
+          {coinOf(raw)}
+          <b>{last == null ? "" : fmtNum(last)}</b>
+        </h3>
+        <Choice
+          label={t.interval}
+          options={INTERVALS.map((v) => ({ v, name: t.intervals[v] }))}
+          value={interval}
+          onChange={(v) => {
+            lastInterval = v;
+            setLength(v);
+          }}
+        />
+        <Choice<Source>
+          label={t.source}
+          options={[
+            { v: "local", name: t.local },
+            { v: "server", name: t.server },
+          ]}
+          value={source}
+          onChange={setSource}
+        />
+        <button type="button" className="close" aria-label={t.close} title={t.close} onClick={onClose}>
+          <Cross size={16} />
+        </button>
+      </div>
+      {fellBack && <div className="hint">{t.fellBack}</div>}
+      {positions.map((p) => (
+        <Held key={p.position_side} position={p} last={last} />
+      ))}
+      {funding && <Funding funding={funding} positions={positions} />}
+      {error != null && !absent && <ErrorBanner error={error} />}
+      <div className="frame">
+        {absent ? (
+          <div className="msg">{t.absent}</div>
+        ) : failed ? (
+          <div className="msg">{t.reload}</div>
+        ) : Chart && candles ? (
+          candles.length > 0 && (
+            <Chart
+              candles={candles}
+              interval={interval}
+              marks={marks}
+              levels={levels}
+              label={t.title(coinOf(raw))}
+              onOldest={older}
+            />
+          )
+        ) : (
+          error == null && <Loading what={t.loading} />
+        )}
+      </div>
+      {orders && orders.length > 0 && <Orders orders={orders} last={last} />}
+      {account && (
+        <div className="hint">
+          {!orders ? t.ordersUnread : orders.length === 0 && t.noOrders}{" "}
+          {real && <span className={stale ? "stale" : undefined}>{t.readHint(whenMinute(account.saved_ms))}</span>}
+        </div>
+      )}
+    </section>
+  );
+}

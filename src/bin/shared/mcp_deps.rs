@@ -12,7 +12,7 @@ use pbtb_rust::infra::client::{
     setup_dynamodb_with_configs, setup_ecs_with_configs, setup_s3_with_configs,
 };
 use pbtb_rust::infra::{
-    DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3LiveFillStore,
+    BybitMarket, DynamoBotRepository, S3ApiKeyRepository, S3BotConfigRepository, S3LiveFillStore,
     S3MarketTrendStore, S3PaperFillRepository, S3ReturnCurveRepository, S3ShowcaseStore,
     S3TemplateAudienceStore, S3TemplateBacktestRepository, S3TemplateRepository,
 };
@@ -126,6 +126,9 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         bot_repository.clone(),
         curves,
     ));
+    let market = Arc::new(BybitMarket::new().context("Failed to build the market data client")?);
+    let get_klines_usecase = Arc::new(GetKlinesUseCase::new(market.clone()));
+    let get_funding_rate_usecase = Arc::new(GetFundingRateUseCase::new(market));
     let start_locks: Arc<dyn domain::StartLockRepository> = bot_repository.clone();
     let config_switches: Arc<dyn domain::ConfigSwitchRepository> = bot_repository.clone();
 
@@ -257,5 +260,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         get_live_fills_usecase,
         alerts_usecase,
         get_bot_accounts_usecase,
+        get_klines_usecase,
+        get_funding_rate_usecase,
     })
 }

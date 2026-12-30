@@ -60,7 +60,9 @@ resource "aws_iam_role_policy" "s3" {
         Resource = "arn:aws:s3:::${var.config_bucket_name}/predefined/*"
       },
       {
-        # HeadObject is authorised by GetObject.
+        # HeadObject is authorised by GetObject. The run also reads the
+        # recorder's tickers under live/ and writes
+        # derived/bybit/turnover_14d.json.
         Sid      = "ReadWriteCandles"
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject"]
@@ -68,7 +70,8 @@ resource "aws_iam_role_policy" "s3" {
       },
       {
         # ListBucket so a HEAD on a day not stored yet returns 404, not 403,
-        # and to tell a coin with history from a new one.
+        # to tell a coin with history from a new one, and to find a day's
+        # first tickers object.
         Sid      = "ListCandles"
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]

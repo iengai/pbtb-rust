@@ -24,10 +24,14 @@ use pbtb_rust::domain::configswitch::ConfigSwitchEvent;
 use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
+use pbtb_rust::domain::funding::FundingRate;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
+use pbtb_rust::domain::kline::{Kline, KlineInterval};
 use pbtb_rust::domain::livefill::{LiveHistory, PeriodTotals};
 use pbtb_rust::domain::markettrend::{DAY_SECS, MarketTrend, Spell};
-use pbtb_rust::domain::paperfill::{PaperAccount, PaperFill, PaperPosition, PaperTotals};
+use pbtb_rust::domain::paperfill::{
+    AccountOrder, PaperAccount, PaperFill, PaperPosition, PaperTotals,
+};
 use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
 use pbtb_rust::domain::user::Role;
 use pbtb_rust::interface::mcp::{AuthError, Principal, TokenVerifier};
@@ -130,6 +134,8 @@ async fn nothing_answers_without_a_bearer() {
         "/me",
         "/overview",
         "/accounts",
+        "/market/klines?symbol=SOLUSDT&interval=15",
+        "/market/funding?symbol=SOLUSDT",
         "/alerts",
         "/bots",
         "/templates",
@@ -1147,6 +1153,7 @@ async fn the_accounts_are_the_callers_own_with_what_each_made() {
             qty: 2.0,
             entry_price: 100.0,
         }],
+        orders: None,
         source,
     };
     let totals = PaperTotals {
@@ -1200,6 +1207,79 @@ async fn the_accounts_are_the_callers_own_with_what_each_made() {
 }
 
 #[tokio::test]
+async fn candles_are_asked_for_by_symbol_and_interval() {
+    let h = harness!();
+    let candle = Kline {
+        start_ms: 900_000,
+        open: 1.0,
+        high: 3.0,
+        low: 0.5,
+        close: 2.0,
+        volume: 40.0,
+    };
+    for symbol in ["SOLUSDT", "币安人生USDT"] {
+        let mut listed = h.klines.listed.lock().unwrap();
+        listed.insert(symbol.into(), vec![candle]);
+    }
+    let api = h.http_api(TOKEN);
+    let ask = async |query: &str| api.handle(get(&format!("/market/klines?{query}"))).await;
+
+    let answer = ask("symbol=SOLUSDT&interval=15&end=1000000&limit=9999").await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        body(&answer),
+        json!({"klines": [[900_000, 1.0, 3.0, 0.5, 2.0, 40.0]]})
+    );
+    let asked = h.klines.asked.lock().unwrap().remove(0);
+    assert_eq!(asked.interval, KlineInterval::M15);
+    assert_eq!((asked.end_ms, asked.limit), (Some(1_000_000), 1000));
+
+    let chinese = "symbol=%E5%B8%81%E5%AE%89%E4%BA%BA%E7%94%9FUSDT&interval=D";
+    assert_eq!(ask(chinese).await.status(), StatusCode::OK);
+    h.klines.asked.lock().unwrap().clear();
+
+    let absent = ask("symbol=NOPEUSDT&interval=1").await;
+    assert_eq!(absent.status(), StatusCode::NOT_FOUND);
+    h.klines.asked.lock().unwrap().clear();
+    for (query, status) in [
+        ("symbol=SOLUSDT%26category%3Dspot&interval=1", 404),
+        ("symbol=SOLUSDT&interval=7", 400),
+        ("symbol=SOLUSDT&interval=1&end=x", 400),
+        ("interval=1", 400),
+    ] {
+        assert_eq!(ask(query).await.status(), status, "{query}");
+    }
+    assert!(h.klines.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn funding_is_asked_for_by_symbol() {
+    let h = harness!();
+    let rate = FundingRate {
+        rate: -0.031,
+        next_ms: 9,
+        interval_hours: None,
+        mark: 0.134,
+    };
+    h.klines
+        .funding
+        .lock()
+        .unwrap()
+        .insert("REDUSDT".into(), rate);
+    let api = h.http_api(TOKEN);
+    let answer = api.handle(get("/market/funding?symbol=REDUSDT")).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        body(&answer),
+        json!({"rate": -0.031, "next_ms": 9, "interval_hours": null, "mark": 0.134})
+    );
+    for (query, status) in [("?symbol=NOPEUSDT", 404), ("?symbol=a%2Fb", 404), ("", 400)] {
+        let answer = api.handle(get(&format!("/market/funding{query}"))).await;
+        assert_eq!(answer.status(), status, "{query}");
+    }
+}
+
+#[tokio::test]
 async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
     let h = harness!();
     h.given_bot(a_paper_bot(USER, "pp")).await;
@@ -1216,6 +1296,15 @@ async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
             qty: 2.0,
             entry_price: 60.0,
         }],
+        orders: Some(vec![AccountOrder {
+            symbol: "HYPEUSDT".into(),
+            side: "sell".into(),
+            position_side: "long".into(),
+            qty: 2.0,
+            price: 66.0,
+            conditional: false,
+            reason: "take_profit".into(),
+        }]),
         source: "pbtb1",
     };
     h.paper_fills.put_account(USER, "pp", account.clone());
@@ -1229,6 +1318,8 @@ async fn a_paper_account_is_read_for_the_callers_own_paper_bot_only() {
         json!({"bot_id": "pp", "account": {
             "saved_ms": 5, "balance": 990.5, "source": "pbtb1",
             "positions": [{"symbol": "HYPEUSDT", "position_side": "long", "qty": 2.0, "entry_price": 60.0}],
+            "orders": [{"symbol": "HYPEUSDT", "side": "sell", "position_side": "long", "qty": 2.0,
+                "price": 66.0, "conditional": false, "reason": "take_profit"}],
         }})
     );
 

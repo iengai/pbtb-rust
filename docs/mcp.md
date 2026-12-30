@@ -36,7 +36,7 @@ this function, this bearer check and these use cases, and the two cover the same
 ground: `describe_bot`, `describe_template`, `whoami`, `get_bot_returns`, `get_paper_fills`, `get_paper_account` and the
 Telegram binding tools answer with the field names their routes do, from the
 same renderers (`src/interface/describe.rs`). What the web has and this does not
-is key entry (`POST /bots`, `POST /bots/{id}/go-live`), signup and the alerts (`GET /alerts`, `POST /alerts/confirm`); what this has and the web does not is `get_bot_config`.
+is key entry (`POST /bots`, `POST /bots/{id}/go-live`), signup, the alerts (`GET /alerts`, `POST /alerts/confirm`) and the market data (`GET /market/klines`, `GET /market/funding`); what this has and the web does not is `get_bot_config`.
 
 ## Tools
 
@@ -49,7 +49,7 @@ is key entry (`POST /bots`, `POST /bots/{id}/go-live`), signup and the alerts (`
 | `get_bot_config` | `config:read` | the stored passivbot config, parameters included |
 | `get_bot_returns` | `bots:read` | the collector's return series; a tool error where no chart bucket is configured |
 | `get_paper_fills` | `bots:read` | a paper bot's simulated trades and funding settlements, the newest 1000 with totals over all (`GET /bots/{id}/paper-fills` shape); refused for a bot on a real key |
-| `get_paper_account` | `bots:read` | a paper bot's simulated balance and open positions, with no market price (`GET /bots/{id}/paper-account` shape); refused for a bot on a real key |
+| `get_paper_account` | `bots:read` | a paper bot's simulated balance, open positions and waiting orders, with no market price (`GET /bots/{id}/paper-account` shape); refused for a bot on a real key |
 | `list_templates` | `bots:read` | `{name, title, title_zh, engine, exchange, min_vip_level, audience}` each; nothing is hidden by level; a template whose `audience` is `operator` (retired) is listed to the operator's account only |
 | `describe_template` | `bots:read` | one template described, never its parameters |
 | `issue_telegram_bind_ticket` | `bots:write` | a one-time link binding a Telegram account to the caller's own; only the account holder may open it |

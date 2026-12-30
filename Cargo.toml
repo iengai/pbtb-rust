@@ -91,6 +91,9 @@ subtle = "2"
 # Reads the MCP bearer at cold start. The token stays a SecureString that
 # Terraform never holds the value of, the way the telegram token does.
 aws-sdk-ssm = "1"
+# Decodes the gzip JSON lines the market recorder stores, for the turnover table
+# of hl_candle_collector.
+flate2 = "1"
 
 [dev-dependencies]
 tokio-test = "0.4"
