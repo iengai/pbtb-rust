@@ -14,8 +14,8 @@ impl GetFundingRateUseCase {
         Self { rates }
     }
 
-    /// `None` for a symbol that is not listed or cannot be one, which the
-    /// exchange is not asked about.
+    /// `None` for a symbol that is not listed, settles no funding, or cannot
+    /// be one; the exchange is not asked about the last.
     pub async fn execute(&self, symbol: &str) -> Result<Option<FundingRate>, DomainError> {
         if !KlineQuery::is_symbol(symbol) {
             return Ok(None);

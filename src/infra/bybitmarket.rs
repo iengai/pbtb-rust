@@ -66,7 +66,8 @@ fn rows<T: DeserializeOwned>(body: &str) -> Result<Option<Vec<T>>, Fault> {
     }
 }
 
-/// `[start ms, open, high, low, close, volume, turnover]`, newest first.
+/// Bybit's rows, `[start ms, open, high, low, close, volume, turnover]` newest
+/// first, as candles oldest first.
 fn candles(rows: Vec<Vec<String>>) -> Result<Vec<Kline>, Fault> {
     let candle = |row: &Vec<String>| {
         let number = |i: usize| row.get(i)?.parse::<f64>().ok();

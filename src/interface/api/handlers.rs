@@ -337,7 +337,8 @@ impl Handlers<'_> {
         }))
     }
 
-    /// A contract's funding now, asked for where [`Self::klines`] is.
+    /// A contract's funding now, for a console that cannot reach the exchange
+    /// or whose reader picks the server.
     pub async fn funding(&self, query: Option<&str>) -> ApiResult {
         require(self.principal, READ)?;
         let symbol = form_urlencoded::parse(query.unwrap_or_default().as_bytes())

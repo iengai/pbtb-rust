@@ -4,10 +4,12 @@ import { readFunding } from "./candleSource";
 import type { Source } from "./klines";
 
 const POLL_MS = 30_000;
+/** How long after its settlement a rate may still be the last one read. */
+const PAST_MS = 60_000;
 
 /**
  * A contract's funding, kept up to now while the page is in view. Null until it is read; a failed read keeps the
- * last one, and the candles beside it say what is wrong with the network.
+ * last one until its settlement has passed.
  */
 export function useFunding(symbol: string, source: Source): FundingRate | null {
   const [held, setHeld] = useState<{ symbol: string; funding: FundingRate | null } | null>(null);
@@ -29,5 +31,6 @@ export function useFunding(symbol: string, source: Source): FundingRate | null {
       document.removeEventListener("visibilitychange", read);
     };
   }, [symbol, source]);
-  return held?.symbol === symbol ? held.funding : null;
+  const funding = held?.symbol === symbol ? held.funding : null;
+  return funding && Date.now() < funding.next_ms + PAST_MS ? funding : null;
 }

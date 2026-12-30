@@ -106,7 +106,7 @@ function Funding({ funding: f, positions }: { funding: FundingRate; positions: P
       </span>
       {positions.length > 0 && (
         <span>
-          {t.fundingDue} <b className={`fill${pnlTone(due)}`}>{fmtPnl(due)}</b>
+          {t.fundingDue} <b className={`fill${pnlTone(due)}`}>{fmtFunding(due)}</b>
         </span>
       )}
     </div>

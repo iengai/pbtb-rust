@@ -54,7 +54,7 @@ export const readCandles = (source: Source, symbol: string, interval: Interval, 
 
 type Ticker = { fundingRate: string; nextFundingTime: string; fundingIntervalHour?: string; markPrice: string };
 
-/** What the contract's next settlement costs; null where Bybit settles none on it. */
+/** The contract's funding now. Where Bybit settles none on it, its own answer reads as null and the server's as a 404. */
 export async function readFunding(source: Source, symbol: string): Promise<FundingRate | null> {
   if (source === "server") return api.funding(symbol);
   const [t] = await askBybit<Ticker>("tickers", { symbol });
