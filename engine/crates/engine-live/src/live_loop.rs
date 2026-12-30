@@ -17,7 +17,7 @@ use engine_live::store::{self, ObjectStore};
 use pb_exchange_bybit::bybit::{BybitClient, BybitConfig};
 use pb_exchange_bybit::{ExchangeClient, ExchangeError};
 
-use crate::spike_feed::{self, StartReads};
+use crate::spike_feed::{self, StartReads, Stores};
 use crate::{
     EXIT_BAD_CONFIG, EXIT_CANNOT_START, EXIT_KEY_REFUSED, EXIT_WIPED_OUT, HourSink, append_lines,
     fail, feed_hours, now_ms, record,
@@ -65,8 +65,13 @@ pub async fn run(
     key: String,
     secret: String,
     store: Arc<dyn ObjectStore>,
+    market_data: Option<Arc<dyn ObjectStore>>,
 ) -> ! {
     let store = store.as_ref();
+    let stores = Stores {
+        bot: store,
+        market: market_data.as_deref(),
+    };
     let market = BybitPublic::new(BASE_URL).unwrap_or_else(|e| fail(EXIT_BAD_CONFIG, e));
     let client: Arc<dyn ExchangeClient> = match BybitClient::new(BybitConfig::mainnet(key, secret))
     {
@@ -88,8 +93,8 @@ pub async fn run(
     let mut refusals = 0;
     let mut desk = SpikeDesk::default();
     let mut reads = StartReads::default();
-    if trader.cfg.entry.spike.is_some() {
-        spike_feed::load_facts(store, &mut desk).await;
+    if let Some(spec) = &trader.cfg.entry.spike {
+        spike_feed::load_facts(stores, &mut desk, spec, now_ms()).await;
     }
     loop {
         let pass = pass(
@@ -97,7 +102,7 @@ pub async fn run(
             &mut trader,
             &mut desk,
             &mut reads,
-            store,
+            stores,
             warmup,
             &mut fed_to,
         );
@@ -181,10 +186,11 @@ async fn pass(
     trader: &mut LiveTrader,
     desk: &mut SpikeDesk,
     reads: &mut StartReads,
-    store: &dyn ObjectStore,
+    stores: Stores<'_>,
     warmup: Ms,
     fed_to: &mut Ms,
 ) -> Result<Duration, ExchangeError> {
+    let store = stores.bot;
     let fills = trader.sync(now_ms()).await?;
     if !fills.is_empty() {
         // The account first: a fill logged but not saved would be logged again.
@@ -197,8 +203,10 @@ async fn pass(
     let hour = closed.div_euclid(HOUR_MS) * HOUR_MS;
     if hour > *fed_to {
         feed_hours(market, trader, hour - warmup, hour).await;
-        if *fed_to > 0 && trader.cfg.entry.spike.is_some() {
-            spike_feed::load_facts(store, desk).await;
+        if *fed_to > 0
+            && let Some(spec) = &trader.cfg.entry.spike
+        {
+            spike_feed::load_facts(stores, desk, spec, now_ms()).await;
         }
         *fed_to = hour;
         heartbeat(trader);

@@ -420,7 +420,14 @@ impl PaperTrader {
                 } else if self.delisting.contains_key(&s) {
                     Some("delisting")
                 } else {
-                    refusal(&spec, &tk, tk.price, runup_low, self.desk.facts.get(&s))
+                    refusal(
+                        &spec,
+                        &tk,
+                        tk.price,
+                        runup_low,
+                        self.desk.facts.get(&s),
+                        self.desk.t14(&s),
+                    )
                 }
             } else {
                 Some("listed")
@@ -1141,7 +1148,7 @@ pub(crate) fn settled_by(account: &Account, symbol: &str, minute: Ms) -> bool {
 mod tests {
     use super::*;
     use engine_core::domain::market::{Instrument, Side};
-    use engine_core::domain::spike::SymbolFacts;
+    use engine_core::domain::spike::{SymbolFacts, Turnover, TurnoverTable};
 
     fn order(
         symbol: &str,
@@ -2005,6 +2012,138 @@ mod tests {
         t.on_tickers(&mut state, &snapshot(1.2, 1.2), now, now);
         let a = t.desk.log.iter().find(|e| e.symbol == "A").unwrap();
         assert_eq!((a.refused, a.runup_low), (Some("runup"), Some(0.5)));
+    }
+
+    fn turnover_table(asof: &str, a: Option<f64>) -> TurnoverTable {
+        TurnoverTable {
+            asof: asof.into(),
+            asof_ms: 0,
+            symbols: BTreeMap::from([("A".to_string(), Turnover { t14: a })]),
+        }
+    }
+
+    fn set_floor(t: &mut PaperTrader, floor: f64) {
+        if let Some(s) = t.cfg.entry.spike.as_mut() {
+            s.min_turnover_14d = Some(floor);
+        }
+    }
+
+    #[test]
+    fn a_turnover_floor_refuses_a_trigger_and_every_trigger_logs_the_table() {
+        let other = TurnoverTable {
+            symbols: BTreeMap::new(),
+            ..turnover_table("d1", None)
+        };
+        for (table, refused_under_floor) in [
+            (None, true),
+            (Some(other), true),
+            (Some(turnover_table("d1", None)), true),
+            (Some(turnover_table("d1", Some(49.0))), true),
+            (Some(turnover_table("d1", Some(50.0))), false),
+            (Some(turnover_table("d1", Some(51.0))), false),
+        ] {
+            for floor in [false, true] {
+                let mut t = spike_trader();
+                if floor {
+                    set_floor(&mut t, 50.0);
+                }
+                t.desk.turnover = table.clone();
+                let mut state = PaperState::new(100.0, 0);
+                let mut now = 0;
+                while now <= 600_000 {
+                    t.on_tickers(&mut state, &snapshot(1.0, 1.0), now, now);
+                    now += 3_000;
+                }
+                t.on_tickers(&mut state, &snapshot(1.2, 1.0), now, now);
+                let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+                let refused = floor && refused_under_floor;
+                assert_eq!(e.refused, refused.then_some("turnover"));
+                let v = serde_json::to_value(e).unwrap();
+                let t14 = table.as_ref().and_then(|x| x.t14("A"));
+                let asof = table.as_ref().map(|x| x.asof.clone());
+                assert_eq!(v.get("turnover_14d"), Some(&serde_json::json!(t14)));
+                assert_eq!(v.get("turnover_asof"), Some(&serde_json::json!(asof)));
+                t.on_tickers(&mut state, &snapshot(1.25, 1.0), now + 3_000, now + 3_000);
+                let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.0), now + 6_000, now + 6_000);
+                assert_eq!(fills.is_empty(), refused);
+                if let Some(due) = t.desk.log.iter().find(|e| e.kind == "due") {
+                    let v = serde_json::to_value(due).unwrap();
+                    assert!(v.get("turnover_14d").is_none() && v.get("turnover_asof").is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_floor_refuses_at_once_with_no_delay() {
+        for (t14, opens) in [(49.0, false), (50.0, true)] {
+            let mut t = spike_trader();
+            set_floor(&mut t, 50.0);
+            if let Some(s) = t.cfg.entry.spike.as_mut() {
+                s.delay_seconds = 0;
+            }
+            t.desk.turnover = Some(turnover_table("d1", Some(t14)));
+            let mut state = PaperState::new(100.0, 0);
+            let mut now = 0;
+            while now <= 600_000 {
+                t.on_tickers(&mut state, &snapshot(1.0, 1.0), now, now);
+                now += 3_000;
+            }
+            let fills = t.on_tickers(&mut state, &snapshot(1.2, 1.0), now, now);
+            assert_eq!(!fills.is_empty(), opens);
+        }
+    }
+
+    #[test]
+    fn a_table_reloaded_before_the_due_time_refuses_the_entry() {
+        let mut t = spike_trader();
+        set_floor(&mut t, 50.0);
+        t.desk.turnover = Some(turnover_table("d1", Some(60.0)));
+        let mut state = PaperState::new(100.0, 0);
+        let mut now = 0;
+        while now <= 600_000 {
+            t.on_tickers(&mut state, &snapshot(1.0, 1.0), now, now);
+            now += 3_000;
+        }
+        t.on_tickers(&mut state, &snapshot(1.2, 1.0), now, now);
+        assert_eq!(t.desk.pending.len(), 1);
+        t.desk.turnover = Some(turnover_table("d2", Some(40.0)));
+        t.on_tickers(&mut state, &snapshot(1.25, 1.0), now + 3_000, now + 3_000);
+        let fills = t.on_tickers(&mut state, &snapshot(1.3, 1.0), now + 6_000, now + 6_000);
+        assert!(fills.is_empty());
+        let due = t.desk.log.iter().find(|e| e.kind == "due").unwrap();
+        assert_eq!((due.refused, due.opened), (Some("turnover"), Some(false)));
+    }
+
+    #[test]
+    fn a_floor_refuses_a_release_and_leaves_a_held_position_its_exits() {
+        for t14 in [None, Some(40.0), Some(60.0)] {
+            let mut t = release_trader();
+            set_floor(&mut t, 50.0);
+            t.desk.turnover = Some(turnover_table("d1", Some(60.0)));
+            let mut state = PaperState::new(100.0, 0);
+            defer_a(&mut t, &mut state);
+            assert!(state.deferred.contains_key("A"));
+            t.desk.turnover = Some(turnover_table("d2", t14));
+            let rows = BTreeMap::from([("A".to_string(), vec![(HOUR_MS, 0.0)])]);
+            let now = HOUR_MS + MINUTE_MS;
+            let fills = t.on_deferred(&mut state, &guarded_quotes(1.1), &rows, now);
+            let opens = t14 == Some(60.0);
+            assert_eq!(!fills.is_empty(), opens);
+            let e = t.desk.log.last().unwrap();
+            assert_eq!(
+                (e.kind, e.refused),
+                ("release", (!opens).then_some("turnover"))
+            );
+            if opens {
+                // The table gone, the position's take-profit still fills.
+                t.desk.turnover = None;
+                let bars =
+                    BTreeMap::from([("A".to_string(), vec![bar(now + MINUTE_MS, 1.1, 0.9)])]);
+                let fills = t.on_minute_bars(&mut state, &bars);
+                assert!(fills.iter().any(|f| f.reason != Reason::Entry));
+            }
+        }
     }
 
     #[test]

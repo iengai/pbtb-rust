@@ -3,7 +3,9 @@
 //! Container contract (pbtb-rust `runner/docs/CONTRACT.md` §2, shared with
 //! the passivbot images): ECS sets `BUCKET`, `USER_ID` and `BOT_ID`; the bot's
 //! config is `s3://$BUCKET/$USER_ID/$BOT_ID/$BOT_ID.json` and its keys
-//! `.../api-keys.json`. Exit codes: 10 env incomplete, 20 / 21 config / keys
+//! `.../api-keys.json`. The optional `MARKET_BUCKET` names the shared
+//! market-data bucket, whose turnover table a spike bot reads.
+//! Exit codes: 10 env incomplete, 20 / 21 config / keys
 //! download failed, 22 an empty file, 23 a config this build cannot run,
 //! 24 a real exchange key under a config without `live.real_money`, 25 the
 //! exchange refuses the key, 26 a live bot cannot start (its strategy or its
@@ -65,6 +67,8 @@ struct Inputs {
     config: String,
     keys: String,
     store: Arc<dyn ObjectStore>,
+    /// The market-data bucket, read from its root.
+    market_data: Option<Arc<dyn ObjectStore>>,
 }
 
 async fn inputs() -> Inputs {
@@ -72,14 +76,19 @@ async fn inputs() -> Inputs {
         .iter()
         .map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
         .collect();
+    let market_bucket = std::env::var("MARKET_BUCKET")
+        .ok()
+        .filter(|v| !v.is_empty());
+    if market_bucket.is_none() {
+        tracing::info!("no MARKET_BUCKET: no turnover table is read");
+    }
+    let market_data = |client: &aws_sdk_s3::Client, bucket: String| -> Arc<dyn ObjectStore> {
+        Arc::new(S3Store::new(client.clone(), bucket, String::new()))
+    };
     match env.as_slice() {
         [Some(bucket), Some(user), Some(bot)] => {
-            let aws = aws_config::load_from_env().await;
-            let s3 = S3Store::new(
-                aws_sdk_s3::Client::new(&aws),
-                bucket.clone(),
-                format!("{user}/{bot}/"),
-            );
+            let client = aws_sdk_s3::Client::new(&aws_config::load_from_env().await);
+            let s3 = S3Store::new(client.clone(), bucket.clone(), format!("{user}/{bot}/"));
             let config = match s3.get(&format!("{bot}.json")).await {
                 Ok(Some(t)) if !t.trim().is_empty() => t,
                 Ok(Some(_)) => fail(EXIT_EMPTY_FILE, "the config file is empty"),
@@ -97,6 +106,7 @@ async fn inputs() -> Inputs {
                 config,
                 keys,
                 store: Arc::new(s3),
+                market_data: market_bucket.map(|b| market_data(&client, b)),
             }
         }
         [None, None, None] => {
@@ -112,10 +122,18 @@ async fn inputs() -> Inputs {
                     .unwrap_or_else(|e| fail(EXIT_MISSING_ENV, format!("{p}: {e}")))
             };
             tracing::warn!("no BUCKET/USER_ID/BOT_ID: local run, the account is not saved");
+            let market_data = match market_bucket {
+                Some(b) => {
+                    let aws = aws_config::load_from_env().await;
+                    Some(market_data(&aws_sdk_s3::Client::new(&aws), b))
+                }
+                None => None,
+            };
             Inputs {
                 config: read(config),
                 keys: read(keys),
                 store: Arc::new(MemoryStore::default()),
+                market_data,
             }
         }
         _ => fail(
@@ -478,7 +496,9 @@ async fn main() {
             envelope::paper_only(&cfg.strategy).unwrap_or_default(),
         ),
         Ok(Mode::Live { key, secret }) => match cfg.real_money {
-            Some(terms) => live_loop::run(cfg, terms, key, secret, inputs.store).await,
+            Some(terms) => {
+                live_loop::run(cfg, terms, key, secret, inputs.store, inputs.market_data).await
+            }
             None => fail(
                 EXIT_LIVE_KEY,
                 "a real exchange key, but the config has no live.real_money",
@@ -487,6 +507,10 @@ async fn main() {
         Err(e) => fail(EXIT_KEYS_DOWNLOAD_FAILED, e),
     };
     let store = inputs.store.as_ref();
+    let stores = spike_feed::Stores {
+        bot: store,
+        market: inputs.market_data.as_deref(),
+    };
     let mut state = match store::load_state(store).await {
         Ok(Some(mut s)) => {
             if s.funding_since_ms == 0 {
@@ -514,8 +538,8 @@ async fn main() {
     let mut trader = PaperTrader::new(cfg.strategy, cfg.paper);
     trader.started_ms = now_ms();
     trader.held = state.account.positions.keys().cloned().collect();
-    if trader.cfg.entry.spike.is_some() {
-        spike_feed::load_facts(store, &mut trader.desk).await;
+    if let Some(spec) = &trader.cfg.entry.spike {
+        spike_feed::load_facts(stores, &mut trader.desk, spec, now_ms()).await;
     }
 
     // Warm up on every 1h bar closed by the current hour.
@@ -584,8 +608,8 @@ async fn main() {
                 let list = scoped(&trader, &state, listing.instruments);
                 trader.set_instruments(list);
             }
-            if trader.cfg.entry.spike.is_some() {
-                spike_feed::load_facts(store, &mut trader.desk).await;
+            if let Some(spec) = &trader.cfg.entry.spike {
+                spike_feed::load_facts(stores, &mut trader.desk, spec, now_ms()).await;
             }
             trader.held = state.account.positions.keys().cloned().collect();
             feed_hours(&market, &mut trader, hour - warmup, hour).await;

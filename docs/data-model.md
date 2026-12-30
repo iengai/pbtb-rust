@@ -287,14 +287,18 @@ Bucket: {project}-{env}-bot-configs
   jumps of one UTC day, one JSON object per line: `kind` `trigger` (with
   the window's low, the highest price seen, the 24h change, the table's
   `ath`, `circ_ratio` and `circ_fd`, and in `refused` the first rule failed
-  or `held` / `pending`, and under `max_runup` the symbol's low over its
+  or `held` / `pending`, always `turnover_14d` (the coin's `t14` in the
+  market-data bucket's `derived/bybit/turnover_14d.json` as last loaded, null
+  when unknown) and `turnover_asof` (that table's `asof`, null without one),
+  and under `max_runup` the symbol's low over its
   span in `runup_low`, and in `runup_hours` whether that low took its hour
   bars, and `index_discount`, `index_discount_now`, `oi_rise_30m`,
   `oi_rise_240m` where the bot has seen them, and under `squeeze_guard`
   `squeeze_flagged` (when true, refused as `squeeze` unless an earlier rule
   refused it) and `oi_source` (per boundary of the rises, `snapshots` or
   `history`)) or `due` (whether it opened; under `max_runup` judged again, with
-  `runup_low` and `refused` `runup`; for a trigger whose rises lacked a
+  `runup_low` and `refused` `runup`; under `min_turnover_14d` judged again,
+  `refused` `turnover`; for a trigger whose rises lacked a
   boundary, the rises filled from the open-interest history, `oi_source`,
   `squeeze_flagged` and `refused` `squeeze`; on paper, `refused` `delisting`
   for a symbol the exchange has scheduled to delist), or, on paper under

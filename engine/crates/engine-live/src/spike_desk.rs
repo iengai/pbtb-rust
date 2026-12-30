@@ -8,14 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine_core::domain::market::{MINUTE_MS, Ms};
 use engine_core::domain::spike::{
     OiSource, RunupLows, SpikeWatch, SqueezeMarks, SqueezeRead, SymbolFacts, Ticker, Trigger,
-    refusal, squeeze_flagged,
+    TurnoverTable, refusal, squeeze_flagged, turnover_refusal,
 };
 use engine_core::domain::strategy::SpikeEntry;
 
 /// One line of a spike bot's log: a jump (`trigger`), with its prices, 24h
-/// change, the table's `ath`, `circ_ratio` and `circ_fd`, the index
-/// discounts and open-interest rises (also without `squeeze_guard`), and why
-/// it was refused (the
+/// change, the table's `ath`, `circ_ratio` and `circ_fd`, its turnover (also
+/// without `min_turnover_14d`), the index discounts and open-interest rises
+/// (also without `squeeze_guard`), and why it was refused (the
 /// first rule failed, `held`, `pending` or `squeeze`), or a jump whose delay
 /// ran out (`due`), with whether it opened. Under `squeeze_guard.release`,
 /// also a flagged jump held back (`defer`), its release (`release`) or the
@@ -58,6 +58,9 @@ pub struct SpikeEvent {
     /// again; a release without them is dropped as `runup_unknown`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runup_hours: Option<bool>,
+    /// `trigger`: always there, with a null for what is unknown.
+    #[serde(flatten)]
+    pub turnover: Option<TurnoverRead>,
     /// `trigger` and `defer`: price over the index last seen before the trigger's
     /// minute, - 1.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +108,14 @@ pub struct SpikeEvent {
     pub positions: Option<usize>,
 }
 
+/// What the turnover table loaded at a trigger says of its coin.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct TurnoverRead {
+    pub turnover_14d: Option<f64>,
+    /// The table's day.
+    pub turnover_asof: Option<String>,
+}
+
 /// A jump `squeeze_guard` flagged that every other rule let through: its
 /// symbol, trigger time and price, and the guard's read.
 #[derive(Clone, Debug, PartialEq)]
@@ -116,7 +127,8 @@ pub struct Flagged {
 }
 
 /// A jump whose delay ran out at this snapshot, on a listed symbol:
-/// `refused` by `max_runup` judged again (`runup`), or by `squeeze_guard`
+/// `refused` by `max_runup` judged again (`runup`), by `min_turnover_14d` on
+/// the table loaded at this snapshot (`turnover`), or by `squeeze_guard`
 /// on the open-interest boundaries the history filled in (`squeeze`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Due {
@@ -135,6 +147,8 @@ pub struct SpikeDesk {
     pub runup: RunupLows,
     pub pending: Vec<Trigger>,
     pub facts: BTreeMap<String, SymbolFacts>,
+    /// The last turnover table loaded.
+    pub turnover: Option<TurnoverTable>,
     /// The index and open interest `squeeze_guard` reads, kept with or
     /// without one so the log has them.
     pub squeeze: SqueezeMarks,
@@ -150,6 +164,11 @@ pub struct SpikeDesk {
 }
 
 impl SpikeDesk {
+    /// A coin's median daily turnover in the table loaded.
+    pub fn t14(&self, symbol: &str) -> Option<f64> {
+        self.turnover.as_ref()?.t14(symbol)
+    }
+
     /// One whole-market snapshot of the `listed` symbols at `now`: logs each
     /// jump, refused (`held` for a symbol in `held`) or waiting for its
     /// delay, and returns the jumps due now.
@@ -182,8 +201,15 @@ impl SpikeDesk {
             } else if self.pending.iter().any(|p| p.symbol == t.symbol) {
                 Some("pending")
             } else {
-                refusal(spec, &tk, t.high, runup_low, self.facts.get(&t.symbol))
-                    .or(flagged.and_then(|f| f.then_some("squeeze")))
+                refusal(
+                    spec,
+                    &tk,
+                    t.high,
+                    runup_low,
+                    self.facts.get(&t.symbol),
+                    self.t14(&t.symbol),
+                )
+                .or(flagged.and_then(|f| f.then_some("squeeze")))
             };
             let f = self.facts.get(&t.symbol);
             if refused == Some("squeeze") && release {
@@ -210,6 +236,10 @@ impl SpikeDesk {
                 refused,
                 runup_low,
                 runup_hours: spec.max_runup.map(|_| self.runup.has_hours(&t.symbol)),
+                turnover: Some(TurnoverRead {
+                    turnover_14d: self.t14(&t.symbol),
+                    turnover_asof: self.turnover.as_ref().map(|x| x.asof.clone()),
+                }),
                 index_discount: sq.discount,
                 index_discount_now: sq.discount_now,
                 oi_rise_30m: sq.oi_rise_30m,
@@ -248,7 +278,9 @@ impl SpikeDesk {
             .into_iter()
             .filter(|(t, _)| listed.contains_key(&t.symbol))
             .map(|(t, squeeze)| {
-                let flagged = squeeze.is_some_and(|s| s.1).then_some("squeeze");
+                // The table may have been reloaded since the trigger.
+                let refused = turnover_refusal(spec, self.t14(&t.symbol))
+                    .or(squeeze.is_some_and(|s| s.1).then_some("squeeze"));
                 // `max_runup` again, with what arrived since the trigger
                 // (the hour bars of a symbol that had none); the trigger's
                 // own low stands for minutes a roll since has folded into an
@@ -257,7 +289,7 @@ impl SpikeDesk {
                     return Due {
                         symbol: t.symbol,
                         runup_low: None,
-                        refused: flagged,
+                        refused,
                         squeeze,
                     };
                 };
@@ -272,7 +304,7 @@ impl SpikeDesk {
                     refused: low
                         .is_some_and(|l| t.price / l - 1.0 >= r.limit)
                         .then_some("runup")
-                        .or(flagged),
+                        .or(refused),
                     symbol: t.symbol,
                     runup_low: low,
                     squeeze,
