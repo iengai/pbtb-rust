@@ -413,7 +413,8 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   (`asof`, `asof_ms` and `symbols.<SYMBOL>.t14` are read, other fields
   ignored). A spike bot whose task sets the variable loads it with the symbol
   table, at the start and each hour, the same way on paper and on a real
-  account, within 5 seconds; only the paper line's task definition sets it
+  account, given up after 5 seconds or 1 second past the symbol table's read,
+  whichever comes first; only the paper line's task definition sets it
   (`terraform/envs/dev/main.tf`). A failed load
   keeps the last table, and one whose `asof_ms` is more than 3 days old is
   traded on with a warning. A coin without a `t14`, or no table at all, fails

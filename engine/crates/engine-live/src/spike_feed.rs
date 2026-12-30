@@ -13,7 +13,7 @@ use engine_core::domain::strategy::SpikeEntry;
 use engine_live::bybit::{BybitPublic, Interval, REQUEST_GAP};
 use engine_live::spike_desk::SpikeDesk;
 use engine_live::store::{self, ObjectStore};
-use tokio::time::timeout;
+use tokio::time::{error::Elapsed, timeout};
 
 /// A completed minute is read this long after it closes.
 const SETTLE_MS: Ms = 5_000;
@@ -31,6 +31,9 @@ const OI_READ_MIN: Duration = Duration::from_millis(250);
 
 /// The longest the turnover table may take to read; past it the read failed.
 const TURNOVER_LIMIT: Duration = Duration::from_secs(5);
+/// How long the turnover table is still waited for once the symbol table's
+/// read has returned.
+const TURNOVER_GRACE: Duration = Duration::from_secs(1);
 
 /// The bot's own objects, and the shared market-data bucket when
 /// `MARKET_BUCKET` names one.
@@ -40,15 +43,26 @@ pub struct Stores<'a> {
     pub market: Option<&'a dyn ObjectStore>,
 }
 
-/// Reloads the symbol table and the turnover table, side by side so that the
-/// second adds no wait of its own; a missing or unreadable one keeps the
-/// last loaded.
+/// Reloads the symbol table and the turnover table, both read at once. The
+/// turnover read is given up `TURNOVER_LIMIT` after it began or
+/// `TURNOVER_GRACE` after the symbol table's read returned, whichever comes
+/// first, so it holds the load up by at most that grace. A table that is
+/// missing, unreadable or given up keeps the last loaded.
 pub async fn load_facts(stores: Stores<'_>, desk: &mut SpikeDesk, spec: &SpikeEntry, now: Ms) {
+    let too_slow = |_: Elapsed| Err(anyhow::anyhow!("too slow"));
     let turnover = async {
-        let market = stores.market?;
-        Some(timeout(TURNOVER_LIMIT, store::load_turnover(market)).await)
+        let read = store::load_turnover(stores.market?);
+        Some(timeout(TURNOVER_LIMIT, read).await.unwrap_or_else(too_slow))
     };
-    let (facts, turnover) = tokio::join!(store::load_symbol_table(stores.bot), turnover);
+    let facts = store::load_symbol_table(stores.bot);
+    tokio::pin!(facts, turnover);
+    let (facts, turnover) = tokio::select! {
+        f = &mut facts => {
+            let late = timeout(TURNOVER_GRACE, turnover).await;
+            (f, late.unwrap_or_else(|e| Some(too_slow(e))))
+        }
+        t = &mut turnover => (facts.await, t),
+    };
     match facts {
         Ok(Some(t)) => {
             tracing::info!(symbols = t.symbols.len(), "symbol table");
@@ -61,16 +75,15 @@ pub async fn load_facts(stores: Stores<'_>, desk: &mut SpikeDesk, spec: &SpikeEn
     }
     match turnover {
         None => {}
-        Some(Ok(Ok(Some(t)))) => {
+        Some(Ok(Some(t))) => {
             tracing::info!(symbols = t.symbols.len(), asof = %t.asof, "turnover table");
             desk.turnover = Some(t);
         }
-        Some(Ok(Ok(None))) => tracing::warn!(
+        Some(Ok(None)) => tracing::warn!(
             "turnover table: {} is missing; keeping the last one",
             store::TURNOVER_OBJECT
         ),
-        Some(Ok(Err(e))) => tracing::error!("turnover table: {e:#}; keeping the last one"),
-        Some(Err(_)) => tracing::error!("turnover table: too slow; keeping the last one"),
+        Some(Err(e)) => tracing::error!("turnover table: {e:#}; keeping the last one"),
     }
     match &desk.turnover {
         Some(t) if t.is_stale(now) => tracing::warn!(
@@ -416,6 +429,58 @@ mod tests {
         market.put(TURNOVER_OBJECT, "{".into()).await.unwrap();
         load_facts(set, &mut desk, &s, 0).await;
         assert_eq!(desk.turnover.as_ref().unwrap().asof, "d1");
+    }
+
+    /// Answers every read with one body after a wait.
+    struct Slow(Duration, String);
+
+    #[async_trait::async_trait]
+    impl ObjectStore for Slow {
+        async fn get(&self, _: &str) -> anyhow::Result<Option<String>> {
+            tokio::time::sleep(self.0).await;
+            Ok(Some(self.1.clone()))
+        }
+        async fn put(&self, _: &str, _: String) -> anyhow::Result<()> {
+            unreachable!("the tables are only read")
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_turnover_read_is_given_up_a_grace_past_the_symbol_table_or_at_its_limit() {
+        // Milliseconds each read takes, and the load's: (symbol table,
+        // turnover table, load, whether the turnover table is taken).
+        for (bot, market, took, taken) in [
+            (100, 3_600_000, 1_100, false),
+            (100, 900, 900, true),
+            (3_000, 100, 3_000, true),
+            (3_000, 3_600_000, 4_000, false),
+            (4_500, 3_600_000, 5_000, false),
+            (7_000, 3_600_000, 7_000, false),
+            (7_000, 4_900, 7_000, true),
+        ] {
+            let ms = Duration::from_millis;
+            let bot = Slow(ms(bot), r#"{"symbols":{"A":{"crypto":true}}}"#.into());
+            let table = r#"{"asof":"d2","asof_ms":5,"symbols":{}}"#;
+            let market = Slow(ms(market), table.into());
+            let stores = Stores {
+                bot: &bot,
+                market: Some(&market),
+            };
+            let mut desk = SpikeDesk {
+                turnover: Some(serde_json::from_str(&table.replace("d2", "d1")).unwrap()),
+                ..SpikeDesk::default()
+            };
+            let began = tokio::time::Instant::now();
+            load_facts(stores, &mut desk, &spec(None), 0).await;
+            let elapsed = began.elapsed();
+            assert!(
+                elapsed >= ms(took) && elapsed <= ms(took + 5),
+                "{elapsed:?}, not {took} ms"
+            );
+            assert_eq!(desk.facts.len(), 1);
+            let asof = if taken { "d2" } else { "d1" };
+            assert_eq!(desk.turnover.unwrap().asof, asof);
+        }
     }
 
     #[test]
