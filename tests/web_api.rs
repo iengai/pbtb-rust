@@ -24,6 +24,7 @@ use pbtb_rust::domain::configswitch::ConfigSwitchEvent;
 use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
+use pbtb_rust::domain::funding::FundingRate;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
 use pbtb_rust::domain::kline::{Kline, KlineInterval};
 use pbtb_rust::domain::livefill::{LiveHistory, PeriodTotals};
@@ -134,6 +135,7 @@ async fn nothing_answers_without_a_bearer() {
         "/overview",
         "/accounts",
         "/market/klines?symbol=SOLUSDT&interval=15",
+        "/market/funding?symbol=SOLUSDT",
         "/alerts",
         "/bots",
         "/templates",
@@ -1248,6 +1250,33 @@ async fn candles_are_asked_for_by_symbol_and_interval() {
         assert_eq!(ask(query).await.status(), status, "{query}");
     }
     assert!(h.klines.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn funding_is_asked_for_by_symbol() {
+    let h = harness!();
+    let rate = FundingRate {
+        rate: -0.031,
+        next_ms: 9,
+        interval_hours: None,
+        mark: 0.134,
+    };
+    h.klines
+        .funding
+        .lock()
+        .unwrap()
+        .insert("REDUSDT".into(), rate);
+    let api = h.http_api(TOKEN);
+    let answer = api.handle(get("/market/funding?symbol=REDUSDT")).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        body(&answer),
+        json!({"rate": -0.031, "next_ms": 9, "interval_hours": null, "mark": 0.134})
+    );
+    for (query, status) in [("?symbol=NOPEUSDT", 404), ("?symbol=a%2Fb", 404), ("", 400)] {
+        let answer = api.handle(get(&format!("/market/funding{query}"))).await;
+        assert_eq!(answer.status(), status, "{query}");
+    }
 }
 
 #[tokio::test]

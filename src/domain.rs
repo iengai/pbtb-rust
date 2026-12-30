@@ -10,6 +10,7 @@ mod engineladder;
 pub mod entitlement;
 pub mod error;
 pub mod exchange;
+pub mod funding;
 pub mod identity;
 pub mod kline;
 pub mod livefill;
@@ -32,6 +33,7 @@ pub use configswitch::ConfigSwitchRepository;
 pub use configtemplate::ConfigTemplate;
 pub use conversation::{ConversationRepository, InboundUpdateRepository};
 pub use engine::{EngineLine, EngineVersion, Runtime};
+pub use funding::{FundingRate, FundingRateRepository};
 pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };

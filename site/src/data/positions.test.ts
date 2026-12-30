@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PaperAccount } from "../api/types";
-import { bybitSymbol, priceAccount } from "./positions";
+import { bybitSymbol, fundingDue, priceAccount } from "./positions";
 
 const account: PaperAccount = {
   saved_ms: 1,
@@ -38,5 +38,15 @@ describe("priceAccount", () => {
   it("is worth its balance when flat", () => {
     const a = priceAccount({ ...account, positions: [] }, {});
     expect([a.value, a.pnl, a.equity]).toEqual([0, 0, 1000]);
+  });
+});
+
+describe("fundingDue", () => {
+  it("charges the side the rate is against", () => {
+    const f = { rate: -0.031, next_ms: 0, interval_hours: 8, mark: 0.134 };
+    const short = { symbol: "REDUSDT", position_side: "short", qty: 2000, entry_price: 0.085 };
+    expect(fundingDue([short], f)).toBeCloseTo(-8.308);
+    expect(fundingDue([{ ...short, position_side: "long" }], f)).toBeCloseTo(8.308);
+    expect(fundingDue([], f)).toBe(0);
   });
 });

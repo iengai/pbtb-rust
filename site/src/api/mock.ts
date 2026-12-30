@@ -4,7 +4,7 @@
 
 import { saveSession } from "../auth/oauth";
 import { api, ApiError } from "./client";
-import type { AccountOrder, Alert, BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
+import type { AccountOrder, Alert, BotDetail, BotSummary, ConfigDescription, FundingRate, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 import type { TemplateBacktest } from "../data/static";
 
@@ -582,6 +582,13 @@ export function installMock(): void {
     klines: (symbol: string, interval: string, limit: number, end?: number) => {
       const klines = fakeKlines(symbol, interval, limit, end);
       return klines ? delay({ klines }) : Promise.reject(new ApiError(404, { error: "not found" }, "not found"));
+    },
+    funding: (symbol: string): Promise<FundingRate> => {
+      const last = fakeKlines(symbol, "1", 1)?.[0]?.[4];
+      const every = 8 * 3_600_000;
+      return last
+        ? delay({ rate: -0.0031, next_ms: (Math.floor(Date.now() / every) + 1) * every, interval_hours: 8, mark: last })
+        : Promise.reject(new ApiError(404, { error: "not found" }, "not found"));
     },
     alerts: () => delay({ alerts: [...alerts] }),
     confirmAlert: (id: string) => {

@@ -18,7 +18,7 @@ fills are simulated; coral is a loss or an alarm. The open positions and the tra
 exchange's colours, green for a buy, a long or a gain and red for a sell, a short or a loss. A bot's page keeps the account's worth and what its trades add up to in view and
 puts positions, trades, returns and configuration in tabs under it (`pages/AccountDesk.tsx`); on a real bot's, the balance and positions say when they were read. Its trade list opens on the present config's own trades, and the sums cover those alone.
 Pressing a coin's name in the positions or the trades opens its candles above the list (`pages/CoinChart.tsx`),
-with the bot's own trades, average entry and waiting orders on them; in the trades it also keeps that coin's rows alone, until pressed again.
+with the bot's own trades, average entry and waiting orders on them, and the funding rate, its next settlement and what the position will pay above them; in the trades it also keeps that coin's rows alone, until pressed again.
 The bot list keeps three ages of figures apart and says how old each is: the return, from the daily curve; a real bot's
 positions, read every five minutes; and what open positions are worth at the live price (`pages/OpenPnl.tsx`). On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
@@ -61,7 +61,7 @@ site/
     components/         nav, the sea and its beads, badges, banners, modal, icons, the sign-in scene
     data/               static JSON access (templates/, the showcase), a bot's status in one word, Bybit's
                         public mark-price stream and what positions are worth at it, a coin's
-                        candles from Bybit or through the server, the check for a newer build
+                        candles and funding from Bybit or through the server, the check for a newer build
     i18n/               English + Simplified Chinese catalogs (see Languages below)
     pages/              Login, Signup, Callback, BotFleet (the bots Bots and BotDetail share, and the rail), Bots, BotDetail,
                         AddBot, CoinChart, Configs, ConfigDetail (+ ConfigChart),
@@ -173,7 +173,7 @@ curves: concurrent requests to an idle API each wait out a cold start) and then 
 15 s, and `GET /accounts` every minute, once the list is there, for each bot's open positions and realized net PnL; `/bots/:id` shares that list for its rail, and polls its bot and a paper bot's
 `GET /bots/{id}/paper-account` as often. A real bot's trades (`GET /bots/{id}/live-fills`) are asked for every minute, though the collector reads the exchange only every five. A real bot's page takes its balance and positions from the same `GET /accounts`, every minute. The prices of open positions come to the browser from
 Bybit's public WebSocket stream, not from the API. A coin's candles are read by the browser from Bybit's public REST API every
-2 s (`data/useCandles.ts`), or every 10 s through `GET /market/klines` once the browser fails to reach it or the reader picks the server. Return curves (`/returns`, and the chart on `/bots/:id`) come
+2 s (`data/useCandles.ts`), or every 10 s through `GET /market/klines` once the browser fails to reach it or the reader picks the server; the funding rate comes the same way every 30 s (`data/useFunding.ts`, `GET /market/funding`). Return curves (`/returns`, and the chart on `/bots/:id`) come
 from `GET /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
 return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`,
 `earlier_accounts[{points}]` of a paper bot that was started over)
