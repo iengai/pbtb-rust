@@ -144,8 +144,9 @@ module "passivbot_task" {
   command            = each.value.command
   memory             = each.value.memory
   cpu                = each.value.cpu
-  extra_environment  = each.value.environment
-  shared_closes      = each.value.shared_closes
+  # The self-built engine's lines read the turnover table in the market-data bucket.
+  extra_environment = merge(each.value.environment, startswith(each.key, "pbtb") ? { MARKET_BUCKET = aws_s3_bucket.candles.bucket } : {})
+  shared_closes     = each.value.shared_closes
   # coalesce() would skip an explicit "" (the original-family line), so test null.
   family_suffix      = each.value.family_suffix != null ? each.value.family_suffix : "-v${each.key}"
   log_retention_days = var.log_retention_days
