@@ -114,7 +114,8 @@ limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the table's `ath` and
 circulating ratios, its turnover and the turnover table's day (also without
 `min_turnover_14d`), the index discounts and open-interest rises (also
-without `squeeze_guard`), and why it was refused; each jump that came due, with
+without `squeeze_guard`; `oi_rise_5m_now`, from the bot's own snapshots about
+5 minutes apart, is only logged), and why it was refused; each jump that came due, with
 whether it opened; and, on paper, once per position per run, the first snapshot at which a
 held symbol reached its resting stop (`stop`, with the trigger) or its
 `max_hold_hours` (`time_limit`). All carry the ticker's best bid and ask.
@@ -418,6 +419,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   error at each load; positions held, their re-adds and exits never read it.
   The floor is judged at the trigger, when the jump comes due and at a release, and
   does not change what a start reads.
+- `oi_rise_5m_now` compares with one snapshot kept per 15 seconds, so the
+  one it takes can lie some seconds further from 5 minutes back than the
+  nearest the bot saw, always within 285 to 315 seconds.
 - `squeeze_guard`'s values are kept in memory only. After a start the
   index discount is missing for about a minute. An open-interest
   boundary the bot did not see (after a start, or a 5-minute bucket

@@ -293,7 +293,9 @@ Bucket: {project}-{env}-bot-configs
   and under `max_runup` the symbol's low over its
   span in `runup_low`, and in `runup_hours` whether that low took its hour
   bars, and `index_discount`, `index_discount_now`, `oi_rise_30m`,
-  `oi_rise_240m` where the bot has seen them, and under `squeeze_guard`
+  `oi_rise_240m` where the bot has seen them, `oi_rise_5m_now` (the open
+  interest of the trigger's snapshot over that of one 285 to 315 seconds
+  before it, - 1; no rule reads it), and under `squeeze_guard`
   `squeeze_flagged` (when true, refused as `squeeze` unless an earlier rule
   refused it) and `oi_source` (per boundary of the rises, `snapshots` or
   `history`)) or `due` (whether it opened; under `max_runup` judged again, with
