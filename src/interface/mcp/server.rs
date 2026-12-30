@@ -334,8 +334,8 @@ impl BotTools {
         }
     }
 
-    /// A paper bot's simulated account: realized balance and open positions
-    /// (coin, side, qty, average entry price). It holds no market price, so
+    /// A paper bot's simulated account: realized balance, open positions
+    /// (coin, side, qty, average entry price) and waiting orders. It holds no market price, so
     /// unrealized PnL is not in it. Refused for a bot on a real key, whose
     /// positions are on its exchange account.
     #[tool(annotations(read_only_hint = true))]

@@ -56,7 +56,7 @@ pub trait LiveFillRepository: Send + Sync {
         since_ms: i64,
     ) -> Result<Option<PeriodTotals>, DomainError>;
 
-    /// The balance and open positions as last read; `None` before that.
+    /// The balance, open positions and waiting orders as last read; `None` before that.
     async fn account(
         &self,
         user_id: &str,

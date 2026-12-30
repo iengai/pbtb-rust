@@ -48,7 +48,7 @@ impl GetPaperFillsUseCase {
         ))
     }
 
-    /// The simulated account's balance and open positions.
+    /// The simulated account's balance, open positions and waiting orders.
     pub async fn account(
         &self,
         user_id: &str,
@@ -143,6 +143,7 @@ mod tests {
                 balance: 1000.0,
                 starting_balance: None,
                 positions: Vec::new(),
+                orders: None,
                 source: "rs",
             }))
         }

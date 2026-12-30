@@ -7,14 +7,14 @@
 //! by the exchange's own id, so a write cut short is repaired by reading the
 //! same window again.
 //!
-//! `account.json` beside them is the balance and open positions as last read,
+//! `account.json` beside them is the balance, open positions and waiting orders as last read,
 //! overwritten by each read.
 
 use std::collections::{BTreeMap, HashSet};
 
 use crate::domain::error::DomainError;
 use crate::domain::livefill::{BYBIT, LiveFillRepository, LiveHistory, PeriodTotals};
-use crate::domain::paperfill::{PaperAccount, PaperFill, PaperPosition, PaperTotals};
+use crate::domain::paperfill::{AccountOrder, PaperAccount, PaperFill, PaperPosition, PaperTotals};
 use crate::infra::aws_error::{repo_err, sdk_err};
 use crate::infra::paperfillrepository::order_type;
 use async_trait::async_trait;
@@ -73,6 +73,9 @@ pub struct LiveAccount {
     /// Equity less the open positions' PnL.
     pub balance: f64,
     pub positions: Vec<LivePosition>,
+    /// `None` where the read of the orders failed or predates them.
+    #[serde(default)]
+    pub orders: Option<Vec<LiveOrder>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +86,32 @@ pub struct LivePosition {
     /// Always positive.
     pub qty: f64,
     pub entry_price: f64,
+}
+
+/// An [`AccountOrder`] as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveOrder {
+    pub symbol: String,
+    pub side: String,
+    pub position_side: String,
+    pub qty: f64,
+    pub price: f64,
+    pub conditional: bool,
+    pub reason: String,
+}
+
+impl From<LiveOrder> for AccountOrder {
+    fn from(o: LiveOrder) -> Self {
+        AccountOrder {
+            symbol: o.symbol,
+            side: o.side,
+            position_side: o.position_side,
+            qty: o.qty,
+            price: o.price,
+            conditional: o.conditional,
+            reason: o.reason,
+        }
+    }
 }
 
 impl From<LiveAccount> for PaperAccount {
@@ -101,6 +130,9 @@ impl From<LiveAccount> for PaperAccount {
                     entry_price: p.entry_price,
                 })
                 .collect(),
+            orders: a
+                .orders
+                .map(|orders| orders.into_iter().map(AccountOrder::from).collect()),
             source: BYBIT,
         }
     }
