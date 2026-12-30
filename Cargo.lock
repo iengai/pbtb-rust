@@ -2944,6 +2944,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "config",
+ "flate2",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
