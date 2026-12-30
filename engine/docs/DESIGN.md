@@ -411,8 +411,10 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
 - `min_turnover_14d` reads `derived/bybit/turnover_14d.json` from the bucket
   that the environment variable `MARKET_BUCKET` names, a table made once a day outside the engine
   (`asof`, `asof_ms` and `symbols.<SYMBOL>.t14` are read, other fields
-  ignored). Every spike bot loads it with the symbol table, at the start and
-  each hour, on paper and on a real account, within 5 seconds; a failed load
+  ignored). A spike bot whose task sets the variable loads it with the symbol
+  table, at the start and each hour, the same way on paper and on a real
+  account, within 5 seconds; only the paper line's task definition sets it
+  (`terraform/envs/dev/main.tf`). A failed load
   keeps the last table, and one whose `asof_ms` is more than 3 days old is
   traded on with a warning. A coin without a `t14`, or no table at all, fails
   the rule, so a bot with it and no table opens nothing and says so in an
