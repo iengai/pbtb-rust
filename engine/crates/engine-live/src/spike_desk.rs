@@ -13,9 +13,9 @@ use engine_core::domain::spike::{
 use engine_core::domain::strategy::SpikeEntry;
 
 /// One line of a spike bot's log: a jump (`trigger`), with its prices, 24h
-/// change, the table's `ath`, `circ_ratio` and `circ_fd`, its turnover (also
-/// without `min_turnover_14d`), the index discounts and open-interest rises
-/// (also without `squeeze_guard`), and why it was refused (the
+/// change, the symbol table's `ath`, `circ_ratio` and `circ_fd`, the coin's
+/// turnover and the turnover table's day (also without `min_turnover_14d`),
+/// the index discounts and open-interest rises (also without `squeeze_guard`), and why it was refused (the
 /// first rule failed, `held`, `pending` or `squeeze`), or a jump whose delay
 /// ran out (`due`), with whether it opened. Under `squeeze_guard.release`,
 /// also a flagged jump held back (`defer`), its release (`release`) or the

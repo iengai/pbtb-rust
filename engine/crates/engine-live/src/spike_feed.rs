@@ -1,8 +1,8 @@
-//! What `entry.spike`'s desk reads from the exchange besides the snapshots:
-//! the symbol and turnover tables, the start's hour and minute bars, the
-//! minute bars of symbols near a jump, the hour bars of a late symbol, and the
-//! open-interest boundaries a pending jump lacks. Paper and real accounts
-//! read the same way.
+//! What `entry.spike`'s desk reads besides the snapshots: the symbol and
+//! turnover tables from S3; and from the exchange the start's hour and minute
+//! bars, the minute bars of symbols near a jump, the hour bars of a late
+//! symbol, and the open-interest boundaries a pending jump lacks. Paper and
+//! real accounts read the same way.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
