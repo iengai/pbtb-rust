@@ -400,7 +400,8 @@ const FIVE_MINUTES: Ms = 5 * 60_000;
 /// this far from five minutes before it, at most.
 const OI_5M_TOLERANCE: Ms = 15_000;
 /// One snapshot of open interest is kept per clock slot this long, which
-/// leaves at least one inside the tolerance.
+/// leaves at least one inside the tolerance as long as every slot gets a
+/// snapshot.
 const OI_5M_SLOT: Ms = 15_000;
 /// Slots that the oldest snapshot kept can lie back, and the current one.
 const OI_5M_KEPT: usize = ((FIVE_MINUTES + OI_5M_TOLERANCE) / OI_5M_SLOT + 1) as usize;
@@ -459,10 +460,10 @@ pub fn release_settlement(rows: &[(Ms, f64)], t0: Ms, min_funding: f64) -> Optio
 }
 
 /// Per symbol: from the snapshots, the index price last seen before the
-/// latest minute boundary; and the open interest at each 5-minute boundary
+/// latest minute boundary; the open interest at each 5-minute boundary
 /// of the last 245 minutes, as last seen before it or filled from the
 /// exchange's history; and the open interest of the first snapshot in each
-/// 15 seconds of the last 5 minutes.
+/// 15-second clock slot of the last 5 minutes 15 seconds.
 #[derive(Debug, Default)]
 pub struct SqueezeMarks {
     /// (minute of the last snapshot, its index, the last index seen before

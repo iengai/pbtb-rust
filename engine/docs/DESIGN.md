@@ -111,8 +111,8 @@ account, after the pass that saw it), at that
 snapshot's price as taker (on paper; a real account sends a market order;
 `spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
-to `engine_spikes/` with its prices, 24h change, the table's `ath` and
-circulating ratios, its turnover and the turnover table's day (also without
+to `engine_spikes/` with its prices, 24h change, the symbol table's `ath` and
+circulating ratios, the coin's turnover and the turnover table's day (also without
 `min_turnover_14d`), the index discounts and open-interest rises (also
 without `squeeze_guard`; `oi_rise_5m_now`, from the bot's own snapshots about
 5 minutes apart, is only logged), and why it was refused; each jump that came due, with

@@ -295,7 +295,7 @@ Bucket: {project}-{env}-bot-configs
   bars, and `index_discount`, `index_discount_now`, `oi_rise_30m`,
   `oi_rise_240m` where the bot has seen them, `oi_rise_5m_now` (the open
   interest of the trigger's snapshot over that of one 285 to 315 seconds
-  before it, - 1; no rule reads it), and under `squeeze_guard`
+  before it, - 1; left out without one; no rule reads it), and under `squeeze_guard`
   `squeeze_flagged` (when true, refused as `squeeze` unless an earlier rule
   refused it) and `oi_source` (per boundary of the rises, `snapshots` or
   `history`)) or `due` (whether it opened; under `max_runup` judged again, with
