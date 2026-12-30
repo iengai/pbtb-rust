@@ -52,7 +52,8 @@ Run the **lambda-deploy** workflow manually (`workflow_dispatch`). The
 `publish` input (default `true`) controls whether an immutable Lambda version is
 published for rollback. The `target` input picks the function:
 `task-state-change-handler` (default), `mcp-http`, or `hl-candle-collector`
-(the Hyperliquid 1m candle collector, `terraform/envs/dev/hl-candles.tf`; its
+(the Hyperliquid 1m candle collector, which writes the Bybit turnover table in
+the same run, `terraform/envs/dev/hl-candles.tf`; its
 smoke invoke is the same ignored event, which returns before any S3 or
 Hyperliquid call).
 
