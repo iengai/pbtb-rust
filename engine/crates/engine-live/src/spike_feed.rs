@@ -1,6 +1,6 @@
 //! What `entry.spike`'s desk reads from the exchange besides the snapshots:
-//! the symbol table, the start's hour and minute bars, the minute bars of
-//! symbols near a jump, the hour bars of a late symbol, and the
+//! the symbol and turnover tables, the start's hour and minute bars, the
+//! minute bars of symbols near a jump, the hour bars of a late symbol, and the
 //! open-interest boundaries a pending jump lacks. Paper and real accounts
 //! read the same way.
 
@@ -29,10 +29,27 @@ const OI_ROUND_LIMIT: Duration = Duration::from_secs(3);
 /// A read is not started with less of the round left than this.
 const OI_READ_MIN: Duration = Duration::from_millis(250);
 
-/// Reloads the symbol table; a missing or unreadable one keeps the last
-/// loaded.
-pub async fn load_facts(store: &dyn ObjectStore, desk: &mut SpikeDesk) {
-    match store::load_symbol_table(store).await {
+/// The longest the turnover table may take to read; past it the read failed.
+const TURNOVER_LIMIT: Duration = Duration::from_secs(5);
+
+/// The bot's own objects, and the shared market-data bucket when
+/// `MARKET_BUCKET` names one.
+#[derive(Clone, Copy)]
+pub struct Stores<'a> {
+    pub bot: &'a dyn ObjectStore,
+    pub market: Option<&'a dyn ObjectStore>,
+}
+
+/// Reloads the symbol table and the turnover table, side by side so that the
+/// second adds no wait of its own; a missing or unreadable one keeps the
+/// last loaded.
+pub async fn load_facts(stores: Stores<'_>, desk: &mut SpikeDesk, spec: &SpikeEntry, now: Ms) {
+    let turnover = async {
+        let market = stores.market?;
+        Some(timeout(TURNOVER_LIMIT, store::load_turnover(market)).await)
+    };
+    let (facts, turnover) = tokio::join!(store::load_symbol_table(stores.bot), turnover);
+    match facts {
         Ok(Some(t)) => {
             tracing::info!(symbols = t.symbols.len(), "symbol table");
             desk.facts = t.symbols;
@@ -41,6 +58,30 @@ pub async fn load_facts(store: &dyn ObjectStore, desk: &mut SpikeDesk) {
             tracing::warn!("no symbol table: rules that need a fact fail, except the all-time high")
         }
         Err(e) => tracing::error!("symbol table: {e}; keeping the last one"),
+    }
+    match turnover {
+        None => {}
+        Some(Ok(Ok(Some(t)))) => {
+            tracing::info!(symbols = t.symbols.len(), asof = %t.asof, "turnover table");
+            desk.turnover = Some(t);
+        }
+        Some(Ok(Ok(None))) => tracing::warn!(
+            "turnover table: {} is missing; keeping the last one",
+            store::TURNOVER_OBJECT
+        ),
+        Some(Ok(Err(e))) => tracing::error!("turnover table: {e:#}; keeping the last one"),
+        Some(Err(_)) => tracing::error!("turnover table: too slow; keeping the last one"),
+    }
+    match &desk.turnover {
+        Some(t) if t.is_stale(now) => tracing::warn!(
+            asof = %t.asof,
+            age_hours = (now - t.asof_ms) / HOUR_MS,
+            "the turnover table is stale; trading on it"
+        ),
+        None if spec.min_turnover_14d.is_some() => tracing::error!(
+            "entry.spike.min_turnover_14d is set and no turnover table is loaded: every new entry is refused as `turnover`"
+        ),
+        _ => {}
     }
 }
 
@@ -169,6 +210,7 @@ pub async fn read_near_jumps(
                     spec.max_runup
                         .and_then(|r| desk.runup.low_before(s, minute, r.span())),
                     desk.facts.get(s.as_str()),
+                    desk.t14(s),
                 )
                 .is_none();
             let ratio = k.price / desk.watch.low(s, now, span).unwrap_or(k.price);
@@ -324,6 +366,79 @@ async fn add_runup_hours(
         }
         if !gap.is_zero() {
             tokio::time::sleep(gap).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use engine_live::store::{MemoryStore, TURNOVER_OBJECT};
+
+    use super::*;
+
+    fn spec(floor: Option<f64>) -> SpikeEntry {
+        let mut s: SpikeEntry = serde_json::from_value(serde_json::json!({
+            "rise": 0.1, "window_seconds": 600, "check_seconds": 3
+        }))
+        .unwrap();
+        s.min_turnover_14d = floor;
+        s
+    }
+
+    #[tokio::test]
+    async fn a_failed_turnover_reload_keeps_the_last_table_and_the_symbol_table_loads() {
+        let (bot, market) = (MemoryStore::default(), MemoryStore::default());
+        bot.put(
+            store::SYMBOL_TABLE_OBJECT,
+            r#"{"symbols":{"A":{"circ_ratio":0.5}}}"#.into(),
+        )
+        .await
+        .unwrap();
+        let s = spec(Some(50.0));
+        let mut desk = SpikeDesk::default();
+        let unset = Stores {
+            bot: &bot,
+            market: None,
+        };
+        let set = Stores {
+            bot: &bot,
+            market: Some(&market),
+        };
+        for stores in [unset, set] {
+            load_facts(stores, &mut desk, &s, 0).await;
+            assert_eq!(desk.turnover, None);
+            assert_eq!(desk.facts.len(), 1);
+        }
+        let table = r#"{"asof":"d1","asof_ms":5,"symbols":{"A":{"t14":60.0},"B":{"t14":40.0}}}"#;
+        market.put(TURNOVER_OBJECT, table.into()).await.unwrap();
+        load_facts(set, &mut desk, &s, 0).await;
+        assert_eq!(desk.t14("A"), Some(60.0));
+        market.put(TURNOVER_OBJECT, "{".into()).await.unwrap();
+        load_facts(set, &mut desk, &s, 0).await;
+        assert_eq!(desk.turnover.as_ref().unwrap().asof, "d1");
+    }
+
+    #[test]
+    fn a_turnover_floor_does_not_change_the_symbols_a_start_reads() {
+        let table = |ratio| SymbolFacts {
+            circ_ratio: Some(ratio),
+            ..SymbolFacts::default()
+        };
+        let facts = BTreeMap::from([
+            ("A".to_string(), table(0.9)),
+            ("B".to_string(), table(0.9)),
+            ("C".to_string(), table(0.1)),
+            ("D".to_string(), table(0.1)),
+        ]);
+        let listed = ["A", "B", "C", "D"].map(String::from);
+        let held = BTreeSet::from(["C".to_string()]);
+        for floor in [None, Some(50.0)] {
+            let mut s = spec(floor);
+            s.min_circulating_ratio = Some(0.7);
+            assert_eq!(
+                start_symbols(&s, &facts, listed.iter(), &held),
+                ["A", "B", "C"]
+            );
         }
     }
 }

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use engine_core::domain::account::Account;
 use engine_core::domain::market::{Ms, Side};
 use engine_core::domain::order::Order;
-use engine_core::domain::spike::{Deferred, SymbolFacts};
+use engine_core::domain::spike::{Deferred, SymbolFacts, TurnoverTable};
 use serde::{Deserialize, Serialize};
 
 /// The paper account between tasks.
@@ -299,6 +299,14 @@ pub struct SymbolTable {
 
 pub async fn load_symbol_table(store: &dyn ObjectStore) -> anyhow::Result<Option<SymbolTable>> {
     load(store, SYMBOL_TABLE_OBJECT).await
+}
+
+/// The turnover table of every Bybit perpetual, at the root of the
+/// market-data bucket; the engine only reads it.
+pub const TURNOVER_OBJECT: &str = "derived/bybit/turnover_14d.json";
+
+pub async fn load_turnover(market: &dyn ObjectStore) -> anyhow::Result<Option<TurnoverTable>> {
+    load(market, TURNOVER_OBJECT).await
 }
 
 pub async fn load_live_state(store: &dyn ObjectStore) -> anyhow::Result<Option<LiveState>> {

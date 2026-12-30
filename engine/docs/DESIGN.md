@@ -93,7 +93,8 @@ rules (24h change from the ticker; distance below the all-time high, the
 higher of the bot's `symbol_table.json` and the highest snapshot seen; the
 table's circulating ratio, `circ_ratio` or `circ_fd` by `circulating`; with
 `copy_trading_only` copy trading open both ways, with `crypto_only` a crypto
-asset; with `max_runup` a price under `limit` above the symbol's low over
+asset; with `min_turnover_14d` a median daily turnover over 14 days of at
+least that many USDT in the turnover table; with `max_runup` a price under `limit` above the symbol's low over
 the `days` before the trigger's minute, from hour bars read at the start
 plus the snapshots and minute bars since (`RunupLows`); with
 `squeeze_guard` a price not `max_index_discount` or more under the index
@@ -111,7 +112,8 @@ snapshot's price as taker (on paper; a real account sends a market order;
 `spike_entries`, within the position and exposure
 limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the table's `ath` and
-circulating ratios, the index discounts and open-interest rises (also
+circulating ratios, its turnover and the turnover table's day (also without
+`min_turnover_14d`), the index discounts and open-interest rises (also
 without `squeeze_guard`), and why it was refused; each jump that came due, with
 whether it opened; and, on paper, once per position per run, the first snapshot at which a
 held symbol reached its resting stop (`stop`, with the trigger) or its
@@ -123,8 +125,8 @@ The backtest has no snapshots: its jumps come from a trigger file
 minute with the same `refusal`, the row's price standing for the highest
 snapshot and the run-up low taken from the backtest's own 1h bars and the
 trigger hour's 1m candles; a held or pending symbol is skipped. A config
-with `squeeze_guard` is refused: a trigger file has no index prices or open
-interest. A row that
+with `squeeze_guard` or `min_turnover_14d` is refused: a trigger file has no
+index prices, open interest or turnover. A row that
 passes opens in the minute of its `due_ts`, after that minute's
 liquidation test and take-profits, through `spike_entries` at the row's
 `due_price` as taker with slippage and the first-leg jitter keyed by the
@@ -405,6 +407,17 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   at each snapshot until it comes due. The highest
   snapshot it adds to the all-time high counts from that start. The backtest has no
   snapshots: it takes its jumps from a trigger file (`pbtb-bt fp-run --triggers`).
+- `min_turnover_14d` reads `derived/bybit/turnover_14d.json` from the bucket
+  that the environment variable `MARKET_BUCKET` names, a table made once a day outside the engine
+  (`asof`, `asof_ms` and `symbols.<SYMBOL>.t14` are read, other fields
+  ignored). Every spike bot loads it with the symbol table, at the start and
+  each hour, on paper and on a real account, within 5 seconds; a failed load
+  keeps the last table, and one whose `asof_ms` is more than 3 days old is
+  traded on with a warning. A coin without a `t14`, or no table at all, fails
+  the rule, so a bot with it and no table opens nothing and says so in an
+  error at each load; positions held, their re-adds and exits never read it.
+  The floor is judged at the trigger, when the jump comes due and at a release, and
+  does not change what a start reads.
 - `squeeze_guard`'s values are kept in memory only. After a start the
   index discount is missing for about a minute. An open-interest
   boundary the bot did not see (after a start, or a 5-minute bucket
@@ -430,7 +443,7 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   five minutes is seen at the next hour's first read); the
   first settlement after the trigger at or above `min_funding` releases
   it, and it is judged then as an entry made at that moment on every
-  rule but the guard (held, pending, listed, the symbol table, 24h
+  rule but the guard (held, pending, listed, the symbol and turnover tables, 24h
   change, all-time high, run-up with the price of the moment; its hour
   bars are read while it waits, as for a pending jump, and without them
   it is dropped as `runup_unknown`) and opens

@@ -116,7 +116,7 @@ impl Sim<'_> {
                 change_24h: row.change_24h.unwrap_or(0.0),
                 ..Ticker::default()
             };
-            if refusal(spec, &ticker, row.price, runup_low, Some(&row.facts)).is_none() {
+            if refusal(spec, &ticker, row.price, runup_low, Some(&row.facts), None).is_none() {
                 self.pending.push(row);
             }
         }

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::market::{HOUR_MS as HOUR, Ms};
+use crate::domain::market::{DAY_MS, HOUR_MS as HOUR, Ms};
 use crate::domain::strategy::{CirculatingRatio, SpikeEntry, SqueezeGuard};
 
 /// One symbol's last price and its change over the last 24 hours (a
@@ -43,6 +43,36 @@ pub struct SymbolFacts {
     pub copy_trading: Option<String>,
     /// Whether the asset is a crypto asset.
     pub crypto: Option<bool>,
+}
+
+const TURNOVER_STALE_MS: Ms = 3 * DAY_MS;
+
+/// Every coin's median daily turnover over the 14 UTC days ending with day
+/// `asof`, computed outside the engine; fields it does not name are ignored.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct TurnoverTable {
+    pub asof: String,
+    /// The end of day `asof`.
+    pub asof_ms: Ms,
+    pub symbols: BTreeMap<String, Turnover>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+pub struct Turnover {
+    /// USDT per day; `None` for a coin with too few days.
+    #[serde(default)]
+    pub t14: Option<f64>,
+}
+
+impl TurnoverTable {
+    /// A coin's median daily turnover, by its exact exchange name.
+    pub fn t14(&self, symbol: &str) -> Option<f64> {
+        self.symbols.get(symbol)?.t14
+    }
+
+    pub fn is_stale(&self, now: Ms) -> bool {
+        now - self.asof_ms > TURNOVER_STALE_MS
+    }
 }
 
 /// A symbol whose price jumped at `ts` to `price` over the window's `low`:
@@ -306,13 +336,15 @@ fn merge(q: &mut VecDeque<(Ms, f64)>, open: Ms, low: f64) {
 
 /// Why a jump on a symbol is not taken: the first rule of the spec it
 /// fails, in the order the spec lists them. `runup_low` is the symbol's
-/// low over `max_runup`'s span; without one the rule passes.
+/// low over `max_runup`'s span; without one the rule passes. `t14` is its
+/// median daily turnover; without one `min_turnover_14d` fails.
 pub fn refusal(
     spec: &SpikeEntry,
     t: &Ticker,
     seen_high: f64,
     runup_low: Option<f64>,
     facts: Option<&SymbolFacts>,
+    t14: Option<f64>,
 ) -> Option<&'static str> {
     if spec.min_change_24h.is_some_and(|m| t.change_24h < m) {
         return Some("change_24h");
@@ -329,7 +361,7 @@ pub fn refusal(
     {
         return Some("runup");
     }
-    static_refusal(spec, Some(&f))
+    static_refusal(spec, Some(&f)).or_else(|| turnover_refusal(spec, t14))
 }
 
 /// The first of the spike's rules that read only the symbol table (the
@@ -352,6 +384,15 @@ pub fn static_refusal(spec: &SpikeEntry, facts: Option<&SymbolFacts>) -> Option<
         return Some("crypto");
     }
     None
+}
+
+/// `min_turnover_14d`: an unknown turnover fails it. Not one of
+/// `static_refusal`'s rules, which choose the symbols a start reads: a coin's
+/// turnover crosses the floor from day to day, and one that does must have
+/// its bars.
+pub fn turnover_refusal(spec: &SpikeEntry, t14: Option<f64>) -> Option<&'static str> {
+    let floor = spec.min_turnover_14d?;
+    (!t14.is_some_and(|t| t >= floor)).then_some("turnover")
 }
 
 const FIVE_MINUTES: Ms = 5 * 60_000;
@@ -633,6 +674,7 @@ mod tests {
             minute_lows_above: None,
             max_runup: None,
             squeeze_guard: None,
+            min_turnover_14d: None,
         }
     }
 
@@ -783,6 +825,72 @@ mod tests {
     }
 
     #[test]
+    fn the_turnover_floor_refuses_below_it_and_an_unknown_turnover() {
+        let facts = SymbolFacts {
+            circ_ratio: Some(0.7),
+            ath: Some(10.0),
+            ..SymbolFacts::default()
+        };
+        let t = Ticker {
+            price: 2.0,
+            ..Ticker::default()
+        };
+        let mut s = spec();
+        for t14 in [None, Some(1.0)] {
+            assert_eq!(refusal(&s, &t, 2.0, None, Some(&facts), t14), None);
+        }
+        s.min_turnover_14d = Some(50.0);
+        for (t14, want) in [
+            (None, Some("turnover")),
+            (Some(49.9), Some("turnover")),
+            (Some(50.0), None),
+            (Some(50.1), None),
+        ] {
+            assert_eq!(turnover_refusal(&s, t14), want);
+            assert_eq!(refusal(&s, &t, 2.0, None, Some(&facts), t14), want);
+        }
+        // The symbol table's rules come first and do not read the floor.
+        assert_eq!(static_refusal(&s, Some(&facts)), None);
+        s.crypto_only = true;
+        assert_eq!(
+            refusal(&s, &t, 2.0, None, Some(&facts), None),
+            Some("crypto")
+        );
+    }
+
+    #[test]
+    fn the_turnover_table_reads_its_fields_and_ignores_others() {
+        let t: TurnoverTable = serde_json::from_str(
+            r#"{"asof":"1970-01-01","asof_ms":86400000,"updated_ms":1,"window_days":14,
+                "later":{"x":[1]},"symbols":{
+                "AUSDT":{"t14":12.5,"days":14,"more":"y"},"BUSDT":{"t14":null,"days":3}}}"#,
+        )
+        .unwrap();
+        assert_eq!((t.asof.as_str(), t.asof_ms), ("1970-01-01", DAY_MS));
+        assert_eq!(t.symbols.len(), 2);
+        assert_eq!(t.t14("AUSDT"), Some(12.5));
+        assert_eq!(t.t14("BUSDT"), None);
+        assert_eq!(t.t14("ausdt"), None);
+        for bad in [
+            "{",
+            r#"{"asof":"d","asof_ms":1}"#,
+            r#"{"asof_ms":1,"symbols":{}}"#,
+        ] {
+            assert!(serde_json::from_str::<TurnoverTable>(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn a_turnover_table_is_stale_past_three_days() {
+        let t = TurnoverTable {
+            asof_ms: 1_000,
+            ..TurnoverTable::default()
+        };
+        assert!(!t.is_stale(1_000 + 3 * DAY_MS));
+        assert!(t.is_stale(1_001 + 3 * DAY_MS));
+    }
+
+    #[test]
     fn runup_lows_take_past_hours_and_minutes_before_the_trigger_minute() {
         let h = HOUR;
         let span = 14 * 24 * h;
@@ -816,9 +924,12 @@ mod tests {
             price: 1.6,
             ..Ticker::default()
         };
-        assert_eq!(refusal(&s, &t, 1.6, Some(1.0), Some(&facts)), Some("runup"));
-        assert_eq!(refusal(&s, &t, 1.6, Some(1.01), Some(&facts)), None);
-        assert_eq!(refusal(&s, &t, 1.6, None, Some(&facts)), None);
+        assert_eq!(
+            refusal(&s, &t, 1.6, Some(1.0), Some(&facts), None),
+            Some("runup")
+        );
+        assert_eq!(refusal(&s, &t, 1.6, Some(1.01), Some(&facts), None), None);
+        assert_eq!(refusal(&s, &t, 1.6, None, Some(&facts), None), None);
     }
 
     #[test]
@@ -836,24 +947,30 @@ mod tests {
             change_24h,
             ..Ticker::default()
         };
-        assert_eq!(refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&facts)), None);
         assert_eq!(
-            refusal(&s, &t(2.0, -0.2), 2.0, None, Some(&facts)),
+            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&facts), None),
+            None
+        );
+        assert_eq!(
+            refusal(&s, &t(2.0, -0.2), 2.0, None, Some(&facts), None),
             Some("change_24h")
         );
         assert_eq!(
-            refusal(&s, &t(3.0, 0.0), 3.0, None, Some(&facts)),
+            refusal(&s, &t(3.0, 0.0), 3.0, None, Some(&facts), None),
             Some("below_ath")
         );
         // A higher price seen live raises the all-time high.
-        assert_eq!(refusal(&s, &t(2.5, 0.0), 20.0, None, Some(&facts)), None);
         assert_eq!(
-            refusal(&s, &t(2.0, 0.0), 2.0, None, None),
+            refusal(&s, &t(2.5, 0.0), 20.0, None, Some(&facts), None),
+            None
+        );
+        assert_eq!(
+            refusal(&s, &t(2.0, 0.0), 2.0, None, None, None),
             Some("below_ath")
         );
         s.circulating = CirculatingRatio::CircFd;
         assert_eq!(
-            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&facts)),
+            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&facts), None),
             Some("circulating")
         );
         s.circulating = CirculatingRatio::CircRatio;
@@ -864,7 +981,7 @@ mod tests {
             ..facts.clone()
         };
         assert_eq!(
-            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&one_way)),
+            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&one_way), None),
             Some("copy_trading")
         );
         let not_crypto = SymbolFacts {
@@ -872,7 +989,7 @@ mod tests {
             ..facts
         };
         assert_eq!(
-            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&not_crypto)),
+            refusal(&s, &t(2.0, 0.0), 2.0, None, Some(&not_crypto), None),
             Some("crypto")
         );
     }

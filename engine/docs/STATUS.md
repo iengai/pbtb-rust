@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-30 -- spike entries can require a 14-day turnover
+
+**Changed.** Workspace 0.2.40. Optional `entry.spike.min_turnover_14d` (USDT): a trigger, a due jump and a `release` are refused as `turnover` when the coin's median daily turnover over 14 days is lower or unknown; what a start reads does not depend on it. The figure comes from `derived/bybit/turnover_14d.json` in the bucket `MARKET_BUCKET` names, loaded with the symbol table by every spike bot (`docs/DESIGN.md`, Known limits). Every trigger line carries `turnover_14d` and `turnover_asof`, with or without the field. `fp-run` and `fp-serve` refuse a config with it. Without the field no trade decision changes; an engine before 0.2.40 refuses a config with it. Why: the owner's rule that a spike bot opens only coins with enough turnover; the threshold stays in runtime config.
+
+**Verified.** Unit tests: the floor at, under and over the value, a coin missing or null in the table, no table; a table reloaded between trigger and due; a release; the same symbols read at a start with and without the floor; a failed reload keeping the last table; the 3-day edge; the config's bounds; the trigger file's refusal. Not seen yet: a read of the real object.
+
+**Next.** The daily table, then the task definitions with `MARKET_BUCKET`, then the image; check `turnover_asof` on a trigger line before a bot sets the field.
+
 ## 2026-12-29 -- a scale-out rests one part or all of them, by config
 
 **Changed.** Workspace 0.2.39. New optional `exit.scale_out.rest_all`, default false: one take-profit part rests at a time, as up to 0.2.37; true is what 0.2.38 did for every config. 0.2.38 ran on no bot. An engine before 0.2.39 refuses a config with the field. Why: the owner, told that the old sequence sometimes earns more in a fast fall, asked for both to be selectable (12-29).

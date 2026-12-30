@@ -71,6 +71,11 @@ fn check_watch(meta: &Value, spec: &SpikeEntry) -> Result<()> {
             "entry.spike.squeeze_guard needs live index prices and open interest; a trigger file has neither"
         );
     }
+    if spec.min_turnover_14d.is_some() {
+        bail!(
+            "entry.spike.min_turnover_14d needs the market-data bucket's turnover table; a trigger file has no turnover"
+        );
+    }
     let ours = serde_json::to_value(spec)?;
     for k in WATCH {
         let (a, b) = (meta["watch"][k].as_f64(), ours[k].as_f64());
@@ -272,6 +277,11 @@ mod tests {
         }));
         let err = load(&csv, &guarded).err().unwrap();
         assert!(err.to_string().contains("squeeze_guard"), "{err}");
+        let floored = spec(serde_json::json!({
+            "minute_lows_above": 0.05, "min_turnover_14d": 50.0
+        }));
+        let err = load(&csv, &floored).err().unwrap();
+        assert!(err.to_string().contains("min_turnover_14d"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -209,7 +209,10 @@ async fn a_fill_during_the_starts_reads_gets_its_stop_before_they_end() {
         &mut trader,
         &mut desk,
         &mut reads,
-        &store,
+        Stores {
+            bot: &store,
+            market: None,
+        },
         HOUR_MS,
         &mut fed_to,
     )
@@ -226,7 +229,10 @@ async fn a_fill_during_the_starts_reads_gets_its_stop_before_they_end() {
         &mut trader,
         &mut desk,
         &mut reads,
-        &store,
+        Stores {
+            bot: &store,
+            market: None,
+        },
         HOUR_MS,
         &mut fed_to,
     )
@@ -246,7 +252,10 @@ async fn a_fill_during_the_starts_reads_gets_its_stop_before_they_end() {
             &mut trader,
             &mut desk,
             &mut reads,
-            &store,
+            Stores {
+                bot: &store,
+                market: None,
+            },
             HOUR_MS,
             &mut fed_to,
         )

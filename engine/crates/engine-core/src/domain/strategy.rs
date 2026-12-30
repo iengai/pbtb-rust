@@ -239,6 +239,11 @@ pub struct SpikeEntry {
     pub max_runup: Option<MaxRunup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub squeeze_guard: Option<SqueezeGuard>,
+    /// The coin's median daily turnover over 14 days (USDT, the market-data
+    /// bucket's turnover table) must be at least this; an unknown one fails.
+    /// Live and paper only: a trigger file does not carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_turnover_14d: Option<f64>,
 }
 
 /// Refuses a jump on a perpetual that trades well under its index while its
@@ -895,6 +900,9 @@ impl StrategyConfig {
             if s.min_below_ath.is_some_and(|m| !(0.0..1.0).contains(&m)) {
                 return err("entry.spike.min_below_ath must be 0-1");
             }
+            if s.min_turnover_14d.is_some_and(|m| !positive(m)) {
+                return err("entry.spike.min_turnover_14d must be > 0");
+            }
             if s.squeeze_guard.is_some_and(|g| {
                 !(positive(g.max_index_discount) && g.max_index_discount < 1.0)
                     || g.min_oi_rise_30m.is_some_and(|m| !m.is_finite())
@@ -1300,6 +1308,42 @@ pub fn set_pointer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spike_turnover_floor_is_optional_finite_and_positive() {
+        let doc = |floor: Option<f64>| {
+            let mut v = serde_json::json!({
+                "version": 1, "name": "t", "side": "short",
+                "features": {}, "universe": {}, "score": { "terms": [] },
+                "entry": { "top_n": 1, "spike": {
+                    "rise": 0.12, "window_seconds": 540, "check_seconds": 2 } },
+                "ladder": { "initial": { "balance_fraction": 0.15 }, "max_legs": 1 },
+                "exit": { "take_profit": 0.02 },
+                "risk": { "max_positions": 6 }
+            });
+            if let Some(f) = floor {
+                v["entry"]["spike"]["min_turnover_14d"] = f.into();
+            }
+            v.to_string()
+        };
+        let floor = |c: &StrategyConfig| c.entry.spike.as_ref().unwrap().min_turnover_14d;
+        let mut plain = StrategyConfig::from_json(&doc(None)).unwrap();
+        assert_eq!(floor(&plain), None);
+        // A config without the field is written back without it.
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("min_turnover_14d"));
+        assert_eq!(StrategyConfig::from_json(&text).unwrap(), plain);
+        let set = StrategyConfig::from_json(&doc(Some(50.0))).unwrap();
+        assert_eq!(floor(&set), Some(50.0));
+        for bad in [0.0, -1.0] {
+            let e = StrategyConfig::from_json(&doc(Some(bad))).unwrap_err();
+            assert!(e.0.contains("min_turnover_14d"), "{}", e.0);
+        }
+        for bad in [f64::NAN, f64::INFINITY] {
+            plain.entry.spike.as_mut().unwrap().min_turnover_14d = Some(bad);
+            assert!(plain.validate().is_err());
+        }
+    }
 
     fn sessions(per_day: f64, hour_weights: Vec<f64>) -> Sessions {
         Sessions {
