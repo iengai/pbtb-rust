@@ -25,7 +25,7 @@ Three things the web needs that the MCP surface must not, or need not, offer:
 - **JSON in, JSON out.** A tool result is text a model reads; a page wants
   status codes and structured bodies.
 
-Everything else but the alerts and the candles has a tool beside it ([mcp.md](mcp.md)), rendered by the same
+Everything else but the alerts and the market data has a tool beside it ([mcp.md](mcp.md)), rendered by the same
 functions (`src/interface/describe.rs`), so the two surfaces answer with one
 shape.
 
@@ -92,6 +92,7 @@ All under `/api/v1`. Bodies and responses are JSON; every response carries
 | `POST /alerts/confirm` | write | — | body `{id}`; hides that alert for the account for good, the next event of its kind has another id. 404 when no open alert has the id |
 | `GET /accounts` | read | — | what each of the caller's bots holds and has made, for the list and a real bot's page to price in the browser: `{accounts:[{bot_id, account, realized}]}`. `account` has the shape `GET /bots/{id}/paper-account` answers; a real bot's (`source` `bybit`) is its balance (equity less open PnL), open USDT perpetual positions and waiting orders (`null` when that read failed) as the collector last read them, every five minutes, at `saved_ms`. `realized` is `{net, since_ms, switched, refunded}`: realized PnL after fees and funding, a real bot's from where `live-fills` starts `current`, a paper bot's over its whole account (`since_ms` `null`). Either is `null` before the first read, on Hyperliquid, where no chart bucket is configured (a real bot), or when that bot's read failed. The list and the column of bots beside an open one ask after `GET /overview` and then every minute, a real bot's page every minute |
 | `GET /market/klines` | read | — | query `symbol` (Bybit's spelling, `SOLUSDT`), `interval` (`1`, `5`, `15`, `60`, `240`, `D`), and optionally `end` (Unix ms) and `limit` (at most and by default 1000) → `{klines:[[start_ms, open, high, low, close, volume]]}`, oldest first: a USDT perpetual's candles from Bybit's public API, for a browser whose network cannot reach the exchange. The console reads Bybit itself and asks here only then, or when its reader picks the server. 400 for a missing or malformed parameter, 404 for a symbol Bybit does not list. No MCP tool has it |
+| `GET /market/funding` | read | — | query `symbol` → `{rate, next_ms, interval_hours, mark}`: the contract's funding as Bybit estimates it now, for the same reader. `rate` is a fraction of the position's value, which longs pay to shorts while it is positive and shorts to longs while it is negative; `next_ms` the settlement it applies to; `interval_hours` `null` where Bybit does not say. 404 for a symbol Bybit does not list or settles no funding on. No MCP tool has it |
 | `POST /bots` | write | Add bot | `{name, exchange?, api_key, secret_key, overwrite?}` (`exchange` is `bybit`, the default, or `hyperliquid`, where `api_key` is the account address and `secret_key` an API wallet's private key; malformed credentials are a 400) → 201 `added`; 409 `already_exists` unless `overwrite: true` (then 200 `overwritten`: keys rotated, id and desired state kept) |
 | `GET /bots/{id}` | read | State | bot + observed runtime + `config` described (or `null`) + `image`: the live task's task definition, `repo:tag` (no registry host) and digest (or `null`) |
 | `DELETE /bots/{id}` | write | Delete API key | body `{confirm: "<id>"}`; drops the row, the config and the keys |
@@ -152,7 +153,7 @@ mirrors it rather than inventing behaviour; `GET /accounts` carries a balance
 up to five minutes old. One read on request has an
 infrastructure cost, not a code cost: the exchange keys are IP-whitelisted to
 the NAT's elastic IP, and `mcp_http` runs outside the VPC with no NAT egress,
-so no signed request of it is accepted (public market data, as `GET /market/klines` reads, needs no key). Doing it means moving the function into
+so no signed request of it is accepted (public market data, as `GET /market/*` reads, needs no key). Doing it means moving the function into
 the VPC behind the NAT, which is its own piece of work.
 
 Errors: `400 {error}` for the caller's own input (including the validation

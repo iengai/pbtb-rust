@@ -358,6 +358,7 @@ impl Harness {
                 Some(self.curves.clone()),
             )),
             get_klines_usecase: Arc::new(GetKlinesUseCase::new(self.klines.clone())),
+            get_funding_rate_usecase: Arc::new(GetFundingRateUseCase::new(self.klines.clone())),
             get_live_fills_usecase: Some(Arc::new(GetLiveFillsUseCase::new(
                 self.bots.clone(),
                 self.live_fills.clone(),

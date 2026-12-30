@@ -1,5 +1,5 @@
 import { type ComponentType, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AccountOrder, PaperAccount, PaperFill, PaperPosition } from "../api/types";
+import type { AccountOrder, FundingRate, PaperAccount, PaperFill, PaperPosition } from "../api/types";
 import type CandleChart from "../chart/CandleChart";
 import type { Level, Mark } from "../chart/CandleChart";
 import { fillMarks, ordersOf } from "../chart/coinMarks";
@@ -7,11 +7,12 @@ import { Cross } from "../components/icons";
 import { ErrorBanner, Loading } from "../components/ui";
 import { NoSuchMarket } from "../data/candleSource";
 import { INTERVALS, type Interval, type Source } from "../data/klines";
-import { bybitSymbol, priceAccount } from "../data/positions";
+import { bybitSymbol, fundingDue, priceAccount } from "../data/positions";
 import { useCandles } from "../data/useCandles";
+import { useFunding } from "../data/useFunding";
 import { useT } from "../i18n/locale";
 import { fillKind } from "./fillKind";
-import { STALE_MS, coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
+import { STALE_MS, coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
 
 // Kept from one coin to the next.
 let lastInterval: Interval = "15";
@@ -91,6 +92,27 @@ function Held({ position: p, last }: { position: PaperPosition; last: number | n
   );
 }
 
+function Funding({ funding: f, positions }: { funding: FundingRate; positions: PaperPosition[] }) {
+  const t = useT().bots.coinChart;
+  const due = fundingDue(positions, f);
+  return (
+    <div className="held">
+      <span>
+        {t.funding} <b>{fmtFunding(f.rate * 100)}%</b>
+        {f.interval_hours != null && ` ${t.every(f.interval_hours)}`}
+      </span>
+      <span>
+        {t.nextFunding} <b>{whenMinute(f.next_ms)}</b>
+      </span>
+      {positions.length > 0 && (
+        <span>
+          {t.fundingDue} <b className={`fill${pnlTone(due)}`}>{fmtPnl(due)}</b>
+        </span>
+      )}
+    </div>
+  );
+}
+
 function Orders({ orders, last }: { orders: AccountOrder[]; last: number | null }) {
   const t = useT().bots.coinChart;
   const f = useT().bots.paperFills;
@@ -147,6 +169,7 @@ export function CoinChart({
   const symbol = bybitSymbol(raw);
   const [interval, setLength] = useState<Interval>(lastInterval);
   const { candles, error, source, fellBack, setSource, older } = useCandles(symbol, interval);
+  const funding = useFunding(symbol, source);
   const { Chart, failed } = useChartCode();
   const box = useRef<HTMLElement>(null);
   // The coin pressed may be a long way down the list from here.
@@ -213,6 +236,7 @@ export function CoinChart({
       {positions.map((p) => (
         <Held key={p.position_side} position={p} last={last} />
       ))}
+      {funding && <Funding funding={funding} positions={positions} />}
       {error != null && !absent && <ErrorBanner error={error} />}
       <div className="frame">
         {absent ? (

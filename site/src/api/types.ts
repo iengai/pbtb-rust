@@ -168,6 +168,16 @@ export type PaperPosition = {
   entry_price: number;
 };
 
+/** A contract's funding as the exchange estimates it now. */
+export type FundingRate = {
+  /** A fraction of the position's value: longs pay it to shorts while positive, shorts to longs while negative. */
+  rate: number;
+  next_ms: number;
+  /** Hours between two settlements; null where the exchange does not say. */
+  interval_hours: number | null;
+  mark: number;
+};
+
 /** An order of an account that waits for its price. */
 export type AccountOrder = {
   symbol: string;

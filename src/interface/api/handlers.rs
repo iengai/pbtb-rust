@@ -337,6 +337,27 @@ impl Handlers<'_> {
         }))
     }
 
+    /// A contract's funding now, asked for where [`Self::klines`] is.
+    pub async fn funding(&self, query: Option<&str>) -> ApiResult {
+        require(self.principal, READ)?;
+        let symbol = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+            .find_map(|(k, v)| (k == "symbol").then_some(v))
+            .ok_or_else(|| ApiError::BadRequest("invalid symbol".into()))?;
+        let f = self
+            .deps
+            .get_funding_rate_usecase
+            .execute(&symbol)
+            .await
+            .map_err(|e| ApiError::from_domain("reading the funding rate", e))?
+            .ok_or(ApiError::NotFound)?;
+        Self::ok(json!({
+            "rate": f.rate,
+            "next_ms": f.next_ms,
+            "interval_hours": f.interval_hours,
+            "mark": f.mark,
+        }))
+    }
+
     /// What the console keeps at the top of every page until it is confirmed.
     pub async fn alerts(&self) -> ApiResult {
         require(self.principal, READ)?;
