@@ -34,12 +34,12 @@ variable "config_bucket_name" {
 
 variable "candle_bucket_name" {
   type        = string
-  description = "Private bucket the day objects are written to"
+  description = "Private market-data bucket: the candle day objects and the turnover table are written to it, the market recorder's tickers read from it"
 }
 
 variable "candle_bucket_arn" {
   type        = string
-  description = "ARN of the candle bucket"
+  description = "ARN of the market-data bucket"
 }
 
 variable "candle_key_prefix" {

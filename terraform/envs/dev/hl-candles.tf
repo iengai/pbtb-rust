@@ -2,8 +2,10 @@
 # outside the VPC stores each coin's UTC day in a private bucket, which the lab
 # syncs (scripts/hl_candles_pull.py). Hyperliquid serves only its latest 5000
 # candles, so a day not stored within ~3 days is gone. The bucket also holds
-# the market recorder's `live/` objects (market-recorder.tf). Kept in its own file so
-# a scoped `-target` apply never sweeps in the NAT instance / ECS ASG.
+# the market recorder's `live/` objects (market-recorder.tf), and the same
+# Lambda run writes `derived/bybit/turnover_14d.json` from the recorder's
+# tickers. Kept in its own file so a scoped `-target` apply never sweeps in the
+# NAT instance / ECS ASG.
 #
 # First apply (the bootstrap must be built first,
 # target/lambda/hl_candle_collector/bootstrap):
