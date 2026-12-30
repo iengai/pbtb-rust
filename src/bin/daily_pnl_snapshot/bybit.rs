@@ -15,7 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use pbtb_rust::config::bybit::BybitConfig;
 use pbtb_rust::domain::paperfill::{FUNDING, LIQUIDATION};
-use pbtb_rust::infra::livefillstore::{LiveAccount, LiveFillRow, LivePosition, order_reason};
+use pbtb_rust::infra::livefillstore::{
+    LiveAccount, LiveFillRow, LiveOrder, LivePosition, order_reason,
+};
 
 use crate::model::LedgerEntry;
 
@@ -374,6 +376,7 @@ pub async fn fetch_account(
         read_ms,
         balance: wallet_balance(&wallet)?,
         positions: Vec::new(),
+        orders: None,
     };
     let mut cursor = String::new();
     loop {
@@ -391,6 +394,103 @@ pub async fn fetch_account(
         }
         if last {
             return Ok(account);
+        }
+        cursor = page.next_page_cursor;
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrderResult {
+    list: Vec<OrderRow>,
+    #[serde(default, deserialize_with = "de_null_string")]
+    next_page_cursor: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct OrderRow {
+    symbol: String,
+    side: String,
+    #[serde(deserialize_with = "de_null_string")]
+    price: String,
+    #[serde(deserialize_with = "de_null_string")]
+    trigger_price: String,
+    #[serde(deserialize_with = "de_null_string")]
+    order_status: String,
+    #[serde(deserialize_with = "de_null_string")]
+    stop_order_type: String,
+    #[serde(deserialize_with = "de_null_string")]
+    leaves_qty: String,
+    #[serde(deserialize_with = "de_null_string")]
+    qty: String,
+    #[serde(deserialize_with = "de_null_string")]
+    order_link_id: String,
+    /// 1 the long side of a hedge-mode position, 2 the short one, 0 one-way.
+    position_idx: u8,
+    reduce_only: bool,
+}
+
+/// An order waiting for its price; `None` for one that names no price.
+fn waiting_order(row: OrderRow) -> Option<LiveOrder> {
+    let conditional = row.order_status == "Untriggered";
+    let price = if conditional {
+        &row.trigger_price
+    } else {
+        &row.price
+    };
+    let price: f64 = price.parse().ok().filter(|p| *p > 0.0)?;
+    let size = |qty: &str| qty.parse::<f64>().ok().filter(|q| *q > 0.0);
+    let buy = row.side == "Buy";
+    let long = match row.position_idx {
+        1 => true,
+        2 => false,
+        // A reducing order trades against its position.
+        _ => buy != row.reduce_only,
+    };
+    // One with no bot's client id is named by what Bybit says it does.
+    let reason = match (
+        order_reason(&row.order_link_id),
+        row.stop_order_type.as_str(),
+    ) {
+        (r, "TakeProfit" | "PartialTakeProfit") if r == "unknown" => "take_profit".to_string(),
+        (r, "StopLoss" | "PartialStopLoss") if r == "unknown" => "stop_loss".to_string(),
+        (r, _) => r,
+    };
+    Some(LiveOrder {
+        symbol: row.symbol,
+        side: if buy { "buy" } else { "sell" }.to_string(),
+        position_side: if long { "long" } else { "short" }.to_string(),
+        // Both are zero on an order that closes the whole position.
+        qty: size(&row.leaves_qty).or(size(&row.qty)).unwrap_or(0.0),
+        price,
+        conditional,
+        reason,
+    })
+}
+
+/// The account's waiting settlement-coin orders, conditional ones included.
+pub async fn fetch_orders(
+    http: &reqwest::Client,
+    cfg: &BybitConfig,
+    api_key: &str,
+    secret: &str,
+) -> Result<Vec<LiveOrder>> {
+    let mut orders = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let mut query = format!("category=linear&settleCoin={}&limit=50", cfg.settle_coin);
+        if !cursor.is_empty() {
+            query.push_str(&format!("&cursor={cursor}"));
+        }
+        let page: OrderResult =
+            signed_get(http, cfg, api_key, secret, "/v5/order/realtime", &query)
+                .await
+                .context("fetch orders")?;
+        let last = page.list.is_empty() || page.next_page_cursor.is_empty();
+        orders.extend(page.list.into_iter().filter_map(waiting_order));
+        if last {
+            return Ok(orders);
         }
         cursor = page.next_page_cursor;
     }
@@ -492,6 +592,48 @@ mod tests {
         assert_eq!((short.qty, short.entry_price), (3.0, 101.5));
         assert_eq!(open_position(row("", "0", "0")).unwrap(), None);
         assert!(open_position(row("Buy", "3", "")).is_err());
+    }
+
+    #[test]
+    fn a_waiting_order_carries_the_price_it_waits_for() {
+        let order = |over: Value| {
+            let mut row = json!({
+                "symbol": "REDUSDT", "side": "Buy", "price": "0.12", "triggerPrice": "",
+                "orderStatus": "New", "stopOrderType": "", "leavesQty": "100",
+                "orderLinkId": "pbtb1-p1-1", "positionIdx": 2, "reduceOnly": true,
+            });
+            for (k, v) in over.as_object().unwrap() {
+                row[k] = v.clone();
+            }
+            waiting_order(serde_json::from_value(row).unwrap())
+        };
+        let tp = order(json!({})).unwrap();
+        assert_eq!(
+            (tp.price, tp.qty, tp.conditional),
+            (0.12, 100.0, false),
+            "a limit order rests at its price"
+        );
+        assert_eq!(
+            (tp.position_side.as_str(), tp.reason.as_str()),
+            ("short", "take_profit")
+        );
+        let stop = json!({"price": "0", "triggerPrice": "0.27", "orderStatus": "Untriggered",
+            "stopOrderType": "StopLoss", "orderLinkId": "", "positionIdx": 0});
+        let stop = order(stop).unwrap();
+        assert_eq!((stop.price, stop.conditional), (0.27, true));
+        assert_eq!(
+            (stop.position_side.as_str(), stop.reason.as_str()),
+            ("short", "stop_loss")
+        );
+        let sized = |leaves: &str, qty: &str| {
+            let row = json!({"leavesQty": leaves, "qty": qty});
+            order(row).unwrap().qty
+        };
+        assert_eq!(sized("0", "7"), 7.0, "nothing left to fill is no size");
+        assert_eq!(sized("0", "0"), 0.0, "the whole position");
+        let opening = order(json!({"positionIdx": 0, "reduceOnly": false})).unwrap();
+        assert_eq!(opening.position_side, "long");
+        assert_eq!(order(json!({"price": "0"})), None);
     }
 
     fn read(over: Value) -> Option<LiveFillRow> {

@@ -2,6 +2,7 @@
 //! case, and renders the outcome; the edge in `mod.rs` owns authentication,
 //! routing and error rendering.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use futures_util::stream::{self, StreamExt};
@@ -15,6 +16,7 @@ use crate::domain::configtemplate::Audience;
 use crate::domain::engine::Runtime;
 use crate::domain::exchange::Exchange;
 use crate::domain::identity::{LINK_TICKET_TTL, PROVIDER_TELEGRAM};
+use crate::domain::kline::{KlineInterval, KlineQuery, MAX_KLINES};
 use crate::domain::user::Role;
 use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
@@ -295,6 +297,43 @@ impl Handlers<'_> {
             .map_err(|e| ApiError::from_domain("reading the accounts", e))?;
         Self::ok(json!({
             "accounts": accounts.iter().map(describe::bot_account).collect::<Vec<_>>()
+        }))
+    }
+
+    /// A contract's candles, for a console that cannot reach the exchange or
+    /// whose reader picks the server. `end` and `limit` are optional.
+    pub async fn klines(&self, query: Option<&str>) -> ApiResult {
+        require(self.principal, READ)?;
+        let params: HashMap<_, _> =
+            form_urlencoded::parse(query.unwrap_or_default().as_bytes()).collect();
+        let bad = |name: &str| ApiError::BadRequest(format!("invalid {name}"));
+        let interval = params
+            .get("interval")
+            .and_then(|i| KlineInterval::parse(i))
+            .ok_or_else(|| bad("interval"))?;
+        let end_ms = params.get("end").map(|v| v.parse()).transpose();
+        let limit = params.get("limit").map(|v| v.parse()).transpose();
+        let query = KlineQuery {
+            symbol: params
+                .get("symbol")
+                .ok_or_else(|| bad("symbol"))?
+                .to_string(),
+            interval,
+            end_ms: end_ms.map_err(|_| bad("end"))?,
+            limit: limit.map_err(|_| bad("limit"))?.unwrap_or(MAX_KLINES),
+        };
+        let klines = self
+            .deps
+            .get_klines_usecase
+            .execute(query)
+            .await
+            .map_err(|e| ApiError::from_domain("reading the candles", e))?
+            .ok_or(ApiError::NotFound)?;
+        Self::ok(json!({
+            "klines": klines
+                .iter()
+                .map(|k| json!([k.start_ms, k.open, k.high, k.low, k.close, k.volume]))
+                .collect::<Vec<_>>(),
         }))
     }
 
@@ -812,8 +851,8 @@ impl Handlers<'_> {
         }
     }
 
-    /// A paper bot's simulated balance and open positions. The page prices
-    /// them itself: the runtimes save no market price. A bot on a real key
+    /// A paper bot's simulated balance, open positions and waiting orders.
+    /// The page prices the positions itself: the runtimes save no market price. A bot on a real key
     /// answers 409 `not_paper`.
     pub async fn paper_account(&self, bot_id: &str) -> ApiResult {
         require(self.principal, READ)?;

@@ -121,6 +121,8 @@ pub struct PaperAccount {
     #[serde(skip)]
     pub starting_balance: Option<f64>,
     pub positions: Vec<PaperPosition>,
+    /// The orders waiting to fill; `None` where they were not read.
+    pub orders: Option<Vec<AccountOrder>>,
     /// The runtime that keeps it, as in [`PaperFill::source`].
     pub source: &'static str,
 }
@@ -148,8 +150,27 @@ pub struct PaperPosition {
     pub entry_price: f64,
 }
 
+/// One order of a [`PaperAccount`] that waits for its price.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AccountOrder {
+    pub symbol: String,
+    /// `buy` or `sell`.
+    pub side: String,
+    /// The position it opens, adds to or closes: `long` or `short`.
+    pub position_side: String,
+    /// What is left to fill, in the base coin; zero where the exchange closes
+    /// the whole position whatever its size.
+    pub qty: f64,
+    /// The limit price, or of a conditional order the price that triggers it.
+    pub price: f64,
+    /// Whether it waits for a trigger instead of resting in the book.
+    pub conditional: bool,
+    /// Why it was placed, as in [`PaperFill::reason`].
+    pub reason: String,
+}
+
 /// Read access to what a paper bot's simulated account has recorded (its
-/// fills, balance and open positions), keyed by tenant and bot.
+/// fills, balance, open positions and orders), keyed by tenant and bot.
 #[async_trait]
 pub trait PaperFillRepository: Send + Sync {
     /// Every recorded fill and funding settlement, oldest first. Empty when the bot has not traded.

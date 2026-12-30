@@ -38,7 +38,10 @@ const BUDGET_MS: i64 = 120_000;
 
 /// How long one account's holdings may take: an exchange that stops answering
 /// must not cost the others theirs, nor any account its trades.
-const HOLDINGS_TIMEOUT: Duration = Duration::from_secs(10);
+const HOLDINGS_TIMEOUT: Duration = Duration::from_secs(14);
+
+/// The part of it the waiting orders may take.
+const ORDERS_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// How long one account's curve may take, so that a run started just inside its
 /// budget still ends before the rule fires again. A first curve, over the whole
@@ -148,8 +151,9 @@ pub async fn run(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// Read the account's balance and open positions. A failed read leaves the
-/// last ones, which carry their own time.
+/// Read the account's balance, open positions and waiting orders. A failed
+/// read leaves the last ones, which carry their own time; one of the orders
+/// alone costs only them.
 async fn record_account(state: &AppState, store: &S3LiveFillStore, bot: &Bot) -> Result<()> {
     let Some(creds) = state
         .api_keys
@@ -159,8 +163,19 @@ async fn record_account(state: &AppState, store: &S3LiveFillStore, bot: &Bot) ->
     else {
         return Ok(());
     };
-    let account =
-        bybit::fetch_account(&state.http, &state.configs.bybit, &creds.key, &creds.secret).await?;
+    let (http, cfg) = (&state.http, &state.configs.bybit);
+    let mut account = bybit::fetch_account(http, cfg, &creds.key, &creds.secret).await?;
+    let orders = tokio::time::timeout(
+        ORDERS_TIMEOUT,
+        bybit::fetch_orders(http, cfg, &creds.key, &creds.secret),
+    );
+    account.orders = match orders.await.context("timed out").flatten() {
+        Ok(orders) => Some(orders),
+        Err(e) => {
+            tracing::warn!(bot_id = %bot.id, "reading the waiting orders failed: {e:#}");
+            None
+        }
+    };
     store
         .put_account(&bot.user_id, &bot.id, &account)
         .await

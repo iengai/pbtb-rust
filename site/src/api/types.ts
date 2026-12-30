@@ -168,12 +168,28 @@ export type PaperPosition = {
   entry_price: number;
 };
 
+/** An order of an account that waits for its price. */
+export type AccountOrder = {
+  symbol: string;
+  side: "buy" | "sell" | string;
+  position_side: "long" | "short" | string;
+  /** Zero where the exchange closes the whole position whatever its size. */
+  qty: number;
+  /** The limit price, or of a conditional order the price that triggers it. */
+  price: number;
+  conditional: boolean;
+  /** As in `PaperFill.reason`. */
+  reason: string;
+};
+
 /** A bot's account: a paper one as its runtime last saved it (`GET /bots/{id}/paper-account`), a real one as the collector last read it (`GET /accounts` alone). It holds no market price. */
 export type PaperAccount = {
   saved_ms: number;
   /** Starting balance plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid; of a real account, its equity less the open PnL. */
   balance: number;
   positions: PaperPosition[];
+  /** Null where the last read missed them, absent from an API that predates them. */
+  orders?: AccountOrder[] | null;
   source: string;
 };
 

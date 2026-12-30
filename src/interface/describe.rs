@@ -239,8 +239,8 @@ pub(crate) fn live_fills(bot_id: &str, history: Option<&LiveHistory>, start: Tot
     })
 }
 
-/// A paper bot's simulated account: its balance and open positions, without
-/// a market price. `account` is `null` before the first run saves one.
+/// A paper bot's simulated account: its balance, open positions and
+/// waiting orders, without a market price. `account` is `null` before the first run saves one.
 pub(crate) fn paper_account(bot_id: &str, account: Option<&PaperAccount>) -> Value {
     json!({ "bot_id": bot_id, "account": account })
 }

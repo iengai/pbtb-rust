@@ -4,7 +4,7 @@
 
 import { saveSession } from "../auth/oauth";
 import { api, ApiError } from "./client";
-import type { Alert, BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
+import type { AccountOrder, Alert, BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 import type { TemplateBacktest } from "../data/static";
 
@@ -282,6 +282,41 @@ const settle = (b: BotDetail, phase: Phase, ms: number) =>
     b.observed_at = now();
   }, ms);
 
+/** Made-up candles, the same on every read: the newest `limit` up to `end`, or up to now. */
+function fakeKlines(symbol: string, interval: string, limit: number, end = Date.now()) {
+  const base = { BTCUSDT: 87123.4, ETHUSDT: 2960.15, SOLUSDT: 124.38, "1000PEPEUSDT": 0.0040213 }[symbol];
+  if (!base) return null;
+  const step = (interval === "D" ? 1440 : Number(interval)) * 60_000;
+  const price = (i: number) => Number((base * (1 + 0.03 * Math.sin(i / 19) + 0.012 * Math.sin(i / 5.3) + 0.004 * Math.sin(i * 2.1))).toPrecision(6));
+  const newest = Math.floor(end / step);
+  return Array.from({ length: limit }, (_, k) => {
+    const i = newest - limit + 1 + k;
+    const [open, close] = [price(i), price(i + 1)];
+    const wick = base * 0.003 * Math.abs(Math.sin(i * 1.7));
+    const at = (v: number) => Number(v.toPrecision(6));
+    return [i * step, open, at(Math.max(open, close) + wick), at(Math.min(open, close) - wick), close, 1000 + 900 * Math.sin(i * 0.9)];
+  });
+}
+
+/** What a long bot has waiting: two take-profits, an add, and a stop far below. */
+function fakeOrders(symbol: string, entry: number, qty: number): AccountOrder[] {
+  const order = (reason: string, side: string, times: number, conditional = false): AccountOrder => ({
+    symbol,
+    side,
+    position_side: "long",
+    qty: conditional ? qty : qty / 2,
+    price: Number((entry * times).toPrecision(5)),
+    conditional,
+    reason,
+  });
+  return [
+    order("take_profit", "sell", 1.04),
+    order("take_profit", "sell", 1.07),
+    order("add", "buy", 0.98),
+    order("stop_loss", "sell", 0.6, true),
+  ];
+}
+
 function fakeFills(id: string) {
   const coins: [string, number][] = [["BTC", 87123.4], ["ETH", 2960.15], ["SOL", 124.38], ["1000PEPE", 0.0040213]];
   const longCloses = ["close_grid_long", "close_trailing_long", "close_unstuck_long", "stop_loss"];
@@ -370,6 +405,7 @@ export function installMock(): void {
                           { symbol: "SOLUSDT", position_side: "long", qty: 3.2 + i, entry_price: 121.07 },
                           { symbol: "BTCUSDT", position_side: i === 2 ? "long" : "short", qty: 0.004, entry_price: 87650.2 },
                         ],
+                  orders: i === 3 ? null : fakeOrders("SOLUSDT", 121.07, 3.2 + i),
                   source: b.paper ? "rs" : "bybit",
                 },
           realized:
@@ -538,9 +574,14 @@ export function installMock(): void {
             { symbol: "SOL/USDT:USDT", position_side: "long", qty: 3.2, entry_price: 121.07 },
             { symbol: "1000PEPE/USDT:USDT", position_side: "short", qty: 41000, entry_price: 0.0040213 },
           ],
+          orders: fakeOrders("SOL/USDT:USDT", 121.07, 3.2),
           source: "rs",
         },
       });
+    },
+    klines: (symbol: string, interval: string, limit: number, end?: number) => {
+      const klines = fakeKlines(symbol, interval, limit, end);
+      return klines ? delay({ klines }) : Promise.reject(new ApiError(404, { error: "not found" }, "not found"));
     },
     alerts: () => delay({ alerts: [...alerts] }),
     confirmAlert: (id: string) => {

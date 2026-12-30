@@ -1,7 +1,7 @@
 use crate::domain::error::DomainError;
 use crate::domain::paperfill::{
-    ClosedPaperAccount, FUNDING, LIQUIDATION, PaperAccount, PaperFill, PaperFillRepository,
-    PaperPosition,
+    AccountOrder, ClosedPaperAccount, FUNDING, LIQUIDATION, PaperAccount, PaperFill,
+    PaperFillRepository, PaperPosition,
 };
 use crate::infra::aws_error::{repo_err, sdk_err};
 use async_trait::async_trait;
@@ -223,6 +223,8 @@ struct PassivbotAccount {
     starting_balance: Option<f64>,
     #[serde(default)]
     positions: Vec<PassivbotPosition>,
+    #[serde(default)]
+    open_orders: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -232,6 +234,25 @@ struct PassivbotPosition {
     pside: String,
     size: f64,
     entry_price: f64,
+}
+
+/// A resting order of either passivbot runtime: the runner's `PaperOrder`, or
+/// a ccxt order of the Python one. `None` for one without its figures.
+fn passivbot_order(o: &Value) -> Option<AccountOrder> {
+    let text = |keys: &[&str]| keys.iter().find_map(|k| o[*k].as_str());
+    let number = |keys: &[&str]| keys.iter().find_map(|k| o[*k].as_f64());
+    Some(AccountOrder {
+        symbol: text(&["symbol"])?.to_string(),
+        side: text(&["side"])?.to_lowercase(),
+        position_side: text(&["pside", "position_side"])
+            .or_else(|| o["info"]["positionSide"].as_str())
+            .unwrap_or("")
+            .to_lowercase(),
+        qty: number(&["qty", "remaining", "amount"])?.abs(),
+        price: number(&["price"])?,
+        conditional: false,
+        reason: order_type(text(&["client_id", "clientOrderId"]).unwrap_or("")),
+    })
 }
 
 fn parse_passivbot_account(
@@ -255,6 +276,13 @@ fn parse_passivbot_account(
                 entry_price: p.entry_price,
             })
             .collect(),
+        orders: Some(
+            state
+                .open_orders
+                .iter()
+                .filter_map(passivbot_order)
+                .collect(),
+        ),
         source,
     })
 }
@@ -264,6 +292,47 @@ struct EngineState {
     #[serde(default)]
     starting_balance: Option<f64>,
     account: EngineHoldings,
+    #[serde(default)]
+    resting: Vec<EngineOrder>,
+}
+
+/// The engine's `Order`: `side` is the position side, `order_side` the order's.
+#[derive(Deserialize)]
+struct EngineOrder {
+    symbol: String,
+    side: String,
+    order_side: String,
+    qty: f64,
+    kind: EngineOrderKind,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum EngineOrderKind {
+    Market,
+    Limit { price: f64 },
+    Stop { trigger: f64 },
+}
+
+impl EngineOrder {
+    /// `None` for a market order, which waits for no price.
+    fn waiting(self) -> Option<AccountOrder> {
+        let (price, conditional) = match self.kind {
+            EngineOrderKind::Market => return None,
+            EngineOrderKind::Limit { price } => (price, false),
+            EngineOrderKind::Stop { trigger } => (trigger, true),
+        };
+        Some(AccountOrder {
+            symbol: self.symbol,
+            side: self.order_side,
+            position_side: self.side,
+            qty: self.qty.abs(),
+            price,
+            conditional,
+            reason: self.reason,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -296,6 +365,13 @@ fn parse_engine_account(text: &[u8], saved_ms: i64) -> Result<PaperAccount, serd
                 entry_price: p.avg_price,
             })
             .collect(),
+        orders: Some(
+            state
+                .resting
+                .into_iter()
+                .filter_map(EngineOrder::waiting)
+                .collect(),
+        ),
         source: "pbtb1",
     })
 }
@@ -716,7 +792,10 @@ mod tests {
     fn an_engine_account_reads_its_positions_by_symbol() {
         let text = br#"{"starting_balance":300.0,"started_ms":1,"account":{"balance":310.0,
             "positions":{"HYPEUSDT":{"side":"short","qty":2.0,"avg_price":60.0,"legs":2}},
-            "last_exit_ms":{},"opened_per_day":{}},"resting":[]}"#;
+            "last_exit_ms":{},"opened_per_day":{}},"resting":[
+            {"symbol":"HYPEUSDT","side":"short","order_side":"buy","qty":1.0,"kind":{"type":"limit","price":57.0},"reduce_only":true,"reason":"take_profit"},
+            {"symbol":"HYPEUSDT","side":"short","order_side":"buy","qty":2.0,"kind":{"type":"stop","trigger":80.0},"reduce_only":true,"reason":"stop_loss"},
+            {"symbol":"HYPEUSDT","side":"short","order_side":"buy","qty":2.0,"kind":{"type":"market"},"reduce_only":true,"reason":"time_exit"}]}"#;
         let a = parse_engine_account(text, 9).unwrap();
         assert_eq!((a.saved_ms, a.balance, a.source), (9, 310.0, "pbtb1"));
         assert_eq!(a.starting_balance, Some(300.0));
@@ -729,6 +808,36 @@ mod tests {
                 entry_price: 60.0,
             }]
         );
+        let orders = a.orders.unwrap();
+        assert_eq!(orders.len(), 2, "a market order waits for no price");
+        assert_eq!((orders[0].price, orders[0].conditional), (57.0, false));
+        assert_eq!((orders[1].price, orders[1].conditional), (80.0, true));
+        assert_eq!(orders[1].side, "buy");
+        assert_eq!(orders[1].position_side, "short");
+        assert_eq!(orders[1].reason, "stop_loss");
+    }
+
+    #[test]
+    fn a_resting_order_reads_from_either_passivbot_runtime() {
+        let rs = br#"{"balance_total":1.0,"open_orders":[{"id":"7","client_id":"0x0007aa",
+            "symbol":"BTC/USDT:USDT","side":"sell","pside":"long","qty":0.01,"price":101000.0,
+            "reduce_only":true,"created_ms":1}]}"#;
+        let py = br#"{"balance_total":1.0,"open_orders":[{"id":"7","clientOrderId":"0x0004aa",
+            "symbol":"BTC/USDT:USDT","side":"buy","position_side":"long","amount":0.02,
+            "remaining":0.01,"price":99000.0},{"id":"8","symbol":"broken"}]}"#;
+        let a = parse_passivbot_account(rs, 1, "rs")
+            .unwrap()
+            .orders
+            .unwrap();
+        assert_eq!((a[0].qty, a[0].price), (0.01, 101_000.0));
+        assert_eq!(a[0].reason, "close_grid_long");
+        let b = parse_passivbot_account(py, 1, "py")
+            .unwrap()
+            .orders
+            .unwrap();
+        assert_eq!(b.len(), 1, "one without its figures is left out");
+        assert_eq!((b[0].qty, b[0].side.as_str()), (0.01, "buy"));
+        assert_eq!(b[0].reason, "entry_grid_normal_long");
     }
 
     #[test]

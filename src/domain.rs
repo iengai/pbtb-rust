@@ -11,6 +11,7 @@ pub mod entitlement;
 pub mod error;
 pub mod exchange;
 pub mod identity;
+pub mod kline;
 pub mod livefill;
 pub mod markettrend;
 pub mod messenger;
@@ -34,11 +35,12 @@ pub use engine::{EngineLine, EngineVersion, Runtime};
 pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };
+pub use kline::{Kline, KlineInterval, KlineQuery, KlineRepository};
 pub use livefill::{LiveFillRepository, LiveHistory};
 pub use markettrend::{MarketTrend, MarketTrendRepository};
 pub use messenger::UserMessenger;
 pub use paperfill::{
-    ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository, PaperPosition,
+    AccountOrder, ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository, PaperPosition,
 };
 pub use returncurve::ReturnCurveRepository;
 pub use runtime::{BotRuntimeRepository, RuntimePhase, StartLockRepository};

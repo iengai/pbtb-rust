@@ -15,6 +15,7 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
+use pbtb_rust::domain::kline::{Kline, KlineQuery, KlineRepository};
 use pbtb_rust::domain::livefill::{LiveFillRepository, LiveHistory, PeriodTotals};
 use pbtb_rust::domain::markettrend::{MarketTrend, MarketTrendRepository};
 use pbtb_rust::domain::paperfill::{
@@ -247,6 +248,21 @@ pub struct InMemoryMarketTrend(pub Mutex<Option<MarketTrend>>);
 impl MarketTrendRepository for InMemoryMarketTrend {
     async fn latest(&self) -> Result<Option<MarketTrend>, DomainError> {
         Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+/// Candles by symbol, and every query the exchange was asked.
+#[derive(Default)]
+pub struct InMemoryKlines {
+    pub listed: Mutex<HashMap<String, Vec<Kline>>>,
+    pub asked: Mutex<Vec<KlineQuery>>,
+}
+
+#[async_trait]
+impl KlineRepository for InMemoryKlines {
+    async fn klines(&self, query: &KlineQuery) -> Result<Option<Vec<Kline>>, DomainError> {
+        self.asked.lock().unwrap().push(query.clone());
+        Ok(self.listed.lock().unwrap().get(&query.symbol).cloned())
     }
 }
 
