@@ -248,8 +248,9 @@ pub struct SpikeEntry {
 
 /// Refuses a jump on a perpetual that trades well under its index while its
 /// open interest rises: the price at the trigger at least
-/// `max_index_discount` (a fraction) under the index price last seen before
-/// the trigger's minute, and, with `min_oi_rise_30m`, the open
+/// `max_index_discount` (a fraction) under the index price `index` names
+/// (last seen before the trigger's minute, or of the trigger's own
+/// snapshot), and, with `min_oi_rise_30m`, the open
 /// interest at the trigger's 5-minute boundary at least that fraction above
 /// its value 30 minutes earlier. An open-interest boundary the bot did not
 /// see is read from the exchange's history before the jump comes due; a
@@ -259,10 +260,29 @@ pub struct SpikeEntry {
 #[serde(deny_unknown_fields)]
 pub struct SqueezeGuard {
     pub max_index_discount: f64,
+    #[serde(default, skip_serializing_if = "SqueezeIndex::is_before_minute")]
+    pub index: SqueezeIndex,
     #[serde(default)]
     pub min_oi_rise_30m: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<SqueezeRelease>,
+}
+
+/// Which index price `squeeze_guard` holds the trigger's price against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqueezeIndex {
+    /// The one last seen before the trigger's minute.
+    #[default]
+    BeforeMinute,
+    /// The one in the trigger's own ticker snapshot.
+    Snapshot,
+}
+
+impl SqueezeIndex {
+    fn is_before_minute(&self) -> bool {
+        *self == Self::BeforeMinute
+    }
 }
 
 /// Defers a flagged jump instead of refusing it: the symbol opens at the
@@ -1343,6 +1363,24 @@ mod tests {
             plain.entry.spike.as_mut().unwrap().min_turnover_14d = Some(bad);
             assert!(plain.validate().is_err());
         }
+    }
+
+    #[test]
+    fn a_squeeze_guards_index_defaults_to_before_the_minute_and_is_written_only_when_set() {
+        let guard = |v: serde_json::Value| serde_json::from_value::<SqueezeGuard>(v);
+        let plain = guard(serde_json::json!({ "max_index_discount": 0.05 })).unwrap();
+        assert_eq!(plain.index, SqueezeIndex::BeforeMinute);
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"max_index_discount":0.05,"min_oi_rise_30m":null}"#
+        );
+        let doc = serde_json::json!({
+            "max_index_discount": 0.05, "index": "snapshot", "min_oi_rise_30m": 0.1
+        });
+        let set = guard(doc.clone()).unwrap();
+        assert_eq!(set.index, SqueezeIndex::Snapshot);
+        assert_eq!(serde_json::to_value(set).unwrap(), doc);
+        assert!(guard(serde_json::json!({ "max_index_discount": 0.05, "index": "mark" })).is_err());
     }
 
     fn sessions(per_day: f64, hour_weights: Vec<f64>) -> Sessions {

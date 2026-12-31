@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::market::{DAY_MS, HOUR_MS as HOUR, Ms};
-use crate::domain::strategy::{CirculatingRatio, SpikeEntry, SqueezeGuard};
+use crate::domain::strategy::{CirculatingRatio, SpikeEntry, SqueezeGuard, SqueezeIndex};
 
 /// One symbol's last price and its change over the last 24 hours (a
 /// fraction), as the exchange's ticker states them, with the best bid and
@@ -481,7 +481,8 @@ pub struct SqueezeMarks {
 }
 
 /// The index discounts and open-interest rises at a trigger, logged with
-/// every jump; `squeeze_guard` judges only `discount` and `oi_rise_30m`.
+/// every jump; `squeeze_guard` judges only `oi_rise_30m` and the discount its
+/// `index` names: `discount` (`before_minute`) or `discount_now` (`snapshot`).
 /// `None` where the value is missing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SqueezeRead {
@@ -696,11 +697,15 @@ impl SqueezeMarks {
     }
 }
 
-/// Whether `squeeze_guard` flags a trigger: a discount at or past
-/// `max_index_discount` and, when set, an open-interest rise at or past
+/// Whether `squeeze_guard` flags a trigger: the discount its `index` names
+/// at or past `max_index_discount` and, when set, an open-interest rise at or past
 /// `min_oi_rise_30m`. A missing value does not flag.
 pub fn squeeze_flagged(g: &SqueezeGuard, r: &SqueezeRead) -> bool {
-    r.discount.is_some_and(|d| d <= -g.max_index_discount)
+    let discount = match g.index {
+        SqueezeIndex::BeforeMinute => r.discount,
+        SqueezeIndex::Snapshot => r.discount_now,
+    };
+    discount.is_some_and(|d| d <= -g.max_index_discount)
         && g.min_oi_rise_30m
             .is_none_or(|m| r.oi_rise_30m.is_some_and(|x| x >= m))
 }
@@ -1232,6 +1237,7 @@ mod tests {
     fn the_guard_flags_a_deep_discount_with_rising_oi_and_nothing_missing() {
         let g = SqueezeGuard {
             max_index_discount: 0.01,
+            index: SqueezeIndex::BeforeMinute,
             min_oi_rise_30m: Some(0.03),
             release: None,
         };
@@ -1250,5 +1256,62 @@ mod tests {
             ..g
         };
         assert!(squeeze_flagged(&discount_only, &r(Some(-0.02), None)));
+    }
+
+    #[test]
+    fn the_guard_judges_only_the_discount_its_index_names() {
+        let before = SqueezeGuard {
+            max_index_discount: 0.05,
+            index: SqueezeIndex::BeforeMinute,
+            min_oi_rise_30m: Some(0.1),
+            release: None,
+        };
+        let snapshot = SqueezeGuard {
+            index: SqueezeIndex::Snapshot,
+            ..before
+        };
+        let r = |discount: Option<f64>, discount_now: Option<f64>, oi: Option<f64>| SqueezeRead {
+            discount,
+            discount_now,
+            oi_rise_30m: oi,
+            ..SqueezeRead::default()
+        };
+        for now in [-0.05, -0.2] {
+            let read = r(Some(-0.049), Some(now), Some(0.1));
+            assert!(squeeze_flagged(&snapshot, &read));
+            assert!(!squeeze_flagged(&before, &read));
+        }
+        let short = r(Some(-0.049), Some(-0.049), Some(0.1));
+        assert!(!squeeze_flagged(&snapshot, &short));
+        assert!(!squeeze_flagged(&before, &short));
+        // The other index's discount never stands in for a missing one.
+        assert!(!squeeze_flagged(&snapshot, &r(Some(-0.2), None, Some(0.1))));
+        assert!(!squeeze_flagged(&before, &r(None, Some(-0.2), Some(0.1))));
+        // The rise gates under `snapshot` too.
+        for oi in [Some(0.09), None] {
+            assert!(!squeeze_flagged(&snapshot, &r(None, Some(-0.2), oi)));
+        }
+    }
+
+    #[test]
+    fn a_snapshot_without_an_index_price_does_not_flag_under_snapshot() {
+        let g = SqueezeGuard {
+            max_index_discount: 0.05,
+            index: SqueezeIndex::Snapshot,
+            min_oi_rise_30m: None,
+            release: None,
+        };
+        let mut m = SqueezeMarks::default();
+        m.observe(57_000, &tk(1.0, Some(1.0), None));
+        // An index price inside the minute is what makes `discount` known.
+        m.observe(60_000, &tk(1.0, Some(1.0), None));
+        for index in [None, Some(0.0)] {
+            let t = tk(0.8, index, None);
+            m.observe(61_000, &t);
+            let r = m.read("A", 61_000, &t["A"]);
+            assert!((r.discount.unwrap() - (0.8 - 1.0)).abs() < 1e-12);
+            assert_eq!(r.discount_now, None);
+            assert!(!squeeze_flagged(&g, &r));
+        }
     }
 }

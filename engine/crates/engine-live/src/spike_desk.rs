@@ -10,7 +10,7 @@ use engine_core::domain::spike::{
     OiSource, RunupLows, SpikeWatch, SqueezeMarks, SqueezeRead, SymbolFacts, Ticker, Trigger,
     TurnoverTable, refusal, squeeze_flagged, turnover_refusal,
 };
-use engine_core::domain::strategy::SpikeEntry;
+use engine_core::domain::strategy::{SpikeEntry, SqueezeIndex};
 
 /// One line of a spike bot's log: a jump (`trigger`), with its prices, 24h
 /// change, the symbol table's `ath`, `circ_ratio` and `circ_fd`, the coin's
@@ -86,6 +86,11 @@ pub struct SpikeEvent {
     /// guard flags it on the boundaries read since from the history.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub squeeze_flagged: Option<bool>,
+    /// On every line with `squeeze_flagged`: the guard's `index`, which says
+    /// whether it judges the trigger's `index_discount` (`before_minute`) or
+    /// `index_discount_now` (`snapshot`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub squeeze_index: Option<SqueezeIndex>,
     /// `defer`, `release` and `expire`: the deferred trigger's time and
     /// price; `release` and `expire`, the hours since it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,6 +147,8 @@ pub struct Due {
     /// The guard's read at the trigger with the boundaries filled since;
     /// set only when the trigger's lacked one.
     pub squeeze: Option<(SqueezeRead, bool)>,
+    /// The guard's `index`, set with `squeeze`.
+    pub squeeze_index: Option<SqueezeIndex>,
 }
 
 #[derive(Debug, Default)]
@@ -251,6 +258,7 @@ impl SpikeDesk {
                 oi_rise_5m_now: sq.oi_rise_5m_now,
                 oi_source: flagged.map(|_| sq.oi_source).unwrap_or_default(),
                 squeeze_flagged: flagged,
+                squeeze_index: spec.squeeze_guard.map(|g| g.index),
                 ..SpikeEvent::default()
             });
             if refused.is_none() {
@@ -283,6 +291,7 @@ impl SpikeDesk {
             .into_iter()
             .filter(|(t, _)| listed.contains_key(&t.symbol))
             .map(|(t, squeeze)| {
+                let squeeze_index = squeeze.and(spec.squeeze_guard).map(|g| g.index);
                 // The table may have been reloaded since the trigger.
                 let refused = turnover_refusal(spec, self.t14(&t.symbol))
                     .or(squeeze.is_some_and(|s| s.1).then_some("squeeze"));
@@ -296,6 +305,7 @@ impl SpikeDesk {
                         runup_low: None,
                         refused,
                         squeeze,
+                        squeeze_index,
                     };
                 };
                 let minute = t.ts.div_euclid(MINUTE_MS) * MINUTE_MS;
@@ -313,6 +323,7 @@ impl SpikeDesk {
                     symbol: t.symbol,
                     runup_low: low,
                     squeeze,
+                    squeeze_index,
                 }
             })
             .collect();
@@ -382,6 +393,7 @@ impl SpikeDesk {
                 oi_rise_240m: sq.oi_rise_240m,
                 oi_source: sq.oi_source,
                 squeeze_flagged: d.squeeze.map(|s| s.1),
+                squeeze_index: d.squeeze_index,
                 ..SpikeEvent::default()
             });
         }
