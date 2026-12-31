@@ -2,6 +2,7 @@
 // template on the showcase bots, drawn together over a period the reader
 // chooses. Every curve arrives as an index (100 at its own start, or 1 + the
 // run's return) and is re-based to 0% at its first point inside the period,
+// a `fixed` one excepted,
 // so a backtest and a run over the same days read as returns over those days.
 // Pure: the drawing and the pointer handling live in ComboChart.tsx.
 
@@ -15,6 +16,8 @@ export type ComboSeries = {
   color: string;
   /** A supporting line (the backtest balance), drawn thin and dashed. */
   dashed?: boolean;
+  /** Its return is on the money put in, which grows with a deposit: it always counts from its own start. */
+  fixed?: boolean;
   points: IndexPoint[];
 };
 
@@ -91,7 +94,7 @@ export function clampSpan(span: Span, domain: Span): Span {
   return { from, to };
 }
 
-// Each series re-based to its first point inside the span. A series with
+// Each series re-based to its first point inside the span, or to 1 if it is `fixed`. A series with
 // fewer than two points there, or one whose first point is a wiped account,
 // is left out rather than drawn as a dot or an invented percentage.
 export function rebase(series: ComboSeries[], span: Span): Curve[] {
@@ -99,7 +102,7 @@ export function rebase(series: ComboSeries[], span: Span): Curve[] {
   for (const s of series) {
     const inside = s.points.filter((p) => p.ts >= span.from && p.ts <= span.to);
     if (inside.length < 2) continue;
-    const base = inside[0]!.v;
+    const base = s.fixed ? 1 : inside[0]!.v;
     if (!(base > DEAD_EPS)) continue;
     out.push({ series: s, view: inside.map((p) => ({ ts: p.ts, pct: (p.v / base - 1) * 100 })) });
   }

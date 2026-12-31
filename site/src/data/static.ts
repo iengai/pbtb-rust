@@ -94,10 +94,25 @@ export type ShowcaseEntry = {
 
 export type ShowcaseIndex = { generated_at: number; bots: ShowcaseEntry[] };
 
-// The showcase `bots/{id}.json`: the curve as a return index per day, the
+// The showcase `bots/{id}.json`: the curve per day, on the money put in from
+// `paid_since` on or, without it, as a time-weighted index; the
 // config switches and the capital resets, each with the capital the bot ran at
 // rounded to a magnitude. Percentages only; no balance and no realized figure.
-export type ShowcasePoint = { ts: number; index: number; return_pct: number };
+export type ShowcasePoint = {
+  ts: number;
+  index: number;
+  return_pct: number;
+  /** The day's own return, on a curve on the money put in; left out where it is not known. */
+  day_pct?: number;
+};
+/** One config on one stake, its return counted from the run's own start; `end` is null while it lasts. */
+export type ShowcaseRun = {
+  template_name: string;
+  cap_usdt: number;
+  start: number;
+  end: number | null;
+  points: { ts: number; return_pct: number }[];
+};
 export type ShowcaseSwitch = { ts: number; template_name: string; cap_usdt: number };
 export type ShowcaseReset = { ts: number; cap_usdt: number };
 export type ShowcaseBot = {
@@ -107,9 +122,12 @@ export type ShowcaseBot = {
   public_url: string | null;
   generated_at: number;
   current_return_pct: number;
+  paid_since?: number;
   points: ShowcasePoint[];
   config_switches: ShowcaseSwitch[];
   capital_resets: ShowcaseReset[];
+  /** Newest first; beside `paid_since` alone, and left out when there is none. */
+  runs?: ShowcaseRun[];
 };
 
 function withExchangeLink<T extends { public_url: string | null; exchange: string }>(item: T): T {

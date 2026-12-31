@@ -2,7 +2,7 @@
 // runs a config page shows under its backtest.
 export const showcase = {
   title: "Showcase",
-  lead: "Real accounts of the operator's own bots, updated daily. Percentages only, no amounts.",
+  lead: "Real accounts of the operator's own bots. A return is the PnL to date, open positions included, over the money put in. Percentages only, no amounts.",
   leading: (name: string, ret: string) => `${name} leads at ${ret}`,
   peakAndDrop: (peak: string, drop: string) => `peak ${peak}, max drawdown ${drop}`,
   oneScale: "Every curve is on the same scale, so heights compare directly.",
@@ -13,7 +13,7 @@ export const showcase = {
   loading: "showcase",
   loadingBot: "bot",
   onExchange: (exchange: string) => `View on ${exchange}`,
-  updated: (date: string) => `updated ${date} UTC`,
+  updated: (at: string) => `as of ${at} UTC`,
   // The operator's switchboard: which of their own bots the public page shows.
   manage: {
     cta: "Manage",
@@ -27,7 +27,7 @@ export const showcase = {
     empty: "No bots yet.",
     note: "The public page follows a switch within about half a minute.",
     noCurveYet: (name: string) =>
-      `${name} is set to public but has no curve yet; it appears after the next daily update.`,
+      `${name} is set to public but has no curve yet; it appears after its first update, within a day.`,
   },
   runs: {
     title: "Live runs",

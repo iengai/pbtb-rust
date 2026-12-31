@@ -1,9 +1,9 @@
 // The config-centric reading of a showcase bot's curve: one run per span the
-// bot ran one config, re-based to its own start. Derived here from the public
-// artifact (points, switches, resets) so the collector publishes one shape and
-// the config page and the bot page read the same file.
+// bot ran one config, counted from its own start. On a curve on the money put in
+// the public file names the runs, since that measure cannot be re-based; on a
+// time-weighted one they are read off its points, switches and resets here.
 
-import type { ShowcaseBot } from "../data/static";
+import type { ShowcaseBot, ShowcaseRun } from "../data/static";
 import type { BotReturnSeries, ViewPoint } from "./returnCurve";
 
 const DAY = 86400;
@@ -25,23 +25,27 @@ export type Run = {
   /** Calendar days from the span's start to its end (or the collection time). */
   days: number;
   return_pct: number;
+  /** Whether the return is on the money put in, not time-weighted. */
+  on_paid_in: boolean;
   points: ViewPoint[];
 };
 
 type Span = { start: number; end: number | null; cap_usdt: number; fromReset: boolean };
 
 // The public file read as the owner's series shape, so the same windowing
-// draws both: only the resets differ, a bare timestamp on the private side.
+// draws both: only the resets differ, a bare timestamp on the private side, and
+// none on a curve that counts from the last of them.
 export function asSeries(bot: ShowcaseBot): BotReturnSeries {
-  return { ...bot, capital_resets: (bot.capital_resets ?? []).map((r) => r.ts) };
+  return { ...bot, capital_resets: bot.paid_since != null ? [] : (bot.capital_resets ?? []).map((r) => r.ts) };
 }
 
-// Every run of every config on one bot, newest first. A span opens at a
+// Every run of every config on one bot, newest first. On a time-weighted curve a span opens at a
 // config switch and closes at the next; a capital reset inside it splits it,
 // since the index restarts at 100 there and nothing may be re-based across.
 // A run counts by the calendar, as the exchange counts: the bot may have
 // been idle on some of the days.
 export function deriveRuns(bot: ShowcaseBot, now: number = bot.generated_at): Run[] {
+  if (bot.paid_since != null) return (bot.runs ?? []).map((r) => publishedRun(bot, r, now));
   const points = (bot.points ?? []).slice().sort((a, b) => a.ts - b.ts);
   const switches = (bot.config_switches ?? []).slice().sort((a, b) => a.ts - b.ts);
   const resets = (bot.capital_resets ?? []).slice().sort((a, b) => a.ts - b.ts);
@@ -63,10 +67,25 @@ export function deriveRuns(bot: ShowcaseBot, now: number = bot.generated_at): Ru
   return runs.sort((a, b) => b.start - a.start);
 }
 
+const nameOf = (bot: ShowcaseBot): Run["bot"] => ({ id: bot.id, name: bot.name, exchange: bot.exchange, public_url: bot.public_url });
+
+const daysOf = (start: number, end: number) => Math.floor((end - start) / DAY);
+
+function publishedRun(bot: ShowcaseBot, run: ShowcaseRun, now: number): Run {
+  return {
+    ...run,
+    bot: nameOf(bot),
+    on_paid_in: true,
+    days: daysOf(run.start, run.end ?? now),
+    return_pct: run.points[run.points.length - 1]!.return_pct,
+  };
+}
+
 function runOf(bot: ShowcaseBot, points: ShowcaseBot["points"], template: string, span: Span, now: number): Run | null {
   const endTs = span.end ?? now;
-  const days = Math.floor((endTs - span.start) / DAY);
-  const inside = points.filter((p) => p.ts >= span.start && p.ts <= endTs);
+  // The day of a re-funding holds the new capital's index, not what the run lost.
+  const refunded = (bot.capital_resets ?? []).some((r) => r.ts === span.end);
+  const inside = points.filter((p) => p.ts >= span.start && (refunded ? p.ts < endTs : p.ts <= endTs));
   // A span with no daily close yet has nothing to draw.
   if (inside.length === 0) return null;
   // The base is the close the span started from: the last point before a
@@ -78,12 +97,13 @@ function runOf(bot: ShowcaseBot, points: ShowcaseBot["points"], template: string
   if (!(base > DEAD_EPS)) return null;
   const view: ViewPoint[] = inside.map((p) => ({ ts: p.ts, return_pct: (p.index / base - 1) * 100 }));
   return {
-    bot: { id: bot.id, name: bot.name, exchange: bot.exchange, public_url: bot.public_url },
+    bot: nameOf(bot),
     template_name: template,
     cap_usdt: span.cap_usdt,
     start: span.start,
     end: span.end,
-    days,
+    days: daysOf(span.start, endTs),
+    on_paid_in: false,
     return_pct: view[view.length - 1]!.return_pct,
     points: view,
   };

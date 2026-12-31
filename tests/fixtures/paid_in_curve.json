@@ -1,0 +1,23 @@
+[
+  {
+    "name": "a close without open PnL, a deposit, the running day",
+    "realized": 130, "paid_in": [[0, 950], [12, 2950]], "since": 10.1, "net": 80,
+    "closes": [[9, 50, 5], [10, 60, -20], [11, 60, null], [12, 100, 30]],
+    "now": { "day": 13.01, "balance": 3080, "open": -60 },
+    "points": [[10, -1, -1], [12, 2.66667, null], [13, 0.66667, -1.94805]]
+  },
+  {
+    "name": "at rest since its last trade, more paid in after it",
+    "realized": 100, "paid_in": [[0, 950], [12, 2950]], "since": 10.1, "net": 50,
+    "closes": [[10, 60, 0], [12, 100, 0]],
+    "now": { "day": 20.5, "balance": 3550, "open": 0 },
+    "points": [[10, 1, 1], [12, 1.42857, 1.32890]]
+  },
+  {
+    "name": "emptied by a transfer after a loss",
+    "realized": -200, "paid_in": [[0, 1000], [3, 200]], "since": 1.5, "net": -200,
+    "closes": [[1, -50, 0], [2, -200, 0], [3, -200, 0]],
+    "now": { "day": 5.2, "balance": 0, "open": 0 },
+    "points": [[1, -5, -5], [2, -20, -15.78947], [3, -20, 0]]
+  }
+]

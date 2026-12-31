@@ -84,6 +84,23 @@ describe("deriveRuns", () => {
     expect(deriveRuns(b)[0]!.return_pct).toBeCloseTo(3);
   });
 
+  it("ends a run at the close before a re-funding, not on the new capital", () => {
+    const b = bot(40, { config_switches: [sw(0, "a")], capital_resets: [{ ts: 30 * DAY, cap_usdt: 500 }] });
+    b.points[29]!.index = 5;
+    for (const p of b.points) if (p.ts >= 30 * DAY) p.index = 100;
+    expect(deriveRuns(b)[1]!.return_pct).toBeCloseTo(-95);
+  });
+
+  it("takes the runs the file names on a curve on the money put in", () => {
+    const run = { template_name: "a", cap_usdt: 500, start: 3 * DAY + 60, end: null, points: [{ ts: 3 * DAY, return_pct: 2 }, { ts: 4 * DAY, return_pct: 7 }] };
+    const b = bot(10, { paid_since: 3 * DAY, runs: [run], config_switches: [sw(0, "b")], capital_resets: [{ ts: 2 * DAY, cap_usdt: 500 }] });
+    expect(deriveRuns(b)).toMatchObject([{ template_name: "a", days: 5, return_pct: 7, bot: { name: "Shown" } }]);
+    expect(deriveRuns({ ...b, runs: undefined })).toEqual([]);
+    // The page draws it as the owner's: from the day it counts from, never re-based.
+    for (const p of b.points) Object.assign(p, { index: 107, return_pct: 7 });
+    for (const range of [0, 1]) expect(selectWindow(asSeries(b), range)).toMatchObject({ kind: "ok", paidSince: 3 * DAY, reset: null, stats: { ret: expect.closeTo(7) }, caption: { onPaidIn: true } });
+  });
+
   it("is not a run when the base is a wiped-out account", () => {
     const b = bot(100, { config_switches: [sw(10, "a")] });
     for (const p of b.points) if (p.ts < 11 * DAY) p.index = 0;

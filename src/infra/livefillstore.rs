@@ -87,6 +87,31 @@ pub struct LivePosition {
     /// Always positive.
     pub qty: f64,
     pub entry_price: f64,
+    /// What the exchange valued it at when it was read; `None` on a record
+    /// that predates it.
+    #[serde(default)]
+    pub mark_price: Option<f64>,
+}
+
+impl LiveAccount {
+    /// What the open positions are worth over their entry prices; `None` while
+    /// one of them has no price.
+    pub fn open_pnl(&self) -> Option<f64> {
+        self.positions
+            .iter()
+            .map(|p| {
+                let rise = p.mark_price? - p.entry_price;
+                Some(
+                    p.qty
+                        * if p.position_side == "short" {
+                            -rise
+                        } else {
+                            rise
+                        },
+                )
+            })
+            .sum()
+    }
 }
 
 /// An [`AccountOrder`] as stored.
@@ -367,6 +392,40 @@ impl S3LiveFillStore {
             .await
     }
 
+    /// The account as last read, with the exchange's prices.
+    pub async fn live_account(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<Option<LiveAccount>, DomainError> {
+        self.get(&self.key(user_id, bot_id, "account")).await
+    }
+
+    /// What the account realized from each of `since_ms` on, after fees and
+    /// funding; `None` before the first read of its trades.
+    pub async fn realized_since(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+        since_ms: &[i64],
+    ) -> Result<Option<Vec<Option<f64>>>, DomainError> {
+        let Some(index) = self.index(user_id, bot_id).await? else {
+            return Ok(None);
+        };
+        let mut months: BTreeMap<String, Vec<LiveFillRow>> = BTreeMap::new();
+        let mut nets = Vec::with_capacity(since_ms.len());
+        for &since_ms in since_ms {
+            let month = month_of(since_ms);
+            if index.months.contains_key(&month) && !months.contains_key(&month) {
+                let rows = self.get(&self.key(user_id, bot_id, &month)).await?;
+                months.insert(month.clone(), rows.unwrap_or_default());
+            }
+            let own_month = months.get(&month).map_or(&[][..], Vec::as_slice);
+            nets.push(period(&index, since_ms, own_month).totals.net());
+        }
+        Ok(Some(nets))
+    }
+
     /// Every recorded row of an account, oldest first, and up to when the
     /// exchange was read.
     pub async fn all(
@@ -497,7 +556,7 @@ impl LiveFillRepository for S3LiveFillStore {
         user_id: &str,
         bot_id: &str,
     ) -> Result<Option<PaperAccount>, DomainError> {
-        let account: Option<LiveAccount> = self.get(&self.key(user_id, bot_id, "account")).await?;
+        let account = self.live_account(user_id, bot_id).await?;
         Ok(account.map(PaperAccount::from))
     }
 }

@@ -45,13 +45,22 @@ impl Capital {
     /// Days are all the record tells apart: money taken out on the UTC day of
     /// `since_ms` itself is not seen as having been there.
     pub fn put_in(&self, since_ms: i64, net: f64) -> Option<f64> {
-        const DAY_S: i64 = 86_400;
-        let day = since_ms.div_euclid(1000 * DAY_S) * DAY_S;
-        let opening = self.paid_in.iter().rposition(|&(ts, _)| ts <= day);
-        let levels = &self.paid_in[opening.unwrap_or(0)..];
-        let &(_, held) = levels.first()?;
+        let levels = self.levels_from(day_of(since_ms));
         let paid: f64 = levels.windows(2).map(|w| (w[1].1 - w[0].1).max(0.0)).sum();
-        Some(held + self.realized_before(net) + paid)
+        Some(self.held_at(since_ms, net)? + paid)
+    }
+
+    /// What the account held at `since_ms`, the money paid in on that day
+    /// included.
+    pub fn held_at(&self, since_ms: i64, net: f64) -> Option<f64> {
+        let &(_, held) = self.levels_from(day_of(since_ms)).first()?;
+        Some(held + self.realized_before(net))
+    }
+
+    /// `paid_in` from the entry that held on `day` on.
+    fn levels_from(&self, day: i64) -> &[(i64, f64)] {
+        let opening = self.paid_in.iter().rposition(|&(ts, _)| ts <= day);
+        &self.paid_in[opening.unwrap_or(0)..]
     }
 
     /// What the series counts as realized before the moment `net` is counted
@@ -59,11 +68,233 @@ impl Capital {
     pub fn realized_before(&self, net: f64) -> f64 {
         self.realized - net
     }
+
+    /// The account's P&L the way Bybit draws it: at each close from
+    /// `since_ms`'s day on, what was made by then, open PnL included, over
+    /// what had been put in by then. `net` is what was realized since. It ends
+    /// at `now`, or before the close `until` falls on (Unix seconds, UTC). A
+    /// close whose open PnL is not known has no point, nor has a `now`
+    /// without it. `None` where the money paid in is not on record or nothing
+    /// was.
+    ///
+    /// The console draws the owner's curve by the same rule at the live price
+    /// (`site/src/chart/paidInCurve.ts`); `tests/fixtures/paid_in_curve.json`
+    /// holds both to it.
+    pub fn curve(
+        &self,
+        closes: &[Close],
+        since_ms: i64,
+        net: f64,
+        until: Option<i64>,
+        now: Option<Holding>,
+    ) -> Option<Vec<PaidInPoint>> {
+        /// Less than this has not moved a money figure a page shows.
+        const CENT: f64 = 0.005;
+        let start = day_of(since_ms);
+        let before = self.realized_before(net);
+        let mut levels = self.levels_from(start).iter().peekable();
+        let mut level = levels.next()?.1 + before;
+        let now = match now {
+            Some(now) => Some((now, stake(self.put_in(since_ms, net)?, now.balance - net)?)),
+            None => None,
+        };
+        let end = now.map_or(i64::MAX, |(now, _)| day_of(now.read_ms));
+        let end = end.min(until.unwrap_or(i64::MAX));
+
+        let mut points: Vec<PaidInPoint> = Vec::new();
+        let (mut put, mut made, mut known) = (level, 0.0, true);
+        let mut add = |ts: i64, total: f64, whole: bool, stake: Option<f64>| {
+            let held = level + made;
+            let mut paid = 0.0;
+            while let Some(&(_, next)) = levels.next_if(|(at, _)| *at <= ts) {
+                paid += (next + before - level).max(0.0);
+                level = next + before;
+            }
+            put += paid;
+            let share = |of: f64, base: f64| if base > 0.0 { of / base * 100.0 } else { 0.0 };
+            let point = PaidInPoint {
+                ts,
+                return_pct: share(total, stake.unwrap_or(put)),
+                day_pct: (whole && held + paid > 0.0).then(|| share(total - made, held + paid)),
+            };
+            made = total;
+            point
+        };
+        let mut last = 0.0;
+        for c in closes.iter().filter(|c| c.ts >= start && c.ts < end) {
+            if let Some(open) = c.open {
+                last = c.realized - before + open;
+                points.push(add(c.ts, last, known, None));
+            }
+            known = c.open.is_some();
+        }
+        if let Some((now, stake)) = now
+            && let Some(open) = now.open
+        {
+            let gain = net + open;
+            match points.last_mut() {
+                // An account at rest since its last day has no today to add,
+                // but money may have come in since.
+                Some(p) if known && (gain - last).abs() < CENT => {
+                    p.return_pct = gain / stake * 100.0;
+                }
+                _ => points.push(add(end, gain, known, Some(stake))),
+            }
+        }
+        Some(points)
+    }
+}
+
+/// What an account's return is measured on: `put_in`, or `left`, its balance
+/// less what it realized, where the two differ by no more than two records of
+/// the same money may.
+fn stake(put_in: f64, left: f64) -> Option<f64> {
+    const NOT_TAKEN_OUT: f64 = 0.01;
+    let stake = if put_in - left > NOT_TAKEN_OUT * put_in {
+        put_in
+    } else {
+        left
+    };
+    (stake > 0.0).then_some(stake)
+}
+
+/// The UTC day a moment falls on, as Unix seconds.
+fn day_of(ms: i64) -> i64 {
+    const DAY_S: i64 = 86_400;
+    ms.div_euclid(1000 * DAY_S) * DAY_S
+}
+
+/// One day's close of an account.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Close {
+    /// The UTC day, Unix seconds.
+    pub ts: i64,
+    /// Realized from the first recorded day through this one.
+    pub realized: f64,
+    /// `None` where it is not known.
+    pub open: Option<f64>,
+}
+
+/// What an account holds at the moment it was read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Holding {
+    pub read_ms: i64,
+    /// Without the open PnL.
+    pub balance: f64,
+    /// `None` where a position had no price.
+    pub open: Option<f64>,
+}
+
+/// One day of [`Capital::curve`], in percent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaidInPoint {
+    pub ts: i64,
+    pub return_pct: f64,
+    /// What the day made of the equity it opened with and the money paid in on
+    /// it; `None` where the close before has no open PnL on record.
+    pub day_pct: Option<f64>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        realized: f64,
+        paid_in: Vec<(i64, f64)>,
+        since: f64,
+        net: f64,
+        closes: Vec<(i64, f64, Option<f64>)>,
+        now: Now,
+        points: Vec<(i64, f64, Option<f64>)>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Now {
+        day: f64,
+        balance: f64,
+        open: f64,
+    }
+
+    #[test]
+    fn the_curve_is_the_one_the_console_draws() {
+        const DAY: i64 = 86_400;
+        let ms = |days: f64| (days * DAY as f64 * 1000.0) as i64;
+        let cases: Vec<Case> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/paid_in_curve.json"
+        )))
+        .unwrap();
+        for c in cases {
+            let capital = Capital {
+                refunded_at: None,
+                paid_in: c.paid_in.iter().map(|&(d, v)| (d * DAY, v)).collect(),
+                realized: c.realized,
+            };
+            let closes: Vec<Close> = c
+                .closes
+                .iter()
+                .map(|&(d, realized, open)| Close {
+                    ts: d * DAY,
+                    realized,
+                    open,
+                })
+                .collect();
+            let now = Holding {
+                read_ms: ms(c.now.day),
+                balance: c.now.balance,
+                open: Some(c.now.open),
+            };
+            let curve = capital
+                .curve(&closes, ms(c.since), c.net, None, Some(now))
+                .unwrap();
+            assert_eq!(curve.len(), c.points.len(), "{}: {curve:?}", c.name);
+            for (p, &(d, pct, day)) in curve.iter().zip(&c.points) {
+                assert_eq!(p.ts, d * DAY, "{}", c.name);
+                assert!((p.return_pct - pct).abs() < 1e-3, "{}: {p:?}", c.name);
+                assert_eq!(p.day_pct.is_some(), day.is_some(), "{}: {p:?}", c.name);
+                let own = p.day_pct.unwrap_or(0.0) - day.unwrap_or(0.0);
+                assert!(own.abs() < 1e-3, "{}: {p:?}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stretch_ends_before_the_close_it_is_told_to() {
+        const DAY: i64 = 86_400;
+        // 500 lost to 20 by day 2; refunded with 1000 on day 3.
+        let capital = Capital {
+            refunded_at: Some(3 * DAY),
+            paid_in: vec![(0, 500.0), (3 * DAY, 1500.0)],
+            realized: -470.0,
+        };
+        let close = |day: i64, realized| Close {
+            ts: day * DAY,
+            realized,
+            open: Some(0.0),
+        };
+        let closes = [close(1, -100.0), close(2, -480.0), close(3, -470.0)];
+        let drawn = capital
+            .curve(&closes, 0, -470.0, Some(3 * DAY), None)
+            .unwrap();
+        let pct: Vec<f64> = drawn.iter().map(|p| p.return_pct).collect();
+        assert_eq!(pct, [-20.0, -96.0]);
+        assert_eq!(Capital::default().curve(&closes, 0, 0.0, None, None), None);
+        // Without a price for what is held now, the curve ends at its last close.
+        let unpriced = Holding {
+            read_ms: 5 * DAY * 1000,
+            balance: 1030.0,
+            open: None,
+        };
+        let drawn = capital
+            .curve(&closes, 3 * DAY * 1000, 10.0, None, Some(unpriced))
+            .unwrap();
+        assert_eq!(drawn.len(), 1);
+        // On the 20 left and the 1000 put in.
+        assert_eq!(drawn[0].return_pct, 10.0 / 1020.0 * 100.0);
+    }
 
     #[test]
     fn a_withdrawal_leaves_what_was_put_in() {

@@ -7,15 +7,18 @@ use aws_lambda_events::event::eventbridge::EventBridgeEvent;
 use lambda_runtime::{Error, LambdaEvent, tracing};
 
 use pbtb_rust::domain::Bot;
-use pbtb_rust::domain::configswitch::{ConfigSwitchEvent, ConfigSwitchRepository};
+use pbtb_rust::domain::configswitch::ConfigSwitchRepository;
 use pbtb_rust::domain::exchange::Exchange;
 use pbtb_rust::domain::paperfill::PaperFillRepository;
 use pbtb_rust::domain::showcase::{PublicBotSeries, is_published, public_id};
 use pbtb_rust::domain::user::UserRepository;
 use pbtb_rust::infra::apikeyrepository::ApiCredentials;
+use pbtb_rust::infra::livefillstore::S3LiveFillStore;
 
 use crate::{AppState, wall_ms};
-use crate::{archive, bybit, fills, hyperliquid, model, open_pnl, paper, s3_writer, trend};
+use crate::{
+    archive, bybit, fills, hyperliquid, model, open_pnl, paper, s3_writer, showcase, trend,
+};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -75,8 +78,9 @@ pub(crate) async fn function_handler(
     let mut operators = Operators::default();
     // The showcase artifact of every operator bot built this run, shown or not.
     let mut built = Vec::new();
+    let store = fills::store(&state);
     for bot in &bots {
-        match process_bot(&state, bot, now_ms, &mut operators, &mut built).await {
+        match process_bot(&state, &store, bot, now_ms, &mut operators, &mut built).await {
             Ok(true) => ok += 1,
             Ok(false) => skipped += 1,
             Err(e) => {
@@ -112,10 +116,14 @@ pub(crate) async fn function_handler(
 
 /// Which accounts are the operator's, looked up once per account and run.
 #[derive(Default)]
-struct Operators(HashMap<String, bool>);
+pub(crate) struct Operators(HashMap<String, bool>);
 
 impl Operators {
-    async fn is_operator(&mut self, state: &AppState, user_id: &str) -> anyhow::Result<bool> {
+    pub(crate) async fn is_operator(
+        &mut self,
+        state: &AppState,
+        user_id: &str,
+    ) -> anyhow::Result<bool> {
         if let Some(known) = self.0.get(user_id) {
             return Ok(*known);
         }
@@ -139,6 +147,7 @@ impl Operators {
 /// never costs the owner the day's series.
 async fn process_bot(
     state: &AppState,
+    store: &S3LiveFillStore,
     bot: &Bot,
     now_ms: i64,
     operators: &mut Operators,
@@ -156,41 +165,25 @@ async fn process_bot(
     if bot.is_paper() {
         return process_paper_bot(state, bot, &creds.secret, now_ms).await;
     }
-    let curve = refresh_curve(state, bot, &creds, now_ms).await?;
-    collect_showcase(
-        state,
-        bot,
-        operators,
-        &curve.returns,
-        &curve.switches,
-        &curve.days,
-        now_ms,
-        built,
-    )
-    .await?;
-    match curve.fetch_fault {
+    let fetch_fault = refresh_curve(state, bot, &creds, now_ms).await?;
+    if operators.is_operator(state, &bot.user_id).await? {
+        built.extend(showcase::collect(state, store, bot, now_ms).await?);
+    }
+    match fetch_fault {
         Some(e) => Err(e),
         None => Ok(true),
     }
 }
 
-/// A real bot's curve as its stored state now yields it.
-pub(crate) struct Curve {
-    returns: model::ReturnSeries,
-    switches: Vec<ConfigSwitchEvent>,
-    days: Vec<model::DayAgg>,
-    /// Why the exchange could not be read. The curve is then the last stored
-    /// one, and nothing was written.
-    pub(crate) fetch_fault: Option<anyhow::Error>,
-}
-
 /// Bring a real bot's return series up to `now_ms` and store it for its owner.
+/// Returns why the exchange could not be read, if so; the stored series then
+/// stays as it was.
 pub(crate) async fn refresh_curve(
     state: &AppState,
     bot: &Bot,
     creds: &ApiCredentials,
     now_ms: i64,
-) -> anyhow::Result<Curve> {
+) -> anyhow::Result<Option<anyhow::Error>> {
     let chart_cfg = &state.configs.chart;
     let backfill_days = match bot.exchange {
         Exchange::Bybit => state.configs.bybit.backfill_days,
@@ -210,58 +203,47 @@ pub(crate) async fn refresh_curve(
         None => horizon_ms,
     };
 
-    let fetch_fault = match fetch_ledger(state, bot, creds, from_ms, now_ms).await {
-        Ok(ledger) => {
-            let (new_days, new_pre) = model::aggregate(&ledger);
-            bot_state.merge(new_days, new_pre);
-            reread_flow_days(state, bot, creds, &mut bot_state, horizon_ms, now_ms).await;
-            // A day without it is left out of the drawn curve alone, so a fault
-            // must not cost the bot today's point; the next run asks again.
-            if bot.exchange == Exchange::Bybit
-                && let Err(e) = tokio::time::timeout(
-                    OPEN_PNL_TIMEOUT,
-                    open_pnl::fill(state, bot, &mut bot_state.days, now_ms),
-                )
-                .await
-                .context("timed out")
-                .flatten()
-            {
-                tracing::warn!(bot_id = %bot.id, "working out the open PnL at the closes failed: {e:#}");
-            }
-            None
-        }
-        Err(e) => Some(e),
+    let ledger = match fetch_ledger(state, bot, creds, from_ms, now_ms).await {
+        Ok(ledger) => ledger,
+        Err(e) => return Ok(Some(e)),
     };
+    let (new_days, new_pre) = model::aggregate(&ledger);
+    bot_state.merge(new_days, new_pre);
+    reread_flow_days(state, bot, creds, &mut bot_state, horizon_ms, now_ms).await;
+    // A day without it is left out of the drawn curve alone, so a fault
+    // must not cost the bot today's point; the next run asks again.
+    if bot.exchange == Exchange::Bybit
+        && let Err(e) = tokio::time::timeout(
+            OPEN_PNL_TIMEOUT,
+            open_pnl::fill(state, bot, &mut bot_state.days, now_ms),
+        )
+        .await
+        .context("timed out")
+        .flatten()
+    {
+        tracing::warn!(bot_id = %bot.id, "working out the open PnL at the closes failed: {e:#}");
+    }
 
-    let returns = model::compute_points(&bot_state.days, bot_state.first_pre_balance);
     let switches = ConfigSwitchRepository::list_for_bot(&*state.bots, &bot.user_id, &bot.id)
         .await
         .context("read config switches")?;
-
-    if fetch_fault.is_none() {
-        // The artifact is keyed by the bot's immutable id, so a rename never
-        // orphans the file; the readable name rides inside as mutable data.
-        let series = model::BotReturnSeries::new(
-            &bot.id,
-            &bot.name,
-            bot.exchange.as_str(),
-            returns.clone(),
-            &switches,
-            now_ms / 1000,
-        );
-        s3_writer::write_state(&state.s3, chart_cfg, &bot.user_id, &bot.id, &bot_state)
-            .await
-            .context("write state")?;
-        s3_writer::put_series(&state.s3, chart_cfg, &bot.user_id, &bot.id, &series)
-            .await
-            .context("write series")?;
-    }
-    Ok(Curve {
-        returns,
-        switches,
-        days: bot_state.days,
-        fetch_fault,
-    })
+    // The artifact is keyed by the bot's immutable id, so a rename never
+    // orphans the file; the readable name rides inside as mutable data.
+    let series = model::BotReturnSeries::new(
+        &bot.id,
+        &bot.name,
+        bot.exchange.as_str(),
+        model::compute_points(&bot_state.days, bot_state.first_pre_balance),
+        &switches,
+        now_ms / 1000,
+    );
+    s3_writer::write_state(&state.s3, chart_cfg, &bot.user_id, &bot.id, &bot_state)
+        .await
+        .context("write state")?;
+    s3_writer::put_series(&state.s3, chart_cfg, &bot.user_id, &bot.id, &series)
+        .await
+        .context("write series")?;
+    Ok(None)
 }
 
 /// The bot's settlement-coin ledger in `[from_ms, to_ms]`, oldest first. Each
@@ -381,46 +363,24 @@ async fn process_paper_bot(
     Ok(true)
 }
 
-/// Keep the bot's showcase artifact where the showcase switch publishes it
-/// from, when the bot is on the operator's account, and hand it to the run's
-/// publish. A hidden bot's artifact is kept too, so showing it on the console
-/// needs no run.
-#[allow(clippy::too_many_arguments)]
-async fn collect_showcase(
-    state: &AppState,
-    bot: &Bot,
-    operators: &mut Operators,
-    returns: &model::ReturnSeries,
-    switches: &[ConfigSwitchEvent],
-    days: &[model::DayAgg],
-    now_ms: i64,
-    built: &mut Vec<PublicBotSeries>,
-) -> anyhow::Result<()> {
-    let operator = operators.is_operator(state, &bot.user_id).await?;
-    if let Some(series) =
-        model::showcase_artifact(bot, operator, returns, switches, days, now_ms / 1000)
-    {
-        state
-            .showcase
-            .put_shadow(&series)
-            .await
-            .with_context(|| format!("write showcase artifact {}", series.id))?;
-        built.push(series);
-    }
-    Ok(())
-}
-
 /// Bring the public prefix in line with the rows as they are now, not as the
 /// scan read them minutes ago, so a bot shown or hidden on the console while
 /// the run was fetching keeps the operator's latest choice. Writes the built
 /// artifacts of the bots published now, removes the artifacts of the bots not
 /// published now, and rebuilds the listing from what is left. Returns how many
 /// were written and how many removed.
-async fn publish(
+pub(crate) async fn publish(
     state: &AppState,
     built: &[PublicBotSeries],
     operators: &mut Operators,
 ) -> anyhow::Result<(usize, usize)> {
+    // Listed first: a bot shown between the two reads must not lose the file
+    // its switch just wrote.
+    let listed = state
+        .showcase
+        .list_public()
+        .await
+        .context("list public artifacts")?;
     let rows = state.bots.find_all().await.context("re-read bots")?;
     let mut published = HashSet::new();
     let mut current = HashMap::new();
@@ -433,11 +393,6 @@ async fn publish(
         }
     }
 
-    let listed = state
-        .showcase
-        .list_public()
-        .await
-        .context("list public artifacts")?;
     let (writes, removes) = model::publish_plan(built, &published, &listed);
 
     for series in &writes {

@@ -8,8 +8,8 @@
 //! accumulated, the net money paid in, from which with the PnL the balance
 //! follows, and the open PnL at past closes. It is keyed by the bot's immutable id, so a rename never orphans it; the
 //! readable name rides inside as mutable data. The public output, for a bot
-//! the operator put on the showcase page, carries the index alone plus one
-//! rounded capital figure per config switch and reset. Nothing here is
+//! the operator put on the showcase page, carries percentages alone plus one
+//! rounded capital figure per config switch, reset and run. Nothing here is
 //! exchange-specific: each exchange's adapter turns its own history into
 //! [`LedgerEntry`] rows, and the settlement coin is the exchange's quote
 //! (USDT on Bybit, USDC on Hyperliquid) wherever a field says `usdt`.
@@ -300,7 +300,7 @@ pub struct LedgerEntry {
     pub flow: bool,
 }
 
-fn round4(v: f64) -> f64 {
+pub fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
@@ -486,7 +486,8 @@ fn close_on(days: &[DayAgg], ts: i64) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The showcase artifact of one bot, built from its stored history.
+/// The showcase artifact of one bot on its time-weighted index, built from its
+/// stored history; [`crate::showcase`] puts it on the money put in.
 pub fn public_series(
     bot: &Bot,
     series: &ReturnSeries,
@@ -501,6 +502,7 @@ pub fn public_series(
             ts: p.ts,
             index: p.index,
             return_pct: p.return_pct,
+            day_pct: None,
         })
         .collect();
     let current_return_pct = points.last().map(|p| p.return_pct).unwrap_or(0.0);
@@ -527,24 +529,12 @@ pub fn public_series(
         public_url: bot.public_url.clone(),
         generated_at,
         current_return_pct,
+        paid_since: None,
         points,
         config_switches,
         capital_resets,
+        runs: Vec::new(),
     }
-}
-
-/// The showcase artifact a bot contributes: every bot on the operator's
-/// account has one, shown or not, so the showcase switch can publish it
-/// without waiting for a run. A bot on any other account has none.
-pub fn showcase_artifact(
-    bot: &Bot,
-    operator: bool,
-    series: &ReturnSeries,
-    switches: &[ConfigSwitchEvent],
-    days: &[DayAgg],
-    generated_at: i64,
-) -> Option<PublicBotSeries> {
-    operator.then(|| public_series(bot, series, switches, days, generated_at))
 }
 
 /// What a run's final publish writes and removes, given `published`, the
@@ -714,43 +704,13 @@ mod public_tests {
     }
 
     #[test]
-    fn showcase_artifact_for_every_operator_bot_shown_or_not() {
-        let mut hidden = a_public_bot();
-        hidden.set_showcase(false, 2);
-        let series = showcase_artifact(&hidden, true, &ReturnSeries::default(), &[], &[], 0)
-            .expect("an operator's hidden bot still yields its artifact");
-        assert_eq!(series.id, public_id("u-1", "shown"));
-        assert_eq!(series.public_url.as_deref(), Some(LINK));
-
-        let mut unlinked = Bot::create(
-            "u-1".into(),
-            Exchange::Bybit,
-            "bare".into(),
-            "ak".into(),
-            "sk".into(),
-            1,
-        );
-        unlinked.set_showcase(true, 2);
-        let bare =
-            showcase_artifact(&unlinked, true, &ReturnSeries::default(), &[], &[], 0).unwrap();
+    fn a_bot_without_a_link_is_published_without_one() {
+        let mut unlinked = a_public_bot();
+        unlinked.set_public_url(None, 2).unwrap();
+        let bare = public_series(&unlinked, &ReturnSeries::default(), &[], &[], 0);
         assert_eq!(
             serde_json::to_value(&bare).unwrap()["public_url"],
             serde_json::Value::Null
-        );
-    }
-
-    #[test]
-    fn showcase_no_artifact_for_a_member_bot() {
-        assert!(
-            showcase_artifact(
-                &a_public_bot(),
-                false,
-                &ReturnSeries::default(),
-                &[],
-                &[],
-                0
-            )
-            .is_none()
         );
     }
 

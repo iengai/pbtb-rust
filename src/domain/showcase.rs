@@ -1,6 +1,8 @@
 //! The public showcase: the artifact a bot on the operator's showcase is
 //! published as, the listing built from those artifacts, and the port that
-//! puts a bot on the page or takes it off.
+//! puts a bot on the page or takes it off. A curve is on the money put in
+//! ([`crate::domain::returncurve::Capital::curve`]), the figure the owner's
+//! console shows, or, where `paid_since` is `None`, a time-weighted index.
 //!
 //! The artifact is a type of its own rather than the private series with
 //! fields removed: it has no place for realized PnL or a balance, so a money
@@ -14,11 +16,35 @@ use serde::{Deserialize, Serialize};
 use crate::domain::bot::Bot;
 use crate::domain::error::DomainError;
 
-/// One day of a public curve: where the index stands, and nothing about money.
+/// One day of a public curve, and nothing about money. On a curve on the money
+/// put in `index` is 100 plus the return.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PublicPoint {
     pub ts: i64,
     pub index: f64,
+    pub return_pct: f64,
+    /// The day's own return, on a curve on the money put in; left out where
+    /// the open PnL at the close before it is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_pct: Option<f64>,
+}
+
+/// One stretch a bot ran one config for on one stake, its return counted from
+/// the stretch's own start on the money put in then and since.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicRun {
+    pub template_name: String,
+    /// What was put in at the start, rounded to a magnitude.
+    pub cap_usdt: f64,
+    pub start: i64,
+    /// `None` while it lasts.
+    pub end: Option<i64>,
+    pub points: Vec<PublicRunPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicRunPoint {
+    pub ts: i64,
     pub return_pct: f64,
 }
 
@@ -51,11 +77,20 @@ pub struct PublicBotSeries {
     /// The copy-trading page the showcase links to; `None` on a bot shown
     /// without one.
     pub public_url: Option<String>,
+    /// What the figures are as of, Unix seconds (UTC).
     pub generated_at: i64,
     pub current_return_pct: f64,
+    /// The day a curve on the money put in counts from; `None` on a
+    /// time-weighted one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_since: Option<i64>,
     pub points: Vec<PublicPoint>,
     pub config_switches: Vec<PublicSwitch>,
     pub capital_resets: Vec<PublicReset>,
+    /// Newest first. Only beside `paid_since`: a time-weighted curve's
+    /// stretches are read off its points.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<PublicRun>,
 }
 
 impl PublicBotSeries {
@@ -178,11 +213,13 @@ mod tests {
             public_url: Some(LINK.into()),
             generated_at: 0,
             current_return_pct: days as f64,
+            paid_since: None,
             points: (0..days)
                 .map(|d| PublicPoint {
                     ts: d as i64 * 86_400,
                     index: 100.0 + d as f64,
                     return_pct: d as f64,
+                    day_pct: None,
                 })
                 .collect(),
             config_switches: vec![PublicSwitch {
@@ -191,6 +228,7 @@ mod tests {
                 cap_usdt: 700.0,
             }],
             capital_resets: vec![],
+            runs: vec![],
         }
     }
 

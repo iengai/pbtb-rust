@@ -12,6 +12,7 @@ import {
   type RangeLabel,
   type WindowCaption,
   fmtDate,
+  fmtMinute,
   fmtMoney,
   runDays,
 } from "./returnCurve";
@@ -95,7 +96,7 @@ export function ChartCaption({ caption }: { caption: WindowCaption }) {
         exchange: caption.exchange,
         days: caption.days,
         resetAt: caption.resetAt != null ? fmtDate(caption.resetAt) : null,
-        updatedAt: fmtDate(caption.updatedAt),
+        updatedAt: fmtMinute(caption.updatedAt),
         onPaidIn: caption.onPaidIn,
       })}
     </>
@@ -300,8 +301,9 @@ export function CurveSea({
   const now = near ? near.v : (at(pts, ts) ?? pts[pts.length - 1]!.v);
   const drawn = near ? pts : until(pts, ts);
   const money = near ? [...ok.earlier.flat(), ...ok.view].find((p) => p.ts === near.ts)?.realized_usdt : null;
-  const made = near ? ok.view.find((p) => p.ts === near.ts)?.day : undefined;
-  const alone = !near || (made && !made.whole) ? null : made ? shareOf(made) : dayOf([...past, pts].find((c) => c.includes(near))!, near.ts);
+  const point = near ? ok.view.find((p) => p.ts === near.ts) : undefined;
+  const made = point?.day;
+  const alone = !near || (made && !made.whole) ? null : made ? shareOf(made) : point && ok.paidSince != null ? (point.day_pct ?? null) : dayOf([...past, pts].find((c) => c.includes(near))!, near.ts);
   const cursor = near != null || replay.playing;
 
   const figure = (
