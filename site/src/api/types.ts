@@ -218,7 +218,7 @@ export type AccountOrder = {
 /** A bot's account: a paper one as its runtime last saved it (`GET /bots/{id}/paper-account`), a real one as the collector last read it (`GET /accounts` alone). It holds no market price. */
 export type PaperAccount = {
   saved_ms: number;
-  /** Starting balance plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid; of a real account, what it holds in USDT, without open PnL. */
+  /** Starting balance plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid; of a real account, its worth in USDT without open PnL, other coins included. */
   balance: number;
   positions: PaperPosition[];
   /** Null where the last read missed them, absent from an API that predates them. */

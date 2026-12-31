@@ -114,7 +114,8 @@ pub struct PaperAccount {
     pub saved_ms: i64,
     /// Realized balance in the settlement coin (USDT): the starting balance
     /// plus realized PnL less fees and, on `rs` and `pbtb1`, net funding paid.
-    /// Of a real account, what it holds in the settlement coin, without open PnL.
+    /// Of a real account, its worth in the settlement coin without open PnL,
+    /// other coins included.
     pub balance: f64,
     /// What a simulated account opened with; `None` where its record does not
     /// say, and on a real account.
