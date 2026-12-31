@@ -331,7 +331,7 @@ struct PositionRow {
 }
 
 /// The unified account's balance in the settlement coin, without open PnL:
-/// what it holds of that coin, and its other coins at their worth in it. The
+/// what it holds of that coin, and its other coins at the worth of their equity in it. The
 /// totals are in US dollars, off by the coin's own price, so they alone serve
 /// only an account that holds none of it.
 fn wallet_balance(wallet: &WalletResult, settle_coin: &str) -> Result<f64> {

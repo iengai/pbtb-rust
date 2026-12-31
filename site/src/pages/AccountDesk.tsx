@@ -1,11 +1,12 @@
 import { type ReactNode, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { Loaded } from "../api/hooks";
-import type { PaperAccount, PaperFill } from "../api/types";
+import type { BotAccount, PaperAccount, PaperFill } from "../api/types";
 import { ErrorBanner, Loading } from "../components/ui";
 import { Facts } from "../components/Sea";
 import { useMarkPrices } from "../data/markPrices";
-import { type PricedAccount, type PricedPosition, bybitSymbol, priceAccount } from "../data/positions";
+import { type PricedAccount, type PricedPosition, bybitSymbol, onPaidIn, priceAccount } from "../data/positions";
+import { signed } from "../chart/water";
 import { useT } from "../i18n/locale";
 import { CoinChart } from "./CoinChart";
 import { STALE_MS, coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
@@ -60,6 +61,7 @@ type Tab = (typeof TABS)[number];
  */
 export function AccountDesk({
   account,
+  row,
   real,
   fills,
   sums,
@@ -67,6 +69,8 @@ export function AccountDesk({
   zones,
 }: {
   account: Loaded<PaperAccount | null>;
+  /** The same account as the list of bots holds it, with what it has realized. */
+  row: BotAccount | undefined;
   real: boolean;
   /** The bot's trades, for a held coin's chart. */
   fills: PaperFill[] | undefined;
@@ -81,6 +85,7 @@ export function AccountDesk({
   const d = account.data;
   const { marks, live } = useMarkPrices(d ? d.positions.map((p) => bybitSymbol(p.symbol)) : []);
   const a = d && priceAccount(d, marks);
+  const paidIn = onPaidIn(row, marks);
   const readAt = real && d ? whenMinute(d.saved_ms) : null;
   const stale = real && d != null && Date.now() - d.saved_ms > STALE_MS;
 
@@ -91,7 +96,12 @@ export function AccountDesk({
         <div className="stack">
           <Facts
             items={[
-              { k: t.equity, v: orDash(a && a.equity, fmtUsd) },
+              ...(paidIn ? [{ k: t.paidIn, v: fmtUsd(paidIn.paid) }] : []),
+              {
+                k: t.equity,
+                v: orDash(a && a.equity, fmtUsd),
+                note: paidIn?.open ? t.overPaidIn(fmtPnl(paidIn.gain), signed(paidIn.pct)) : undefined,
+              },
               {
                 k: t.unrealized,
                 v: <span className={`fill${pnlTone(a && a.pnl)}`}>{orDash(a && a.pnl, fmtPnl)}</span>,

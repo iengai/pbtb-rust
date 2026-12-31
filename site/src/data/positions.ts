@@ -1,4 +1,4 @@
-import type { PaperAccount, PaperPosition } from "../api/types";
+import type { BotAccount, PaperAccount, PaperPosition } from "../api/types";
 
 /** Bybit's symbol for either runtime's spelling: `SOL/USDT:USDT` and `SOLUSDT` are both `SOLUSDT`. */
 export const bybitSymbol = (symbol: string) => symbol.split(":")[0]!.replace("/", "");
@@ -43,6 +43,31 @@ export function priceAccount(account: PaperAccount, marks: Record<string, number
     pnl,
     equity: pnl == null ? null : account.balance + pnl,
   };
+}
+
+export type PaidIn = {
+  /** What the re-funding day opened with and was paid in since, less what was taken out. */
+  paid: number;
+  gain: number;
+  /** The gain over what was paid in. */
+  pct: number;
+  /** Whether the gain holds the open PnL; without prices it is the realized one alone. */
+  open: boolean;
+};
+
+/**
+ * A re-funded account's gain on the money put into it. Null on any other (its totals start at a balance, not at a
+ * deposit), before the account is read, and where no more was paid in than taken out. Balance and trades are read
+ * moments apart, so a position closed in between is counted twice until the next read. The curve's return
+ * differs, as it weighs a day on a small stake like one on a large stake.
+ */
+export function onPaidIn(row: BotAccount | undefined, marks: Record<string, number>): PaidIn | null {
+  if (!row?.account || !row.realized?.refunded) return null;
+  const { balance, pnl } = priceAccount(row.account, marks);
+  const paid = balance - row.realized.net;
+  if (!(paid > 0)) return null;
+  const gain = row.realized.net + (pnl ?? 0);
+  return { paid, gain, pct: (gain / paid) * 100, open: pnl != null };
 }
 
 /** What the next settlement brings these positions of one contract at the present funding rate; negative is paid. */

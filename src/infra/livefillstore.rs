@@ -70,7 +70,8 @@ impl From<LiveFillRow> for PaperFill {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveAccount {
     pub read_ms: i64,
-    /// Equity less the open positions' PnL.
+    /// In the settlement coin, without open PnL: what is held of that coin, and
+    /// other coins at their worth in it.
     pub balance: f64,
     pub positions: Vec<LivePosition>,
     /// `None` where the read of the orders failed or predates them.

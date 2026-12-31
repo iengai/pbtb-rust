@@ -35,6 +35,7 @@ import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
+import { PaidInLead } from "./OpenPnl";
 import { GoLiveDialog } from "./GoLive";
 import { FillSums, LiveFillsCard, PaperFillsCard } from "./PaperFills";
 import { RailGrip, useRailWidth } from "./RailGrip";
@@ -83,7 +84,8 @@ function BotPage({ id }: { id: string }) {
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
   const [fetched, setSeries] = useState<BotReturnSeries | null | undefined>(undefined);
   // What the list already holds of this bot stands in until its own answers arrive.
-  const { data: fleet, range, setRange, refresh, drop } = useFleet();
+  const { data: fleet, accounts, range, setRange, refresh, drop } = useFleet();
+  const row = accounts.data?.find((a) => a.bot_id === id);
   const listed = fleet?.find((b) => b.bot_id === id);
   const [dialog, setDialog] = useState<Dialog>(null);
   const action = useAction();
@@ -297,6 +299,7 @@ function BotPage({ id }: { id: string }) {
           range={range}
           onRange={setRange}
           scrub={scrub}
+          lead={(own, curve) => <PaidInLead row={row} fallback={own} curve={curve} />}
           message={
             <>
               {t.bots.detail.noReturnData}
@@ -337,6 +340,7 @@ function BotPage({ id }: { id: string }) {
             <ErrorBanner error={d.paper ? fills.error : trades.error} onRetry={d.paper ? fills.reload : trades.reload} />
             <AccountDesk
               account={d.paper ? account : held}
+              row={row}
               real={!d.paper}
               fills={(d.paper ? fills : trades).data?.fills}
               sums={
