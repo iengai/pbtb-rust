@@ -19,6 +19,7 @@ mod event_handler;
 mod fills;
 mod hyperliquid;
 mod model;
+mod open_pnl;
 mod paper;
 mod s3_writer;
 mod trend;

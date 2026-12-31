@@ -367,6 +367,23 @@ impl S3LiveFillStore {
             .await
     }
 
+    /// Every recorded row of an account, oldest first, and up to when the
+    /// exchange was read.
+    pub async fn all(
+        &self,
+        user_id: &str,
+        bot_id: &str,
+    ) -> Result<(Vec<LiveFillRow>, i64), DomainError> {
+        let index = self.index(user_id, bot_id).await?.unwrap_or_default();
+        let mut rows = Vec::new();
+        for month in index.months.keys() {
+            let of_month: Option<Vec<LiveFillRow>> =
+                self.get(&self.key(user_id, bot_id, month)).await?;
+            rows.extend(of_month.unwrap_or_default());
+        }
+        Ok((rows, index.through_ms))
+    }
+
     /// Record what a read up to `through_ms` returned, by `YYYY-MM` with the
     /// rows of one millisecond in the order they happened, and move `index` on. Returns how many rows were new.
     pub async fn record(
