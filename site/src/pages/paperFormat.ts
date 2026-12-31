@@ -6,7 +6,7 @@ export const fmtUsd = (v: number) => `${v < 0 ? "−" : ""}${Math.abs(v).toFixed
 export const fmtPnl = (v: number) => `${v > 0 ? "+" : ""}${fmtUsd(v)}`;
 /** Funding, whose single settlements are often under a cent. */
 export const fmtFunding = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(4)}`;
-/** A large amount in its reader's own units: 1.23亿, 123M. */
+/** A large amount in its reader's own units: 1.23亿, 123.46M. */
 export const fmtBig = (v: number, lang: Lang) =>
   new Intl.NumberFormat(lang === "zh" ? "zh-CN" : "en", { notation: "compact", maximumFractionDigits: 2 }).format(v);
 export const pnlTone = (v: number | null) => (v ? (v > 0 ? " buy" : " sell") : "");

@@ -21,8 +21,8 @@ export type Candle = {
   close: number;
   /** In the coin. */
   volume: number;
-  /** In USDT. */
-  turnover: number;
+  /** In USDT; null from an API older than this page. */
+  turnover: number | null;
 };
 
 /** Who asks Bybit for the candles: this browser, or our API where Bybit refuses the reader's own network. */

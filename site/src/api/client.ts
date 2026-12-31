@@ -142,7 +142,7 @@ export const api = {
   overview: () => request<{ bots: BotOverview[] }>("GET", "/overview"),
   /** What every bot holds and has made, for the list and a real bot's page to price. */
   accounts: () => request<{ accounts: BotAccount[] }>("GET", "/accounts"),
-  /** A Bybit contract's candles as `[start ms, open, high, low, close, volume]`, oldest first; 404 for one it does not list. */
+  /** A Bybit contract's candles as `[start ms, open, high, low, close, volume, turnover]`, oldest first; 404 for one it does not list. */
   klines: (symbol: string, interval: string, limit: number, end?: number) => {
     const query = new URLSearchParams({ symbol, interval, limit: String(limit) });
     if (end != null) query.set("end", String(end));

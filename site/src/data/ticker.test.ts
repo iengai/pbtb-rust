@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { tickerOf } from "./ticker";
+
+vi.mock("../api/client", () => ({ api: {}, ApiError: class extends Error {} }));
+const { readCandles } = await import("./candleSource");
 
 const row = {
   lastPrice: "0.135",
@@ -40,5 +43,22 @@ describe("tickerOf", () => {
   it("tells an absent figure from a zero", () => {
     const t = tickerOf({ ...row, bid1Price: "", openInterest: "0", fundingRate: "" });
     expect([t.bid, t.open_interest, t.funding]).toEqual([null, 0, null]);
+  });
+});
+
+const answer = (list: string[][]) =>
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ retCode: 0, retMsg: "OK", result: { list } })));
+
+describe("readCandles", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("reads a row oldest first, and one without a turnover as having none", async () => {
+    answer([
+      ["120000", "2", "3", "1", "2.5", "10", "25"],
+      ["60000", "1", "2", "0.5", "2", "4"],
+    ]);
+    expect(await readCandles("local", "SOLUSDT", "1", 2)).toEqual([
+      { start_ms: 60_000, open: 1, high: 2, low: 0.5, close: 2, volume: 4, turnover: null },
+      { start_ms: 120_000, open: 2, high: 3, low: 1, close: 2.5, volume: 10, turnover: 25 },
+    ]);
   });
 });

@@ -92,7 +92,7 @@ function Held({ position: p, last }: { position: PaperPosition; last: number | n
   );
 }
 
-/** What Bybit's own trading page keeps above its chart. */
+/** The contract's 24-hour figures, open interest, mark, index and best prices. */
 function Market({ ticker: m, coin }: { ticker: Ticker; coin: string }) {
   const t = useT().bots.coinChart;
   const { lang } = useLang();
@@ -206,7 +206,8 @@ export function CoinChart({
   const symbol = bybitSymbol(raw);
   const [interval, setLength] = useState<Interval>(lastInterval);
   const { candles, error, source, fellBack, setSource, older } = useCandles(symbol, interval);
-  const ticker = useTicker(symbol, source);
+  const absent = error instanceof NoSuchMarket;
+  const ticker = useTicker(absent ? null : symbol, source);
   const { Chart, failed } = useChartCode();
   const box = useRef<HTMLElement>(null);
   // The coin pressed may be a long way down the list from here.
@@ -237,7 +238,6 @@ export function CoinChart({
     ),
   ]);
   const levels = useMemo(() => JSON.parse(said) as Level[], [said]);
-  const absent = error instanceof NoSuchMarket;
   const stale = real && account != null && Date.now() - account.saved_ms > STALE_MS;
 
   return (

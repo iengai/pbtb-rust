@@ -13,8 +13,8 @@ const PARAMS_ERROR = 10001;
 const TIMEOUT_MS = 6_000;
 
 const candle = (row: (string | number)[]): Candle => {
-  const [start_ms, open, high, low, close, volume, turnover] = row.map(Number) as [number, number, number, number, number, number, number];
-  return { start_ms, open, high, low, close, volume, turnover };
+  const [start_ms, open, high, low, close, volume, turnover] = row.map(Number) as [number, number, number, number, number, number, number?];
+  return { start_ms, open, high, low, close, volume, turnover: turnover ?? null };
 };
 
 async function askBybit<Row>(path: string, params: { symbol: string } & Record<string, string>): Promise<Row[]> {

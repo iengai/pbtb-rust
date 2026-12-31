@@ -221,8 +221,7 @@ function Drawn({
           <span>
             {t.volume} <b>{fmtBig(read.volume, lang)}</b>
           </span>
-          {/* An API older than this page sends no turnover. */}
-          {!Number.isNaN(read.turnover) && (
+          {read.turnover != null && (
             <span>
               {t.turnover} <b>{fmtBig(read.turnover, lang)}</b>
             </span>
