@@ -2769,6 +2769,45 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_deferred_under_the_snapshots_index_saves_the_discount_before_the_minute() {
+        let mut t = index_guard_trader(Some(SqueezeIndex::Snapshot), None);
+        if let Some(g) = t
+            .cfg
+            .entry
+            .spike
+            .as_mut()
+            .and_then(|s| s.squeeze_guard.as_mut())
+        {
+            g.release = Some(engine_core::domain::strategy::SqueezeRelease {
+                min_funding: -0.0005,
+                max_wait_hours: 24.0,
+            });
+        }
+        let mut state = PaperState::new(100.0, 0);
+        let now = jump_at_index(&mut t, &mut state, 1.3);
+        t.on_tickers(
+            &mut state,
+            &indexed_quotes(1.25, 1.3),
+            now + 3_000,
+            now + 3_000,
+        );
+        t.on_tickers(
+            &mut state,
+            &indexed_quotes(1.3, 1.3),
+            now + 6_000,
+            now + 6_000,
+        );
+        let kinds: Vec<(&str, Option<&str>)> =
+            t.desk.log.iter().map(|e| (e.kind, e.refused)).collect();
+        assert_eq!(kinds, vec![("trigger", Some("squeeze")), ("defer", None)]);
+        let defer = t.desk.log.iter().find(|e| e.kind == "defer").unwrap();
+        assert!((defer.index_discount.unwrap() - 0.2).abs() < 1e-12);
+        assert_eq!(defer.index_discount_now, None);
+        assert!((state.deferred["A"].index_discount.unwrap() - 0.2).abs() < 1e-12);
+        assert!(state.account.positions.is_empty());
+    }
+
+    #[test]
     fn a_spike_opens_after_its_delay_at_that_snapshot_and_rests_the_first_part() {
         let mut t = spike_trader();
         let mut state = PaperState::new(100.0, 0);

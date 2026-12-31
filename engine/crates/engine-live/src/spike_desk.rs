@@ -160,8 +160,9 @@ pub struct SpikeDesk {
     pub facts: BTreeMap<String, SymbolFacts>,
     /// The last turnover table loaded.
     pub turnover: Option<TurnoverTable>,
-    /// The index and open interest `squeeze_guard` reads, kept with or
-    /// without one so the log has them.
+    /// The index before the minute and the open interest behind the
+    /// discounts and rises, kept with or without `squeeze_guard` so the log
+    /// has them.
     pub squeeze: SqueezeMarks,
     /// Under `squeeze_guard`, the read of each pending jump whose rises
     /// lacked an open-interest boundary, and whether the history was asked
