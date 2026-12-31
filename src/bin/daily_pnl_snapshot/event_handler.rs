@@ -14,7 +14,7 @@ use pbtb_rust::domain::user::UserRepository;
 use pbtb_rust::infra::apikeyrepository::ApiCredentials;
 
 use crate::{AppState, wall_ms};
-use crate::{archive, bybit, fills, hyperliquid, model, paper, s3_writer, trend};
+use crate::{archive, bybit, fills, hyperliquid, model, open_pnl, paper, s3_writer, trend};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -210,6 +210,13 @@ pub(crate) async fn refresh_curve(
             let (new_days, new_pre) = model::aggregate(&ledger);
             bot_state.merge(new_days, new_pre);
             reread_flow_days(state, bot, creds, &mut bot_state, horizon_ms, now_ms).await;
+            // A day without it is drawn on realized money alone, so a fault
+            // must not cost the bot today's point; the next run asks again.
+            if bot.exchange == Exchange::Bybit
+                && let Err(e) = open_pnl::fill(state, bot, &mut bot_state.days, now_ms).await
+            {
+                tracing::warn!(bot_id = %bot.id, "working out the open PnL at the closes failed: {e:#}");
+            }
             None
         }
         Err(e) => Some(e),

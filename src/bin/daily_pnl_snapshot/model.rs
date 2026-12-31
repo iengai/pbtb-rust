@@ -53,6 +53,14 @@ pub struct DayAgg {
     /// entries' timing; its return is then read off the opening balance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub growth: Option<f64>,
+    /// What the positions open at the day's close were worth over their entry
+    /// prices, as [`crate::open_pnl`] works it out; `None` where it cannot be
+    /// told or has not been looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<f64>,
+    /// Whether `open` has been looked at.
+    #[serde(default)]
+    pub open_read: bool,
 }
 
 impl DayAgg {
@@ -175,6 +183,10 @@ pub struct DailyPoint {
     pub realized_usdt: f64,
     /// Realized PnL summed from the first recorded day through this one.
     pub cum_realized_usdt: f64,
+    /// The open PnL at the day's close; left out of a day it is not known for,
+    /// the running one included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_usdt: Option<f64>,
 }
 
 /// The return index over a bot's history, plus the days on which it restarted.
@@ -362,6 +374,8 @@ pub fn aggregate(ledger: &[LedgerEntry]) -> (Vec<DayAgg>, Option<f64>) {
             realized: d.realized,
             end_balance: d.end_balance,
             growth: Some(d.growth * growth(d.earned, d.base)),
+            open: None,
+            open_read: false,
         })
         .collect();
     (aggs, first_pre)
@@ -419,6 +433,7 @@ pub fn compute_points(days: &[DayAgg], first_pre_balance: f64) -> ReturnSeries {
             return_pct: round4(idx - 100.0),
             realized_usdt,
             cum_realized_usdt,
+            open_usdt: d.open.map(round4),
         });
     }
 
@@ -565,6 +580,8 @@ mod public_tests {
             realized,
             end_balance,
             growth: None,
+            open: None,
+            open_read: false,
         }
     }
 
@@ -974,6 +991,8 @@ mod tests {
             realized,
             end_balance,
             growth: None,
+            open: None,
+            open_read: false,
         }
     }
 
