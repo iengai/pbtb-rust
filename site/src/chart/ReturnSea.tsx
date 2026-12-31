@@ -143,7 +143,10 @@ export function ConfigStrip({ periods, on, now }: { periods: Period[]; on: numbe
           const { label, href } = named(p.template_name);
           const days = runDays(p.run, now);
           const until = p.run.until ?? now;
-          const title = t.returns.chart.periodTitle(label, fmtDate(p.run.since), until == null ? "" : fmtDate(until));
+          const title =
+            days == null || until == null
+              ? `${label} · ${fmtDate(p.run.since)}`
+              : t.returns.chart.periodTitle(label, fmtDate(p.run.since), fmtDate(until));
           const text = (
             <>
               {label}
