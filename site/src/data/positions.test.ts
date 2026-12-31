@@ -31,11 +31,11 @@ describe("onPaidIn", () => {
   it("falls back to the realized gain while a price is missing", () => {
     expect(onPaidIn(row(real), { SOLUSDT: 110 })).toEqual({ paid: 800, out: 0, since_ms: 1, gain: 200, pct: 25, open: false });
   });
-  it("measures an account that money was taken out of on the most paid in", () => {
-    const empty = { ...row({ net: -100, since_ms: 1, switched: true, most_paid_in: 400 }), account: { ...account, balance: 0, positions: [] } };
+  it("measures an account that money was taken out of on all that was put in", () => {
+    const empty = { ...row({ net: -100, since_ms: 1, switched: true, put_in: 400 }), account: { ...account, balance: 0, positions: [] } };
     expect(onPaidIn(empty, marks)).toEqual({ paid: 400, out: 300, since_ms: 1, gain: -100, pct: -25, open: true });
     // Two records of the same money, a little apart.
-    expect(onPaidIn(row({ ...real, most_paid_in: 805 }), marks)).toMatchObject({ paid: 800, out: 0 });
+    expect(onPaidIn(row({ ...real, put_in: 805 }), marks)).toMatchObject({ paid: 800, out: 0 });
     // Before the collector has recorded it, an emptied account would read as lost to the last coin.
     expect(onPaidIn({ ...empty, realized: { ...real, net: -100 } }, marks)).toBeNull();
   });

@@ -2,13 +2,14 @@ import { returns as en } from "../en/returns";
 
 export const returns: typeof en = {
   title: "收益曲线",
-  lead: "你的机器人的时间加权收益率和已实现净利，实盘有新成交后几分钟内更新，虚拟盘每天更新。不展示账户余额。",
+  lead: "你的机器人的收益率和已实现净利：实盘是每天收盘时的累计盈亏（含浮动盈亏）除以投入的本金，虚拟盘是时间加权。实盘有新成交后几分钟内更新，虚拟盘每天更新。不展示账户余额。",
   noBots: "你还没有机器人。",
   noData: "这个机器人还没有收益数据——它有交易后就会有。",
   botLabel: "机器人",
   loadingBots: "机器人",
   tile: {
     return: (range) => `${range}收益率`,
+    returnSince: (day) => `${day}起累计收益率`,
     peak: "最高到过",
     days: "天数",
     bestDay: "最好一天",
@@ -21,6 +22,8 @@ export const returns: typeof en = {
     resetOn: (day) => `${day} 重置`,
     sinceReset: (day) => `${day} 重置以来`,
     dataFrom: (day) => `${day} 起才有数据`,
+    paidSince: (day) => `${day}起累计`,
+    countedFrom: (day) => `${day} 起算`,
     total: "全部",
   },
   windowPnl: (range) => `${range}净利`,
@@ -37,6 +40,8 @@ export const returns: typeof en = {
   chart: {
     aria: "收益曲线",
     upTo: (day: string) => `累计到${day}`,
+    dayMade: (money, pct) => `当日 ${money}${pct == null ? "" : `（${pct}）`}`,
+    dayRealized: (money) => `当日已实现 ${money}，这天或前一天收盘的浮动盈亏没有记录`,
     dayRow: "当日",
     pnlRow: "当日净利",
     periodTitle: (template, from, to) => `${template} · ${from} → ${to}`,
@@ -45,7 +50,7 @@ export const returns: typeof en = {
       [
         c.exchange,
         `显示 ${c.days} 天`,
-        "时间加权、已剔除出入金",
+        c.onPaidIn ? "累计盈亏 ÷ 投入的本金，含浮动盈亏" : "时间加权、已剔除出入金",
         ...(c.resetAt ? [`指数于 ${c.resetAt} 重新起算，此前账户爆仓后重新注资`] : []),
         `更新于 ${c.updatedAt} UTC`,
       ].join(" · "),

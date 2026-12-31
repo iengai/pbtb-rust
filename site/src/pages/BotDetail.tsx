@@ -38,7 +38,7 @@ import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
-import { PaidInLead } from "./OpenPnl";
+import { PaidInLead, useDrawnSeries } from "./OpenPnl";
 import { GoLiveDialog } from "./GoLive";
 import { FillSums, LiveFillsCard, PaperFillsCard } from "./PaperFills";
 import { RailGrip, useRailWidth } from "./RailGrip";
@@ -130,7 +130,8 @@ function BotPage({ id }: { id: string }) {
   // The list keeps its curves up while the page stays open, so the newer of the two is drawn.
   const kept = listed?.returns;
   const series = kept && (kept.generated_at ?? 0) > (fetched?.generated_at ?? 0) ? kept : (fetched ?? kept ?? fetched);
-  const win = useMemo<ChartWindow | null>(() => (series ? selectWindow(series, range) : null), [series, range]);
+  const drawn = useDrawnSeries(series, row);
+  const win = useMemo<ChartWindow | null>(() => (drawn ? selectWindow(drawn, range) : null), [drawn, range]);
   const ok = win?.kind === "ok" ? win : null;
   const label = rangeLabel(ok ? ok.stats.label : { kind: "range", k: RANGES[range]!.k });
   const status = head ? statusOf(head) : null;
@@ -308,7 +309,7 @@ function BotPage({ id }: { id: string }) {
           range={range}
           onRange={setRange}
           scrub={scrub}
-          lead={(own, curve) => <PaidInLead row={row} fallback={own} curve={curve} />}
+          lead={(own) => <PaidInLead row={row} fallback={own} />}
           message={
             <>
               {t.bots.detail.noReturnData}
@@ -374,7 +375,7 @@ function BotPage({ id }: { id: string }) {
                   <>
                     {performance}
                     {strip}
-                    {series && <Months series={series} />}
+                    {drawn && <Months series={drawn} />}
                   </>
                 ),
                 config: (

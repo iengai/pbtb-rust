@@ -2,13 +2,14 @@
 // empty states, the pointed day's figures and axis dates.
 export const returns = {
   title: "Return Curves",
-  lead: "Time-weighted return and realized PnL of your bots, updated within minutes of a real bot's trades and daily for a paper bot. Balances stay off the page.",
+  lead: "Return and realized PnL of your bots: a real bot's is its PnL to date at each day's close, open positions included, over the money put in; a paper bot's is time-weighted. Updated within minutes of a real bot's trades and daily for a paper bot. Balances stay off the page.",
   noBots: "You have no bots yet.",
   noData: "No return data for this bot yet — it appears once the bot has traded.",
   botLabel: "Bot",
   loadingBots: "bots",
   tile: {
     return: (range: string) => `Return, ${range}`,
+    returnSince: (day: string) => `Return since ${day}`,
     peak: "Peak",
     days: "Days",
     bestDay: "Best day",
@@ -22,6 +23,8 @@ export const returns = {
     resetOn: (day: string) => `reset ${day}`,
     sinceReset: (day: string) => `since the reset on ${day}`,
     dataFrom: (day: string) => `data from ${day}`,
+    paidSince: (day: string) => `since ${day}`,
+    countedFrom: (day: string) => `counted from ${day}`,
     total: "Total",
   },
   // Under the big figure: the whole window, or the day the pointer reads.
@@ -39,15 +42,18 @@ export const returns = {
   chart: {
     aria: "return curve",
     upTo: (day: string) => `Up to ${day}`,
+    // A day's own result; the second where the open PnL at one of its ends is not on record.
+    dayMade: (money: string, pct: string | null) => `that day ${money}${pct == null ? "" : ` (${pct})`}`,
+    dayRealized: (money: string, _pct: string | null) => `realized that day ${money}, the open PnL at one of its closes not on record`,
     dayRow: "That day",
     pnlRow: "Day's net PnL",
     periodTitle: (template: string, from: string, to: string) => `${template} · ${from} → ${to}`,
     axisDate: (month: string, day: number) => `${month} ${day}`,
-    caption: (c: { exchange: string; days: number; resetAt: string | null; updatedAt: string }) =>
+    caption: (c: { exchange: string; days: number; resetAt: string | null; updatedAt: string; onPaidIn: boolean }) =>
       [
         c.exchange,
         `${c.days} ${c.days === 1 ? "day" : "days"} shown`,
-        "time-weighted, deposit-adjusted",
+        c.onPaidIn ? "PnL to date over the money put in, open PnL included" : "time-weighted, deposit-adjusted",
         ...(c.resetAt ? [`index restarted ${c.resetAt}, when the wiped account was re-funded`] : []),
         `updated ${c.updatedAt} UTC`,
       ].join(" · "),

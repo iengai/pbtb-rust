@@ -3,7 +3,7 @@
 // components/Sea.tsx and the pages. X runs from 0 to 1000 (`VIEW_W`) whatever
 // the drawn width, because the pictures stretch sideways; y is in CSS pixels.
 
-import { type BotReturnSeries, type ChartWindow, type Period, type ViewPoint, withOpening } from "./returnCurve";
+import { type BotReturnSeries, type ChartWindow, type DailyPoint, type DayMade, type Period, type ViewPoint, withOpening } from "./returnCurve";
 
 const DAY = 86400;
 export const VIEW_W = 1000;
@@ -101,6 +101,9 @@ export function dayOf(pts: Pt[], ts: number): number | null {
   return i > 0 ? grew(pts[i - 1]!.v, pts[i]!.v) : null;
 }
 
+/** What a day made of the equity it traded with, in percent; null on none. */
+export const shareOf = (day: DayMade): number | null => (day.base > 0 ? (day.usdt / day.base) * 100 : null);
+
 /** The return between two readings of one curve, all in percent; null when nothing was left at the first. */
 const grew = (from: number, to: number): number | null =>
   from > -100 ? ((100 + to) / (100 + from) - 1) * 100 : null;
@@ -170,6 +173,7 @@ export function monthlyReturns(series: BotReturnSeries, count: number): Month[] 
   const points = withOpening(series.points);
   const resets = series.capital_resets ?? [];
   const months: (Month & { base: number })[] = [];
+  if (series.paid_since != null) return paidInMonths(points.slice(1), count);
   points.forEach((p, i) => {
     // The opening is the first day's base; its own date may fall in the month before.
     if (i === 0 && points.length > (series.points ?? []).length) return;
@@ -189,6 +193,24 @@ export function monthlyReturns(series: BotReturnSeries, count: number): Month[] 
     }
     cur.ret = cur.base > 0 ? (p.index / cur.base - 1) * 100 : 0;
   });
+  return months.slice(-count).map(({ year, month, ret }) => ({ year, month, ret }));
+}
+
+// The months of a curve on the money put in: what each made, over the equity it opened with and what was paid in during it.
+function paidInMonths(points: DailyPoint[], count: number): Month[] {
+  const months: (Month & { base: number; from: number })[] = [];
+  let made = 0;
+  for (const p of points) {
+    const { base, paid, total } = p.day!;
+    const d = new Date(p.ts * 1000);
+    const year = d.getUTCFullYear(),
+      month = d.getUTCMonth();
+    let cur = months[months.length - 1];
+    if (cur?.year !== year || cur.month !== month) months.push((cur = { year, month, ret: 0, base, from: made }));
+    else cur.base += paid;
+    cur.ret = cur.base > 0 ? ((total - cur.from) / cur.base) * 100 : 0;
+    made = total;
+  }
   return months.slice(-count).map(({ year, month, ret }) => ({ year, month, ret }));
 }
 

@@ -1199,7 +1199,7 @@ async fn the_accounts_are_the_callers_own_with_what_each_made() {
     assert_eq!(row("real")["realized"]["net"], json!(10.0));
     assert_eq!(row("real")["realized"]["switched"], json!(false));
     assert!(row("real")["realized"]["since_ms"].is_i64());
-    assert_eq!(row("real")["realized"]["most_paid_in"], json!(700.0));
+    assert_eq!(row("real")["realized"]["put_in"], json!(700.0));
 
     assert_eq!(
         row("pp")["realized"]["net"],

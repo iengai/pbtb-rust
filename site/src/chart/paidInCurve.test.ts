@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import type { BotAccount } from "../api/types";
+import { onPaidIn } from "../data/positions";
+import { withPaidIn } from "./paidInCurve";
+import { type BotReturnSeries, selectWindow } from "./returnCurve";
+import { monthlyReturns, shareOf } from "./water";
+
+const DAY = 86400;
+const point = (day: number, cum: number, open_usdt?: number) => ({ ts: day * DAY, index: 100, return_pct: 0, cum_realized_usdt: cum, open_usdt });
+// 1000 held when the config began on day 10, 50 of it earned before; 2000 paid in on day 12.
+const series: BotReturnSeries = {
+  points: [point(9, 50, 5), point(10, 60, -20), point(11, 60), point(12, 100, 30)],
+  paid_in: [
+    { ts: 0, usdt: 950 },
+    { ts: 12 * DAY, usdt: 2950 },
+  ],
+  capital_resets: [3 * DAY],
+};
+const row = (day: number, net: number, qty = 1): BotAccount => ({
+  bot_id: "a",
+  account: {
+    saved_ms: (day * DAY + 60) * 1000,
+    balance: 3000 + net,
+    positions: qty ? [{ symbol: "SOLUSDT", position_side: "long", qty, entry_price: 100 }] : [],
+    source: "bybit",
+  },
+  realized: { net, since_ms: (10 * DAY + 7200) * 1000, switched: true, put_in: 3000, before: 50 },
+});
+const marks = { SOLUSDT: 40 };
+
+describe("withPaidIn", () => {
+  const drawn = withPaidIn(series, row(13, 80), marks)!;
+
+  it("counts each close from the stake's first day, open PnL included, over what was put in by then", () => {
+    expect(drawn.points!.map((p) => [p.ts / DAY, p.return_pct])).toEqual([
+      [10, -1],
+      [11, 1],
+      [12, (80 / 3000) * 100],
+      [13, (20 / 3000) * 100],
+    ]);
+  });
+
+  it("ends at the figure in large, whatever the range", () => {
+    const pct = onPaidIn(row(13, 80), marks)!.pct;
+    for (const range of [0, 1, 2]) {
+      expect(selectWindow(drawn, range)).toMatchObject({ kind: "ok", paidSince: 10 * DAY, stats: { ret: expect.closeTo(pct) } });
+    }
+    // A window that opens after the stake is not re-based to its own first day.
+    const long = { ...series, points: Array.from({ length: 60 }, (_, i) => point(10 + i, 50 + i, 0)) };
+    expect(selectWindow(withPaidIn(long, row(70, 80), marks)!, 0)).toMatchObject({ stats: { ret: expect.closeTo(pct) }, view: { length: 31 } });
+  });
+
+  it("tells a day's own money and what it was made on", () => {
+    const [first, , third, now] = drawn.points!.map((p) => p.day!);
+    expect(first).toEqual({ usdt: -10, base: 1000, whole: true, paid: 0, total: -10 });
+    // The close before had no open PnL on record: the realized money alone.
+    expect(third).toEqual({ usdt: 40, base: 3010, whole: false, paid: 2000, total: 80 });
+    expect(now).toEqual({ usdt: -60, base: 3080, whole: true, paid: 0, total: 20 });
+    expect(shareOf(now!)).toBeCloseTo((-60 / 3080) * 100);
+  });
+
+  it("replaces the running day, and adds none to an account at rest", () => {
+    expect(withPaidIn(series, row(12, 50), marks)!.points!.map((p) => p.ts / DAY)).toEqual([10, 11, 12]);
+    const rest = { ...series, points: [point(10, 60, 0), point(12, 100, 0)] };
+    expect(withPaidIn(rest, row(20, 50, 0), marks)!.points).toHaveLength(2);
+  });
+
+  it("gives the month what it made over what it had", () => {
+    // 20 made in all, on the 1000 it opened with and the 2000 paid in.
+    const [month] = monthlyReturns(drawn, 6);
+    expect(month!.ret).toBeCloseTo((20 / 3000) * 100);
+  });
+
+  it("leaves a series alone whose money is not on record", () => {
+    expect(withPaidIn({ points: series.points }, row(13, 80), marks)!.paid_since).toBeUndefined();
+    const paper = row(13, 80);
+    paper.realized!.since_ms = null;
+    expect(withPaidIn(series, paper, marks)).toBe(series);
+  });
+});

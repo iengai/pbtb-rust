@@ -1,5 +1,7 @@
-import { type ReactNode, createContext, useContext } from "react";
+import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { BotAccount } from "../api/types";
+import { withPaidIn } from "../chart/paidInCurve";
+import type { BotReturnSeries } from "../chart/returnCurve";
 import { signed } from "../chart/water";
 import { type MarkPrices, useMarkPrices } from "../data/markPrices";
 import { bybitSymbol, onPaidIn, priceAccount } from "../data/positions";
@@ -8,14 +10,41 @@ import { STALE_MS, fmtPnl, fmtUsd, whenDay, whenMinute } from "./paperFormat";
 
 const Prices = createContext<MarkPrices>({ marks: {}, live: false });
 
+/** The prices as of some seconds ago, for pictures that need not be drawn again with every tick. */
+const CalmPrices = createContext<Record<string, number>>({});
+const CALM_MS = 15_000;
+
 /**
  * One price stream for all the accounts listed under it. Prices tick here alone: what is handed in is not
  * drawn again with each one, only the figures that read them.
  */
 export function PriceFeed({ accounts, children }: { accounts: BotAccount[]; children: ReactNode }) {
   const symbols = accounts.flatMap((a) => a.account?.positions.map((p) => bybitSymbol(p.symbol)) ?? []);
-  return <Prices.Provider value={useMarkPrices(symbols)}>{children}</Prices.Provider>;
+  const prices = useMarkPrices(symbols);
+  const { marks } = prices;
+  const [calm, setCalm] = useState(marks);
+  const calmAt = useRef(0);
+  const has = Object.keys(marks).length;
+  const had = Object.keys(calm).length;
+  useEffect(() => {
+    if (marks === calm || (has === had && Date.now() - calmAt.current < CALM_MS)) return;
+    calmAt.current = Date.now();
+    setCalm(marks);
+  }, [marks, calm, has, had]);
+  return (
+    <Prices.Provider value={prices}>
+      <CalmPrices.Provider value={calm}>{children}</CalmPrices.Provider>
+    </Prices.Provider>
+  );
 }
+
+/** A bot's series as its page draws it: a real account's on the money put in, up to the live price, so it ends at the figure in large. */
+export function useDrawnSeries<S extends BotReturnSeries | null | undefined>(series: S, row: BotAccount | undefined): S | BotReturnSeries | null {
+  const { marks } = useContext(Prices);
+  return useMemo(() => (series ? withPaidIn(series, row, marks) : series), [series, row, marks]);
+}
+
+export const useCalmPrices = () => useContext(CalmPrices);
 
 const down = (v: number | null) => (v != null && v < 0 ? " down" : "");
 
@@ -40,8 +69,8 @@ export function useReturns(bots: ReturnOf[]): (number | null)[] {
   return bots.map((b) => returnAt(b, marks));
 }
 
-/** The opening figure of a real bot's page, with the money it comes from and what the curve under it reads. */
-export function PaidInLead({ row, fallback, curve }: { row: BotAccount | undefined; fallback: ReactNode; curve: number }) {
+/** The opening figure of a real bot's page, with the money it comes from. */
+export function PaidInLead({ row, fallback }: { row: BotAccount | undefined; fallback: ReactNode }) {
   const t = useT().bots.paidIn;
   const { marks } = useContext(Prices);
   const p = onPaidIn(row, marks);
@@ -55,7 +84,7 @@ export function PaidInLead({ row, fallback, curve }: { row: BotAccount | undefin
           fmtPnl(p.gain),
         )}
         <br />
-        {t.curve(signed(curve))}
+        {t.curve(whenDay(p.since_ms))}
       </div>
     </>
   );

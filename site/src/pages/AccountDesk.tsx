@@ -97,7 +97,7 @@ export function AccountDesk({
           <Facts
             items={[
               ...(paidIn ? [{
-                      k: paidIn.out > 0 ? t.mostPaidIn : t.paidIn,
+                      k: paidIn.out > 0 ? t.putIn : t.paidIn,
                       v: fmtUsd(paidIn.paid),
                       note: t.paidInSince(whenDay(paidIn.since_ms), paidIn.out > 0 ? fmtUsd(paidIn.out) : null),
                     }] : []),

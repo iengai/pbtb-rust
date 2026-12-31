@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
+import type { BotAccount } from "../api/types";
 import {
   Begins,
   ChartCaption,
@@ -28,6 +29,7 @@ import { Facts, RangeSeg, Reader, ReplayButton, Sea, Seg } from "../components/S
 import { AccountBadge, ErrorBanner, Loading } from "../components/ui";
 import { byStatus, statusOf } from "../data/status";
 import { useT } from "../i18n/locale";
+import { PriceFeed, useDrawnSeries } from "./OpenPnl";
 import { loadReturns } from "./returnsApi";
 
 type Drawable = Extract<ChartWindow, { kind: "ok" }>;
@@ -37,6 +39,16 @@ type Drawable = Extract<ChartWindow, { kind: "ok" }>;
 // coin, the realized PnL and the net money paid in; it is the owner's alone:
 // the API reads it under their tenant.
 export function Returns() {
+  // Asked for with the bots, but drawn without: a slow or failed answer leaves the curves as collected.
+  const { data } = useLoad(() => api.accounts(), "accounts:returns");
+  return (
+    <PriceFeed accounts={data?.accounts ?? []}>
+      <ReturnsPage accounts={data?.accounts ?? []} />
+    </PriceFeed>
+  );
+}
+
+function ReturnsPage({ accounts }: { accounts: BotAccount[] }) {
   const t = useT();
   const rangeLabel = useRangeLabel();
   const emptyText = useEmptyText();
@@ -52,7 +64,7 @@ export function Returns() {
   const id = bot?.bot_id ?? "";
   const series = useLoad(() => (id ? loadReturns(id) : Promise.resolve(null)), `returns:${id}`);
   // While another bot's series loads, the hook still holds the one before it.
-  const data = series.loading ? null : series.data;
+  const data = useDrawnSeries(series.loading ? null : series.data, accounts.find((a) => a.bot_id === id));
   const win = useMemo(() => (data ? selectWindow(data, range) : null), [data, range]);
   const ok = win?.kind === "ok" ? win : null;
   const days = useMemo(() => (ok ? dailyOf(ok.view) : null), [ok]);
@@ -210,7 +222,7 @@ export function Returns() {
             <path className="stick down" d={sticks(false)} strokeWidth={stroke} />
           </svg>
           {at != null && <div className="cursor" style={{ left: `${((slots[at]! + 0.5) / n) * 100}%`, top }} />}
-          <Begins since={ok.since} refunded={ok.reset != null} reset={ok.earlier.length > 0 ? ok.view[0]!.ts : undefined} x={xOf(ok.axis)} top={y(0)} />
+          <Begins since={ok.since} refunded={ok.reset != null} reset={ok.earlier.length > 0 ? ok.view[0]!.ts : undefined} counted={ok.paidSince != null} x={xOf(ok.axis)} top={y(0)} />
           <Reader scrub={scrub} />
           <span className="from">{day(from)}</span>
           <span className="to">{day(to)}</span>
@@ -220,7 +232,7 @@ export function Returns() {
         <ErrorBanner error={series.error} onRetry={series.reload} />
         <Facts
           items={[
-            { k: t.returns.tile.return(label), v: signed(ok.stats.ret) },
+            { k: ok.paidSince != null ? t.returns.tile.returnSince(day(ok.paidSince)) : t.returns.tile.return(label), v: signed(ok.stats.ret) },
             { k: t.returns.tile.peak, v: signed(ok.stats.peak) },
             { k: t.returns.tile.bestDay, v: fmt(best.v), note: day(best.ts) },
             { k: t.returns.tile.worstDay, v: fmt(worst.v), note: day(worst.ts) },

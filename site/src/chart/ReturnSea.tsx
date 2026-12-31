@@ -27,6 +27,7 @@ import {
   niceTicks,
   pool,
   rangeOf,
+  shareOf,
   signed,
   trail,
   until,
@@ -67,6 +68,7 @@ export function useSpanText(): (win: Extract<ChartWindow, { kind: "ok" }>) => st
   return (win) => {
     const { label } = win.stats;
     const name = rangeLabel(label);
+    if (win.paidSince != null) return t.returns.range.paidSince(day(win.paidSince));
     if (win.since == null) return name;
     if (win.earlier.length > 0) return t.returns.range.sinceReset(day(win.since));
     return `${name} · ${label.kind === "sinceRefunding" ? day(win.since) : t.returns.range.dataFrom(day(win.since))}`;
@@ -94,6 +96,7 @@ export function ChartCaption({ caption }: { caption: WindowCaption }) {
         days: caption.days,
         resetAt: caption.resetAt != null ? fmtDate(caption.resetAt) : null,
         updatedAt: fmtDate(caption.updatedAt),
+        onPaidIn: caption.onPaidIn,
       })}
     </>
   );
@@ -231,7 +234,7 @@ export function CurveSea({
   onRange: (i: number) => void;
   scrub: Scrub;
   /** Stands in for the opening figure while no day is being read off the curve. */
-  lead?: (own: ReactNode, curve: number) => ReactNode;
+  lead?: (own: ReactNode) => ReactNode;
 }) {
   const t = useT();
   const day = useDay();
@@ -297,7 +300,8 @@ export function CurveSea({
   const now = near ? near.v : (at(pts, ts) ?? pts[pts.length - 1]!.v);
   const drawn = near ? pts : until(pts, ts);
   const money = near ? [...ok.earlier.flat(), ...ok.view].find((p) => p.ts === near.ts)?.realized_usdt : null;
-  const alone = near ? dayOf([...past, pts].find((c) => c.includes(near))!, near.ts) : null;
+  const made = near ? ok.view.find((p) => p.ts === near.ts)?.day : undefined;
+  const alone = !near || (made && !made.whole) ? null : made ? shareOf(made) : dayOf([...past, pts].find((c) => c.includes(near))!, near.ts);
   const cursor = near != null || replay.playing;
 
   const figure = (
@@ -305,7 +309,9 @@ export function CurveSea({
       <div className={`big${now < 0 ? " down" : ""}`}>{signed(now)}</div>
       <div className="under">
         {near
-          ? [t.returns.chart.upTo(day(near.ts)), alone != null ? `${t.returns.chart.dayRow} ${signed(alone)}` : null, money != null ? `${t.returns.chart.pnlRow} ${fmtMoney(money, ok.quote)}` : null]
+          ? made
+            ? `${t.returns.chart.upTo(day(near.ts))} · ${(made.whole ? t.returns.chart.dayMade : t.returns.chart.dayRealized)(fmtMoney(made.usdt, ok.quote), alone == null ? null : signed(alone))}`
+            : [t.returns.chart.upTo(day(near.ts)), alone != null ? `${t.returns.chart.dayRow} ${signed(alone)}` : null, money != null ? `${t.returns.chart.pnlRow} ${fmtMoney(money, ok.quote)}` : null]
               .filter(Boolean)
               .join(" · ")
           : spanText(ok)}
@@ -322,7 +328,7 @@ export function CurveSea({
         <div className="over" ref={room}>
           <div className="lead">
             {title}
-            {lead && !cursor ? lead(figure, now) : figure}
+            {lead && !cursor ? lead(figure) : figure}
           </div>
           {controls}
         </div>
@@ -337,7 +343,7 @@ export function CurveSea({
           ))}
           <CurvePaths pts={drawn} x={x} y={y} paper={paper} pools />
         </svg>
-        <Begins since={ok.since} refunded={ok.reset != null} reset={past.length > 0 ? first : undefined} x={x} top={y(0)} />
+        <Begins since={ok.since} refunded={ok.reset != null} reset={past.length > 0 ? first : undefined} counted={ok.paidSince != null} x={x} top={y(0)} />
         {ok.switches
           .filter((s) => s.ts > first && s.ts <= ts)
           .map((s) => (
@@ -368,6 +374,7 @@ export function Begins({
   since,
   refunded,
   reset,
+  counted,
   x,
   top,
 }: {
@@ -376,6 +383,8 @@ export function Begins({
   refunded?: boolean;
   /** Where the running account opens, when the curve before it is an earlier account's. */
   reset?: number;
+  /** The returns count from there, whatever data is older. */
+  counted?: boolean;
   x: (ts: number) => number;
   top: number;
 }) {
@@ -385,7 +394,7 @@ export function Begins({
   const left = x(reset ?? since);
   return (
     <div className={`mark begins${left > VIEW_W * 0.3 ? " late" : ""}`} style={{ left: `${left / 10}%`, top }}>
-      <span>{reset != null ? t.returns.range.resetOn(day(since)) : refunded ? t.returns.range.refundedOn(day(since)) : t.returns.range.dataFrom(day(since))}</span>
+      <span>{counted ? t.returns.range.countedFrom(day(since)) : reset != null ? t.returns.range.resetOn(day(since)) : refunded ? t.returns.range.refundedOn(day(since)) : t.returns.range.dataFrom(day(since))}</span>
     </div>
   );
 }
