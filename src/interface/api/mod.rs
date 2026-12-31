@@ -37,8 +37,8 @@ use super::mcp::http::{Metadata, bearer, insufficient_scope, refuse};
 use super::redaction::redact;
 use crate::domain::error::{DomainError, Retryability};
 use crate::usecase::{
-    AddBotUseCase, AlertsUseCase, BotShowcaseUseCase, GetBotAccountsUseCase, GetFundingRateUseCase,
-    GetKlinesUseCase, GetLiveFillsUseCase, GetTemplateBacktestsUseCase, PromotePaperBotUseCase,
+    AddBotUseCase, AlertsUseCase, BotShowcaseUseCase, GetBotAccountsUseCase, GetKlinesUseCase,
+    GetLiveFillsUseCase, GetTemplateBacktestsUseCase, GetTickerUseCase, PromotePaperBotUseCase,
     SetBotLeaderUrlUseCase, SetTemplateAudienceUseCase, SignupOutcome, SignupUseCase,
 };
 
@@ -63,7 +63,7 @@ pub struct Deps {
     pub alerts_usecase: Arc<AlertsUseCase>,
     pub get_bot_accounts_usecase: Arc<GetBotAccountsUseCase>,
     pub get_klines_usecase: Arc<GetKlinesUseCase>,
-    pub get_funding_rate_usecase: Arc<GetFundingRateUseCase>,
+    pub get_ticker_usecase: Arc<GetTickerUseCase>,
     /// `None` where no chart bucket is configured.
     pub get_live_fills_usecase: Option<Arc<GetLiveFillsUseCase>>,
 }
@@ -242,7 +242,7 @@ impl WebApi {
             (&Method::GET, ["alerts"]) => h.alerts().await,
             (&Method::POST, ["alerts", "confirm"]) => h.confirm_alert(parse(body)?).await,
             (&Method::GET, ["accounts"]) => h.accounts().await,
-            (&Method::GET, ["market", "funding"]) => h.funding(request.uri().query()).await,
+            (&Method::GET, ["market", "ticker"]) => h.ticker(request.uri().query()).await,
             (&Method::GET, ["market", "klines"]) => h.klines(request.uri().query()).await,
             (&Method::GET, ["bots"]) => h.list_bots().await,
             (&Method::POST, ["bots"]) => h.add_bot(parse(body)?).await,

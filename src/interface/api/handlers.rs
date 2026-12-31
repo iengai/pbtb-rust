@@ -332,30 +332,43 @@ impl Handlers<'_> {
         Self::ok(json!({
             "klines": klines
                 .iter()
-                .map(|k| json!([k.start_ms, k.open, k.high, k.low, k.close, k.volume]))
+                .map(|k| json!([k.start_ms, k.open, k.high, k.low, k.close, k.volume, k.turnover]))
                 .collect::<Vec<_>>(),
         }))
     }
 
-    /// A contract's funding now, for a console that cannot reach the exchange
-    /// or whose reader picks the server.
-    pub async fn funding(&self, query: Option<&str>) -> ApiResult {
+    /// A contract's market figures now, for a console that cannot reach the
+    /// exchange or whose reader picks the server.
+    pub async fn ticker(&self, query: Option<&str>) -> ApiResult {
         require(self.principal, READ)?;
         let symbol = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
             .find_map(|(k, v)| (k == "symbol").then_some(v))
             .ok_or_else(|| ApiError::BadRequest("invalid symbol".into()))?;
-        let f = self
+        let t = self
             .deps
-            .get_funding_rate_usecase
+            .get_ticker_usecase
             .execute(&symbol)
             .await
-            .map_err(|e| ApiError::from_domain("reading the funding rate", e))?
+            .map_err(|e| ApiError::from_domain("reading the ticker", e))?
             .ok_or(ApiError::NotFound)?;
         Self::ok(json!({
-            "rate": f.rate,
-            "next_ms": f.next_ms,
-            "interval_hours": f.interval_hours,
-            "mark": f.mark,
+            "last": t.last,
+            "mark": t.mark,
+            "index": t.index,
+            "change_24h": t.change_24h,
+            "high_24h": t.high_24h,
+            "low_24h": t.low_24h,
+            "volume_24h": t.volume_24h,
+            "turnover_24h": t.turnover_24h,
+            "open_interest": t.open_interest,
+            "open_interest_value": t.open_interest_value,
+            "bid": t.bid,
+            "ask": t.ask,
+            "funding": t.funding.map(|f| json!({
+                "rate": f.rate,
+                "next_ms": f.next_ms,
+                "interval_hours": f.interval_hours,
+            })),
         }))
     }
 

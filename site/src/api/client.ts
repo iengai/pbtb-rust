@@ -9,7 +9,6 @@ import type {
   BotDetail,
   BotOverview,
   BotSummary,
-  FundingRate,
   GoLiveBody,
   Me,
   PaperAccount,
@@ -21,6 +20,7 @@ import type {
   StopStatus,
   TemplateDescription,
   TemplateListing,
+  Ticker,
 } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 import type { TemplateBacktest, TemplateSummary } from "../data/static";
@@ -148,8 +148,8 @@ export const api = {
     if (end != null) query.set("end", String(end));
     return request<{ klines: number[][] }>("GET", `/market/klines?${query}`);
   },
-  /** A Bybit contract's funding now; 404 for one it does not list. */
-  funding: (symbol: string) => request<FundingRate>("GET", `/market/funding?${new URLSearchParams({ symbol })}`),
+  /** A Bybit contract's market figures now; 404 for one it does not list. */
+  ticker: (symbol: string) => request<Ticker>("GET", `/market/ticker?${new URLSearchParams({ symbol })}`),
   /** What the account has not confirmed yet, kept at the top of every page. */
   alerts: () => request<{ alerts: Alert[] }>("GET", "/alerts"),
   /** 404 once the alert is confirmed or its cause is gone. */

@@ -4,7 +4,7 @@
 
 import { saveSession } from "../auth/oauth";
 import { api, ApiError } from "./client";
-import type { AccountOrder, Alert, BotDetail, BotSummary, ConfigDescription, FundingRate, GoLiveBody, Me, PaperFill, Phase, TemplateListing } from "./types";
+import type { AccountOrder, Alert, BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing, Ticker } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 import type { TemplateBacktest } from "../data/static";
 
@@ -294,7 +294,8 @@ function fakeKlines(symbol: string, interval: string, limit: number, end = Date.
     const [open, close] = [price(i), price(i + 1)];
     const wick = base * 0.003 * Math.abs(Math.sin(i * 1.7));
     const at = (v: number) => Number(v.toPrecision(6));
-    return [i * step, open, at(Math.max(open, close) + wick), at(Math.min(open, close) - wick), close, 1000 + 900 * Math.sin(i * 0.9)];
+    const volume = (2e6 + 1.8e6 * Math.sin(i * 0.9)) / base;
+    return [i * step, open, at(Math.max(open, close) + wick), at(Math.min(open, close) - wick), close, volume, volume * close];
   });
 }
 
@@ -583,12 +584,27 @@ export function installMock(): void {
       const klines = fakeKlines(symbol, interval, limit, end);
       return klines ? delay({ klines }) : Promise.reject(new ApiError(404, { error: "not found" }, "not found"));
     },
-    funding: (symbol: string): Promise<FundingRate> => {
-      const last = fakeKlines(symbol, "1", 1)?.[0]?.[4];
+    ticker: (symbol: string): Promise<Ticker> => {
+      const day = fakeKlines(symbol, "15", 96);
+      if (!day) return Promise.reject(new ApiError(404, { error: "not found" }, "not found"));
+      const sum = (i: number) => day.reduce((a, k) => a + k[i]!, 0);
+      const last = day.at(-1)![4]!;
       const every = 8 * 3_600_000;
-      return last
-        ? delay({ rate: -0.0031, next_ms: (Math.floor(Date.now() / every) + 1) * every, interval_hours: 8, mark: last })
-        : Promise.reject(new ApiError(404, { error: "not found" }, "not found"));
+      return delay({
+        last,
+        mark: last,
+        index: last * 1.0004,
+        change_24h: last / day[0]![1]! - 1,
+        high_24h: Math.max(...day.map((k) => k[2]!)),
+        low_24h: Math.min(...day.map((k) => k[3]!)),
+        volume_24h: sum(5),
+        turnover_24h: sum(6),
+        open_interest: sum(5) / 3,
+        open_interest_value: sum(6) / 3,
+        bid: last * 0.9999,
+        ask: last * 1.0001,
+        funding: { rate: -0.0031, next_ms: (Math.floor(Date.now() / every) + 1) * every, interval_hours: 8 },
+      });
     },
     alerts: () => delay({ alerts: [...alerts] }),
     confirmAlert: (id: string) => {

@@ -1,5 +1,5 @@
 import { type ComponentType, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AccountOrder, FundingRate, PaperAccount, PaperFill, PaperPosition } from "../api/types";
+import type { AccountOrder, Funding, PaperAccount, PaperFill, PaperPosition, Ticker } from "../api/types";
 import type CandleChart from "../chart/CandleChart";
 import type { Level, Mark } from "../chart/CandleChart";
 import { fillMarks, ordersOf } from "../chart/coinMarks";
@@ -9,10 +9,10 @@ import { NoSuchMarket } from "../data/candleSource";
 import { INTERVALS, type Interval, type Source } from "../data/klines";
 import { bybitSymbol, fundingDue, priceAccount } from "../data/positions";
 import { useCandles } from "../data/useCandles";
-import { useFunding } from "../data/useFunding";
-import { useT } from "../i18n/locale";
+import { useTicker } from "../data/useTicker";
+import { useLang, useT } from "../i18n/locale";
 import { fillKind } from "./fillKind";
-import { STALE_MS, coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
+import { STALE_MS, coinOf, fmtBig, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
 
 // Kept from one coin to the next.
 let lastInterval: Interval = "15";
@@ -92,9 +92,46 @@ function Held({ position: p, last }: { position: PaperPosition; last: number | n
   );
 }
 
-function Funding({ funding: f, positions }: { funding: FundingRate; positions: PaperPosition[] }) {
+/** What Bybit's own trading page keeps above its chart. */
+function Market({ ticker: m, coin }: { ticker: Ticker; coin: string }) {
   const t = useT().bots.coinChart;
-  const due = fundingDue(positions, f);
+  const { lang } = useLang();
+  const price = (v: number | null) => (v == null ? "—" : fmtNum(v));
+  const big = (v: number | null) => (v == null ? "—" : fmtBig(v, lang));
+  const change = m.change_24h == null ? null : m.change_24h * 100;
+  const figures: [name: string, figure: string, unit?: string][] = [
+    [t.high24h, price(m.high_24h)],
+    [t.low24h, price(m.low_24h)],
+    [t.turnover24h, big(m.turnover_24h), "USDT"],
+    [t.volume24h, big(m.volume_24h), coin],
+    [t.openInterestValue, big(m.open_interest_value), "USDT"],
+    [t.openInterest, big(m.open_interest), coin],
+    [t.mark, price(m.mark)],
+    [t.index, price(m.index)],
+    [t.bid, price(m.bid)],
+    [t.ask, price(m.ask)],
+  ];
+  return (
+    <dl className="market">
+      <div>
+        <dt>{t.change24h}</dt>
+        <dd className={`fill${pnlTone(change)}`}>{change == null ? "—" : `${fmtPnl(change)}%`}</dd>
+      </div>
+      {figures.map(([name, figure, unit]) => (
+        <div key={name}>
+          <dt>{name}</dt>
+          <dd>
+            {figure} {unit && <small>{unit}</small>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function FundingLine({ funding: f, mark, positions }: { funding: Funding; mark: number; positions: PaperPosition[] }) {
+  const t = useT().bots.coinChart;
+  const due = fundingDue(positions, f.rate, mark);
   return (
     <div className="held">
       <span>
@@ -169,7 +206,7 @@ export function CoinChart({
   const symbol = bybitSymbol(raw);
   const [interval, setLength] = useState<Interval>(lastInterval);
   const { candles, error, source, fellBack, setSource, older } = useCandles(symbol, interval);
-  const funding = useFunding(symbol, source);
+  const ticker = useTicker(symbol, source);
   const { Chart, failed } = useChartCode();
   const box = useRef<HTMLElement>(null);
   // The coin pressed may be a long way down the list from here.
@@ -233,10 +270,11 @@ export function CoinChart({
         </button>
       </div>
       {fellBack && <div className="hint">{t.fellBack}</div>}
+      {ticker && <Market ticker={ticker} coin={coinOf(raw)} />}
       {positions.map((p) => (
         <Held key={p.position_side} position={p} last={last} />
       ))}
-      {funding && <Funding funding={funding} positions={positions} />}
+      {ticker?.funding && <FundingLine funding={ticker.funding} mark={ticker.mark} positions={positions} />}
       {error != null && !absent && <ErrorBanner error={error} />}
       <div className="frame">
         {absent ? (

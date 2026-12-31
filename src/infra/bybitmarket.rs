@@ -1,10 +1,10 @@
-//! Bybit's public candles and funding rates, read without a key.
+//! Bybit's public candles and tickers, read without a key.
 
 use std::time::Duration;
 
 use crate::domain::error::{DomainError, Retryability};
-use crate::domain::funding::{FundingRate, FundingRateRepository};
 use crate::domain::kline::{Kline, KlineQuery, KlineRepository};
+use crate::domain::ticker::{Funding, Ticker, TickerRepository};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -78,6 +78,7 @@ fn candles(rows: Vec<Vec<String>>) -> Result<Vec<Kline>, Fault> {
             low: number(3)?,
             close: number(4)?,
             volume: number(5)?,
+            turnover: number(6)?,
         })
     };
     rows.iter()
@@ -86,30 +87,58 @@ fn candles(rows: Vec<Vec<String>>) -> Result<Vec<Kline>, Fault> {
         .collect()
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Ticker {
+/// Bybit writes a figure it does not have as an empty string.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct TickerRow {
+    last_price: String,
     mark_price: String,
+    index_price: String,
+    price_24h_pcnt: String,
+    high_price_24h: String,
+    low_price_24h: String,
+    volume_24h: String,
+    turnover_24h: String,
+    open_interest: String,
+    open_interest_value: String,
+    bid1_price: String,
+    ask1_price: String,
     /// Empty on a contract that settles no funding, as a dated one.
     funding_rate: String,
     next_funding_time: String,
-    #[serde(default)]
     funding_interval_hour: String,
 }
 
-fn funding(t: &Ticker) -> Result<Option<FundingRate>, Fault> {
-    if t.funding_rate.is_empty() {
-        return Ok(None);
-    }
-    let rate = || {
-        Some(FundingRate {
-            rate: t.funding_rate.parse().ok()?,
-            next_ms: t.next_funding_time.parse().ok()?,
-            interval_hours: t.funding_interval_hour.parse().ok(),
-            mark: t.mark_price.parse().ok()?,
-        })
+fn ticker(row: &TickerRow) -> Result<Ticker, Fault> {
+    let figure = |text: &str| match text {
+        "" => Ok(None),
+        text => text.parse::<f64>().map(Some).map_err(|_| Fault::Row),
     };
-    rate().map(Some).ok_or(Fault::Row)
+    let price = |text: &str| figure(text)?.ok_or(Fault::Row);
+    let funding = figure(&row.funding_rate)?
+        .map(|rate| {
+            Ok::<_, Fault>(Funding {
+                rate,
+                next_ms: row.next_funding_time.parse().map_err(|_| Fault::Row)?,
+                interval_hours: figure(&row.funding_interval_hour)?,
+            })
+        })
+        .transpose()?;
+    Ok(Ticker {
+        last: price(&row.last_price)?,
+        mark: price(&row.mark_price)?,
+        index: figure(&row.index_price)?,
+        change_24h: figure(&row.price_24h_pcnt)?,
+        high_24h: figure(&row.high_price_24h)?,
+        low_24h: figure(&row.low_price_24h)?,
+        volume_24h: figure(&row.volume_24h)?,
+        turnover_24h: figure(&row.turnover_24h)?,
+        open_interest: figure(&row.open_interest)?,
+        open_interest_value: figure(&row.open_interest_value)?,
+        bid: figure(&row.bid1_price)?,
+        ask: figure(&row.ask1_price)?,
+        funding,
+    })
 }
 
 pub struct BybitMarket {
@@ -156,12 +185,12 @@ impl KlineRepository for BybitMarket {
 }
 
 #[async_trait]
-impl FundingRateRepository for BybitMarket {
-    async fn funding_rate(&self, symbol: &str) -> Result<Option<FundingRate>, DomainError> {
+impl TickerRepository for BybitMarket {
+    async fn ticker(&self, symbol: &str) -> Result<Option<Ticker>, DomainError> {
         let params = [("symbol", symbol.to_string())];
         let rows = self.read("/v5/market/tickers", &params).await?;
         match rows.as_deref() {
-            Some([ticker, ..]) => Ok(funding(ticker)?),
+            Some([row, ..]) => Ok(Some(ticker(row)?)),
             _ => Ok(None),
         }
     }
@@ -178,7 +207,10 @@ mod tests {
         let got = candles(rows(body).unwrap().unwrap()).unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].start_ms, got[0].close), (60_000, 2.0));
-        assert_eq!((got[1].high, got[1].volume), (3.0, 10.0));
+        assert_eq!(
+            (got[1].high, got[1].volume, got[1].turnover),
+            (3.0, 10.0, 25.0)
+        );
     }
 
     #[test]
@@ -195,21 +227,48 @@ mod tests {
             Err(Fault::Row)
         ));
     }
+
     #[test]
-    fn a_ticker_says_what_funding_costs_next() {
-        let ticker = |rate: &str| {
+    fn a_ticker_reads_every_figure_and_an_empty_one_as_none() {
+        let read = |rate: &str, bid: &str| {
             let body = format!(
                 r#"{{"retCode":0,"result":{{"category":"linear","list":[{{"symbol":"REDUSDT",
-                "markPrice":"0.134","fundingRate":"{rate}","nextFundingTime":"1798646400000",
-                "fundingIntervalHour":"8"}}]}}}}"#
+                "lastPrice":"0.135","indexPrice":"0.1345","markPrice":"0.134",
+                "prevPrice24h":"0.1","price24hPcnt":"0.35","highPrice24h":"0.14",
+                "lowPrice24h":"0.09","openInterest":"1000","openInterestValue":"134",
+                "turnover24h":"250.5","volume24h":"2000","fundingRate":"{rate}",
+                "nextFundingTime":"1798646400000","fundingIntervalHour":"8",
+                "bid1Price":"{bid}","ask1Price":"0.1351"}}]}}}}"#
             );
-            funding(&rows::<Ticker>(&body).unwrap().unwrap()[0])
+            ticker(&rows::<TickerRow>(&body).unwrap().unwrap()[0])
         };
-        let got = ticker("-0.031").unwrap().unwrap();
-        assert_eq!((got.rate, got.mark), (-0.031, 0.134));
-        assert_eq!(got.next_ms, 1_798_646_400_000);
-        assert_eq!(got.interval_hours, Some(8.0));
-        assert_eq!(ticker("").unwrap(), None);
-        assert!(matches!(ticker("x"), Err(Fault::Row)));
+        let whole = Ticker {
+            last: 0.135,
+            mark: 0.134,
+            index: Some(0.1345),
+            change_24h: Some(0.35),
+            high_24h: Some(0.14),
+            low_24h: Some(0.09),
+            volume_24h: Some(2000.0),
+            turnover_24h: Some(250.5),
+            open_interest: Some(1000.0),
+            open_interest_value: Some(134.0),
+            bid: Some(0.1349),
+            ask: Some(0.1351),
+            funding: Some(Funding {
+                rate: -0.031,
+                next_ms: 1_798_646_400_000,
+                interval_hours: Some(8.0),
+            }),
+        };
+        assert_eq!(read("-0.031", "0.1349").unwrap(), whole);
+        let bare = Ticker {
+            bid: None,
+            funding: None,
+            ..whole
+        };
+        assert_eq!(read("", "").unwrap(), bare);
+        assert!(matches!(read("x", ""), Err(Fault::Row)));
+        assert!(matches!(ticker(&TickerRow::default()), Err(Fault::Row)));
     }
 }

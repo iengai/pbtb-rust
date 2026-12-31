@@ -168,14 +168,37 @@ export type PaperPosition = {
   entry_price: number;
 };
 
-/** A contract's funding as the exchange estimates it now. */
-export type FundingRate = {
+/** A contract's market figures now. A figure is null where the exchange has none. */
+export type Ticker = {
+  last: number;
+  /** The price positions are valued at. */
+  mark: number;
+  index: number | null;
+  /** A fraction: 0.05 is 5 % up. */
+  change_24h: number | null;
+  high_24h: number | null;
+  low_24h: number | null;
+  /** In the coin. */
+  volume_24h: number | null;
+  /** In USDT. */
+  turnover_24h: number | null;
+  /** In the coin. */
+  open_interest: number | null;
+  /** In USDT. */
+  open_interest_value: number | null;
+  bid: number | null;
+  ask: number | null;
+  /** Null on a contract that settles no funding. */
+  funding: Funding | null;
+};
+
+/** Funding as the exchange estimates it now. */
+export type Funding = {
   /** A fraction of the position's value: longs pay it to shorts while positive, shorts to longs while negative. */
   rate: number;
   next_ms: number;
   /** Hours between two settlements; null where the exchange does not say. */
   interval_hours: number | null;
-  mark: number;
 };
 
 /** An order of an account that waits for its price. */

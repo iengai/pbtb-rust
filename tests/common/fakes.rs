@@ -15,7 +15,6 @@ use pbtb_rust::domain::botconfig::{BotConfig, BotConfigRepository};
 use pbtb_rust::domain::clock::Clock;
 use pbtb_rust::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use pbtb_rust::domain::error::{DomainError, Retryability};
-use pbtb_rust::domain::funding::{FundingRate, FundingRateRepository};
 use pbtb_rust::domain::kline::{Kline, KlineQuery, KlineRepository};
 use pbtb_rust::domain::livefill::{LiveFillRepository, LiveHistory, PeriodTotals};
 use pbtb_rust::domain::markettrend::{MarketTrend, MarketTrendRepository};
@@ -26,6 +25,7 @@ use pbtb_rust::domain::returncurve::ReturnCurveRepository;
 use pbtb_rust::domain::showcase::{Published, ShowcasePublisher};
 use pbtb_rust::domain::templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
 use pbtb_rust::domain::templatebacktest::{TemplateBacktestRepository, TemplateBacktestRow};
+use pbtb_rust::domain::ticker::{Ticker, TickerRepository};
 use pbtb_rust::infra::returncurverepository::last_refunding;
 use pbtb_rust::usecase::{TaskController, TaskLiveness, TaskRunner};
 
@@ -252,18 +252,18 @@ impl MarketTrendRepository for InMemoryMarketTrend {
     }
 }
 
-/// Candles and funding by symbol, and every query for candles.
+/// Candles and tickers by symbol, and every query for candles.
 #[derive(Default)]
 pub struct InMemoryKlines {
     pub listed: Mutex<HashMap<String, Vec<Kline>>>,
     pub asked: Mutex<Vec<KlineQuery>>,
-    pub funding: Mutex<HashMap<String, FundingRate>>,
+    pub tickers: Mutex<HashMap<String, Ticker>>,
 }
 
 #[async_trait]
-impl FundingRateRepository for InMemoryKlines {
-    async fn funding_rate(&self, symbol: &str) -> Result<Option<FundingRate>, DomainError> {
-        Ok(self.funding.lock().unwrap().get(symbol).copied())
+impl TickerRepository for InMemoryKlines {
+    async fn ticker(&self, symbol: &str) -> Result<Option<Ticker>, DomainError> {
+        Ok(self.tickers.lock().unwrap().get(symbol).copied())
     }
 }
 

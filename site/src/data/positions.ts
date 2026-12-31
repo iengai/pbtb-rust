@@ -1,4 +1,4 @@
-import type { FundingRate, PaperAccount, PaperPosition } from "../api/types";
+import type { PaperAccount, PaperPosition } from "../api/types";
 
 /** Bybit's symbol for either runtime's spelling: `SOL/USDT:USDT` and `SOLUSDT` are both `SOLUSDT`. */
 export const bybitSymbol = (symbol: string) => symbol.split(":")[0]!.replace("/", "");
@@ -45,6 +45,6 @@ export function priceAccount(account: PaperAccount, marks: Record<string, number
   };
 }
 
-/** What the next settlement brings these positions of one contract at the present rate; negative is paid. */
-export const fundingDue = (positions: PaperPosition[], f: FundingRate) =>
-  positions.reduce((sum, p) => sum + (p.position_side === "short" ? 1 : -1) * f.rate * f.mark * p.qty, 0);
+/** What the next settlement brings these positions of one contract at the present funding rate; negative is paid. */
+export const fundingDue = (positions: PaperPosition[], rate: number, mark: number) =>
+  positions.reduce((sum, p) => sum + (p.position_side === "short" ? 1 : -1) * rate * mark * p.qty, 0);

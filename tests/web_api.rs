@@ -24,7 +24,6 @@ use pbtb_rust::domain::configswitch::ConfigSwitchEvent;
 use pbtb_rust::domain::configtemplate::ConfigTemplate;
 use pbtb_rust::domain::engine::Runtime;
 use pbtb_rust::domain::exchange::Exchange;
-use pbtb_rust::domain::funding::FundingRate;
 use pbtb_rust::domain::identity::{IdentityRepository, PROVIDER_TELEGRAM};
 use pbtb_rust::domain::kline::{Kline, KlineInterval};
 use pbtb_rust::domain::livefill::{LiveHistory, PeriodTotals};
@@ -33,6 +32,7 @@ use pbtb_rust::domain::paperfill::{
     AccountOrder, PaperAccount, PaperFill, PaperPosition, PaperTotals,
 };
 use pbtb_rust::domain::runtime::{BotRuntime, RuntimePhase};
+use pbtb_rust::domain::ticker::{Funding, Ticker};
 use pbtb_rust::domain::user::Role;
 use pbtb_rust::interface::mcp::{AuthError, Principal, TokenVerifier};
 use pbtb_rust::usecase::{BindOutcome, BindTelegramUseCase};
@@ -135,7 +135,7 @@ async fn nothing_answers_without_a_bearer() {
         "/overview",
         "/accounts",
         "/market/klines?symbol=SOLUSDT&interval=15",
-        "/market/funding?symbol=SOLUSDT",
+        "/market/ticker?symbol=SOLUSDT",
         "/alerts",
         "/bots",
         "/templates",
@@ -1216,6 +1216,7 @@ async fn candles_are_asked_for_by_symbol_and_interval() {
         low: 0.5,
         close: 2.0,
         volume: 40.0,
+        turnover: 60.0,
     };
     for symbol in ["SOLUSDT", "币安人生USDT"] {
         let mut listed = h.klines.listed.lock().unwrap();
@@ -1228,7 +1229,7 @@ async fn candles_are_asked_for_by_symbol_and_interval() {
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(
         body(&answer),
-        json!({"klines": [[900_000, 1.0, 3.0, 0.5, 2.0, 40.0]]})
+        json!({"klines": [[900_000, 1.0, 3.0, 0.5, 2.0, 40.0, 60.0]]})
     );
     let asked = h.klines.asked.lock().unwrap().remove(0);
     assert_eq!(asked.interval, KlineInterval::M15);
@@ -1253,29 +1254,54 @@ async fn candles_are_asked_for_by_symbol_and_interval() {
 }
 
 #[tokio::test]
-async fn funding_is_asked_for_by_symbol() {
+async fn a_ticker_is_asked_for_by_symbol() {
     let h = harness!();
-    let rate = FundingRate {
-        rate: -0.031,
-        next_ms: 9,
-        interval_hours: None,
+    let ticker = Ticker {
+        last: 0.135,
         mark: 0.134,
+        index: Some(0.1345),
+        change_24h: Some(0.35),
+        high_24h: Some(0.14),
+        low_24h: Some(0.09),
+        volume_24h: Some(2000.0),
+        turnover_24h: Some(250.5),
+        open_interest: Some(1000.0),
+        open_interest_value: Some(134.0),
+        bid: None,
+        ask: Some(0.1351),
+        funding: Some(Funding {
+            rate: -0.031,
+            next_ms: 9,
+            interval_hours: None,
+        }),
     };
-    h.klines
-        .funding
-        .lock()
-        .unwrap()
-        .insert("REDUSDT".into(), rate);
+    let dated = Ticker {
+        funding: None,
+        ..ticker
+    };
+    for (symbol, ticker) in [("REDUSDT", ticker), ("DATEDUSDT", dated)] {
+        let mut tickers = h.klines.tickers.lock().unwrap();
+        tickers.insert(symbol.into(), ticker);
+    }
     let api = h.http_api(TOKEN);
-    let answer = api.handle(get("/market/funding?symbol=REDUSDT")).await;
+    let ask = async |query: &str| api.handle(get(&format!("/market/ticker{query}"))).await;
+    let answer = ask("?symbol=REDUSDT").await;
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(
         body(&answer),
-        json!({"rate": -0.031, "next_ms": 9, "interval_hours": null, "mark": 0.134})
+        json!({
+            "last": 0.135, "mark": 0.134, "index": 0.1345, "change_24h": 0.35,
+            "high_24h": 0.14, "low_24h": 0.09, "volume_24h": 2000.0, "turnover_24h": 250.5,
+            "open_interest": 1000.0, "open_interest_value": 134.0, "bid": null, "ask": 0.1351,
+            "funding": {"rate": -0.031, "next_ms": 9, "interval_hours": null},
+        })
+    );
+    assert_eq!(
+        body(&ask("?symbol=DATEDUSDT").await)["funding"],
+        Value::Null
     );
     for (query, status) in [("?symbol=NOPEUSDT", 404), ("?symbol=a%2Fb", 404), ("", 400)] {
-        let answer = api.handle(get(&format!("/market/funding{query}"))).await;
-        assert_eq!(answer.status(), status, "{query}");
+        assert_eq!(ask(query).await.status(), status, "{query}");
     }
 }
 
