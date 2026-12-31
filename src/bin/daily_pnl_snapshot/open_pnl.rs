@@ -231,12 +231,17 @@ fn untell(closes: &mut BTreeMap<i64, Option<Vec<Held>>>, from: i64) {
     }
 }
 
+/// Whether a closed day has yet to be looked at.
+pub fn pending(days: &[DayAgg], now_ms: i64) -> bool {
+    days.iter().any(|d| !d.open_read && d.day < now_ms / DAY_MS)
+}
+
 /// Fill in the open PnL of the closed days that lack it. A day whose trades
 /// are not all recorded yet, or whose prices could not be read, is left for a
 /// later run; one that cannot be told is not asked for again.
 pub async fn fill(state: &AppState, bot: &Bot, days: &mut [DayAgg], now_ms: i64) -> Result<()> {
     let today = now_ms / DAY_MS;
-    if days.iter().all(|d| d.open_read || d.day >= today) {
+    if !pending(days, now_ms) {
         return Ok(());
     }
     let chart = &state.configs.chart;
@@ -514,6 +519,22 @@ mod tests {
         rows[1].pnl = 40.0;
         let at = held_at_closes(&rows, &[1, 2]);
         assert_eq!((&at[&1], &at[&2]), (&None, &None));
+    }
+
+    #[test]
+    fn only_a_closed_day_not_looked_at_is_pending() {
+        let day = |day, open_read| DayAgg {
+            day,
+            realized: 0.0,
+            end_balance: 1.0,
+            growth: None,
+            open: None,
+            open_read,
+        };
+        let noon = 9 * DAY_MS + DAY_MS / 2;
+        assert!(pending(&[day(7, false), day(8, true)], noon));
+        // One that cannot be told was looked at; the running day is not over.
+        assert!(!pending(&[day(8, true), day(9, false)], noon));
     }
 
     #[test]

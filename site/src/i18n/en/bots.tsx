@@ -55,7 +55,7 @@ export const bots = {
       connecting: "Connecting to prices…",
       failed: "Open PnL can't be read right now; it retries by itself",
       read: (time: string) => `Live positions read at ${time}, about every 5 minutes`,
-      returns: (time: string) => `Returns update after new trades, last at ${time}`,
+      returns: (time: string) => `Returns update after new trades and once a UTC day has closed, last at ${time}`,
     },
     noCap: "No cap set",
     implied: "est.",
