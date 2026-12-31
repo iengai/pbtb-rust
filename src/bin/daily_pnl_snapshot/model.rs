@@ -2,11 +2,11 @@
 //! split so the return index can be recomputed incrementally from accumulated
 //! state without re-fetching history.
 //!
-//! The private output, the owner's alone, carries three readings of the same
-//! ledger: a time-weighted return index (cumulative return %,
+//! The private output, the owner's alone, carries readings of the same
+//! ledger ([`BotReturnSeries`]): a time-weighted return index (cumulative return %,
 //! deposit-neutral), the realized PnL in the settlement coin, per day and
-//! accumulated, and the net money paid in. The balance follows from the last
-//! two. It is keyed by the bot's immutable id, so a rename never orphans it; the
+//! accumulated, the net money paid in, from which with the PnL the balance
+//! follows, and the open PnL at past closes. It is keyed by the bot's immutable id, so a rename never orphans it; the
 //! readable name rides inside as mutable data. The public output, for a bot
 //! the operator put on the showcase page, carries the index alone plus one
 //! rounded capital figure per config switch and reset. Nothing here is

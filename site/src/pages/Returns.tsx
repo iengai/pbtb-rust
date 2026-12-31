@@ -35,8 +35,7 @@ import { loadReturns } from "./returnsApi";
 type Drawable = Extract<ChartWindow, { kind: "ok" }>;
 
 // The returns page: one of the signed-in account's own bots at a time, day by
-// day. The series carries a return index and, in the exchange's settlement
-// coin, the realized PnL and the net money paid in; it is the owner's alone:
+// day. The series (BotReturnSeries) is the owner's alone:
 // the API reads it under their tenant.
 export function Returns() {
   // Asked for with the bots, but drawn without: a slow or failed answer leaves the curves as collected.

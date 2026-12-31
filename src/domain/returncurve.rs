@@ -7,8 +7,8 @@ use serde_json::Value;
 
 /// Read access to a bot's return series, keyed by tenant and bot.
 ///
-/// The series is the collector's artifact — a return index, the realized PnL
-/// and the net money paid in, from which the balance follows. It is handed to
+/// The series is the collector's artifact, listed in docs/web-api.md, and tells
+/// the owner's balance. It is handed to
 /// the owner as the JSON it was stored as, so the collector's shape can grow
 /// without a domain type chasing it.
 #[async_trait]

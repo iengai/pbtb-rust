@@ -4,7 +4,7 @@
 // /api/v1/bots/{id}/returns` or `/overview`, for the bot's owner, or as the showcase's
 // public `bots/{id}.json`. It carries a time-weighted return
 // index (cumulative return %, deposit-neutral) and, for the owner, the
-// realized PnL per day and the net money paid in, in the exchange's settlement
+// realized PnL per day, the net money paid in and a real Bybit account's open PnL at each close, in the exchange's settlement
 // coin (the `usdt` fields hold USDC on Hyperliquid). The money fields are optional
 // because a series written before they existed has none and the public one
 // never does.

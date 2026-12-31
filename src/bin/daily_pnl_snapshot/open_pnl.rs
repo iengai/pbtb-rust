@@ -4,7 +4,7 @@
 //! open PnL, so it is worked out: the recorded trades give the positions held
 //! at each close, Bybit's public daily mark-price candles their price. Every
 //! closing trade carries the PnL the exchange booked, which checks the entry
-//! price held for it; a position the trades do not explain, one opened before
+//! price held for it, and every funding settlement the size it was paid on; a position the trades do not explain, one opened before
 //! the record began among them, leaves its days untold rather than guessed.
 
 use std::collections::{BTreeMap, HashMap};
@@ -31,6 +31,13 @@ const READS_AT_ONCE: usize = 4;
 /// price gives, as a share of the trade's value.
 const MISFIT: f64 = 0.002;
 
+/// How far a funding settlement's size may stand from the one held.
+const SIZE_MISFIT: f64 = 0.001;
+
+/// How close to a funding settlement a trade may be for the two to be listed
+/// in either order.
+const SETTLING_MS: i64 = 60_000;
+
 /// The part of a trade's size that is a rounding error in a position's.
 const DUST: f64 = 1e-6;
 
@@ -52,6 +59,10 @@ struct Position {
     fits: bool,
     /// The day it was last known to be flat.
     flat_on: i64,
+    traded_ms: i64,
+    /// A funding settlement paid on another size than the one held, and when,
+    /// until it is clear that no trade beside it explains that.
+    doubted_ms: Option<i64>,
 }
 
 impl Position {
@@ -62,6 +73,34 @@ impl Position {
             broken: false,
             fits: true,
             flat_on: day,
+            traded_ms: i64::MIN / 2,
+            doubted_ms: None,
+        }
+    }
+
+    fn doubt(&mut self) {
+        self.broken = true;
+        self.fits = false;
+    }
+
+    /// Compare a funding settlement's size with the one held.
+    fn check(&mut self, row: &LiveFillRow) {
+        if (row.qty - self.qty).abs() > SIZE_MISFIT * row.qty
+            && row.ts_ms - self.traded_ms > SETTLING_MS
+        {
+            self.doubted_ms = Some(row.ts_ms);
+        }
+    }
+
+    /// Act on a settlement in doubt by the time `now_ms`, where `traded` says
+    /// whether a trade came then; whether nothing was wrong.
+    fn settle(&mut self, now_ms: i64, traded: bool) -> bool {
+        match self.doubted_ms.take() {
+            Some(at) if !traded || now_ms - at > SETTLING_MS => {
+                self.doubt();
+                false
+            }
+            _ => true,
         }
     }
 
@@ -73,7 +112,11 @@ impl Position {
                 self.entry = (self.entry * self.qty + row.price * row.qty) / qty;
             }
             self.qty = qty;
-            return true;
+            // An opening trade books nothing, unless it closed something first.
+            if row.pnl != 0.0 {
+                self.doubt();
+            }
+            return row.pnl == 0.0;
         }
         let way = if long { 1.0 } else { -1.0 };
         let booked = way * (row.price - self.entry) * row.qty;
@@ -87,7 +130,10 @@ impl Position {
             // A round opened and closed again at the prices booked on it had
             // nothing older under it, so the position is known once more.
             if self.fits {
-                *self = Self::flat_since(row.ts_ms / DAY_MS);
+                *self = Self {
+                    traded_ms: self.traded_ms,
+                    ..Self::flat_since(row.ts_ms / DAY_MS)
+                };
             }
             self.fits = true;
             self.qty = 0.0;
@@ -102,7 +148,7 @@ impl Position {
 /// until it is again.
 fn held_at_closes(rows: &[LiveFillRow], days: &[i64]) -> BTreeMap<i64, Option<Vec<Held>>> {
     let mut book: BTreeMap<(&str, bool), Position> = BTreeMap::new();
-    let mut rows = rows.iter().filter(|r| r.reason != FUNDING).peekable();
+    let mut rows = rows.iter().peekable();
     let mut closes = BTreeMap::new();
     for &day in days {
         while let Some(row) = rows.next_if(|r| r.ts_ms < (day + 1) * DAY_MS) {
@@ -111,10 +157,32 @@ fn held_at_closes(rows: &[LiveFillRow], days: &[i64]) -> BTreeMap<i64, Option<Ve
                 .entry((&row.symbol, long))
                 .or_insert_with(|| Position::flat_since(i64::MIN));
             let flat_on = position.flat_on;
-            if !position.take(row, long) {
-                for (_, held) in closes.range_mut(flat_on..) {
-                    *held = None;
-                }
+            let funding = row.reason == FUNDING;
+            let mut fits = position.settle(row.ts_ms, !funding);
+            if funding {
+                position.check(row);
+            } else {
+                position.traded_ms = row.ts_ms;
+                fits &= position.take(row, long);
+            }
+            if !fits {
+                untell(&mut closes, flat_on);
+            }
+            // On an account that holds one side at a time, an order larger than
+            // the position turns it, and its row names the new side alone.
+            if !funding
+                && row.pnl != 0.0
+                && (row.side == "buy") == long
+                && let Some(other) = book.get_mut(&(row.symbol.as_str(), !long))
+            {
+                other.doubt();
+                untell(&mut closes, other.flat_on);
+            }
+        }
+        for position in book.values_mut() {
+            let flat_on = position.flat_on;
+            if !position.settle((day + 1) * DAY_MS, false) {
+                untell(&mut closes, flat_on);
             }
         }
         let held = book
@@ -132,6 +200,12 @@ fn held_at_closes(rows: &[LiveFillRow], days: &[i64]) -> BTreeMap<i64, Option<Ve
         closes.insert(day, held);
     }
     closes
+}
+
+fn untell(closes: &mut BTreeMap<i64, Option<Vec<Held>>>, from: i64) {
+    for (_, held) in closes.range_mut(from..) {
+        *held = None;
+    }
 }
 
 /// Fill in the open PnL of the closed days that lack it. A day whose trades
@@ -357,6 +431,57 @@ mod tests {
         let at = held_at_closes(&rows, &[0, 1, 2, 3, 4]);
         assert_eq!(at[&0], Some(vec![]));
         assert_eq!((&at[&3], &at[&4]), (&None, &None));
+    }
+
+    fn funding(day: i64, after_ms: i64, position: &str, qty: f64) -> LiveFillRow {
+        LiveFillRow {
+            ts_ms: day * DAY_MS + after_ms,
+            side: String::new(),
+            pnl: 0.3,
+            reason: FUNDING.into(),
+            ..trade(day, "", position, qty, 100.0, 0.0)
+        }
+    }
+
+    #[test]
+    fn funding_paid_on_another_size_unsettles_the_position() {
+        // An older long lies under the one bought, and a short was never seen.
+        let rows = [
+            trade(1, "buy", "long", 1.0, 90.0, 0.0),
+            funding(1, 28_800_000, "long", 2.0),
+        ];
+        assert_eq!(held_at_closes(&rows, &[0, 1])[&1], None);
+        assert_eq!(
+            held_at_closes(&[funding(1, 0, "short", 2.0)], &[1])[&1],
+            None
+        );
+        let rows = [
+            trade(1, "buy", "long", 1.0, 90.0, 0.0),
+            funding(1, 28_800_000, "long", 1.0),
+        ];
+        assert_eq!(held_at_closes(&rows, &[1])[&1], held(1.0, 90.0, true));
+    }
+
+    #[test]
+    fn a_trade_beside_the_settlement_may_be_listed_on_either_side_of_it() {
+        let rows = [
+            trade(1, "buy", "long", 1.0, 90.0, 0.0),
+            // Paid before the row above, then before the one below.
+            funding(1, 1_005, "long", 3.0),
+            funding(2, 0, "long", 2.0),
+            trade(2, "buy", "long", 1.0, 90.0, 0.0),
+        ];
+        assert_eq!(held_at_closes(&rows, &[1, 2])[&2], held(2.0, 90.0, true));
+    }
+
+    #[test]
+    fn an_order_that_turns_a_position_leaves_both_sides_untold() {
+        let rows = [
+            trade(1, "buy", "long", 1.0, 100.0, 0.0),
+            trade(2, "sell", "short", 3.0, 110.0, 10.0),
+        ];
+        let at = held_at_closes(&rows, &[1, 2]);
+        assert_eq!((&at[&1], &at[&2]), (&None, &None));
     }
 
     #[test]
