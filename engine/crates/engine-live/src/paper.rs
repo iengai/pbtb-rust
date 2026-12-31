@@ -1149,6 +1149,7 @@ mod tests {
     use super::*;
     use engine_core::domain::market::{Instrument, Side};
     use engine_core::domain::spike::{SymbolFacts, Turnover, TurnoverTable};
+    use engine_core::domain::strategy::{SqueezeGuard, SqueezeIndex};
 
     fn order(
         symbol: &str,
@@ -2306,6 +2307,7 @@ mod tests {
             if let Some(s) = t.cfg.entry.spike.as_mut() {
                 s.squeeze_guard = guarded.then_some(engine_core::domain::strategy::SqueezeGuard {
                     max_index_discount: 0.05,
+                    index: SqueezeIndex::BeforeMinute,
                     min_oi_rise_30m: None,
                     release: None,
                 });
@@ -2335,6 +2337,7 @@ mod tests {
         if let Some(s) = t.cfg.entry.spike.as_mut() {
             s.squeeze_guard = Some(engine_core::domain::strategy::SqueezeGuard {
                 max_index_discount: 0.05,
+                index: SqueezeIndex::BeforeMinute,
                 min_oi_rise_30m: None,
                 release: Some(engine_core::domain::strategy::SqueezeRelease {
                     min_funding: -0.0005,
@@ -2606,6 +2609,7 @@ mod tests {
             if let Some(s) = t.cfg.entry.spike.as_mut() {
                 s.squeeze_guard = Some(engine_core::domain::strategy::SqueezeGuard {
                     max_index_discount: 0.05,
+                    index: SqueezeIndex::BeforeMinute,
                     min_oi_rise_30m: Some(0.03),
                     release: None,
                 });
@@ -2650,6 +2654,117 @@ mod tests {
             } else {
                 assert_eq!(due.oi_rise_30m, None);
             }
+        }
+    }
+
+    fn index_guard_trader(
+        index: Option<SqueezeIndex>,
+        min_oi_rise_30m: Option<f64>,
+    ) -> PaperTrader {
+        let mut t = spike_trader();
+        if let Some(s) = t.cfg.entry.spike.as_mut() {
+            s.squeeze_guard = index.map(|index| SqueezeGuard {
+                max_index_discount: 0.05,
+                index,
+                min_oi_rise_30m,
+                release: None,
+            });
+        }
+        t
+    }
+
+    fn indexed_quotes(price: f64, index: f64) -> BTreeMap<String, Ticker> {
+        BTreeMap::from([(
+            "A".to_string(),
+            Ticker {
+                price,
+                index: Some(index),
+                open_interest: Some(1000.0),
+                ..Ticker::default()
+            },
+        )])
+    }
+
+    /// Ten minutes of quiet snapshots with the index at the price, then a
+    /// jump to 1.2 in a snapshot whose own index is `index`; returns the
+    /// trigger's time.
+    fn jump_at_index(t: &mut PaperTrader, state: &mut PaperState, index: f64) -> Ms {
+        let mut now = 0;
+        while now <= 600_000 {
+            t.on_tickers(state, &indexed_quotes(1.0, 1.0), now, now);
+            now += 3_000;
+        }
+        t.on_tickers(state, &indexed_quotes(1.2, index), now, now);
+        now
+    }
+
+    #[test]
+    fn a_guard_on_the_snapshots_index_refuses_a_jump_only_that_index_flags() {
+        for (index, name) in [
+            (None, None),
+            (Some(SqueezeIndex::BeforeMinute), Some("before_minute")),
+            (Some(SqueezeIndex::Snapshot), Some("snapshot")),
+        ] {
+            let mut t = index_guard_trader(index, None);
+            let mut state = PaperState::new(100.0, 0);
+            let now = jump_at_index(&mut t, &mut state, 1.3);
+            let flagged = index == Some(SqueezeIndex::Snapshot);
+            let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+            assert!((e.index_discount.unwrap() - 0.2).abs() < 1e-12);
+            assert!((e.index_discount_now.unwrap() - (1.2 / 1.3 - 1.0)).abs() < 1e-12);
+            assert_eq!(e.squeeze_flagged, index.map(|_| flagged));
+            assert_eq!(e.refused, flagged.then_some("squeeze"));
+            let line = serde_json::to_value(e).unwrap();
+            assert_eq!(line.get("squeeze_index").and_then(|v| v.as_str()), name);
+            assert_eq!(line.get("squeeze_index").is_some(), index.is_some());
+            t.on_tickers(
+                &mut state,
+                &indexed_quotes(1.25, 1.3),
+                now + 3_000,
+                now + 3_000,
+            );
+            let fills = t.on_tickers(
+                &mut state,
+                &indexed_quotes(1.3, 1.3),
+                now + 6_000,
+                now + 6_000,
+            );
+            assert_eq!(fills.len(), usize::from(!flagged));
+        }
+    }
+
+    #[test]
+    fn a_jump_judged_again_when_due_keeps_the_discount_of_its_own_snapshot() {
+        // The index of the trigger's snapshot, and of the ones after it: only
+        // the first decides.
+        for (at, after, flagged) in [(1.3, 1.0, true), (1.2, 2.0, false)] {
+            let mut t = index_guard_trader(Some(SqueezeIndex::Snapshot), Some(0.1));
+            let mut state = PaperState::new(100.0, 0);
+            let now = jump_at_index(&mut t, &mut state, at);
+            let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+            assert_eq!(
+                (e.oi_rise_30m, e.squeeze_flagged, e.refused),
+                (None, Some(false), None)
+            );
+            t.desk.squeeze.fill_oi("A", &[(-20 * MINUTE_MS, 900.0)]);
+            t.on_tickers(
+                &mut state,
+                &indexed_quotes(1.25, after),
+                now + 3_000,
+                now + 3_000,
+            );
+            let fills = t.on_tickers(
+                &mut state,
+                &indexed_quotes(1.3, after),
+                now + 6_000,
+                now + 6_000,
+            );
+            let due = t.desk.log.iter().find(|e| e.kind == "due").unwrap();
+            assert!((due.oi_rise_30m.unwrap() - (1000.0 / 900.0 - 1.0)).abs() < 1e-12);
+            assert_eq!(due.squeeze_flagged, Some(flagged));
+            assert_eq!(due.squeeze_index, Some(SqueezeIndex::Snapshot));
+            assert_eq!(due.refused, flagged.then_some("squeeze"));
+            assert_eq!(fills.len(), usize::from(!flagged));
         }
     }
 

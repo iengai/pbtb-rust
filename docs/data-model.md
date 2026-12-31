@@ -297,15 +297,17 @@ Bucket: {project}-{env}-bot-configs
   interest of the trigger's snapshot over that of one 285 to 315 seconds
   before it, - 1; left out without one; no rule reads it), and under `squeeze_guard`
   `squeeze_flagged` (when true, refused as `squeeze` unless an earlier rule
-  refused it) and `oi_source` (per boundary of the rises, `snapshots` or
+  refused it), `squeeze_index` (the guard's `index`: `before_minute` when it
+  judges `index_discount`, `snapshot` when it judges `index_discount_now`) and `oi_source` (per boundary of the rises, `snapshots` or
   `history`)) or `due` (whether it opened; under `max_runup` judged again, with
   `runup_low` and `refused` `runup`; under `min_turnover_14d` judged again,
   `refused` `turnover`; for a trigger whose rises lacked a
   boundary, the rises filled from the open-interest history, `oi_source`,
-  `squeeze_flagged` and `refused` `squeeze`; on paper, `refused` `delisting`
+  `squeeze_flagged`, `squeeze_index` and `refused` `squeeze`; on paper, `refused` `delisting`
   for a symbol the exchange has scheduled to delist), or, on paper under
   `squeeze_guard.release`, `defer` (a flagged trigger held back:
-  `deferred_ts`, `deferred_price` and the guard's read), `release` (the
+  `deferred_ts`, `deferred_price`, and the trigger's `index_discount`, whichever
+  index the guard judges, and rises), `release` (the
   settlement in `settlement_ts` / `funding_rate`, `lag_seconds`,
   `wait_hours`, `since_deferred`, `late`, the run-up low and `runup_hours`,
   `index_discount_now`, the rises, `positions` held before it, `opened`, and

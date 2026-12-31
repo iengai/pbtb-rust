@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2026-12-31 -- the squeeze guard can judge the snapshot's own index
+
+**Changed.** Workspace 0.2.41. Optional `entry.spike.squeeze_guard.index`: `before_minute` (the default) judges the trigger's price against the index last seen before its minute (`index_discount`), as up to 0.2.40; `snapshot` judges it against the index of the trigger's own snapshot (`index_discount_now`). A trigger judged again at due keeps the discount of its own snapshot. Lines with `squeeze_flagged` carry `squeeze_index`. The open-interest rule, `release`, the saved state and the refusal name do not change; a `defer` line and the saved deferral hold `index_discount` under either choice. Without the field no trade decision changes; an engine before 0.2.41 refuses a config with it.
+
+**Verified.** Unit tests: each choice judges only its own discount, at and just short of the limit; a snapshot without an index price does not flag; the rise still gates; the config's default, round trip and refusal of an unknown value; a paper trigger that only the snapshot's index flags, under each choice and without a guard; a due jump judged by its trigger's snapshot while the index moves after it.
+
+**Next.** Image; the owner decides which bot sets the field.
+
 ## 2026-12-30 -- spike entries can require a 14-day turnover
 
 **Changed.** Workspace 0.2.40. Optional `entry.spike.min_turnover_14d` (USDT): a trigger, a due jump and a `release` are refused as `turnover` when the coin's median daily turnover over 14 days is lower or unknown; what a start reads does not depend on it. The figure comes from `derived/bybit/turnover_14d.json` in the bucket `MARKET_BUCKET` names, loaded with the symbol table by a spike bot whose task sets the variable, which only the paper line's does (`docs/DESIGN.md`, Known limits). Every trigger line carries `turnover_14d` and `turnover_asof`, with or without the field. A trigger line also carries `oi_rise_5m_now`, the open interest of its snapshot over that of one about 5 minutes (285 to 315 s) before, - 1, where the bot has a snapshot that old, left out otherwise; it judges nothing and is there for the squeeze-guard work. `fp-run` and `fp-serve` refuse a config with `min_turnover_14d`. Without the field no trade decision changes; an engine before 0.2.40 refuses a config with it. Why: the turnover floor under paper test becomes a config value fed by a table the cloud keeps, so a floor bot differs from its control by that value alone; the threshold stays in runtime config.

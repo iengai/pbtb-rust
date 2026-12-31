@@ -98,12 +98,13 @@ least that many USDT in the turnover table; with `max_runup` a price under `limi
 the `days` before the trigger's minute, from hour bars read at the start
 plus the snapshots and minute bars since (`RunupLows`); with
 `squeeze_guard` a price not `max_index_discount` or more under the index
-price last seen before the trigger's minute while, with `min_oi_rise_30m`,
+price its `index` names (`before_minute`, the default: last seen before the
+trigger's minute; `snapshot`: of the trigger's own snapshot) while, with `min_oi_rise_30m`,
 the open interest at the trigger's 5-minute boundary rose that much over
 30 minutes (`SqueezeMarks`, from the same tickers; an open-interest
 boundary the bot did not see is read from the exchange's 5-minute history
 before the trigger comes due, and the guard judges the trigger again
-then; a value still missing passes); any other missing fact fails) and is not within `loss_cooldown_hours` of a
+then, on the discount read at the trigger; a value still missing passes); any other missing fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` after its
 `check_seconds` mark (a snapshot answers some ms past it; on a real
@@ -114,7 +115,8 @@ limits), and its resting orders are placed at once. Each jump is written
 to `engine_spikes/` with its prices, 24h change, the symbol table's `ath` and
 circulating ratios, the coin's turnover and the turnover table's day (also without
 `min_turnover_14d`), the index discounts and open-interest rises (also
-without `squeeze_guard`; `oi_rise_5m_now`, from the bot's own snapshots about
+without `squeeze_guard`; with one, also its verdict in `squeeze_flagged` and
+its `index` in `squeeze_index`; `oi_rise_5m_now`, from the bot's own snapshots about
 5 minutes apart, is only logged), and why it was refused; each jump that came due, with
 whether it opened; and, on paper, once per position per run, the first snapshot at which a
 held symbol reached its resting stop (`stop`, with the trigger) or its
@@ -426,7 +428,9 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   one it takes can lie some seconds further from 5 minutes back than the
   nearest the bot saw, always within 285 to 315 seconds.
 - `squeeze_guard`'s values are kept in memory only. After a start the
-  index discount is missing for about a minute. An open-interest
+  discount from the index before the trigger's minute is missing for about
+  a minute; the one from the snapshot's own index is there from the first
+  snapshot. An open-interest
   boundary the bot did not see (after a start, or a 5-minute bucket
   without a snapshot) is read once per pending trigger from
   `/v5/market/open-interest` (5-minute rows; only a row stamped exactly
