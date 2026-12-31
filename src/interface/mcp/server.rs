@@ -272,7 +272,7 @@ impl BotTools {
     }
 
     /// The bot's return series as the collector wrote it: a normalized
-    /// index and cumulative return, no balances.
+    /// index and cumulative return, the realized PnL and the net money paid in.
     #[tool(annotations(read_only_hint = true))]
     pub async fn get_bot_returns(
         &self,

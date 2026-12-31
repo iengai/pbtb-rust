@@ -38,6 +38,8 @@ export const returns = {
   },
   chart: {
     aria: "return curve",
+    upTo: (day: string) => `Up to ${day}`,
+    dayRow: "That day",
     pnlRow: "Day's net PnL",
     periodTitle: (template: string, from: string, to: string) => `${template} · ${from} → ${to}`,
     axisDate: (month: string, day: number) => `${month} ${day}`,

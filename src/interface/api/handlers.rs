@@ -821,8 +821,8 @@ impl Handlers<'_> {
     }
 
     /// The bot's return series as the collector wrote it: a normalized
-    /// index and cumulative return, no balances. Read under the caller's own
-    /// tenant, so it is theirs or it is not found.
+    /// index and cumulative return, the realized PnL and the net money paid
+    /// in. Read under the caller's own tenant, so it is theirs or it is not found.
     pub async fn bot_returns(&self, bot_id: &str) -> ApiResult {
         require(self.principal, READ)?;
         self.find_bot(bot_id).await?;

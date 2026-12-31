@@ -1181,6 +1181,11 @@ async fn the_accounts_are_the_callers_own_with_what_each_made() {
         );
     }
     h.paper_fills.put_account(USER, "pp", account(1100.0, "rs"));
+    h.curves.put(
+        USER,
+        "real",
+        json!({"paid_in": [{"ts": 0, "usdt": 700.0}], "total_realized_usdt": 10.0}),
+    );
 
     let response = h.http_api(TOKEN).handle(get("/accounts")).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -1194,6 +1199,7 @@ async fn the_accounts_are_the_callers_own_with_what_each_made() {
     assert_eq!(row("real")["realized"]["net"], json!(10.0));
     assert_eq!(row("real")["realized"]["switched"], json!(false));
     assert!(row("real")["realized"]["since_ms"].is_i64());
+    assert_eq!(row("real")["realized"]["most_paid_in"], json!(700.0));
 
     assert_eq!(
         row("pp")["realized"]["net"],

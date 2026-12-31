@@ -1,5 +1,5 @@
 use crate::domain::error::DomainError;
-use crate::domain::returncurve::ReturnCurveRepository;
+use crate::domain::returncurve::{Capital, ReturnCurveRepository};
 use crate::infra::aws_error::{repo_err, sdk_err};
 use async_trait::async_trait;
 use aws_sdk_s3::Client;
@@ -61,22 +61,26 @@ impl ReturnCurveRepository for S3ReturnCurveRepository {
         Ok(Some(series))
     }
 
-    async fn refunded_at(&self, user_id: &str, bot_id: &str) -> Result<Option<i64>, DomainError> {
+    async fn capital(&self, user_id: &str, bot_id: &str) -> Result<Capital, DomainError> {
         Ok(self
             .get(user_id, bot_id)
             .await?
-            .and_then(|series| last_refunding(&series)))
+            .map(|series| capital_of(&series))
+            .unwrap_or_default())
     }
 }
 
-/// The newest of a series' `capital_resets`, the collector's record of the days
-/// an emptied account was funded again.
-pub fn last_refunding(series: &Value) -> Option<i64> {
-    series["capital_resets"]
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_i64)
-        .max()
+/// The money a series records: the newest of its `capital_resets`, the days an
+/// emptied account was funded again, and its `paid_in`.
+pub fn capital_of(series: &Value) -> Capital {
+    let list = |key: &str| series[key].as_array().into_iter().flatten();
+    Capital {
+        refunded_at: list("capital_resets").filter_map(Value::as_i64).max(),
+        paid_in: list("paid_in")
+            .filter_map(|p| Some((p["ts"].as_i64()?, p["usdt"].as_f64()?)))
+            .collect(),
+        realized: series["total_realized_usdt"].as_f64().unwrap_or(0.0),
+    }
 }
 
 #[cfg(test)]
@@ -85,13 +89,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_newest_refunding_counts() {
+    fn a_series_tells_its_capital() {
+        let series = json!({
+            "capital_resets": [86400, 172800],
+            "paid_in": [{"ts": 0, "usdt": 100.0}, {"ts": 86400, "usdt": 250.5}],
+            "total_realized_usdt": -40.0,
+        });
         assert_eq!(
-            last_refunding(&json!({"capital_resets": [86400, 172800]})),
-            Some(172800)
+            capital_of(&series),
+            Capital {
+                refunded_at: Some(172800),
+                paid_in: vec![(0, 100.0), (86400, 250.5)],
+                realized: -40.0,
+            }
         );
-        assert_eq!(last_refunding(&json!({"capital_resets": []})), None);
-        assert_eq!(last_refunding(&json!({})), None);
+        assert_eq!(capital_of(&json!({})), Capital::default());
     }
 
     #[test]

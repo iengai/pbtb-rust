@@ -50,7 +50,10 @@ export function PaidInLead({ row, fallback, curve }: { row: BotAccount | undefin
     <>
       <div className={`big${down(p.pct)}`}>{signed(p.pct)}</div>
       <div className="under">
-        {(p.open ? t.lead : t.leadRealized)(fmtUsd(p.paid), fmtPnl(p.gain), whenDay(p.since_ms))}
+        {(p.open ? t.lead : t.leadRealized)(
+          t.paid(whenDay(p.since_ms), fmtUsd(p.paid), p.out > 0 ? fmtUsd(p.out) : null),
+          fmtPnl(p.gain),
+        )}
         <br />
         {t.curve(signed(curve))}
       </div>
