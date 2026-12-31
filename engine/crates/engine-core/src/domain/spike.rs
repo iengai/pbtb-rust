@@ -408,7 +408,7 @@ const OI_5M_KEPT: usize = ((FIVE_MINUTES + OI_5M_TOLERANCE) / OI_5M_SLOT + 1) as
 
 /// A jump `squeeze_guard.release` holds back: its trigger's time and price,
 /// its open-interest rise over 30 minutes and its discount to the index last
-/// seen before its minute (whichever index the guard judges), and when the
+/// seen before its minute (whatever the guard's `index`), and when the
 /// funding history is read next.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Deferred {
@@ -1238,9 +1238,9 @@ mod tests {
     #[test]
     fn the_guard_flags_a_deep_discount_with_rising_oi_and_nothing_missing() {
         let g = SqueezeGuard {
-            max_index_discount: 0.01,
+            max_index_discount: 0.05,
             index: SqueezeIndex::BeforeMinute,
-            min_oi_rise_30m: Some(0.03),
+            min_oi_rise_30m: Some(0.1),
             release: None,
         };
         let r = |d: Option<f64>, oi: Option<f64>| SqueezeRead {
@@ -1248,16 +1248,16 @@ mod tests {
             oi_rise_30m: oi,
             ..SqueezeRead::default()
         };
-        assert!(squeeze_flagged(&g, &r(Some(-0.01), Some(0.03))));
-        assert!(!squeeze_flagged(&g, &r(Some(-0.009), Some(0.5))));
-        assert!(!squeeze_flagged(&g, &r(Some(-0.2), Some(0.02))));
+        assert!(squeeze_flagged(&g, &r(Some(-0.05), Some(0.1))));
+        assert!(!squeeze_flagged(&g, &r(Some(-0.049), Some(0.5))));
+        assert!(!squeeze_flagged(&g, &r(Some(-0.2), Some(0.09))));
         assert!(!squeeze_flagged(&g, &r(None, Some(0.5))));
         assert!(!squeeze_flagged(&g, &r(Some(-0.2), None)));
         let discount_only = SqueezeGuard {
             min_oi_rise_30m: None,
             ..g
         };
-        assert!(squeeze_flagged(&discount_only, &r(Some(-0.02), None)));
+        assert!(squeeze_flagged(&discount_only, &r(Some(-0.06), None)));
     }
 
     #[test]
