@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { tickerOf } from "./ticker";
+import { contractCoin, spotSymbol, tickerOf } from "./ticker";
 
 vi.mock("../api/client", () => ({ api: {}, ApiError: class extends Error {} }));
 const { readCandles } = await import("./candleSource");
@@ -24,7 +24,7 @@ const row = {
 
 describe("tickerOf", () => {
   it("reads Bybit's figures", () => {
-    expect(tickerOf(row)).toEqual({
+    expect(tickerOf(row, { turnover24h: "80.5" })).toEqual({
       last: 0.135,
       mark: 0.134,
       index: 0.1345,
@@ -33,6 +33,7 @@ describe("tickerOf", () => {
       low_24h: 0.09,
       volume_24h: 2000,
       turnover_24h: 250.5,
+      spot_turnover_24h: 80.5,
       open_interest: 1000,
       open_interest_value: 134,
       bid: 0.1349,
@@ -42,7 +43,7 @@ describe("tickerOf", () => {
   });
   it("tells an absent figure from a zero", () => {
     const t = tickerOf({ ...row, bid1Price: "", openInterest: "0", fundingRate: "" });
-    expect([t.bid, t.open_interest, t.funding]).toEqual([null, 0, null]);
+    expect([t.bid, t.open_interest, t.funding, t.spot_turnover_24h]).toEqual([null, 0, null, null]);
   });
 });
 
@@ -60,5 +61,21 @@ describe("readCandles", () => {
       { start_ms: 60_000, open: 1, high: 2, low: 0.5, close: 2, volume: 4, turnover: null },
       { start_ms: 120_000, open: 2, high: 3, low: 1, close: 2.5, volume: 10, turnover: 25 },
     ]);
+  });
+});
+
+describe("contractCoin", () => {
+  it("takes the multiplier off a contract by the thousand", () => {
+    const read = (symbol: string) => {
+      const { coin, per } = contractCoin(symbol);
+      return [coin, per, spotSymbol(symbol)];
+    };
+    expect(read("SOLUSDT")).toEqual(["SOL", 1, "SOLUSDT"]);
+    expect(read("1000PEPEUSDT")).toEqual(["PEPE", 1000, "PEPEUSDT"]);
+    expect(read("1000000MOGUSDT")).toEqual(["MOG", 1_000_000, "MOGUSDT"]);
+    expect(read("SHIB1000USDT")).toEqual(["SHIB", 1000, "SHIBUSDT"]);
+    expect(read("1INCHUSDT")).toEqual(["1INCH", 1, "1INCHUSDT"]);
+    expect(read("币安人生USDT")).toEqual(["币安人生", 1, "币安人生USDT"]);
+    expect(read("1000USDT")).toEqual(["1000", 1, "1000USDT"]);
   });
 });

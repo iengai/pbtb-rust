@@ -449,10 +449,16 @@ h2 a { color: inherit; }
 .coin-chart .held { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .coin-chart .held b { font-weight: 600; }
 .coin-chart .held b:not(.fill) { color: var(--text); }
-.coin-chart .market { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px 16px; margin: 12px 0 0; font-variant-numeric: tabular-nums; }
-.coin-chart .market dt { font-size: 12px; color: var(--muted); }
-.coin-chart .market dd { margin: 0; font-size: 14px; font-weight: 600; }
+.coin-chart .market { display: flex; flex-wrap: wrap; gap: 12px 40px; margin-top: 12px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.coin-chart .market dl { flex: 1 1 380px; display: grid; grid-template-columns: repeat(3, auto); align-content: start; gap: 8px 16px; margin: 0; }
+.coin-chart .market :is(dt, th, caption) { font-size: 12px; font-weight: 400; color: var(--muted); }
+.coin-chart .market dd { margin: 0; font-weight: 600; }
 .coin-chart .market small { font-size: 11px; font-weight: 400; color: var(--muted); }
+.coin-chart .market table { flex: 0 1 340px; border-collapse: collapse; }
+.coin-chart .market :is(th, td) { padding: 2px 0; text-align: right; }
+.coin-chart .market th:first-child { text-align: left; }
+.coin-chart .market td { font-weight: 600; }
+.coin-chart .market caption { caption-side: bottom; padding-top: 4px; font-size: 11px; text-align: left; }
 .coin-chart .frame { height: 440px; margin-top: 10px; }
 .candles { position: relative; height: 100%; }
 .candles .canvas { height: 100%; }
@@ -836,7 +842,8 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .tabs button { flex: 1 0 auto; padding: 0 8px; font-size: 16px; }
   .zone-body { gap: 28px; padding-top: 20px; }
   .coin-chart { padding: 12px 10px; }
-  .coin-chart .market { grid-template-columns: repeat(3, auto); gap: 8px 10px; }
+  .coin-chart .market dl { grid-template-columns: repeat(2, auto); }
+  .coin-chart .market table { flex-grow: 1; }
   .coin-chart .frame { height: 340px; }
   .coin-chart h3 { order: -2; flex: 1 0 calc(100% - 60px); }
   .coin-chart .close { order: -1; width: 44px; height: 44px; margin: -6px -6px -6px 0; }

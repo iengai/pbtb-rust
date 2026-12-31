@@ -360,6 +360,7 @@ impl Handlers<'_> {
             "low_24h": t.low_24h,
             "volume_24h": t.volume_24h,
             "turnover_24h": t.turnover_24h,
+            "spot_turnover_24h": t.spot_turnover_24h,
             "open_interest": t.open_interest,
             "open_interest_value": t.open_interest_value,
             "bid": t.bid,

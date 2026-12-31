@@ -13,6 +13,8 @@ use serde_json::Value;
 const BASE_URL: &str = "https://api.bybit.com";
 /// Shorter than the API function's own limit, so a hang ends as an answer.
 const TIMEOUT: Duration = Duration::from_secs(8);
+/// The spot figure is an extra, which the contract's own do not wait long for.
+const SPOT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Bybit's "params error", which an unlisted symbol gets.
 const PARAMS_ERROR: i64 = 10001;
 
@@ -109,6 +111,29 @@ struct TickerRow {
     funding_interval_hour: String,
 }
 
+#[derive(Deserialize)]
+struct SpotRow {
+    #[serde(rename = "turnover24h")]
+    turnover_24h: String,
+}
+
+/// The spot symbol of a contract's coin. A contract on a cheap coin counts it
+/// by the thousand or more, as `1000PEPEUSDT` and `SHIB1000USDT`; spot does not.
+fn spot_symbol(contract: &str) -> String {
+    let coin = contract.strip_suffix("USDT").unwrap_or(contract);
+    let thousands = |digits: &str| digits.len() >= 4 && digits.trim_end_matches('0') == "1";
+    let digits = coin.len() - coin.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let bare = if thousands(&coin[..digits]) {
+        &coin[digits..]
+    } else {
+        coin.strip_suffix("1000").unwrap_or(coin)
+    };
+    if bare.is_empty() {
+        return contract.to_string();
+    }
+    format!("{bare}{}", &contract[coin.len()..])
+}
+
 fn ticker(row: &TickerRow) -> Result<Ticker, Fault> {
     let figure = |text: &str| match text {
         "" => Ok(None),
@@ -133,6 +158,7 @@ fn ticker(row: &TickerRow) -> Result<Ticker, Fault> {
         low_24h: figure(&row.low_price_24h)?,
         volume_24h: figure(&row.volume_24h)?,
         turnover_24h: figure(&row.turnover_24h)?,
+        spot_turnover_24h: None,
         open_interest: figure(&row.open_interest)?,
         open_interest_value: figure(&row.open_interest_value)?,
         bid: figure(&row.bid1_price)?,
@@ -154,12 +180,13 @@ impl BybitMarket {
     async fn read<T: DeserializeOwned>(
         &self,
         path: &str,
+        category: &str,
         params: &[(&str, String)],
     ) -> Result<Option<Vec<T>>, Fault> {
         let response = self
             .http
             .get(format!("{BASE_URL}{path}"))
-            .query(&[("category", "linear")])
+            .query(&[("category", category)])
             .query(params)
             .send()
             .await?;
@@ -179,7 +206,7 @@ impl KlineRepository for BybitMarket {
             ("limit", q.limit.to_string()),
         ];
         params.extend(q.end_ms.map(|ms| ("end", ms.to_string())));
-        let rows = self.read("/v5/market/kline", &params).await?;
+        let rows = self.read("/v5/market/kline", "linear", &params).await?;
         Ok(rows.map(candles).transpose()?)
     }
 }
@@ -187,12 +214,32 @@ impl KlineRepository for BybitMarket {
 #[async_trait]
 impl TickerRepository for BybitMarket {
     async fn ticker(&self, symbol: &str) -> Result<Option<Ticker>, DomainError> {
-        let params = [("symbol", symbol.to_string())];
-        let rows = self.read("/v5/market/tickers", &params).await?;
-        match rows.as_deref() {
-            Some([row, ..]) => Ok(Some(ticker(row)?)),
-            _ => Ok(None),
-        }
+        let contract = [("symbol", symbol.to_string())];
+        let spot = [("symbol", spot_symbol(symbol))];
+        let path = "/v5/market/tickers";
+        let (rows, spot) = tokio::join!(
+            self.read::<TickerRow>(path, "linear", &contract),
+            tokio::time::timeout(SPOT_TIMEOUT, self.read::<SpotRow>(path, "spot", &spot)),
+        );
+        let rows = rows?.unwrap_or_default();
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let spot_turnover_24h = match spot {
+            Ok(Ok(rows)) => rows.and_then(|rows| rows.first()?.turnover_24h.parse().ok()),
+            Ok(Err(e)) => {
+                tracing::warn!(%symbol, error = %e, "spot ticker not read");
+                None
+            }
+            Err(_) => {
+                tracing::warn!(%symbol, "spot ticker not read in time");
+                None
+            }
+        };
+        Ok(Some(Ticker {
+            spot_turnover_24h,
+            ..ticker(row)?
+        }))
     }
 }
 
@@ -251,6 +298,7 @@ mod tests {
             low_24h: Some(0.09),
             volume_24h: Some(2000.0),
             turnover_24h: Some(250.5),
+            spot_turnover_24h: None,
             open_interest: Some(1000.0),
             open_interest_value: Some(134.0),
             bid: Some(0.1349),
@@ -270,5 +318,21 @@ mod tests {
         assert_eq!(read("", "").unwrap(), bare);
         assert!(matches!(read("x", ""), Err(Fault::Row)));
         assert!(matches!(ticker(&TickerRow::default()), Err(Fault::Row)));
+    }
+
+    #[test]
+    fn a_contract_by_the_thousand_has_its_coins_own_spot_market() {
+        for (contract, spot) in [
+            ("SOLUSDT", "SOLUSDT"),
+            ("1000PEPEUSDT", "PEPEUSDT"),
+            ("1000000MOGUSDT", "MOGUSDT"),
+            ("SHIB1000USDT", "SHIBUSDT"),
+            ("1INCHUSDT", "1INCHUSDT"),
+            ("币安人生USDT", "币安人生USDT"),
+            ("1000USDT", "1000USDT"),
+            ("USDT", "USDT"),
+        ] {
+            assert_eq!(spot_symbol(contract), spot);
+        }
     }
 }

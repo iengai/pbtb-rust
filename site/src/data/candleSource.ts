@@ -1,7 +1,7 @@
 import { api, ApiError } from "../api/client";
 import type { Ticker } from "../api/types";
 import type { Candle, Interval, Source } from "./klines";
-import { type TickerRow, tickerOf } from "./ticker";
+import { type TickerRow, spotSymbol, tickerOf } from "./ticker";
 
 /** Bybit answered, and lists no such contract: asking another way would not help. */
 export class NoSuchMarket extends Error {}
@@ -11,16 +11,18 @@ const BYBIT = "https://api.bybit.com/v5/market";
 const PARAMS_ERROR = 10001;
 /** A blocked connection may hang instead of failing. */
 const TIMEOUT_MS = 6_000;
+/** The spot figure is an extra, which the contract's own do not wait long for. */
+const SPOT_TIMEOUT_MS = 1_500;
 
 const candle = (row: (string | number)[]): Candle => {
   const [start_ms, open, high, low, close, volume, turnover] = row.map(Number) as [number, number, number, number, number, number, number?];
   return { start_ms, open, high, low, close, volume, turnover: turnover ?? null };
 };
 
-async function askBybit<Row>(path: string, params: { symbol: string } & Record<string, string>): Promise<Row[]> {
+async function askBybit<Row>(path: string, params: { symbol: string } & Record<string, string>, timeout = TIMEOUT_MS): Promise<Row[]> {
   const query = new URLSearchParams({ category: "linear", ...params });
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => stop.abort(), timeout);
   try {
     const r = await fetch(`${BYBIT}/${path}?${query}`, { signal: stop.signal });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -56,7 +58,10 @@ export const readCandles = (source: Source, symbol: string, interval: Interval, 
 /** The contract's market figures now. */
 export async function readTicker(source: Source, symbol: string): Promise<Ticker> {
   if (source === "server") return api.ticker(symbol);
-  const [row] = await askBybit<TickerRow>("tickers", { symbol });
+  const [[row], [spot]] = await Promise.all([
+    askBybit<TickerRow>("tickers", { symbol }),
+    askBybit<TickerRow>("tickers", { category: "spot", symbol: spotSymbol(symbol) }, SPOT_TIMEOUT_MS).catch(() => []),
+  ]);
   if (!row) throw new NoSuchMarket(symbol);
-  return tickerOf(row);
+  return tickerOf(row, spot);
 }
