@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectWindow } from "./returnCurve";
+import { currentSince, runDays, selectWindow } from "./returnCurve";
 import { periodUnder } from "./water";
 
 const DAY = 86400;
@@ -68,7 +68,7 @@ describe("selectWindow", () => {
     const win = selectWindow({ points: [traded(100, 2, 9)], config_switches }, 1);
     if (win.kind !== "ok") throw new Error(win.reason);
     expect(win.switches).toEqual([]);
-    expect(win.periods).toEqual([{ start: 99 * DAY, end: 100 * DAY, template_name: "a", startsInside: false }]);
+    expect(win.periods).toEqual([{ start: 99 * DAY, end: 100 * DAY, template_name: "a", startsInside: false, run: { template_name: "a", since: 99 * DAY + 3600, until: null } }]);
   });
 
   it("leaves the opening out of a window that starts after it", () => {
@@ -111,5 +111,35 @@ describe("selectWindow", () => {
     const points = Array.from({ length: 60 }, (_, i) => traded(41 + i, i, 1));
     const win = selectWindow({ points, earlier_accounts: [{ points: [traded(38, 1, 1), traded(39, 2, 1)] }] }, 0);
     expect(win.kind === "ok" && win.earlier).toEqual([]);
+  });
+});
+
+describe("config runs", () => {
+  const points = Array.from({ length: 200 }, (_, i) => ({ ts: i * DAY, index: 100 + i }));
+  const config_switches = [
+    { ts: 20 * DAY, template_name: "a" },
+    { ts: 60 * DAY, template_name: "a" },
+    { ts: 180 * DAY, template_name: "b" },
+  ];
+
+  it("count the whole run whatever window is shown, and a config chosen again is one run", () => {
+    for (const range of [0, 1, 2]) {
+      const win = selectWindow({ points, config_switches }, range);
+      if (win.kind !== "ok") throw new Error(win.reason);
+      expect(win.periods.map((p) => [p.template_name, runDays(p.run, 199.5 * DAY)])).toEqual([["a", 160], ["b", 19]]);
+    }
+  });
+
+  it("have no length without an end", () => {
+    expect(runDays({ since: 5, until: null }, null)).toBeNull();
+    expect(runDays({ since: 5, until: null }, 4)).toBeNull();
+  });
+
+  it("date the current config by the record, or by its save when the series is older", () => {
+    const series = { config_switches, generated_at: 199 * DAY };
+    expect(currentSince(series, { template_name: "b", updated_at: 190 * DAY })).toBe(180 * DAY);
+    expect(currentSince(series, { template_name: "c", updated_at: 200 * DAY })).toBe(200 * DAY);
+    expect(currentSince(series, { template_name: "c", updated_at: 190 * DAY })).toBeNull();
+    expect(currentSince(null, { template_name: "c", updated_at: 190 * DAY })).toBeNull();
   });
 });

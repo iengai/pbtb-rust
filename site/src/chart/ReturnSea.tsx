@@ -13,6 +13,7 @@ import {
   type WindowCaption,
   fmtDate,
   fmtMoney,
+  runDays,
 } from "./returnCurve";
 import { type Replay, type Scrub, useReplay } from "./useReplay";
 import { useNarrow, useRoom } from "./useWidth";
@@ -129,8 +130,9 @@ export function useTemplateNames(needed: boolean): Named {
   };
 }
 
-/** The configs that ran inside the window, in order, each as wide as it ran long. */
-export function ConfigStrip({ periods, on }: { periods: Period[]; on: number }) {
+/** The configs that ran inside the window, in order, each as wide as it ran there and labelled with the days
+ *  of its whole run. `now` ends the run of the current config: null where a stopped bot's end is not known. */
+export function ConfigStrip({ periods, on, now }: { periods: Period[]; on: number; now: number | null }) {
   const t = useT();
   const named = useTemplateNames(periods.length > 0);
   if (periods.length === 0) return null;
@@ -139,16 +141,17 @@ export function ConfigStrip({ periods, on }: { periods: Period[]; on: number }) 
       <div className="periods">
         {periods.map((p, i) => {
           const { label, href } = named(p.template_name);
-          const days = daysBetween(p.start, p.end);
-          const title = t.returns.chart.periodTitle(label, fmtDate(p.start), fmtDate(p.end));
+          const days = runDays(p.run, now);
+          const until = p.run.until ?? now;
+          const title = t.returns.chart.periodTitle(label, fmtDate(p.run.since), until == null ? "" : fmtDate(until));
           const text = (
             <>
               {label}
-              <span>{t.common.sea.days(days)}</span>
+              {days != null && <span>{t.common.sea.days(days)}</span>}
             </>
           );
           const cls = `period${i === on ? " on" : ""}`;
-          const style = { flexGrow: Math.max(days, 1) };
+          const style = { flexGrow: Math.max(daysBetween(p.start, p.end), 1) };
           return href ? (
             <Link key={p.start} to={href} title={title} className={cls} style={style}>
               {text}

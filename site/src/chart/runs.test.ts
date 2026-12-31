@@ -128,7 +128,7 @@ describe("selectWindow periods", () => {
     const win = selectWindow(asSeries(b), 1);
     if (win.kind !== "ok") throw new Error(win.reason);
     expect(win.view[0]!.ts).toBe(150 * DAY);
-    expect(win.periods).toEqual([{ start: 150 * DAY, end: 199 * DAY, template_name: "a", startsInside: false }]);
+    expect(win.periods).toEqual([{ start: 150 * DAY, end: 199 * DAY, template_name: "a", startsInside: false, run: { template_name: "a", since: b.config_switches[0]!.ts, until: null } }]);
   });
 });
 

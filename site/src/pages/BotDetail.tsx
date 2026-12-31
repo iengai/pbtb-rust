@@ -8,7 +8,10 @@ import {
   type BotReturnSeries,
   type ChartWindow,
   RANGES,
+  fmtDate,
   fmtMoney,
+  currentSince,
+  runDays,
   selectWindow,
 } from "../chart/returnCurve";
 import { useScrub } from "../chart/useReplay";
@@ -133,6 +136,10 @@ function BotPage({ id }: { id: string }) {
   const status = head ? statusOf(head) : null;
   const leaderPage = d?.paper ? exchangeLink(d.leader_url, d.exchange) : null;
   const config = d?.config;
+  // A stopped bot's config ran until its task was last seen.
+  const ranUntil = status === "off" ? (d?.observed_at ?? null) : Date.now() / 1000;
+  const since = config ? currentSince(series, config) : null;
+  const ranDays = since == null ? null : runDays({ since, until: null }, ranUntil);
   const configPage = catalog.data?.some((tpl) => tpl.name === config?.template_name);
   const configTitle = config ? templateTitle({ ...config, name: config.template_name }, lang) : null;
 
@@ -212,6 +219,8 @@ function BotPage({ id }: { id: string }) {
             </Pill>
           </div>
           <div className="kv">
+            <div className="k">{t.bots.detail.configRan}</div>
+            <div>{since != null && ranDays != null ? t.bots.detail.configRanValue(ranDays, fmtDate(since)) : "—"}</div>
             <div className="k">{t.bots.detail.coins}</div>
             <div>
               {config.coins ? (
@@ -285,7 +294,7 @@ function BotPage({ id }: { id: string }) {
       </div>
     </section>
   );
-  const strip = ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />;
+  const strip = ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} now={ranUntil} />;
 
   return (
     <>

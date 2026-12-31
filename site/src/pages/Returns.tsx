@@ -26,7 +26,7 @@ import {
 } from "../chart/water";
 import { Facts, RangeSeg, Reader, ReplayButton, Sea, Seg } from "../components/Sea";
 import { AccountBadge, ErrorBanner, Loading } from "../components/ui";
-import { byStatus } from "../data/status";
+import { byStatus, statusOf } from "../data/status";
 import { useT } from "../i18n/locale";
 import { loadReturns } from "./returnsApi";
 
@@ -233,7 +233,7 @@ export function Returns() {
           <h2>{t.returns.cumulative}</h2>
           <Cumulative win={ok} paper={bot.paper} at={read} />
         </section>
-        <ConfigStrip periods={ok.periods} on={periodUnder(ok, read)} />
+        <ConfigStrip periods={ok.periods} on={periodUnder(ok, read)} now={statusOf(bot) === "off" ? null : Date.now() / 1000} />
         <div className="note">
           {t.returns.lead}
           {ok.caption && (

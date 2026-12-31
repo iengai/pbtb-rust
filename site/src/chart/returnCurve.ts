@@ -39,7 +39,41 @@ export type ViewPoint = { ts: number; return_pct: number; realized_usdt?: number
 // have opened before the window did (`startsInside` false): the config was
 // already running when the view begins, so it starts at the view's edge and no
 // switch marks it.
-export type Period = { start: number; end: number; template_name: string; startsInside: boolean };
+export type Period = { start: number; end: number; template_name: string; startsInside: boolean; run: ConfigRun };
+
+/** One config's whole stay on a bot, whatever window is shown; `until` is null for the config it has now. */
+export type ConfigRun = { template_name: string; since: number; until: number | null };
+
+// Every config the bot was given, oldest first. Choosing the config it already
+// has starts no new run.
+export function configRuns(switches: SwitchMarker[] | undefined): ConfigRun[] {
+  const runs: ConfigRun[] = [];
+  for (const s of (switches ?? []).slice().sort((a, b) => a.ts - b.ts)) {
+    const last = runs[runs.length - 1];
+    if (last?.template_name === s.template_name) continue;
+    if (last) last.until = s.ts;
+    runs.push({ template_name: s.template_name, since: s.ts, until: null });
+  }
+  return runs;
+}
+
+/** Full calendar days a config has been on its bot, downtime included. `now` closes a run still going;
+ *  null where that end is not known, or lies before the run began. */
+export function runDays(run: Pick<ConfigRun, "since" | "until">, now: number | null): number | null {
+  const end = run.until ?? now;
+  return end == null || end < run.since ? null : Math.floor((end - run.since) / 86400);
+}
+
+/** When the bot was given the config it has now, or null where no record tells. The series is collected
+ *  daily, so a config saved after it is dated by its own save. */
+export function currentSince(
+  series: BotReturnSeries | null | undefined,
+  config: { template_name: string; updated_at: number },
+): number | null {
+  const run = configRuns(series?.config_switches).pop();
+  if (run?.template_name === config.template_name) return run.since;
+  return config.updated_at > (series?.generated_at ?? Infinity) ? config.updated_at : null;
+}
 
 export const fmtSignedPct = (v: number): string =>
   Number.isFinite(v) ? `${v > 0 ? "+" : ""}${v.toFixed(2)}%` : "—";
@@ -262,18 +296,18 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
 
   // The config already running when the view opens, then every switch inside
   // it; each period runs to the next head or to the view's end.
-  const active = sorted.filter((c) => c.ts <= start).pop();
+  const runs = configRuns(sorted);
+  const active = runs.filter((r) => r.since <= start).pop();
   const heads = [
-    ...(active ? [{ ts: first, template_name: active.template_name, startsInside: false }] : []),
-    ...sorted
-      .filter((c) => c.ts > start && c.ts <= last.ts)
-      .map((c) => ({ ts: c.ts, template_name: c.template_name, startsInside: true })),
+    ...(active ? [{ ts: first, run: active, startsInside: false }] : []),
+    ...runs.filter((r) => r.since > start && r.since <= last.ts).map((run) => ({ ts: run.since, run, startsInside: true })),
   ];
   const periods: Period[] = heads.map((h, i) => ({
     start: h.ts,
     end: heads[i + 1]?.ts ?? last.ts,
-    template_name: h.template_name,
+    template_name: h.run.template_name,
     startsInside: h.startsInside,
+    run: h.run,
   }));
 
   return {

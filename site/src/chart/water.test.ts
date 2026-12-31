@@ -142,7 +142,7 @@ describe("monthlyReturns", () => {
 
 describe("periodAt", () => {
   it("gives a switch to the later config, and -1 outside every period", () => {
-    const period = (start: number, end: number) => ({ start, end, template_name: "a", startsInside: false });
+    const period = (start: number, end: number) => ({ start, end, template_name: "a", startsInside: false, run: { template_name: "a", since: start, until: null } });
     const periods = [period(10, 20), period(20, 30)];
     expect([periodAt(periods, 15), periodAt(periods, 20), periodAt(periods, 5)]).toEqual([0, 1, -1]);
   });
