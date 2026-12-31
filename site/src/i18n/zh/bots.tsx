@@ -49,7 +49,7 @@ export const bots: typeof en = {
       connecting: "正在连接行情…",
       failed: "浮动盈亏暂时读不到，会自动重试",
       read: (time: string) => `实盘持仓 ${time} 读取，约每 5 分钟一次`,
-      returns: (time: string) => `收益率有新成交就更新，最近一次 ${time}`,
+      returns: (time: string) => `收益率有新成交就更新，每天 UTC 收盘后也更新一次，最近一次 ${time}`,
     },
     noCap: "未设上限",
     implied: "推算",

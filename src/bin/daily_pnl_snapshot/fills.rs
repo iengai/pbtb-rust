@@ -1,6 +1,7 @@
-//! The trade list, the holdings and, after new fills or funding settlements, the
-//! return curve of every real Bybit account, refreshed every few minutes for the
-//! console, and the public curves of those on the showcase.
+//! The trade list, the holdings and the return curve of every real Bybit
+//! account, refreshed every few minutes for the console, and the public curves
+//! of those on the showcase. A curve is rebuilt after new fills or funding
+//! settlements and once a day has closed.
 //!
 //! The API function cannot read it from Bybit itself: the keys are bound to
 //! the NAT's address, which only this in-VPC function leaves through. Each run
@@ -21,7 +22,7 @@ use pbtb_rust::infra::livefillstore::{LiveFillIndex, LiveFillRow, S3LiveFillStor
 
 use crate::archive::Month;
 use crate::event_handler::{Operators, publish, refresh_curve};
-use crate::{AppState, bybit, showcase, wall_ms};
+use crate::{AppState, bybit, open_pnl, s3_writer, showcase, wall_ms};
 
 /// The `detail.job` of the rule's event.
 pub const JOB: &str = "live-fills";
@@ -119,10 +120,10 @@ pub async fn run(state: &AppState) -> Result<()> {
         }
     }
 
-    let mut traded = Vec::new();
+    let (mut traded, mut idle) = (Vec::new(), Vec::new());
     for (bot, index) in &mut accounts {
         match refresh(state, &store, bot, index, started_ms + BUDGET_MS).await {
-            Ok(0) => {}
+            Ok(0) => idle.push(*bot),
             Ok(n) => {
                 added += n;
                 traded.push(*bot);
@@ -134,17 +135,30 @@ pub async fn run(state: &AppState) -> Result<()> {
         }
     }
 
-    // Only accounts with new rows, fills or funding settlements. A deposit
-    // alone, a re-funding included, waits for the next row or the daily run,
-    // as does an account the time left out.
+    // Accounts with new rows, fills or funding settlements, then the others a
+    // day has closed on since their curve was built. A deposit alone, a
+    // re-funding included, waits for the next of either or the daily run, as
+    // does an account the time left out.
     let mut curves = 0;
-    for bot in traded {
+    let due = traded.into_iter().map(|bot| (bot, true));
+    for (bot, traded) in due.chain(idle.into_iter().map(|bot| (bot, false))) {
         if wall_ms() >= started_ms + BUDGET_MS {
             break;
         }
+        if !traded {
+            match day_closed(state, bot).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!(bot_id = %bot.id, "reading the curve's state failed: {e:#}");
+                    continue;
+                }
+            }
+        }
         let recorded = tokio::time::timeout(CURVE_TIMEOUT, record_curve(state, bot));
         match recorded.await.context("timed out").flatten() {
-            Ok(()) => curves += 1,
+            Ok(recorded) => curves += usize::from(recorded),
             Err(e) => {
                 failed += 1;
                 tracing::warn!(bot_id = %bot.id, "refreshing the return curve failed: {e:#}");
@@ -229,16 +243,26 @@ async fn refresh_showcase(state: &AppState, store: &S3LiveFillStore, bots: &[Bot
     Ok(written as u32)
 }
 
-async fn record_curve(state: &AppState, bot: &Bot) -> Result<()> {
-    let creds = state
+/// Whether a day has closed that the stored curve has no open PnL looked up for.
+async fn day_closed(state: &AppState, bot: &Bot) -> Result<bool> {
+    let chart = &state.configs.chart;
+    let stored = s3_writer::read_state(&state.s3, chart, &bot.user_id, &bot.id).await?;
+    Ok(stored.is_some_and(|s| open_pnl::pending(&s.days, wall_ms())))
+}
+
+/// `false` for a bot without stored keys, whose account cannot be read.
+async fn record_curve(state: &AppState, bot: &Bot) -> Result<bool> {
+    let Some(creds) = state
         .api_keys
         .get(&bot.user_id, &bot.id)
         .await
         .context("read api keys")?
-        .context("no api keys stored")?;
+    else {
+        return Ok(false);
+    };
     match refresh_curve(state, bot, &creds, wall_ms()).await? {
         Some(e) => Err(e),
-        None => Ok(()),
+        None => Ok(true),
     }
 }
 
