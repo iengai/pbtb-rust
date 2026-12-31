@@ -1,6 +1,7 @@
 import { api, ApiError } from "../api/client";
-import type { FundingRate } from "../api/types";
+import type { Ticker } from "../api/types";
 import type { Candle, Interval, Source } from "./klines";
+import { type TickerRow, tickerOf } from "./ticker";
 
 /** Bybit answered, and lists no such contract: asking another way would not help. */
 export class NoSuchMarket extends Error {}
@@ -12,8 +13,8 @@ const PARAMS_ERROR = 10001;
 const TIMEOUT_MS = 6_000;
 
 const candle = (row: (string | number)[]): Candle => {
-  const [start_ms, open, high, low, close, volume] = row.map(Number) as [number, number, number, number, number, number];
-  return { start_ms, open, high, low, close, volume };
+  const [start_ms, open, high, low, close, volume, turnover] = row.map(Number) as [number, number, number, number, number, number, number?];
+  return { start_ms, open, high, low, close, volume, turnover: turnover ?? null };
 };
 
 async function askBybit<Row>(path: string, params: { symbol: string } & Record<string, string>): Promise<Row[]> {
@@ -52,17 +53,10 @@ async function fromServer(symbol: string, interval: Interval, limit: number, end
 export const readCandles = (source: Source, symbol: string, interval: Interval, limit: number, end?: number) =>
   (source === "local" ? fromBybit : fromServer)(symbol, interval, limit, end);
 
-type Ticker = { fundingRate: string; nextFundingTime: string; fundingIntervalHour?: string; markPrice: string };
-
-/** The contract's funding now. Where Bybit settles none on it, its own answer reads as null and the server's as a 404. */
-export async function readFunding(source: Source, symbol: string): Promise<FundingRate | null> {
-  if (source === "server") return api.funding(symbol);
-  const [t] = await askBybit<Ticker>("tickers", { symbol });
-  if (!t?.fundingRate) return null;
-  return {
-    rate: Number(t.fundingRate),
-    next_ms: Number(t.nextFundingTime),
-    interval_hours: Number(t.fundingIntervalHour) || null,
-    mark: Number(t.markPrice),
-  };
+/** The contract's market figures now. */
+export async function readTicker(source: Source, symbol: string): Promise<Ticker> {
+  if (source === "server") return api.ticker(symbol);
+  const [row] = await askBybit<TickerRow>("tickers", { symbol });
+  if (!row) throw new NoSuchMarket(symbol);
+  return tickerOf(row);
 }

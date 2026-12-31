@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type Candle, decimalsOf, mergeCandles, missing } from "./klines";
 
-const c = (start_ms: number, close = 1): Candle => ({ start_ms, open: 1, high: 1, low: 1, close, volume: 0 });
+const c = (start_ms: number, close = 1): Candle => ({ start_ms, open: 1, high: 1, low: 1, close, volume: 0, turnover: 0 });
 
 describe("mergeCandles", () => {
   it("replaces the moving candle and adds the new one", () => {

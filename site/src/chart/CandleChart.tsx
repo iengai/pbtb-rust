@@ -17,6 +17,8 @@ import {
 } from "lightweight-charts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type Candle, type Interval, decimalsOf } from "../data/klines";
+import { useLang, useT } from "../i18n/locale";
+import { fmtBig } from "../pages/paperFormat";
 import { rangeWith } from "./coinMarks";
 
 /** A price the chart draws a line at. */
@@ -86,6 +88,8 @@ function Drawn({
   label: string;
   onOldest: () => void;
 }) {
+  const t = useT().bots.coinChart;
+  const { lang } = useLang();
   const box = useRef<HTMLDivElement>(null);
   const parts = useRef<Parts | null>(null);
   const near = useRef<number[]>([]);
@@ -214,6 +218,14 @@ function Drawn({
             {change < 0 ? "−" : "+"}
             {Math.abs(change).toFixed(2)}%
           </span>
+          <span>
+            {t.volume} <b>{fmtBig(read.volume, lang)}</b>
+          </span>
+          {read.turnover != null && (
+            <span>
+              {t.turnover} <b>{fmtBig(read.turnover, lang)}</b>
+            </span>
+          )}
         </div>
       )}
       <div className="canvas" ref={box} role="img" aria-label={label} />

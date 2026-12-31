@@ -1,9 +1,14 @@
+import type { Lang } from "../i18n/locale";
+
 /** How an account's figures are written, in its positions and its trades alike. */
 export const fmtNum = (v: number) => Number(v.toPrecision(6)).toString();
 export const fmtUsd = (v: number) => `${v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}`;
 export const fmtPnl = (v: number) => `${v > 0 ? "+" : ""}${fmtUsd(v)}`;
 /** Funding, whose single settlements are often under a cent. */
 export const fmtFunding = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(4)}`;
+/** A large amount in its reader's own units: 1.23亿, 123.46M. */
+export const fmtBig = (v: number, lang: Lang) =>
+  new Intl.NumberFormat(lang === "zh" ? "zh-CN" : "en", { notation: "compact", maximumFractionDigits: 2 }).format(v);
 export const pnlTone = (v: number | null) => (v ? (v > 0 ? " buy" : " sell") : "");
 export const coinOf = (symbol: string) => symbol.split(/[/:]/)[0]!.replace(/USDT$/, "");
 

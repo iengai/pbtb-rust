@@ -10,7 +10,6 @@ mod engineladder;
 pub mod entitlement;
 pub mod error;
 pub mod exchange;
-pub mod funding;
 pub mod identity;
 pub mod kline;
 pub mod livefill;
@@ -23,6 +22,7 @@ pub mod secret;
 pub mod showcase;
 pub mod templateaudience;
 pub mod templatebacktest;
+pub mod ticker;
 pub mod user;
 
 pub use alert::{Alert, AlertConfirmationRepository};
@@ -33,7 +33,6 @@ pub use configswitch::ConfigSwitchRepository;
 pub use configtemplate::ConfigTemplate;
 pub use conversation::{ConversationRepository, InboundUpdateRepository};
 pub use engine::{EngineLine, EngineVersion, Runtime};
-pub use funding::{FundingRate, FundingRateRepository};
 pub use identity::{
     IdentityRepository, LinkOutcome, LinkTicket, LinkTicketRepository, LinkedIdentity,
 };
@@ -50,4 +49,5 @@ pub use secret::{random_token, token_digest};
 pub use showcase::{Published, ShowcasePublisher};
 pub use templateaudience::{PublishedTemplate, PublishedTemplates, TemplateAudiencePublisher};
 pub use templatebacktest::TemplateBacktestRepository;
+pub use ticker::{Funding, Ticker, TickerRepository};
 pub use user::{Role, User, UserRepository, UserStatus};

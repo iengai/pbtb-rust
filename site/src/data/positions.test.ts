@@ -43,10 +43,9 @@ describe("priceAccount", () => {
 
 describe("fundingDue", () => {
   it("charges the side the rate is against", () => {
-    const f = { rate: -0.031, next_ms: 0, interval_hours: 8, mark: 0.134 };
     const short = { symbol: "REDUSDT", position_side: "short", qty: 2000, entry_price: 0.085 };
-    expect(fundingDue([short], f)).toBeCloseTo(-8.308);
-    expect(fundingDue([{ ...short, position_side: "long" }], f)).toBeCloseTo(8.308);
-    expect(fundingDue([], f)).toBe(0);
+    expect(fundingDue([short], -0.031, 0.134)).toBeCloseTo(-8.308);
+    expect(fundingDue([{ ...short, position_side: "long" }], -0.031, 0.134)).toBeCloseTo(8.308);
+    expect(fundingDue([], -0.031, 0.134)).toBe(0);
   });
 });

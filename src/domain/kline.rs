@@ -64,6 +64,8 @@ pub struct Kline {
     pub close: f64,
     /// In the base coin.
     pub volume: f64,
+    /// In the quote coin.
+    pub turnover: f64,
 }
 
 #[async_trait]

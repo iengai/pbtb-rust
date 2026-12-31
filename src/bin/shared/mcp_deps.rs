@@ -128,7 +128,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     ));
     let market = Arc::new(BybitMarket::new().context("Failed to build the market data client")?);
     let get_klines_usecase = Arc::new(GetKlinesUseCase::new(market.clone()));
-    let get_funding_rate_usecase = Arc::new(GetFundingRateUseCase::new(market));
+    let get_ticker_usecase = Arc::new(GetTickerUseCase::new(market));
     let start_locks: Arc<dyn domain::StartLockRepository> = bot_repository.clone();
     let config_switches: Arc<dyn domain::ConfigSwitchRepository> = bot_repository.clone();
 
@@ -261,6 +261,6 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         alerts_usecase,
         get_bot_accounts_usecase,
         get_klines_usecase,
-        get_funding_rate_usecase,
+        get_ticker_usecase,
     })
 }

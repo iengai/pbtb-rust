@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NoSuchMarket, readCandles } from "./candleSource";
 import { type Candle, type Interval, PAGE, type Source, mergeCandles, missing } from "./klines";
 
-const POLL_MS: Record<Source, number> = { local: 2_000, server: 10_000 };
+/** How long to wait between two reads of a coin's market data. */
+export const POLL_MS: Record<Source, number> = { local: 2_000, server: 10_000 };
 /** On a network that has reached Bybit one failed read is a hiccup; this many in a row are a refusal. */
 const LOCAL_FAILURES = 3;
 
