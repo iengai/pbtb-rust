@@ -248,8 +248,8 @@ export type LiveFills = PaperFills & {
   /** Up to when the exchange was read; null before the first read. */
   through_ms: number | null;
   /**
-   * The totals from one moment on: the day the account's present capital arrived (`refunded`), on an account never
-   * emptied its last recorded config switch (`switched`), or with none recorded when the bot was added. Null before the first read, absent from an API that predates it.
+   * The totals from one moment on: the last recorded switch to another config (`switched`), the day the account was re-funded where
+   * that is later or up to 30 days before (`refunded`), or with neither recorded when the bot was added. Null before the first read, absent from an API that predates it.
    */
   current?: {
     since_ms: number;

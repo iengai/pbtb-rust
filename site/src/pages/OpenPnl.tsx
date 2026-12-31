@@ -4,7 +4,7 @@ import { signed } from "../chart/water";
 import { type MarkPrices, useMarkPrices } from "../data/markPrices";
 import { bybitSymbol, onPaidIn, priceAccount } from "../data/positions";
 import { useT } from "../i18n/locale";
-import { STALE_MS, fmtPnl, fmtUsd, whenMinute } from "./paperFormat";
+import { STALE_MS, fmtPnl, fmtUsd, whenDay, whenMinute } from "./paperFormat";
 
 const Prices = createContext<MarkPrices>({ marks: {}, live: false });
 
@@ -20,8 +20,8 @@ export function PriceFeed({ accounts, children }: { accounts: BotAccount[]; chil
 const down = (v: number | null) => (v != null && v < 0 ? " down" : "");
 
 /**
- * A bot's return where one figure stands for it: `curve`, its curve's over the chosen range, or of a re-funded
- * account the gain on the money paid in, whatever the range, which the money figures beside it add up to.
+ * A bot's return where one figure stands for it: `curve`, its curve's over the chosen range, or of a real account the
+ * gain on the money its present config was given, whatever the range, which the money figures beside it add up to.
  */
 export type ReturnOf = { curve: number | null; row: BotAccount | undefined };
 
@@ -40,7 +40,7 @@ export function useReturns(bots: ReturnOf[]): (number | null)[] {
   return bots.map((b) => returnAt(b, marks));
 }
 
-/** The opening figure of a re-funded bot's page, with the money it comes from and what the curve under it reads. */
+/** The opening figure of a real bot's page, with the money it comes from and what the curve under it reads. */
 export function PaidInLead({ row, fallback, curve }: { row: BotAccount | undefined; fallback: ReactNode; curve: number }) {
   const t = useT().bots.paidIn;
   const { marks } = useContext(Prices);
@@ -50,7 +50,7 @@ export function PaidInLead({ row, fallback, curve }: { row: BotAccount | undefin
     <>
       <div className={`big${down(p.pct)}`}>{signed(p.pct)}</div>
       <div className="under">
-        {(p.open ? t.lead : t.leadRealized)(fmtUsd(p.paid), fmtPnl(p.gain))}
+        {(p.open ? t.lead : t.leadRealized)(fmtUsd(p.paid), fmtPnl(p.gain), whenDay(p.since_ms))}
         <br />
         {t.curve(signed(curve))}
       </div>
@@ -82,7 +82,7 @@ export function OpenPnl({ row, paper }: { row: BotAccount | undefined; paper: bo
       {realized && (
         <small>
           {t.realized} <span className={down(realized.net)}>{fmtPnl(realized.net)}</span>
-          {realized.since_ms != null && ` ${t.from(whenMinute(realized.since_ms).split(" ")[0]!)}`}
+          {realized.since_ms != null && ` ${t.from(whenDay(realized.since_ms))}`}
         </small>
       )}
       {!paper && account && Date.now() - account.saved_ms > STALE_MS && (

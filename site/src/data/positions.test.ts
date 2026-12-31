@@ -21,19 +21,19 @@ describe("bybitSymbol", () => {
 
 describe("onPaidIn", () => {
   const row = (realized: BotAccount["realized"]): BotAccount => ({ bot_id: "a", account, realized });
-  const refunded = { net: 200, since_ms: 1, switched: false, refunded: true };
+  const real = { net: 200, since_ms: 1, switched: true };
   const marks = { SOLUSDT: 110, HYPEUSDT: 75 };
 
   it("measures equity against what was paid in", () => {
     // 800 paid in, 200 realized, 230 of open loss.
-    expect(onPaidIn(row(refunded), marks)).toEqual({ paid: 800, gain: -30, pct: -3.75, open: true });
+    expect(onPaidIn(row(real), marks)).toEqual({ paid: 800, since_ms: 1, gain: -30, pct: -3.75, open: true });
   });
   it("falls back to the realized gain while a price is missing", () => {
-    expect(onPaidIn(row(refunded), { SOLUSDT: 110 })).toEqual({ paid: 800, gain: 200, pct: 25, open: false });
+    expect(onPaidIn(row(real), { SOLUSDT: 110 })).toEqual({ paid: 800, since_ms: 1, gain: 200, pct: 25, open: false });
   });
-  it("has none for an account never re-funded, or with more taken out than paid in", () => {
-    expect(onPaidIn(row({ ...refunded, refunded: false }), marks)).toBeNull();
-    expect(onPaidIn(row({ ...refunded, net: 1000 }), marks)).toBeNull();
+  it("has none for a paper bot, or with more taken out than paid in", () => {
+    expect(onPaidIn(row({ ...real, since_ms: null }), marks)).toBeNull();
+    expect(onPaidIn(row({ ...real, net: 1000 }), marks)).toBeNull();
     expect(onPaidIn(undefined, marks)).toBeNull();
   });
 });

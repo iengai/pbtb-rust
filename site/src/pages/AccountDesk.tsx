@@ -9,7 +9,7 @@ import { type PricedAccount, type PricedPosition, bybitSymbol, onPaidIn, priceAc
 import { signed } from "../chart/water";
 import { useT } from "../i18n/locale";
 import { CoinChart } from "./CoinChart";
-import { STALE_MS, coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
+import { STALE_MS, coinOf, fmtNum, fmtPnl, fmtUsd, pnlTone, whenDay, whenMinute } from "./paperFormat";
 
 const orDash = (v: number | null, fmt: (v: number) => string) => (v == null ? "—" : fmt(v));
 
@@ -96,7 +96,7 @@ export function AccountDesk({
         <div className="stack">
           <Facts
             items={[
-              ...(paidIn ? [{ k: t.paidIn, v: fmtUsd(paidIn.paid) }] : []),
+              ...(paidIn ? [{ k: t.paidIn, v: fmtUsd(paidIn.paid), note: t.paidInSince(whenDay(paidIn.since_ms)) }] : []),
               {
                 k: t.equity,
                 v: orDash(a && a.equity, fmtUsd),

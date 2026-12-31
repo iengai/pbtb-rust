@@ -57,24 +57,25 @@ export const bots: typeof en = {
     empty: "还没有机器人，添加一个即可开始。",
     note:
       "“意外停了”是你让它跑、但它自己停下了的机器人。内存不足退出或重启后它会自己回来，其他情况请点启动。" +
-      "收益率按时间加权，已剔除出入金，不含浮动盈亏；重新入过金的实盘改用账户权益相对净投入，含浮动盈亏，图上的曲线仍按时间加权。" +
+      "收益率按时间加权，已剔除出入金，不含浮动盈亏；实盘改用账户权益相对净投入，含浮动盈亏，不随所选期间变：从换到现在的配置那天算起；账户清空后重新入金、而且是在换之前 30 天内或换之后的，从入金那天算起；没换过配置就从添加机器人算起。图上的曲线仍按时间加权。" +
       "浮动盈亏按 Bybit 实时标记价格计算，没有扣平仓手续费，百分比是相对账户余额；显示“—”的是还没读到持仓，Hyperliquid 账户暂不支持。" +
-      "已实现净利扣掉了手续费和资金费：实盘账户清空后重新入过金的，从那天算起，换配置不清零；没有的从上次切换配置算起，也没切换过就从添加机器人算起；虚拟盘从开户算起。" +
+      "已实现净利扣掉了手续费和资金费：实盘和它的收益率从同一天算起，虚拟盘从开户算起。" +
       "最大敞口是配置允许单边持仓总价值达到账户资金的多少倍；" +
       "标“推算”的是配置没写总上限，按首单、加仓和持仓数算出的加满值。",
   },
 
-  // --- 重新入过金的实盘：按净投入算的收益 ---
+  // --- 实盘：按净投入算的收益 ---
   paidIn: {
-    lead: (paid: string, gain: string) => `净投入 ${paid} USDT，算上浮动盈亏 ${gain}`,
-    leadRealized: (paid: string, gain: string) => `净投入 ${paid} USDT，已实现 ${gain}，浮动盈亏还没算上`,
-    curve: (ret: string) => `曲线是每天的收益率连乘，${ret}，和投入多少无关，不含浮动盈亏`,
+    lead: (paid: string, gain: string, day: string) => `${day}起净投入 ${paid} USDT，算上浮动盈亏 ${gain}`,
+    leadRealized: (paid: string, gain: string, day: string) => `${day}起净投入 ${paid} USDT，已实现 ${gain}，浮动盈亏还没算上`,
+    curve: (ret: string) => `曲线是每天的收益率连乘，${ret}，按上面选的期间算，不含浮动盈亏`,
   },
 
   // --- 详情页旁边用来切换的那一栏 ---
   rail: {
     label: "切换机器人",
     returns: (range) => `${range}收益率 · 浮动盈亏 (USDT)`,
+    onPaidIn: "收益率按净投入",
     resize: "拖动调整宽度，双击恢复",
     showOff: (n) => `已停用 ${n} 个`,
   },
@@ -169,6 +170,7 @@ export const bots: typeof en = {
     live: "实时",
     connecting: "正在连接行情…",
     paidIn: "净投入 (USDT)",
+    paidInSince: (day: string) => `${day}起`,
     overPaidIn: (gain: string, pct: string) => `比投入 ${gain}（${pct}）`,
     equity: "账户权益 (USDT)",
     balance: "余额 (USDT)",
