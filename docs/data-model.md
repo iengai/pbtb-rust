@@ -306,8 +306,8 @@ Bucket: {project}-{env}-bot-configs
   `squeeze_flagged`, `squeeze_index` and `refused` `squeeze`; on paper, `refused` `delisting`
   for a symbol the exchange has scheduled to delist), or, on paper under
   `squeeze_guard.release`, `defer` (a flagged trigger held back:
-  `deferred_ts`, `deferred_price`, and the trigger's `index_discount`, whichever
-  index the guard judges, and rises), `release` (the
+  `deferred_ts`, `deferred_price`, and the trigger's `index_discount`, whatever
+  the guard's `index`, and rises), `release` (the
   settlement in `settlement_ts` / `funding_rate`, `lag_seconds`,
   `wait_hours`, `since_deferred`, `late`, the run-up low and `runup_hours`,
   `index_discount_now`, the rises, `positions` held before it, `opened`, and

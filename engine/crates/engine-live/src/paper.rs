@@ -2610,7 +2610,7 @@ mod tests {
                 s.squeeze_guard = Some(engine_core::domain::strategy::SqueezeGuard {
                     max_index_discount: 0.05,
                     index: SqueezeIndex::BeforeMinute,
-                    min_oi_rise_30m: Some(0.03),
+                    min_oi_rise_30m: Some(0.1),
                     release: None,
                 });
             }
