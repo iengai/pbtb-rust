@@ -57,7 +57,7 @@ export function configRuns(switches: SwitchMarker[] | undefined): ConfigRun[] {
   return runs;
 }
 
-/** Full calendar days a config has been on its bot, downtime included. `now` closes a run still going;
+/** Whole 24-hour days a config has been on its bot, downtime included. `now` closes a run still going;
  *  null where that end is not known, or lies before the run began. */
 export function runDays(run: Pick<ConfigRun, "since" | "until">, now: number | null): number | null {
   const end = run.until ?? now;
@@ -294,8 +294,8 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   // A config chosen before the first day traded is the one it opened with, not a switch.
   const switches = sorted.filter((c) => c.ts >= start && c.ts <= last.ts);
 
-  // The config already running when the view opens, then every switch inside
-  // it; each period runs to the next head or to the view's end.
+  // The config already running when the view opens, then every run that starts
+  // inside it; each period runs to the next head or to the view's end.
   const runs = configRuns(sorted);
   const active = runs.filter((r) => r.since <= start).pop();
   const heads = [

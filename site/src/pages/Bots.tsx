@@ -210,10 +210,10 @@ export function Bots() {
   );
 }
 
-// How long the bot has had its config, whatever window the page shows. A bot that is off has no end to count to here.
+// How long the bot has had its config, whatever window the page shows. When a stopped bot stopped is not known here.
 function ConfigDays({ bot }: { bot: BotOverview }) {
   const t = useT();
-  const since = bot.config && statusOf(bot) !== "off" ? currentSince(bot.returns, bot.config) : null;
+  const since = bot.config && !["off", "alarm"].includes(statusOf(bot)) ? currentSince(bot.returns, bot.config) : null;
   const days = since == null ? null : runDays({ since, until: null }, Date.now() / 1000);
   return days == null ? null : <div className="hint">{t.bots.list.configDays(days)}</div>;
 }

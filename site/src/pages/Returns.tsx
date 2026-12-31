@@ -233,7 +233,7 @@ export function Returns() {
           <h2>{t.returns.cumulative}</h2>
           <Cumulative win={ok} paper={bot.paper} at={read} />
         </section>
-        <ConfigStrip periods={ok.periods} on={periodUnder(ok, read)} now={statusOf(bot) === "off" ? null : Date.now() / 1000} />
+        <ConfigStrip periods={ok.periods} on={periodUnder(ok, read)} now={["off", "alarm"].includes(statusOf(bot)) ? null : Date.now() / 1000} />
         <div className="note">
           {t.returns.lead}
           {ok.caption && (

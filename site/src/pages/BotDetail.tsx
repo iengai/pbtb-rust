@@ -137,7 +137,7 @@ function BotPage({ id }: { id: string }) {
   const leaderPage = d?.paper ? exchangeLink(d.leader_url, d.exchange) : null;
   const config = d?.config;
   // A stopped bot's config ran until its task was last seen.
-  const ranUntil = status === "off" ? (d?.observed_at ?? null) : Date.now() / 1000;
+  const ranUntil = status === "off" || status === "alarm" ? (d?.observed_at ?? null) : Date.now() / 1000;
   const since = config ? currentSince(series, config) : null;
   const ranDays = since == null ? null : runDays({ since, until: null }, ranUntil);
   const configPage = catalog.data?.some((tpl) => tpl.name === config?.template_name);
