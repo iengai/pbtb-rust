@@ -13,6 +13,8 @@ use serde_json::Value;
 const BASE_URL: &str = "https://api.bybit.com";
 /// Shorter than the API function's own limit, so a hang ends as an answer.
 const TIMEOUT: Duration = Duration::from_secs(8);
+/// The spot figure is an extra, which the contract's own do not wait long for.
+const SPOT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Bybit's "params error", which an unlisted symbol gets.
 const PARAMS_ERROR: i64 = 10001;
 
@@ -217,18 +219,23 @@ impl TickerRepository for BybitMarket {
         let path = "/v5/market/tickers";
         let (rows, spot) = tokio::join!(
             self.read::<TickerRow>(path, "linear", &contract),
-            self.read::<SpotRow>(path, "spot", &spot),
+            tokio::time::timeout(SPOT_TIMEOUT, self.read::<SpotRow>(path, "spot", &spot)),
         );
         let rows = rows?.unwrap_or_default();
         let Some(row) = rows.first() else {
             return Ok(None);
         };
-        // A fault of the spot read takes nothing from the contract's figures.
-        let spot_turnover_24h = spot
-            .inspect_err(|e| tracing::warn!(%symbol, error = %e, "spot ticker not read"))
-            .ok()
-            .flatten()
-            .and_then(|rows| rows.first()?.turnover_24h.parse().ok());
+        let spot_turnover_24h = match spot {
+            Ok(Ok(rows)) => rows.and_then(|rows| rows.first()?.turnover_24h.parse().ok()),
+            Ok(Err(e)) => {
+                tracing::warn!(%symbol, error = %e, "spot ticker not read");
+                None
+            }
+            Err(_) => {
+                tracing::warn!(%symbol, "spot ticker not read in time");
+                None
+            }
+        };
         Ok(Some(Ticker {
             spot_turnover_24h,
             ..ticker(row)?

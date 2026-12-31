@@ -125,6 +125,11 @@ function Market({ ticker: m, whole, coin }: { ticker: Ticker; whole: WholeMarket
         ))}
       </dl>
       <table>
+        {(whole?.futures ?? whole?.spot) != null && (
+          <caption>
+            {whole?.futures != null && t.futuresFrom(whole.venues.map((v) => v.name))} {whole?.spot != null && t.spotFrom}
+          </caption>
+        )}
         <thead>
           <tr>
             <th scope="col">{t.turnover24h}</th>
@@ -144,7 +149,6 @@ function Market({ ticker: m, whole, coin }: { ticker: Ticker; whole: WholeMarket
             <td>{big(whole?.spot)}</td>
           </tr>
         </tbody>
-        {whole && <caption>{t.wholeFrom(whole.venues)}</caption>}
       </table>
     </div>
   );

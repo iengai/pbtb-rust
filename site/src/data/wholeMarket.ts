@@ -1,13 +1,14 @@
 import { contractCoin } from "./ticker";
 
-/** A coin's 24-hour turnover beyond Bybit, in USDT; a figure is null where it could not be had. */
+/** A coin's 24-hour turnover across exchanges, Bybit among them; a figure is null where it could not be had. */
 export type WholeMarket = {
-  /** Its spot turnover on every exchange CoinGecko follows. */
+  /** In USD, over every exchange CoinGecko follows. */
   spot: number | null;
-  /** The USDT perpetuals of the exchanges in `venues` added up, Bybit's own included. */
+  /** In USDT, the coin's perpetuals on the exchanges in `venues` added up. */
   futures: number | null;
-  venues: string[];
+  venues: Venued[];
 };
+type Venued = { name: string; turnover: number };
 
 const TIMEOUT_MS = 8_000;
 /** Another coin may trade under the same name: one priced further off than this is not ours. */
@@ -48,24 +49,25 @@ export const VENUES: Venue[] = [
   },
 ];
 
-/** The body of an answer; null where there is none, as for a symbol the site does not list. */
+/** The body of an answer, or null for a symbol the site does not list; throws where the site was not read. */
 async function ask(url: string): Promise<unknown> {
-  try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-    return r.ok ? await r.json() : null;
-  } catch {
-    return null;
-  }
+  const r = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (r.status === 400 || r.status === 404) return null;
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
 }
 
 const near = (price: number, ours: number) => Math.abs(price / ours - 1) <= SAME_COIN;
 
-/** A venue's turnover in the coin, under whichever count of it the venue lists; null where it lists none. */
-async function turnoverAt(venue: Venue, coin: string, price: number): Promise<number | null> {
-  for (const per of [1, 1000]) {
-    const body = await ask(venue.url(encodeURIComponent(per === 1 ? coin : `${per}${coin}`)));
+/**
+ * What a venue turned over of the coin, in USDT, whether it counts the coin by one, by the thousand or as Bybit does;
+ * null where it does not list it.
+ */
+async function turnoverAt(venue: Venue, coin: string, per: number, price: number): Promise<number | null> {
+  for (const count of new Set([1, 1000, per])) {
+    const body = await ask(venue.url(encodeURIComponent(count === 1 ? coin : `${count}${coin}`)));
     const q = body == null ? null : venue.quote(body as never);
-    if (q && near(q.price / per, price)) return q.turnover;
+    if (q && near(q.price / count, price)) return q.turnover;
   }
   return null;
 }
@@ -78,21 +80,32 @@ export function spotOf(listed: Listed[], price: number): number | null {
   return same.length > 0 ? Math.max(...same) : null;
 }
 
-/** What the coin of a Bybit contract turned over everywhere, its contract trading at `mark` and turning over `bybit`. */
-export async function readWholeMarket(symbol: string, mark: number, bybit: number | null): Promise<WholeMarket> {
+/**
+ * What the coin of a Bybit contract turned over everywhere, its contract trading at `mark` and turning over `bybit`.
+ * A site that was not read keeps its figure of `before`.
+ */
+export async function readWholeMarket(symbol: string, mark: number, bybit: number | null, before: WholeMarket | null): Promise<WholeMarket> {
   const { coin, per } = contractCoin(symbol);
   const price = mark / per;
   const named = new URLSearchParams({ vs_currency: "usd", symbols: coin.toLowerCase(), include_tokens: "all" });
-  const [listed, ...turnovers] = await Promise.all([
-    ask(`https://api.coingecko.com/api/v3/coins/markets?${named}`),
-    ...VENUES.map((v) => turnoverAt(v, coin, price)),
+  let unread = false;
+  const [spot, ...turnovers] = await Promise.all([
+    ask(`https://api.coingecko.com/api/v3/coins/markets?${named}`).then(
+      (listed) => spotOf((listed ?? []) as Listed[], price),
+      () => before?.spot ?? null,
+    ),
+    ...VENUES.map((v) =>
+      turnoverAt(v, coin, per, price).catch(() => {
+        const last = before?.venues.find((b) => b.name === v.name)?.turnover ?? null;
+        unread ||= last == null;
+        return last;
+      }),
+    ),
   ]);
-  const found = [{ name: "Bybit", turnover: bybit }, ...VENUES.map((v, i) => ({ name: v.name, turnover: turnovers[i] ?? null }))].filter(
-    (v) => v.turnover != null,
+  const venues = [{ name: "Bybit", turnover: bybit }, ...VENUES.map((v, i) => ({ name: v.name, turnover: turnovers[i] ?? null }))].filter(
+    (v): v is Venued => v.turnover != null,
   );
-  return {
-    spot: Array.isArray(listed) ? spotOf(listed as Listed[], price) : null,
-    futures: found.length > 0 ? found.reduce((sum, v) => sum + v.turnover!, 0) : null,
-    venues: found.map((v) => v.name),
-  };
+  // Bybit alone is the whole only where the others say they do not list the coin.
+  const known = venues.length > 1 || (venues.length === 1 && !unread);
+  return { spot, futures: known ? venues.reduce((sum, v) => sum + v.turnover, 0) : null, venues: known ? venues : [] };
 }
