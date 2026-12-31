@@ -115,8 +115,8 @@ module "ecr" {
       # protected here under the same names;
       # `pbtb1-16cac2a…` is the rollback build of `pbtb1-paper`;
       # `pbtb1-d48dc9d…` (engine 0.2.35) and `pbtb1-2aa32e9…` (0.2.33) are
-      # the builds the bots on `pbtb1` run or go back to, kept whether or
-      # not that tag sits on them. `rec` is the
+      # rollback builds for `pbtb1`, protected by their own tags because
+      # that tag moves. `rec` is the
       # market recorder's moving tag (market-recorder.tf).
       protected_tags = [
         "v810", "v900", "pbtb1", "rec",
