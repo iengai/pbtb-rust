@@ -3,7 +3,8 @@
 // A series (a BotReturnSeries) reaches the page through `GET
 // /api/v1/bots/{id}/returns` or `/overview`, for the bot's owner, or as the showcase's
 // public `bots/{id}.json`. It carries a time-weighted return
-// index (cumulative return %, deposit-neutral) and, for the owner, the
+// index (cumulative return %, deposit-neutral), or on the public one the return on the money put in
+// (`paid_since`), and, for the owner, the
 // realized PnL per day, the net money paid in and a real Bybit account's open PnL at each close, in the exchange's settlement
 // coin (the `usdt` fields hold USDC on Hyperliquid). The money fields are optional
 // because a series written before they existed has none and the public one
@@ -20,6 +21,8 @@ export type DailyPoint = {
   /** The open PnL at the day's close; left out where it is not known. */
   open_usdt?: number;
   day?: DayMade;
+  /** On a public curve on the money put in: the day's own return in percent, without the money behind it. */
+  day_pct?: number;
 };
 /** What a day of a curve on the money put in made: `base` is the equity it opened with and what was paid in on it. Not `whole`,
  *  `usdt` is the realized money alone, as the open PnL at one of the two closes is not known. `paid` is what was paid in that day,
@@ -46,7 +49,7 @@ export type BotReturnSeries = {
   /** Beside `paid_since`: the money realized on each day, also on one the curve has no point for. */
   realized_days?: { ts: number; usdt: number }[];
 };
-export type ViewPoint = { ts: number; return_pct: number; realized_usdt?: number; day?: DayMade };
+export type ViewPoint = { ts: number; return_pct: number; realized_usdt?: number; day?: DayMade; day_pct?: number };
 
 // The stretch of a window one config was active for. The first period may
 // have opened before the window did (`startsInside` false): the config was
@@ -96,6 +99,8 @@ export const fmtMoney = (v: number | null | undefined, quote: string): string =>
   v != null && Number.isFinite(v)
     ? `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${quote}`
     : "—";
+/** A UTC date and time, to the minute. */
+export const fmtMinute = (sec: number): string => new Date(sec * 1000).toISOString().slice(0, 16).replace("T", " ");
 export const fmtDate = (sec: number): string => new Date(sec * 1000).toISOString().slice(0, 10);
 
 // An account can decay to an index of (effectively) zero — a real liquidation.
@@ -279,6 +284,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     return_pct: (p.index / base - 1) * 100,
     realized_usdt: p.realized_usdt,
     day: p.day,
+    day_pct: p.day_pct,
   }));
 
   const last = view[view.length - 1]!;

@@ -133,7 +133,7 @@ export const configs = {
   chart: {
     aria: "backtest and live returns",
     brushAria: "period",
-    hint: "Every curve starts at 0% at its first point inside the period. Pick a preset, or drag on the strip under the chart for any span. The log axis spaces equal multiples equally.",
+    hint: "Every curve starts at 0% at its first point inside the period, except a real account's run, which counts from its own start. Pick a preset, or drag on the strip under the chart for any span. The log axis spaces equal multiples equally.",
     whole: "All",
     over: (from: string, to: string) => `Backtest equity, ${from} → ${to}`,
     scaleLabel: "Scale",

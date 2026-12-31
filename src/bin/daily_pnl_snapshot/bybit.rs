@@ -328,6 +328,8 @@ struct PositionRow {
     side: String,
     size: String,
     avg_price: String,
+    #[serde(default, deserialize_with = "de_null_string")]
+    mark_price: String,
 }
 
 /// The unified account's balance in the settlement coin, without open PnL:
@@ -372,6 +374,7 @@ fn open_position(row: PositionRow) -> Result<Option<LivePosition>> {
         position_side: position_side.to_string(),
         qty,
         entry_price: number("avgPrice", &row.avg_price)?,
+        mark_price: row.mark_price.parse().ok(),
         symbol: row.symbol,
     }))
 }
@@ -626,13 +629,20 @@ mod tests {
     fn a_position_is_read_by_its_side_and_an_unreadable_one_is_a_fault() {
         let row = |side: &str, size: &str, avg: &str| -> PositionRow {
             serde_json::from_value(json!({
-                "symbol": "SOLUSDT", "side": side, "size": size, "avgPrice": avg,
+                "symbol": "SOLUSDT", "side": side, "size": size, "avgPrice": avg, "markPrice": "99.5",
             }))
             .unwrap()
         };
         let short = open_position(row("Sell", "3", "101.5")).unwrap().unwrap();
         assert_eq!(short.position_side, "short");
         assert_eq!((short.qty, short.entry_price), (3.0, 101.5));
+        let mut account = LiveAccount {
+            positions: vec![short],
+            ..LiveAccount::default()
+        };
+        assert_eq!(account.open_pnl(), Some(6.0));
+        account.positions[0].mark_price = None;
+        assert_eq!(account.open_pnl(), None);
         assert_eq!(open_position(row("", "0", "0")).unwrap(), None);
         assert!(open_position(row("Buy", "3", "")).is_err());
     }

@@ -1,6 +1,6 @@
 //! The trade list, the holdings and, after new fills or funding settlements, the
 //! return curve of every real Bybit account, refreshed every few minutes for the
-//! console.
+//! console, and the public curves of those on the showcase.
 //!
 //! The API function cannot read it from Bybit itself: the keys are bound to
 //! the NAT's address, which only this in-VPC function leaves through. Each run
@@ -16,11 +16,12 @@ use lambda_runtime::tracing;
 
 use pbtb_rust::domain::Bot;
 use pbtb_rust::domain::exchange::Exchange;
+use pbtb_rust::domain::showcase::is_published;
 use pbtb_rust::infra::livefillstore::{LiveFillIndex, LiveFillRow, S3LiveFillStore};
 
 use crate::archive::Month;
-use crate::event_handler::refresh_curve;
-use crate::{AppState, bybit, wall_ms};
+use crate::event_handler::{Operators, publish, refresh_curve};
+use crate::{AppState, bybit, showcase, wall_ms};
 
 /// The `detail.job` of the rule's event.
 pub const JOB: &str = "live-fills";
@@ -48,6 +49,10 @@ const ORDERS_TIMEOUT: Duration = Duration::from_secs(4);
 /// history, may need longer and is left to the daily run.
 const CURVE_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// How long the public curves may take, for the same reason. They read the
+/// project's own store alone.
+const SHOWCASE_TIMEOUT: Duration = Duration::from_secs(45);
+
 /// Whether an event is this job's.
 pub fn is_fills_event(detail: &serde_json::Value) -> bool {
     detail.get("job").and_then(|j| j.as_str()) == Some(JOB)
@@ -69,14 +74,19 @@ fn by_month(rows: Vec<LiveFillRow>) -> BTreeMap<String, Vec<LiveFillRow>> {
     months
 }
 
-/// Bring every real Bybit account's trade list and holdings up to date.
-pub async fn run(state: &AppState) -> Result<()> {
-    let started_ms = wall_ms();
-    let store = S3LiveFillStore::new(
+pub(crate) fn store(state: &AppState) -> S3LiveFillStore {
+    S3LiveFillStore::new(
         state.s3.clone(),
         state.configs.chart.bucket_name.clone(),
         state.configs.chart.key_prefix.clone(),
-    );
+    )
+}
+
+/// Bring every real Bybit account's trade list and holdings up to date,
+/// and the showcase with them.
+pub async fn run(state: &AppState) -> Result<()> {
+    let started_ms = wall_ms();
+    let store = store(state);
     let bots = state.bots.find_all().await.context("list bots")?;
     let (mut added, mut failed) = (0, 0u32);
 
@@ -141,10 +151,21 @@ pub async fn run(state: &AppState) -> Result<()> {
             }
         }
     }
+
+    let shown = tokio::time::timeout(SHOWCASE_TIMEOUT, refresh_showcase(state, &store, &bots));
+    let shown = match shown.await.context("timed out").flatten() {
+        Ok(shown) => shown,
+        Err(e) => {
+            failed += 1;
+            tracing::warn!("refreshing the showcase failed: {e:#}");
+            0
+        }
+    };
     tracing::info!(
         accounts = accounts.len(),
         added,
         curves,
+        shown,
         failed,
         "live trades refreshed"
     );
@@ -182,6 +203,32 @@ async fn record_account(state: &AppState, store: &S3LiveFillStore, bot: &Bot) ->
         .context("record the account")
 }
 
+/// Publish the shown real Bybit accounts as they are now. The daily run covers
+/// the rest: hidden bots, and exchanges this job does not read.
+async fn refresh_showcase(state: &AppState, store: &S3LiveFillStore, bots: &[Bot]) -> Result<u32> {
+    let mut operators = Operators::default();
+    let (mut built, mut failed) = (Vec::new(), 0u32);
+    for bot in bots
+        .iter()
+        .filter(|b| b.exchange == Exchange::Bybit && b.on_showcase())
+    {
+        if !is_published(bot, operators.is_operator(state, &bot.user_id).await?) {
+            continue;
+        }
+        // One bot's fault leaves its last curve on the page.
+        match showcase::collect(state, store, bot, wall_ms()).await {
+            Ok(series) => built.extend(series),
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(bot_id = %bot.id, "building the public curve failed: {e:#}");
+            }
+        }
+    }
+    let (written, _) = publish(state, &built, &mut operators).await?;
+    anyhow::ensure!(failed == 0, "{failed} public curves could not be built");
+    Ok(written as u32)
+}
+
 async fn record_curve(state: &AppState, bot: &Bot) -> Result<()> {
     let creds = state
         .api_keys
@@ -189,10 +236,7 @@ async fn record_curve(state: &AppState, bot: &Bot) -> Result<()> {
         .await
         .context("read api keys")?
         .context("no api keys stored")?;
-    match refresh_curve(state, bot, &creds, wall_ms())
-        .await?
-        .fetch_fault
-    {
+    match refresh_curve(state, bot, &creds, wall_ms()).await? {
         Some(e) => Err(e),
         None => Ok(()),
     }

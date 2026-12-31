@@ -93,7 +93,7 @@ scoped `terraform apply`. Before reading code:
 3. A stale *showcase* (`/p`, `/p/bots/:id`, the live runs on `/configs/:name`): the pages read it from the
    showcase CDN, `curl -sI https://d1rxu490g9jchv.cloudfront.net/index.json` (`Last-Modified`, `Cache-Control: public, max-age=30`).
    `aws s3 ls s3://scalable-cluster-dev-return-charts/public/ --recursive` timestamps: a switch rewrites its bot's file
-   and `index.json` at once, the collector all of them at 01:00 UTC (docs/data-model.md, S3 (return curves)). A switch
+   and `index.json` at once, the collector a real Bybit bot's every 5 minutes and all of them at 01:00 UTC (docs/data-model.md, S3 (return curves)). A switch
    answering `published: false` for a shown bot means it has no `showcase/bots/<id>.json` yet: no collected curve.
 
 ## engine-routing

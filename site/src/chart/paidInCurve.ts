@@ -10,6 +10,7 @@ const CENT = 0.005;
  * A real account's series drawn the way Bybit draws an account's P&L: at the close of each day since the present config's
  * totals open, what was made by then, open PnL included, over what had been put in by then. The last point is now, and is
  * `onPaidIn`'s figure. A past close whose open PnL is not on record has no point, and the next one tells its day's realized money alone.
+ * The collector works the showcase's percentages out by the same rule (`Capital::curve`, `src/domain/returncurve.rs`).
  * Any other series, and one whose money is not on record, comes back as it is.
  */
 export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | undefined, marks: Record<string, number>): BotReturnSeries | null {

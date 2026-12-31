@@ -2,7 +2,7 @@ import { showcase as en } from "../en/showcase";
 
 export const showcase: typeof en = {
   title: "公开展示",
-  lead: "运营者自己的实盘账户，每天更新。只有收益率，没有金额。",
+  lead: "运营者自己的实盘账户。收益率是累计盈亏（含浮动盈亏）除以投入的本金，只有百分比，没有金额。",
   leading: (name, ret) => `${name} 领先，${ret}`,
   peakAndDrop: (peak, drop) => `最高 ${peak}，最大回撤 ${drop}`,
   oneScale: "几条曲线用同一把尺，高低可以直接比。",
@@ -13,7 +13,7 @@ export const showcase: typeof en = {
   loading: "公开展示",
   loadingBot: "机器人",
   onExchange: (exchange) => `在 ${exchange} 查看`,
-  updated: (date) => `更新于 ${date} UTC`,
+  updated: (at) => `数据截至 ${at} UTC`,
   manage: {
     cta: "管理",
     title: "选哪些机器人公开",
@@ -25,7 +25,7 @@ export const showcase: typeof en = {
     toggle: (name) => `公开 ${name}`,
     empty: "还没有机器人。",
     note: "切换后约半分钟内，公开页面随之更新。",
-    noCurveYet: (name) => `${name} 已设为公开，但还没有收益曲线；下一次每日更新后才会出现。`,
+    noCurveYet: (name) => `${name} 已设为公开，但还没有收益曲线；首次更新后就会出现，最晚一天内。`,
   },
   runs: {
     title: "实盘运行",

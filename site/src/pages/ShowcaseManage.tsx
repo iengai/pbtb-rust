@@ -9,7 +9,8 @@ import { useT } from "../i18n/locale";
 // The operator's switchboard for the public showcase: every bot of their own
 // with its exchange link and whether the page shows it. A switch writes the
 // bot's public file at once and the showcase CDN serves it within half a
-// minute; a bot with no collected curve yet appears after the next daily run.
+// minute; a bot with no collected curve yet appears once
+// the collector has built one, within a day.
 export function ManagePanel() {
   const t = useT();
   const me = useLoad(() => api.me(), "me");

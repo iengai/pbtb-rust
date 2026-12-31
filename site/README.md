@@ -20,7 +20,7 @@ puts positions, trades, returns and configuration in tabs under it (`pages/Accou
 Pressing a coin's name in the positions or the trades opens its candles above the list (`pages/CoinChart.tsx`),
 with the bot's own trades, average entry and waiting orders on them, each candle's volume and turnover, and above them the contract's 24-hour figures, open interest, mark, index and best prices, its turnover on Bybit and on all exchanges, futures and spot, and the funding rate, its next settlement and what the position will pay; in the trades it also keeps that coin's rows alone, until pressed again.
 A real bot opens on its equity against the net amount paid in since its present config was chosen, or since a re-funding later than that or up to 30 days before, on all that was put in where money was taken out, open PnL included, and so do its
-rows in the list and the column of bots (`onPaidIn` in `data/positions.ts`). Its curve is the same figure at each day's close, as Bybit draws an account's P&L, from the day that count opens and at any range, so it ends at the figure in large; what came before is not drawn, nor a close whose open PnL is not on record (`chart/paidInCurve.ts`). A paper bot's curve, a Hyperliquid account's and the showcase's are the collector's time-weighted index.
+rows in the list and the column of bots (`onPaidIn` in `data/positions.ts`). Its curve is the same figure at each day's close, as Bybit draws an account's P&L, from the day that count opens and at any range, so it ends at the figure in large; what came before is not drawn, nor a close whose open PnL is not on record (`chart/paidInCurve.ts`). The showcase draws the same curve from percentages the collector works out by the same rule, as of its last read; `tests/fixtures/paid_in_curve.json` holds the two to it. A paper bot's curve and a Hyperliquid account's are the collector's time-weighted index.
 The bot list keeps three ages of figures apart and says how old each is: the return, from the daily curve (a real account's, from its money and the live price); a real bot's
 positions, read every five minutes; and what open positions are worth at the live price (`pages/OpenPnl.tsx`). On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
@@ -195,7 +195,10 @@ fills from the sample in `fixtures/data/`. Two shapes, built in
   current_return_pct, spark[30 × return_pct]}]}`.
 - `bots/{id}.json`: `{id, name, exchange, public_url, generated_at,
   current_return_pct, points[{ts, index, return_pct}], config_switches[{ts,
-  template_name, cap_usdt}], capital_resets[{ts, cap_usdt}]}`.
+  template_name, cap_usdt}], capital_resets[{ts, cap_usdt}]}`, and on a real
+  Bybit bot, whose curve is on the money put in, `paid_since` (the day it
+  counts from), `day_pct` in each point whose own day is known, and
+  `runs[{template_name, cap_usdt, start, end, points[{ts, return_pct}]}]`.
 
 `public_url` is `null` on a bot shown without a Bybit link. The pages link it
 only when it is an https URL on bybit.com (`bybitLink` in `src/data/static.ts`)
@@ -210,7 +213,8 @@ layout is in docs/data-model.md.
 Which bots are shown is the operator's choice on `/p/manage`, the showcase with its switchboard open (`GET
 /api/v1/showcase`, `PUT /api/v1/bots/{id}/showcase`), reachable from the
 showcase page when `GET /me` says the session is the operator's. A switch
-writes or removes the bot's file and rebuilds `index.json` at once, and the
+writes or removes the bot's file and rebuilds `index.json` at once, the
+collector brings a shown Bybit bot's up to date every five minutes, and the
 CDN serves the change within about half a minute; a shown bot with no
 collected curve yet (`published: false`) appears after the collector's next
 run. How the prefix is kept is in docs/data-model.md.
@@ -341,7 +345,7 @@ of that template on the showcase bots (`chart/showcase.ts`) on one chart,
 `chart/combo.ts` + `chart/ComboChart.tsx`. Every curve
 arrives as an index and is re-based to 0% at its first point inside the chosen
 period, so a backtest and a run over the same days read as returns over those
-days; the period comes from the presets (anchored at the latest point any
+days; a run on the money put in alone keeps counting from its own start. The period comes from the presets (anchored at the latest point any
 curve reaches) or the brush strip under the chart. The y-axis is log by
 default (rows at equal multiples of the period's first point, labelled in %,
 0% always in view and padded below only where a curve goes under it) with a

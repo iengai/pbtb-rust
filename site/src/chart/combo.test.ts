@@ -99,6 +99,9 @@ describe("rebase", () => {
   });
 
   it("leaves out a series with fewer than two points inside, or a wiped one", () => {
+    // 40% made, then a deposit halves it: no loss, whatever the period opens on.
+    const paid = { ...daily("p", 0, 1), fixed: true, points: [1, 1.4, 1.2, 1.2].map((v, i) => ({ ts: i * DAY, v })) };
+    expect(rebase([paid], { from: DAY, to: 3 * DAY })[0]!.view.at(-1)!.pct).toBeCloseTo(20);
     expect(rebase([backtest, run], { from: 0, to: 100 * DAY }).map((c) => c.series.id)).toEqual(["bt"]);
     expect(rebase([run], { from: 359 * DAY, to: 399 * DAY })).toEqual([]);
     const dead: ComboSeries = { id: "dead", label: "", color: "", points: [{ ts: 0, v: 0 }, { ts: DAY, v: 0 }] };

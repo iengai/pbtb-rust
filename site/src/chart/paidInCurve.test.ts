@@ -1,3 +1,4 @@
+import cases from "../../../tests/fixtures/paid_in_curve.json";
 import { describe, expect, it } from "vitest";
 import type { BotAccount } from "../api/types";
 import { onPaidIn } from "../data/positions";
@@ -37,6 +38,34 @@ describe("withPaidIn", () => {
       [12, (80 / 3000) * 100],
       [13, (20 / 3000) * 100],
     ]);
+  });
+
+  // The collector's `Capital::curve` draws the public curves; the same file holds it to this rule.
+  it.each(cases)("draws what the showcase publishes: $name", (c) => {
+    const { net, now } = c;
+    const before = c.realized - net;
+    const levels = c.paid_in.map(([day, usdt]) => ({ ts: day! * DAY, usdt: usdt! }));
+    const opening = Math.max(0, levels.filter((l) => l.ts <= c.since * DAY).length - 1);
+    const paid = levels.slice(opening + 1).reduce((sum, l, i) => sum + Math.max(0, l.usdt - levels[opening + i]!.usdt), 0);
+    const held: BotAccount = {
+      bot_id: "a",
+      account: {
+        saved_ms: now.day * DAY * 1000,
+        balance: now.balance,
+        positions: now.open ? [{ symbol: "SOLUSDT", position_side: "long", qty: 1, entry_price: 100 }] : [],
+        source: "bybit",
+      },
+      realized: { net, since_ms: c.since * DAY * 1000, switched: true, put_in: levels[opening]!.usdt + before + paid, before },
+    };
+    const points = c.closes.map(([day, cum, open]) => point(day!, cum!, open ?? undefined));
+    const got = withPaidIn({ points, paid_in: levels }, held, { SOLUSDT: 100 + now.open })!.points!;
+    expect(got.map((p) => p.ts / DAY)).toEqual(c.points.map(([day]) => day));
+    got.forEach((p, i) => {
+      const [, pct, own] = c.points[i]!;
+      expect(p.return_pct).toBeCloseTo(pct!, 3);
+      if (own == null) expect(p.day!.whole).toBe(false);
+      else expect(shareOf(p.day!)).toBeCloseTo(own, 3);
+    });
   });
 
   it("ends at the figure in large, whatever the range", () => {

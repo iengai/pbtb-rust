@@ -68,10 +68,11 @@ export function ConfigChart({
     ],
     [template.points, t],
   );
-  // One series per run, in its bot's colour: each run is indexed from the
-  // close before its own switch, so a bot's runs cannot be joined into one
-  // line. That base is the series' first point, so a period opening before
-  // the run re-bases it where the caption does.
+  // One series per run, in its bot's colour: each run counts from its own
+  // start, so a bot's runs cannot be joined into one line. That start is the
+  // series' first point, so a period opening before the run re-bases it where
+  // the caption does; a run on the money put in keeps it at any period. It stands before the first close, which carries its
+  // day's midnight.
   const live = useMemo<{ key: string; series: ComboSeries }[]>(
     () =>
       listed.flatMap((g) =>
@@ -81,7 +82,8 @@ export function ConfigChart({
             id: `${g.key}:${r.start}`,
             label: g.bot.name,
             color: g.color,
-            points: [{ ts: r.start, v: 1 }, ...r.points.map((p) => ({ ts: p.ts, v: 1 + p.return_pct / 100 }))],
+            fixed: r.on_paid_in,
+            points: [{ ts: Math.min(r.start, r.points[0]!.ts - 86400), v: 1 }, ...r.points.map((p) => ({ ts: p.ts, v: 1 + p.return_pct / 100 }))],
           },
         })),
       ),

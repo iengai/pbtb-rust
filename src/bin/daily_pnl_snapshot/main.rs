@@ -22,6 +22,7 @@ mod model;
 mod open_pnl;
 mod paper;
 mod s3_writer;
+mod showcase;
 mod trend;
 
 /// Cold-start state, reused across warm invocations.

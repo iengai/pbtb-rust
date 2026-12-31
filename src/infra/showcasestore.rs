@@ -2,7 +2,8 @@
 //! the two cannot disagree on a key or on how the listing is built:
 //!
 //! - `<showcase prefix>/bots/{pid}.json`: the public artifact of every bot on
-//!   the operator's account, shown or not, written by each collector run.
+//!   the operator's account, shown or not, written by each daily run, a shown Bybit bot's by the
+//!   five-minute one too.
 //!   Private: nothing outside the collector and the API reads it.
 //! - `<public prefix>/bots/{pid}.json` and `<public prefix>/index.json`: what
 //!   the public pages read. Written by the collector's run and by the
@@ -214,13 +215,16 @@ mod tests {
             public_url: Some(LINK.into()),
             generated_at: 0,
             current_return_pct: 2.0,
+            paid_since: None,
             points: vec![PublicPoint {
                 ts: 0,
                 index: 102.0,
                 return_pct: 2.0,
+                day_pct: None,
             }],
             config_switches: vec![],
             capital_resets: vec![],
+            runs: vec![],
         }
     }
 

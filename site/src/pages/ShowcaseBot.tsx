@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useLoad } from "../api/hooks";
-import { ChartCaption, ConfigStrip, CurveSea, useRangeLabel } from "../chart/ReturnSea";
-import { DEFAULT_RANGE, fmtDate, selectWindow } from "../chart/returnCurve";
+import { ChartCaption, ConfigStrip, CurveSea, useDay, useRangeLabel } from "../chart/ReturnSea";
+import { DEFAULT_RANGE, fmtMinute, selectWindow } from "../chart/returnCurve";
 import { asSeries } from "../chart/showcase";
 import { useScrub } from "../chart/useReplay";
 import { periodUnder, signed } from "../chart/water";
@@ -18,6 +18,7 @@ export function ShowcaseBot() {
   const { pid = "" } = useParams();
   const t = useT();
   const rangeLabel = useRangeLabel();
+  const day = useDay();
   const [range, setRange] = useState(DEFAULT_RANGE);
   const scrub = useScrub();
   const { data, error, loading, reload } = useLoad(() => staticData.showcaseBot(pid), `showcase:${pid}`);
@@ -62,7 +63,7 @@ export function ShowcaseBot() {
           {ok && (
             <Facts
               items={[
-                { k: t.returns.tile.return(rangeLabel(ok.stats.label)), v: signed(ok.stats.ret) },
+                { k: ok.paidSince != null ? t.returns.tile.returnSince(day(ok.paidSince)) : t.returns.tile.return(rangeLabel(ok.stats.label)), v: signed(ok.stats.ret) },
                 { k: t.returns.tile.peak, v: signed(ok.stats.peak) },
                 { k: t.bots.detail.maxDrawdownTile(rangeLabel(ok.stats.label)), v: signed(ok.stats.maxDrawdown) },
                 { k: t.returns.tile.days, v: ok.stats.days },
@@ -77,7 +78,7 @@ export function ShowcaseBot() {
         </div>
         {ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} now={data.generated_at} />}
         <div className="note">
-          {ok?.caption ? <ChartCaption caption={ok.caption} /> : t.showcase.updated(fmtDate(data.generated_at))}
+          {ok?.caption ? <ChartCaption caption={ok.caption} /> : t.showcase.updated(fmtMinute(data.generated_at))}
           <br />
           {t.showcase.disclaimer}
         </div>

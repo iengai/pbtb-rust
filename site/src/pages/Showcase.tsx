@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
 import { useAuth } from "../auth/AuthProvider";
 import { CurvePaths, useEmptyText, useRangeLabel, useSpanText } from "../chart/ReturnSea";
-import { type ChartWindow, DEFAULT_RANGE, RANGES, fmtDate, selectWindow } from "../chart/returnCurve";
+import { type ChartWindow, DEFAULT_RANGE, RANGES, fmtMinute, selectWindow } from "../chart/returnCurve";
 import { asSeries } from "../chart/showcase";
 import { useReplay } from "../chart/useReplay";
 import { useNarrow } from "../chart/useWidth";
@@ -12,7 +12,7 @@ import { type Pt, VIEW_W, at, rangeOf, signed, until, xOf } from "../chart/water
 import { Buoy, RangeSeg, ReplayButton, Sea } from "../components/Sea";
 import { ErrorBanner, Loading } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";
-import { type ShowcaseEntry, staticData } from "../data/static";
+import { type ShowcaseBot, type ShowcaseEntry, type ShowcaseIndex, staticData } from "../data/static";
 import { useT } from "../i18n/locale";
 import { ManagePanel } from "./ShowcaseManage";
 
@@ -97,13 +97,17 @@ export function Showcase({ manage = false }: { manage?: boolean }) {
         {data && (
           <div className="note">
             {drawn.length > 1 && <div>{t.showcase.oneScale}</div>}
-            {t.showcase.disclaimer} · {t.showcase.updated(fmtDate(data.index.generated_at))}
+            {t.showcase.disclaimer} · {t.showcase.updated(fmtMinute(asOf(data)))}
           </div>
         )}
       </div>
     </>
   );
 }
+
+// The oldest of the curves' times: the listing's own only tells when it was last written.
+const asOf = ({ index, files }: { index: ShowcaseIndex; files: (ShowcaseBot | null)[] }) =>
+  Math.min(index.generated_at, ...files.flatMap((f) => (f ? [f.generated_at] : [])));
 
 const extent = (win: Ok) =>
   rangeOf(
