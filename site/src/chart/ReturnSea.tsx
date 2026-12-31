@@ -22,6 +22,7 @@ import {
   type Range,
   VIEW_W,
   at,
+  dayOf,
   daysBetween,
   niceTicks,
   pool,
@@ -296,6 +297,7 @@ export function CurveSea({
   const now = near ? near.v : (at(pts, ts) ?? pts[pts.length - 1]!.v);
   const drawn = near ? pts : until(pts, ts);
   const money = near ? [...ok.earlier.flat(), ...ok.view].find((p) => p.ts === near.ts)?.realized_usdt : null;
+  const alone = near ? dayOf([...past, pts].find((c) => c.includes(near))!, near.ts) : null;
   const cursor = near != null || replay.playing;
 
   const figure = (
@@ -303,7 +305,7 @@ export function CurveSea({
       <div className={`big${now < 0 ? " down" : ""}`}>{signed(now)}</div>
       <div className="under">
         {near
-          ? [day(near.ts), money != null ? `${t.returns.chart.pnlRow} ${fmtMoney(money, ok.quote)}` : null]
+          ? [t.returns.chart.upTo(day(near.ts)), alone != null ? `${t.returns.chart.dayRow} ${signed(alone)}` : null, money != null ? `${t.returns.chart.pnlRow} ${fmtMoney(money, ok.quote)}` : null]
               .filter(Boolean)
               .join(" · ")
           : spanText(ok)}

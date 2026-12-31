@@ -269,5 +269,12 @@ export type BotAccount = {
   /** Null before the first read, on an exchange that is not read, or when the read failed. */
   account: PaperAccount | null;
   /** Realized PnL after fees and funding: a real bot's since `since_ms`, as `LiveFills.current` counts it, a paper bot's over its whole account (`since_ms` null). */
-  realized: { net: number; since_ms: number | null; switched: boolean; refunded?: boolean } | null;
+  realized: {
+    net: number;
+    since_ms: number | null;
+    switched: boolean;
+    refunded?: boolean;
+    /** The most net money a real account held since `since_ms`; null until the collector has recorded it. */
+    most_paid_in?: number | null;
+  } | null;
 };

@@ -4,8 +4,8 @@
 // /api/v1/bots/{id}/returns` or `/overview`, for the bot's owner, or as the showcase's
 // public `bots/{id}.json`. It carries a time-weighted return
 // index (cumulative return %, deposit-neutral) and, for the owner, the
-// realized PnL per day in the exchange's settlement coin (the `usdt` fields
-// hold USDC on Hyperliquid); never a balance. The money fields are optional
+// realized PnL per day and the net money paid in, in the exchange's settlement
+// coin (the `usdt` fields hold USDC on Hyperliquid). The money fields are optional
 // because a series written before they existed has none and the public one
 // never does.
 
@@ -29,6 +29,8 @@ export type BotReturnSeries = {
   points?: DailyPoint[];
   config_switches?: SwitchMarker[];
   capital_resets?: number[];
+  /** The net money paid in from the end of that day on, an entry for each change. */
+  paid_in?: { ts: number; usdt: number }[];
   /** The curves of the accounts a paper bot had before it was started over,
    *  oldest first, each on an index of its own. */
   earlier_accounts?: { points?: DailyPoint[] }[];

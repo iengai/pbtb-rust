@@ -2,11 +2,11 @@
 //! split so the return index can be recomputed incrementally from accumulated
 //! state without re-fetching history.
 //!
-//! The private output carries two readings of the same ledger: a time-weighted
-//! return index (cumulative return %, deposit-neutral) and the realized PnL in
-//! the settlement coin, per day and accumulated. It never carries a balance or
-//! equity — how much money the owner has is not the collector's to tell. It
-//! is keyed by the bot's immutable id, so a rename never orphans it; the
+//! The private output, the owner's alone, carries three readings of the same
+//! ledger: a time-weighted return index (cumulative return %,
+//! deposit-neutral), the realized PnL in the settlement coin, per day and
+//! accumulated, and the net money paid in. The balance follows from the last
+//! two. It is keyed by the bot's immutable id, so a rename never orphans it; the
 //! readable name rides inside as mutable data. The public output, for a bot
 //! the operator put on the showcase page, carries the index alone plus one
 //! rounded capital figure per config switch and reset. Nothing here is
@@ -184,6 +184,17 @@ pub struct ReturnSeries {
     /// Days on which the index restarts from 100. The capital before such a
     /// day bears no relation to the capital after it.
     pub capital_resets: Vec<i64>,
+    /// The days the money paid in changed on, the first one included.
+    pub paid_in: Vec<PaidInStep>,
+}
+
+/// The net money paid into an account from the end of `ts`'s day on: what it
+/// held before its first recorded entry, plus every deposit and less every
+/// withdrawal since.
+#[derive(Debug, Clone, Serialize)]
+pub struct PaidInStep {
+    pub ts: i64,
+    pub usdt: f64,
 }
 
 /// A marker the chart draws to show when the bot switched config.
@@ -210,6 +221,8 @@ pub struct BotReturnSeries {
     pub config_switches: Vec<SwitchMarker>,
     /// Days the index restarted; the chart never re-bases across one.
     pub capital_resets: Vec<i64>,
+    /// See [`PaidInStep`]; oldest first.
+    pub paid_in: Vec<PaidInStep>,
     /// The curves of the accounts a paper bot had before it was started over,
     /// oldest first, each with an index of its own from 100. The totals above
     /// leave them out.
@@ -235,6 +248,7 @@ impl BotReturnSeries {
         let ReturnSeries {
             points,
             capital_resets,
+            paid_in,
         } = series;
         let current_return_pct = points.last().map(|p| p.return_pct).unwrap_or(0.0);
         let total_realized_usdt = points.last().map(|p| p.cum_realized_usdt).unwrap_or(0.0);
@@ -255,6 +269,7 @@ impl BotReturnSeries {
             points,
             config_switches,
             capital_resets,
+            paid_in,
             earlier_accounts: Vec::new(),
         }
     }
@@ -368,6 +383,7 @@ pub fn compute_points(days: &[DayAgg], first_pre_balance: f64) -> ReturnSeries {
     let mut cum = 0.0_f64;
     let mut points = Vec::with_capacity(days.len());
     let mut capital_resets = Vec::new();
+    let mut paid_in: Vec<PaidInStep> = Vec::new();
 
     for d in days {
         let start = prev_end.unwrap_or(first_pre_balance);
@@ -376,6 +392,17 @@ pub fn compute_points(days: &[DayAgg], first_pre_balance: f64) -> ReturnSeries {
         cum += d.realized;
         let realized_usdt = round4(d.realized);
         let cum_realized_usdt = round4(cum);
+
+        // Measured from the last step, so that small moves add up to one.
+        let paid = d.end_balance - cum;
+        let moved =
+            |p: &PaidInStep| (paid - p.usdt).abs() > FLOW_MATTERS * start.max(d.end_balance);
+        if paid_in.last().is_none_or(moved) {
+            paid_in.push(PaidInStep {
+                ts,
+                usdt: round4(paid),
+            });
+        }
 
         if d.refunded(start) {
             // What was earned on the dust the deposit replaced has no return;
@@ -398,6 +425,7 @@ pub fn compute_points(days: &[DayAgg], first_pre_balance: f64) -> ReturnSeries {
     ReturnSeries {
         points,
         capital_resets,
+        paid_in,
     }
 }
 
@@ -962,6 +990,23 @@ mod tests {
         assert_eq!(s.capital_resets, vec![2 * DAY_S]);
         assert_eq!(s.points[2].index, 100.0);
         assert!((s.points[3].return_pct - 9.999).abs() < 0.01);
+    }
+
+    #[test]
+    fn paid_in_moves_with_deposits_and_withdrawals_alone() {
+        let days = vec![
+            agg(0, 20.0, 1020.0),
+            agg(1, -120.0, 900.0),
+            agg(2, 10.0, 1410.0),
+            agg(3, -300.0, 0.0),
+        ];
+        let paid: Vec<(i64, f64)> = compute_points(&days, 1000.0)
+            .paid_in
+            .iter()
+            .map(|p| (p.ts / DAY_S, p.usdt))
+            .collect();
+        // 500 arrives on day 2; the 1110 left on day 3 is taken out.
+        assert_eq!(paid, vec![(0, 1000.0), (2, 1500.0), (3, 390.0)]);
     }
 
     #[test]

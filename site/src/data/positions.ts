@@ -46,8 +46,10 @@ export function priceAccount(account: PaperAccount, marks: Record<string, number
 }
 
 export type PaidIn = {
-  /** The account's balance at `since_ms`, without the PnL open then, and what was paid in since, less what was taken out. */
+  /** The account's balance at `since_ms`, without the PnL open then, and what was paid in since: at its highest where money was taken out again. */
   paid: number;
+  /** What was taken out of that. */
+  out: number;
   since_ms: number;
   gain: number;
   /** The gain over what was paid in. */
@@ -56,19 +58,28 @@ export type PaidIn = {
   open: boolean;
 };
 
+/** A gap between the two readings of the money paid in, as a share of it, that is no withdrawal: they come from two records. */
+const NOT_TAKEN_OUT = 0.01;
+
 /**
  * A real account's gain on the money its present config was given, from the moment its totals open at. Null on a paper
- * bot, before the account is read, and where no more was paid in than taken out. Balance and trades are read
- * moments apart, so a position closed in between is counted twice until the next read. The curve's return
+ * bot, before the account is read, and on an account emptied before what was paid in is on record. Money taken out does
+ * not shrink what the gain is measured on: an account emptied by a transfer lost what it lost, not everything. Balance and
+ * trades are read moments apart, so a position closed in between is counted twice until the next read,
+ * and what was paid in is recorded after the trades, so a loss booked in between shows as money taken out until then. The curve's return
  * differs, as it weighs a day on a small stake like one on a large stake.
  */
 export function onPaidIn(row: BotAccount | undefined, marks: Record<string, number>): PaidIn | null {
   if (!row?.account || row.realized?.since_ms == null) return null;
+  const { net, since_ms, most_paid_in: most } = row.realized;
   const { balance, pnl } = priceAccount(row.account, marks);
-  const paid = balance - row.realized.net;
+  if (most == null && balance < 0.01) return null;
+  const left = balance - net;
+  const out = most != null && most - left > NOT_TAKEN_OUT * most ? most - left : 0;
+  const paid = left + out;
   if (!(paid > 0)) return null;
-  const gain = row.realized.net + (pnl ?? 0);
-  return { paid, since_ms: row.realized.since_ms, gain, pct: (gain / paid) * 100, open: pnl != null };
+  const gain = net + (pnl ?? 0);
+  return { paid, out, since_ms, gain, pct: (gain / paid) * 100, open: pnl != null };
 }
 
 /** What the next settlement brings these positions of one contract at the present funding rate; negative is paid. */

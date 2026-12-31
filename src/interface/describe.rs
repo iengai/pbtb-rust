@@ -256,6 +256,7 @@ pub(crate) fn bot_account(a: &BotAccount) -> Value {
             "since_ms": a.start.map(|s| s.since_ms),
             "switched": a.start.is_some_and(|s| s.kind == StartKind::ConfigSwitch),
             "refunded": a.start.is_some_and(|s| s.kind == StartKind::Refunding),
+            "most_paid_in": a.most_paid_in,
         })),
     })
 }

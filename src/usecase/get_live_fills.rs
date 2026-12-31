@@ -52,11 +52,11 @@ impl GetLiveFillsUseCase {
         if bot.is_paper() {
             return Ok(LiveFillsOutcome::Paper);
         }
-        let (switches, refunded_at) = tokio::try_join!(
+        let (switches, capital) = tokio::try_join!(
             self.switches.list_for_bot(user_id, &bot.id),
-            self.curves.refunded_at(user_id, &bot.id),
+            self.curves.capital(user_id, &bot.id),
         )?;
-        let start = TotalsStart::of(refunded_at, &switches, bot.created_at);
+        let start = TotalsStart::of(capital.refunded_at, &switches, bot.created_at);
         Ok(LiveFillsOutcome::History(
             self.fills
                 .newest(user_id, &bot.id, cap, start.since_ms)

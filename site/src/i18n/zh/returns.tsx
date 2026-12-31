@@ -36,6 +36,8 @@ export const returns: typeof en = {
   },
   chart: {
     aria: "收益曲线",
+    upTo: (day: string) => `累计到${day}`,
+    dayRow: "当日",
     pnlRow: "当日净利",
     periodTitle: (template, from, to) => `${template} · ${from} → ${to}`,
     axisDate: (month, day) => `${month}${day}日`,

@@ -33,8 +33,8 @@ import { loadReturns } from "./returnsApi";
 type Drawable = Extract<ChartWindow, { kind: "ok" }>;
 
 // The returns page: one of the signed-in account's own bots at a time, day by
-// day. The series carries a return index and the realized PnL in the
-// exchange's settlement coin, never a balance, and it is the owner's alone;
+// day. The series carries a return index and, in the exchange's settlement
+// coin, the realized PnL and the net money paid in; it is the owner's alone:
 // the API reads it under their tenant.
 export function Returns() {
   const t = useT();

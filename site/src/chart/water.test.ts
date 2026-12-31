@@ -4,6 +4,7 @@ import {
   VIEW_W,
   at,
   dailyOf,
+  dayOf,
   depth,
   monthlyReturns,
   niceTicks,
@@ -80,6 +81,13 @@ describe("reading a curve", () => {
   it("cuts the curve exactly at a time", () => {
     expect(until(pts, 1 * DAY)).toEqual([pt(0, 0), pt(1, 5)]);
     expect(until(pts, 2 * DAY)).toEqual([pt(0, 0), pt(2, 10)]);
+  });
+
+  it("tells one day's own return from the curve's", () => {
+    expect(dayOf(pts, 2 * DAY)).toBeCloseTo(10);
+    expect(dayOf(pts, 3 * DAY)).toBeCloseTo(-5.4545, 3);
+    expect(dayOf(pts, 0)).toBeNull();
+    expect(dayOf([pt(0, -100), pt(1, 5)], DAY)).toBeNull();
   });
 
   it("spans the curves that have two points", () => {

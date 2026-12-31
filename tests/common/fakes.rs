@@ -21,12 +21,12 @@ use pbtb_rust::domain::markettrend::{MarketTrend, MarketTrendRepository};
 use pbtb_rust::domain::paperfill::{
     ClosedPaperAccount, PaperAccount, PaperFill, PaperFillRepository,
 };
-use pbtb_rust::domain::returncurve::ReturnCurveRepository;
+use pbtb_rust::domain::returncurve::{Capital, ReturnCurveRepository};
 use pbtb_rust::domain::showcase::{Published, ShowcasePublisher};
 use pbtb_rust::domain::templateaudience::{PublishedTemplates, TemplateAudiencePublisher};
 use pbtb_rust::domain::templatebacktest::{TemplateBacktestRepository, TemplateBacktestRow};
 use pbtb_rust::domain::ticker::{Ticker, TickerRepository};
-use pbtb_rust::infra::returncurverepository::last_refunding;
+use pbtb_rust::infra::returncurverepository::capital_of;
 use pbtb_rust::usecase::{TaskController, TaskLiveness, TaskRunner};
 
 /// A clock frozen at a known instant, so timestamps in assertions are exact
@@ -146,11 +146,12 @@ impl ReturnCurveRepository for InMemoryReturnCurves {
             .cloned())
     }
 
-    async fn refunded_at(&self, user_id: &str, bot_id: &str) -> Result<Option<i64>, DomainError> {
+    async fn capital(&self, user_id: &str, bot_id: &str) -> Result<Capital, DomainError> {
         Ok(self
             .get(user_id, bot_id)
             .await?
-            .and_then(|s| last_refunding(&s)))
+            .map(|s| capital_of(&s))
+            .unwrap_or_default())
     }
 }
 

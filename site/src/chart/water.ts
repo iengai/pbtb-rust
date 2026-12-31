@@ -95,6 +95,16 @@ export const xOf =
   (ts: number): number =>
     ((ts - from) / (to - from)) * VIEW_W;
 
+/** What the day ending at `ts` made of the account by itself, in percent; null on a curve's first point. */
+export function dayOf(pts: Pt[], ts: number): number | null {
+  const i = pts.findIndex((p) => p.ts === ts);
+  return i > 0 ? grew(pts[i - 1]!.v, pts[i]!.v) : null;
+}
+
+/** The return between two readings of one curve, all in percent; null when nothing was left at the first. */
+const grew = (from: number, to: number): number | null =>
+  from > -100 ? ((100 + to) / (100 + from) - 1) * 100 : null;
+
 /** The curve as an SVG path. */
 export function trail(pts: Pt[], x: (ts: number) => number, y: (v: number) => number): string {
   return pts.map((p, i) => `${i ? "L" : "M"}${x(p.ts).toFixed(1)} ${y(p.v).toFixed(1)}`).join("");
@@ -219,10 +229,7 @@ export function dailyOf(view: ViewPoint[]): { bars: Pt[]; money: boolean } {
     return { bars: days.map((p) => ({ ts: p.ts, v: p.realized_usdt! })), money: true };
   }
   return {
-    bars: days.map((p, i) => {
-      const before = 1 + view[i]!.return_pct / 100;
-      return { ts: p.ts, v: before > 0 ? ((1 + p.return_pct / 100) / before - 1) * 100 : 0 };
-    }),
+    bars: days.map((p, i) => ({ ts: p.ts, v: grew(view[i]!.return_pct, p.return_pct) ?? 0 })),
     money: false,
   };
 }
