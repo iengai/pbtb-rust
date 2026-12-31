@@ -170,7 +170,7 @@ export type Month = { year: number; month: number; ret: number };
  *  the index restarted when a re-funding falls inside it: nothing is measured across a re-funding, which replaced
  *  the capital. */
 export function monthlyReturns(series: BotReturnSeries, count: number): Month[] {
-  const points = withOpening(series.points);
+  const points = withOpening(series.points, series.paid_since);
   const resets = series.capital_resets ?? [];
   const months: (Month & { base: number })[] = [];
   if (series.paid_since != null) return paidInMonths(points.slice(1), count);
@@ -244,8 +244,9 @@ export function periodUnder(win: Extract<ChartWindow, { kind: "ok" }>, at: numbe
 export const daysBetween = (from: number, to: number): number => Math.round((to - from) / DAY);
 
 /** What each day after a window's first point brought: its realized PnL when every day has one,
- *  else its return in percent. */
-export function dailyOf(view: ViewPoint[]): { bars: Pt[]; money: boolean } {
+ *  else its return in percent. `realizedDays` is that PnL where the points leave days out. */
+export function dailyOf(view: ViewPoint[], realizedDays?: { ts: number; usdt: number }[] | null): { bars: Pt[]; money: boolean } {
+  if (realizedDays) return { bars: realizedDays.map((d) => ({ ts: d.ts, v: d.usdt })), money: true };
   const days = view.slice(1);
   if (days.every((p) => p.realized_usdt != null)) {
     return { bars: days.map((p) => ({ ts: p.ts, v: p.realized_usdt! })), money: true };

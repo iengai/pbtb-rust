@@ -57,10 +57,12 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
     known = open != null;
   };
 
+  const days: { ts: number; usdt: number }[] = [];
   const today = Math.floor(row!.account!.saved_ms / 1000 / DAY) * DAY;
   for (const p of (series.points ?? []).slice().sort((a, b) => a.ts - b.ts)) {
     if (p.ts < start || p.ts >= today || p.cum_realized_usdt == null) continue;
     const cum = p.cum_realized_usdt - before;
+    days.push({ ts: p.ts, usdt: cum - closed });
     if (p.open_usdt != null) add(p.ts, cum, p.open_usdt);
     else {
       closed = cum;
@@ -68,9 +70,13 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
     }
   }
   const last = out[out.length - 1];
-  if (!last || !known || Math.abs(now.gain - pnl) >= CENT) add(today, net, now.open ? now.gain - net : null, now.paid);
-  // An account at rest since its last day has no today to add, but money may have come in since.
-  else out[out.length - 1] = { ...last, index: 100 + now.pct, return_pct: now.pct };
+  if (!last || !known || Math.abs(now.gain - pnl) >= CENT) {
+    days.push({ ts: today, usdt: net - closed });
+    add(today, net, now.open ? now.gain - net : null, now.paid);
+  } else {
+    // An account at rest since its last day has no today to add, but money may have come in since.
+    out[out.length - 1] = { ...last, index: 100 + now.pct, return_pct: now.pct };
+  }
   return {
     ...series,
     generated_at: Math.max(series.generated_at ?? 0, Math.floor(row!.account!.saved_ms / 1000)),
@@ -80,5 +86,6 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
     capital_resets: [],
     earlier_accounts: [],
     paid_since: start,
+    realized_days: days,
   };
 }

@@ -7,6 +7,7 @@
 //! price held for it, and every funding settlement the size it was paid on; a position the trades do not explain, one opened before
 //! the record began among them, leaves its days untold rather than guessed.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, bail};
@@ -104,6 +105,20 @@ impl Position {
         }
     }
 
+    /// Close the whole of this side by an order larger than it; the size
+    /// closed, and whether that added up.
+    fn turn(&mut self, row: &LiveFillRow, long: bool) -> (f64, bool) {
+        let qty = self.qty;
+        let closing = LiveFillRow { qty, ..row.clone() };
+        let known = !self.broken && qty > 0.0 && qty < row.qty;
+        let fits = known && self.take(&closing, long);
+        if !fits {
+            self.doubt();
+            self.qty = 0.0;
+        }
+        (qty, fits)
+    }
+
     /// Apply a trade; whether it added up.
     fn take(&mut self, row: &LiveFillRow, long: bool) -> bool {
         if (row.side == "buy") == long {
@@ -112,11 +127,7 @@ impl Position {
                 self.entry = (self.entry * self.qty + row.price * row.qty) / qty;
             }
             self.qty = qty;
-            // An opening trade books nothing, unless it closed something first.
-            if row.pnl != 0.0 {
-                self.doubt();
-            }
-            return row.pnl == 0.0;
+            return true;
         }
         let way = if long { 1.0 } else { -1.0 };
         let booked = way * (row.price - self.entry) * row.qty;
@@ -153,30 +164,42 @@ fn held_at_closes(rows: &[LiveFillRow], days: &[i64]) -> BTreeMap<i64, Option<Ve
     for &day in days {
         while let Some(row) = rows.next_if(|r| r.ts_ms < (day + 1) * DAY_MS) {
             let long = row.position_side == "long";
+            let funding = row.reason == FUNDING;
+            // On an account that holds one side at a time, an order larger than
+            // the position turns it. Its row names the new side alone, but
+            // books PnL, which an order that only opens does not.
+            let turns = !funding && row.pnl != 0.0 && (row.side == "buy") == long;
+            let mut opened = Cow::Borrowed(row);
+            let mut turned = true;
+            if turns {
+                let other = book
+                    .entry((&row.symbol, !long))
+                    .or_insert_with(|| Position::flat_since(i64::MIN));
+                let flat_on = other.flat_on;
+                let (closed, fits) = other.turn(row, !long);
+                if !fits {
+                    untell(&mut closes, flat_on);
+                }
+                opened.to_mut().qty -= closed.min(row.qty);
+                turned = fits;
+            }
             let position = book
                 .entry((&row.symbol, long))
                 .or_insert_with(|| Position::flat_since(i64::MIN));
             let flat_on = position.flat_on;
-            let funding = row.reason == FUNDING;
             let mut fits = position.settle(row.ts_ms, !funding);
             if funding {
                 position.check(row);
             } else {
                 position.traded_ms = row.ts_ms;
-                fits &= position.take(row, long);
+                fits &= position.take(&opened, long);
+                if !turned {
+                    position.doubt();
+                    fits = false;
+                }
             }
             if !fits {
                 untell(&mut closes, flat_on);
-            }
-            // On an account that holds one side at a time, an order larger than
-            // the position turns it, and its row names the new side alone.
-            if !funding
-                && row.pnl != 0.0
-                && (row.side == "buy") == long
-                && let Some(other) = book.get_mut(&(row.symbol.as_str(), !long))
-            {
-                other.doubt();
-                untell(&mut closes, other.flat_on);
             }
         }
         for position in book.values_mut() {
@@ -475,11 +498,20 @@ mod tests {
     }
 
     #[test]
-    fn an_order_that_turns_a_position_leaves_both_sides_untold() {
-        let rows = [
+    fn an_order_that_turns_a_position_closes_the_one_and_opens_the_other() {
+        let mut rows = [
             trade(1, "buy", "long", 1.0, 100.0, 0.0),
             trade(2, "sell", "short", 3.0, 110.0, 10.0),
+            trade(3, "buy", "short", 2.0, 105.0, 10.0),
+            trade(4, "sell", "short", 1.0, 90.0, 0.0),
+            trade(5, "buy", "short", 1.0, 80.0, 10.0),
         ];
+        let at = held_at_closes(&rows, &[1, 2, 3]);
+        assert_eq!(at[&1], held(1.0, 100.0, true));
+        assert_eq!(at[&2], held(2.0, 110.0, false));
+        assert_eq!(at[&3], Some(vec![]));
+        // Booked on another entry price than the long's.
+        rows[1].pnl = 40.0;
         let at = held_at_closes(&rows, &[1, 2]);
         assert_eq!((&at[&1], &at[&2]), (&None, &None));
     }

@@ -52,7 +52,19 @@ describe("withPaidIn", () => {
   it("leaves out a close whose open PnL is not on record", () => {
     expect(drawn.points!.some((p) => p.ts === 11 * DAY)).toBe(false);
     // Its realized money still counts in the sum.
-    expect(drawn.points!.reduce((sum, p) => sum + p.realized_usdt!, 0)).toBe(80);
+    expect(drawn.realized_days!.map((d) => [d.ts / DAY, d.usdt])).toEqual([
+      [10, 10],
+      [11, 0],
+      [12, 40],
+      [13, 30],
+    ]);
+    expect(selectWindow(drawn, 1)).toMatchObject({ stats: { pnl: 80 } });
+  });
+
+  it("opens before the day it counts from, also when that day has no point", () => {
+    const late = { ...series, points: [point(10, 60), point(11, 60), point(12, 100, 30)] };
+    const win = selectWindow(withPaidIn(late, row(13, 80), marks)!, 1);
+    expect(win).toMatchObject({ since: 10 * DAY, view: [{ ts: 9 * DAY, return_pct: 0 }, { ts: 12 * DAY }, { ts: 13 * DAY }] });
   });
 
   it("tells a day's own money and what it was made on", () => {
