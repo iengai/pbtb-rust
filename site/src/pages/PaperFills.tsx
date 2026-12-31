@@ -201,8 +201,7 @@ export function PaperFillsCard({
 
 /**
  * A real account's trades, read from its exchange by the collector. The list opens on the rows from
- * `current.since_ms` on: the day an emptied account was funded again, whatever configs ran since, else the present
- * config's own. The whole history, with whatever traded the account before, is a press away and in no sum.
+ * `current.since_ms` on: the present config's own, or those since the re-funding it was chosen for. The whole history, with whatever traded the account before, is a press away and in no sum.
  */
 export function LiveFillsCard({
   botId,

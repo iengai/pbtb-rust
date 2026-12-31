@@ -8,6 +8,7 @@ import { withAccount } from "../chart/livePoint";
 import { DEFAULT_RANGE, RANGES, selectWindow } from "../chart/returnCurve";
 import { StatusSign } from "../components/icons";
 import { ErrorBanner, Loading } from "../components/ui";
+import { onPaidIn } from "../data/positions";
 import { byStatus, statusOf } from "../data/status";
 import { useT } from "../i18n/locale";
 import { PriceFeed, RailPnl, ReturnFigure } from "./OpenPnl";
@@ -140,10 +141,13 @@ export function BotRail({ id, children }: { id: string; children?: ReactNode }) 
               if (group.length === 0) return null;
               const folds = (b: (typeof group)[number]) => b.status === "off" && !allOff && b.bot_id !== id;
               const off = group.filter(folds).length;
+              // Said of the group only where it holds for every bot in view.
+              const paidIn = group.every((b) => (!unfolded[g] && folds(b)) || onPaidIn(rowOf(b.bot_id), {}) != null);
               return (
                 <div key={g} className="rail-group" role="group" aria-label={t.bots.list.groups[g].title}>
                   <div className="rail-title" aria-hidden="true">
                     {t.bots.list.groups[g].title}
+                    {paidIn && ` · ${t.bots.rail.onPaidIn}`}
                   </div>
                   {group
                     .filter((b) => unfolded[g] || !folds(b))

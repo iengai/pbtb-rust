@@ -21,6 +21,8 @@ export function when(ms: number) {
 }
 /** The same to the minute. */
 export const whenMinute = (ms: number) => when(ms).slice(0, -3);
+/** Its day alone. */
+export const whenDay = (ms: number) => when(ms).split(" ")[0]!;
 
 /** The collector reads real accounts every five minutes; three missed reads are a fault, not a delay. */
 export const STALE_MS = 15 * 60_000;

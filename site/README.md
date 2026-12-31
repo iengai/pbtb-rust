@@ -19,9 +19,9 @@ exchange's colours, green for a buy, a long or a gain and red for a sell, a shor
 puts positions, trades, returns and configuration in tabs under it (`pages/AccountDesk.tsx`); on a real bot's, the balance and positions say when they were read. Its trade list opens on the present config's own trades, and the sums cover those alone.
 Pressing a coin's name in the positions or the trades opens its candles above the list (`pages/CoinChart.tsx`),
 with the bot's own trades, average entry and waiting orders on them, each candle's volume and turnover, and above them the contract's 24-hour figures, open interest, mark, index and best prices, its turnover on Bybit and on all exchanges, futures and spot, and the funding rate, its next settlement and what the position will pay; in the trades it also keeps that coin's rows alone, until pressed again.
-A real bot whose account was re-funded opens on its equity against the net amount paid in, open PnL included, and so do its
+A real bot opens on its equity against the net amount paid in since its present config was chosen, or since a re-funding later than that or up to 30 days before, open PnL included, and so do its
 rows in the list and the column of bots; its curve alone stays time-weighted (`onPaidIn` in `data/positions.ts`).
-The bot list keeps three ages of figures apart and says how old each is: the return, from the daily curve (a re-funded account's, from its money and the live price); a real bot's
+The bot list keeps three ages of figures apart and says how old each is: the return, from the daily curve (a real account's, from its money and the live price); a real bot's
 positions, read every five minutes; and what open positions are worth at the live price (`pages/OpenPnl.tsx`). On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
 setting, as tokens at the top of `src/styles.css`; motion stops under
