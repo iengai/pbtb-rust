@@ -6,12 +6,11 @@ import type { BotAccount, BotOverview } from "../api/types";
 import { useRangeLabel } from "../chart/ReturnSea";
 import { withAccount } from "../chart/livePoint";
 import { DEFAULT_RANGE, RANGES, selectWindow } from "../chart/returnCurve";
-import { signed } from "../chart/water";
 import { StatusSign } from "../components/icons";
 import { ErrorBanner, Loading } from "../components/ui";
 import { byStatus, statusOf } from "../data/status";
 import { useT } from "../i18n/locale";
-import { PriceFeed, RailPnl } from "./OpenPnl";
+import { PriceFeed, RailPnl, ReturnFigure } from "./OpenPnl";
 
 const POLL_MS = 15_000;
 const ACCOUNTS_POLL_MS = 60_000;
@@ -83,7 +82,11 @@ export function BotFleet() {
     [data, gone, held],
   );
   const fleet: Fleet = { accounts, data: bots, error, loading, reload, refresh, drop: setGone, range, setRange };
-  return <Outlet context={fleet} />;
+  return (
+    <PriceFeed accounts={held ?? []}>
+      <Outlet context={fleet} />
+    </PriceFeed>
+  );
 }
 
 export const useFleet = () => useOutletContext<Fleet>();
@@ -93,7 +96,7 @@ export const useFleet = () => useOutletContext<Fleet>();
 export function BotRail({ id, children }: { id: string; children?: ReactNode }) {
   const t = useT();
   const { data, accounts, error, loading, reload, range } = useFleet();
-  const held = accounts.data ?? [];
+  const rowOf = (bot: string) => accounts.data?.find((a) => a.bot_id === bot);
   const rangeLabel = useRangeLabel();
   const [query] = useSearchParams();
   const [unfolded, setUnfolded] = useState<{ live?: boolean; paper?: boolean }>({});
@@ -130,54 +133,52 @@ export function BotRail({ id, children }: { id: string; children?: ReactNode }) 
         {!bots && loading && <Loading what={t.bots.list.loadingWhat} />}
         {!bots && !loading && <ErrorBanner error={error} onRetry={reload} />}
         {bots && (
-          <PriceFeed accounts={held}>
-            <nav aria-label={t.bots.rail.label}>
-              <div className="rail-note">{t.bots.rail.returns(rangeLabel({ kind: "range", k: RANGES[range]!.k }))}</div>
-              {(["live", "paper"] as const).map((g) => {
-                const group = bots.filter((b) => b.paper === (g === "paper"));
-                if (group.length === 0) return null;
-                const folds = (b: (typeof group)[number]) => b.status === "off" && !allOff && b.bot_id !== id;
-                const off = group.filter(folds).length;
-                return (
-                  <div key={g} className="rail-group" role="group" aria-label={t.bots.list.groups[g].title}>
-                    <div className="rail-title" aria-hidden="true">
-                      {t.bots.list.groups[g].title}
-                    </div>
-                    {group
-                      .filter((b) => unfolded[g] || !folds(b))
-                      .map((b) => (
-                        <NavLink
-                          key={b.bot_id}
-                          to={{ pathname: `/bots/${encodeURIComponent(b.bot_id)}`, search }}
-                          className={({ isActive }) => (isActive ? "on" : "")}
-                          title={`${b.name} · ${t.bots.status[b.status]}`}
-                          onClick={(e) => {
-                            // A press that opens a new tab leaves this page where it is.
-                            if (!(e.metaKey || e.ctrlKey || e.shiftKey)) window.scrollTo(0, 0);
-                          }}
-                        >
-                          <StatusSign status={b.status} />
-                          <span className="ellipsis">{b.name}</span>
-                          <span className="figs">
-                            <b className={b.ret != null && b.ret < 0 ? "down" : undefined}>{signed(b.ret)}</b>
-                            <RailPnl row={held.find((a) => a.bot_id === b.bot_id)} />
-                          </span>
-                        </NavLink>
-                      ))}
-                    {off > 0 && (
-                      <button
-                        type="button"
-                        aria-expanded={unfolded[g] === true}
-                        onClick={() => setUnfolded((u) => ({ ...u, [g]: !u[g] }))}
-                      >
-                        {unfolded[g] ? t.bots.list.hideOff : t.bots.rail.showOff(off)}
-                      </button>
-                    )}
+          <nav aria-label={t.bots.rail.label}>
+            <div className="rail-note">{t.bots.rail.returns(rangeLabel({ kind: "range", k: RANGES[range]!.k }))}</div>
+            {(["live", "paper"] as const).map((g) => {
+              const group = bots.filter((b) => b.paper === (g === "paper"));
+              if (group.length === 0) return null;
+              const folds = (b: (typeof group)[number]) => b.status === "off" && !allOff && b.bot_id !== id;
+              const off = group.filter(folds).length;
+              return (
+                <div key={g} className="rail-group" role="group" aria-label={t.bots.list.groups[g].title}>
+                  <div className="rail-title" aria-hidden="true">
+                    {t.bots.list.groups[g].title}
                   </div>
-                );
-              })}
-            </nav>
-          </PriceFeed>
+                  {group
+                    .filter((b) => unfolded[g] || !folds(b))
+                    .map((b) => (
+                      <NavLink
+                        key={b.bot_id}
+                        to={{ pathname: `/bots/${encodeURIComponent(b.bot_id)}`, search }}
+                        className={({ isActive }) => (isActive ? "on" : "")}
+                        title={`${b.name} · ${t.bots.status[b.status]}`}
+                        onClick={(e) => {
+                          // A press that opens a new tab leaves this page where it is.
+                          if (!(e.metaKey || e.ctrlKey || e.shiftKey)) window.scrollTo(0, 0);
+                        }}
+                      >
+                        <StatusSign status={b.status} />
+                        <span className="ellipsis">{b.name}</span>
+                        <span className="figs">
+                          <ReturnFigure of={{ curve: b.ret, row: rowOf(b.bot_id) }} className="ret" />
+                          <RailPnl row={rowOf(b.bot_id)} />
+                        </span>
+                      </NavLink>
+                    ))}
+                  {off > 0 && (
+                    <button
+                      type="button"
+                      aria-expanded={unfolded[g] === true}
+                      onClick={() => setUnfolded((u) => ({ ...u, [g]: !u[g] }))}
+                    >
+                      {unfolded[g] ? t.bots.list.hideOff : t.bots.rail.showOff(off)}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </nav>
         )}
       </div>
     </aside>

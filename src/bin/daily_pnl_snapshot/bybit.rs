@@ -298,6 +298,19 @@ struct Wallet {
     total_equity: String,
     #[serde(rename = "totalPerpUPL")]
     total_perp_upl: String,
+    #[serde(default)]
+    coin: Vec<WalletCoin>,
+}
+
+/// One coin held: `equity` and `walletBalance` in the coin itself, `usdValue`
+/// the worth of its equity in US dollars, as the account's totals are.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WalletCoin {
+    coin: String,
+    equity: String,
+    wallet_balance: String,
+    usd_value: String,
 }
 
 #[derive(Deserialize)]
@@ -317,16 +330,26 @@ struct PositionRow {
     avg_price: String,
 }
 
-/// The unified account's balance as passivbot reads it: equity less the
-/// perpetuals' unrealized PnL.
-fn wallet_balance(wallet: &WalletResult) -> Result<f64> {
+/// The unified account's balance in the settlement coin, without open PnL:
+/// what it holds of that coin, and its other coins at the worth of their equity in it. The
+/// totals are in US dollars, off by the coin's own price, so they alone serve
+/// only an account that holds none of it.
+fn wallet_balance(wallet: &WalletResult, settle_coin: &str) -> Result<f64> {
     let w = wallet
         .list
         .first()
         .ok_or_else(|| anyhow!("bybit wallet-balance without an account"))?;
-    let equity: f64 = w.total_equity.parse().context("parse totalEquity")?;
+    let total: f64 = w.total_equity.parse().context("parse totalEquity")?;
+    if let Some(c) = w.coin.iter().find(|c| c.coin == settle_coin) {
+        let own: f64 = c.equity.parse().context("parse coin equity")?;
+        let usd: f64 = c.usd_value.parse().context("parse coin usdValue")?;
+        if own > 0.0 && usd > 0.0 {
+            let held: f64 = c.wallet_balance.parse().context("parse walletBalance")?;
+            return Ok(held + (total - usd) * own / usd);
+        }
+    }
     let upl: f64 = w.total_perp_upl.parse().context("parse totalPerpUPL")?;
-    Ok(equity - upl)
+    Ok(total - upl)
 }
 
 /// An open position; `Ok(None)` for a symbol with nothing held, which Bybit
@@ -374,7 +397,7 @@ pub async fn fetch_account(
     .context("fetch balance")?;
     let mut account = LiveAccount {
         read_ms,
-        balance: wallet_balance(&wallet)?,
+        balance: wallet_balance(&wallet, &cfg.settle_coin)?,
         positions: Vec::new(),
         orders: None,
     };
@@ -576,7 +599,27 @@ mod tests {
             { "accountType": "UNIFIED", "totalEquity": "980", "totalPerpUPL": "-20" }
         ] }))
         .unwrap();
-        assert_eq!(wallet_balance(&wallet).unwrap(), 1000.0);
+        assert_eq!(wallet_balance(&wallet, "USDT").unwrap(), 1000.0);
+    }
+
+    #[test]
+    fn a_balance_is_in_the_settlement_coin_not_in_dollars() {
+        let balance = |total: &str| {
+            let wallet: WalletResult = serde_json::from_value(json!({ "list": [{
+                "totalEquity": total, "totalPerpUPL": "-199.8",
+                "coin": [
+                    { "coin": "USDT", "equity": "2800", "walletBalance": "3000", "usdValue": "2797.2" },
+                    { "coin": "BTC", "equity": "0", "walletBalance": "0", "usdValue": "0" },
+                ],
+            }] }))
+            .unwrap();
+            wallet_balance(&wallet, "USDT").unwrap()
+        };
+        assert!((balance("2797.2") - 3000.0).abs() < 1e-9);
+        assert!(
+            (balance("2897.1") - 3100.0).abs() < 1e-9,
+            "another coin counts at its worth"
+        );
     }
 
     #[test]

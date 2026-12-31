@@ -75,7 +75,7 @@ function fakeSeries(b: BotDetail): BotReturnSeries {
     total_realized_usdt: cum,
     points,
     config_switches: b.config ? [{ ts: b.config.updated_at, template_name: b.config.template_name }] : [],
-    capital_resets: [],
+    capital_resets: b.bot_id === "b-dollardigger" ? [points[Math.floor(points.length * 0.9)]!.ts] : [],
   };
 }
 

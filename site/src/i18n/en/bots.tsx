@@ -62,11 +62,18 @@ export const bots = {
     empty: "No bots yet. Add one to get started.",
     note:
       "“Down, should be on” is a bot you asked to run that has stopped. It comes back by itself after an " +
-      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out. " +
+      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out; a re-funded real account shows its equity against the net amount paid in instead, open PnL included, while its curve stays time-weighted. " +
       "Open PnL is priced at Bybit's live mark price, before closing fees, its percentage against the account's balance; “—” means no positions read yet, and Hyperliquid accounts are not supported. " +
       "Realized net is after fees and funding: a real bot's since the day its account, once emptied, was funded again, whatever configs it ran since; on an account never emptied, since its last config switch, or since it was added if there was none; a paper bot's since its account opened. " +
       "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds; " +
       "“est.” is worked out from the first order, the adds and the number of positions, because the config sets no total cap.",
+  },
+
+  // A re-funded real bot: its return on the money paid in.
+  paidIn: {
+    lead: (paid: string, gain: string) => `${gain} on ${paid} USDT paid in, open PnL included`,
+    leadRealized: (paid: string, gain: string) => `${gain} realized on ${paid} USDT paid in, open PnL not counted yet`,
+    curve: (ret: string) => `The curve compounds each day's return, ${ret}, whatever was paid in; it leaves open PnL out`,
   },
 
   // The bots beside an open one, to switch between them.
@@ -181,6 +188,8 @@ export const bots = {
     loading: "open positions",
     live: "Live",
     connecting: "Connecting to prices…",
+    paidIn: "Net paid in (USDT)",
+    overPaidIn: (gain: string, pct: string) => `${gain} on what was paid in (${pct})`,
     equity: "Equity (USDT)",
     balance: "Balance (USDT)",
     unrealized: "Unrealized PnL (USDT)",

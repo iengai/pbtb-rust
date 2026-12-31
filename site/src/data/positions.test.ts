@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { PaperAccount } from "../api/types";
-import { bybitSymbol, fundingDue, priceAccount } from "./positions";
+import type { BotAccount, PaperAccount } from "../api/types";
+import { bybitSymbol, fundingDue, onPaidIn, priceAccount } from "./positions";
 
 const account: PaperAccount = {
   saved_ms: 1,
@@ -16,6 +16,25 @@ describe("bybitSymbol", () => {
   it("reads both runtimes' spellings", () => {
     expect(bybitSymbol("SOL/USDT:USDT")).toBe("SOLUSDT");
     expect(bybitSymbol("1000PEPEUSDT")).toBe("1000PEPEUSDT");
+  });
+});
+
+describe("onPaidIn", () => {
+  const row = (realized: BotAccount["realized"]): BotAccount => ({ bot_id: "a", account, realized });
+  const refunded = { net: 200, since_ms: 1, switched: false, refunded: true };
+  const marks = { SOLUSDT: 110, HYPEUSDT: 75 };
+
+  it("measures equity against what was paid in", () => {
+    // 800 paid in, 200 realized, 230 of open loss.
+    expect(onPaidIn(row(refunded), marks)).toEqual({ paid: 800, gain: -30, pct: -3.75, open: true });
+  });
+  it("falls back to the realized gain while a price is missing", () => {
+    expect(onPaidIn(row(refunded), { SOLUSDT: 110 })).toEqual({ paid: 800, gain: 200, pct: 25, open: false });
+  });
+  it("has none for an account never re-funded, or with more taken out than paid in", () => {
+    expect(onPaidIn(row({ ...refunded, refunded: false }), marks)).toBeNull();
+    expect(onPaidIn(row({ ...refunded, net: 1000 }), marks)).toBeNull();
+    expect(onPaidIn(undefined, marks)).toBeNull();
   });
 });
 

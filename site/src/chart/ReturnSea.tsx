@@ -210,6 +210,7 @@ export function CurveSea({
   range,
   onRange,
   scrub,
+  lead,
 }: {
   win: ChartWindow | null;
   loading: boolean;
@@ -222,6 +223,8 @@ export function CurveSea({
   range: number;
   onRange: (i: number) => void;
   scrub: Scrub;
+  /** Stands in for the opening figure while no day is being read off the curve. */
+  lead?: (own: ReactNode, curve: number) => ReactNode;
 }) {
   const t = useT();
   const day = useDay();
@@ -289,6 +292,19 @@ export function CurveSea({
   const money = near ? [...ok.earlier.flat(), ...ok.view].find((p) => p.ts === near.ts)?.realized_usdt : null;
   const cursor = near != null || replay.playing;
 
+  const figure = (
+    <>
+      <div className={`big${now < 0 ? " down" : ""}`}>{signed(now)}</div>
+      <div className="under">
+        {near
+          ? [day(near.ts), money != null ? `${t.returns.chart.pnlRow} ${fmtMoney(money, ok.quote)}` : null]
+              .filter(Boolean)
+              .join(" · ")
+          : spanText(ok)}
+      </div>
+    </>
+  );
+
   return (
     <Sea
       height={height}
@@ -298,14 +314,7 @@ export function CurveSea({
         <div className="over" ref={room}>
           <div className="lead">
             {title}
-            <div className={`big${now < 0 ? " down" : ""}`}>{signed(now)}</div>
-            <div className="under">
-              {near
-                ? [day(near.ts), money != null ? `${t.returns.chart.pnlRow} ${fmtMoney(money, ok.quote)}` : null]
-                    .filter(Boolean)
-                    .join(" · ")
-                : spanText(ok)}
-            </div>
+            {lead && !cursor ? lead(figure, now) : figure}
           </div>
           {controls}
         </div>

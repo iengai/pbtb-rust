@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
@@ -16,7 +16,7 @@ import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { byStatus, statusOf } from "../data/status";
 import { useFleet } from "./BotFleet";
-import { Freshness, OpenPnl, PriceFeed } from "./OpenPnl";
+import { Freshness, OpenPnl, ReturnFigure, type ReturnOf, useReturns } from "./OpenPnl";
 
 type Kind = "all" | "live" | "paper";
 
@@ -62,6 +62,10 @@ export function Bots() {
       lang,
     );
   };
+  const returnOf = (b: BotSummary): ReturnOf => ({
+    curve: curves[b.bot_id]?.at(-1)?.v ?? null,
+    row: held.find((a) => a.bot_id === b.bot_id),
+  });
   const start = (bot: BotSummary) =>
     void action.run(async () => {
       await api.startBot(bot.bot_id);
@@ -69,13 +73,13 @@ export function Bots() {
     });
 
   return (
-    <PriceFeed accounts={held}>
+    <>
       {bots && bots.length > 0 && (
         <Fleet
           bots={shown.filter(inView)}
-          all={bots}
-          contenders={bots.every(isOff) ? bots : bots.filter((b) => !isOff(b))}
+          headline={<Headline all={bots} contenders={bots.every(isOff) ? bots : bots.filter((b) => !isOff(b))} returnOf={returnOf} legend={both === true} />}
           curves={curves}
+          returnOf={returnOf}
           axis={axis}
           hot={shown.some((b) => b.bot_id === hot && inView(b)) ? hot : null}
           onHot={setHot}
@@ -158,7 +162,7 @@ export function Bots() {
                             <div className="hint">{exchangeLabel(b.exchange)}</div>
                           </div>
                         </div>
-                        <div className={`fig${ret == null ? " none" : ret < 0 ? " down" : ""}`}>{signed(ret)}</div>
+                        <ReturnFigure of={returnOf(b)} className="fig" />
                         <OpenPnl row={held.find((a) => a.bot_id === b.bot_id)} paper={b.paper} />
                         <ExposureCaps caps={b.config?.exposure_caps} />
                         <div className="hide-sm">{pts ? <Trace pts={pts} span={axis} paper={b.paper} /> : <span className="muted">—</span>}</div>
@@ -201,7 +205,7 @@ export function Bots() {
           })}
         {bots && bots.length > 0 && <div className="note">{t.bots.list.note}</div>}
       </div>
-    </PriceFeed>
+    </>
   );
 }
 
@@ -226,13 +230,61 @@ function ExposureCaps({ caps }: { caps: ExposureCap[] | null | undefined }) {
   );
 }
 
+// The sentence over the sea: what is wrong, or else which bot leads. Apart from the sea, which is not drawn again with each price.
+function Headline({
+  all,
+  contenders,
+  returnOf,
+  legend,
+}: {
+  all: BotSummary[];
+  /** The bots that may be named as leading. */
+  contenders: BotSummary[];
+  returnOf: (b: BotSummary) => ReturnOf;
+  legend: boolean;
+}) {
+  const t = useT().bots.list;
+  const sick = all.find((b) => statusOf(b) === "alarm");
+  const figures = useReturns(contenders.map(returnOf));
+  const [sickAt] = useReturns(sick ? [returnOf(sick)] : []);
+  const best = contenders
+    .map((b, i) => ({ b, v: figures[i] ?? null }))
+    .filter((x) => x.v != null)
+    .sort((a, b) => b.v! - a.v!)[0];
+  const running = all.filter((b) => b.phase === "running").length;
+  const sub = [
+    t.summary(running, all.length),
+    sick && best && best.b !== sick ? t.best(best.b.name, signed(best.v)) : null,
+    legend ? t.legend : null,
+  ];
+  return (
+    <div className="lead">
+      <h1>
+        {sick
+          ? t.sick(sick.name, sickAt == null ? null : signed(sickAt), (sickAt ?? 0) < 0)
+          : best
+            ? t.leading(best.b.name, signed(best.v))
+            : t.title}
+      </h1>
+      <div className="sub">
+        {sick && (
+          <Link to={`/bots/${encodeURIComponent(sick.bot_id)}`} className="btn alarm">
+            {t.goTo(sick.name)}
+          </Link>
+        )}
+        <span>{sub.filter(Boolean).join(" · ")}</span>
+      </div>
+    </div>
+  );
+}
+
 // The curves of the bots in view in one sea, each ending in its bead and named beside it in
 // a size that grows with how far it stands from the surface.
 function Fleet({
   bots,
-  all,
-  contenders,
+  headline,
   curves,
+  returnOf,
   axis,
   hot,
   onHot,
@@ -242,10 +294,10 @@ function Fleet({
   onKind,
 }: {
   bots: BotSummary[];
-  all: BotSummary[];
-  /** The bots the headline may name as leading. */
-  contenders: BotSummary[];
+  headline: ReactNode;
   curves: Record<string, Pt[]>;
+  /** What a bot is named with while no day is being read off its curve. */
+  returnOf: (b: BotSummary) => ReturnOf;
   /** The time every curve is drawn over: the whole range asked for. */
   axis: Span;
   hot: string | null;
@@ -269,35 +321,9 @@ function Fleet({
   const span = covered && axis;
   const replay = useReplay(span ? `${range}:${kind}:${span.from}:${span.to}` : "");
 
-  const last = (b: BotSummary) => curves[b.bot_id]?.at(-1)?.v ?? null;
-  const ranked = contenders.filter((b) => last(b) != null).sort((a, b) => last(b)! - last(a)!);
-  const best = ranked[0];
-  const sick = all.find((b) => statusOf(b) === "alarm");
-  const running = all.filter((b) => b.phase === "running").length;
-  const headline = sick
-    ? t.bots.list.sick(sick.name, last(sick) == null ? null : signed(last(sick)), (last(sick) ?? 0) < 0)
-    : best
-      ? t.bots.list.leading(best.name, signed(last(best)))
-      : t.bots.list.title;
-  const sub = [
-    t.bots.list.summary(running, all.length),
-    sick && best && best !== sick ? t.bots.list.best(best.name, signed(last(best))) : null,
-    kind ? t.bots.list.legend : null,
-  ];
-
   const over = (
     <div className="over" ref={room}>
-      <div className="lead">
-        <h1>{headline}</h1>
-        <div className="sub">
-          {sick && (
-            <Link to={`/bots/${encodeURIComponent(sick.bot_id)}`} className="btn alarm">
-              {t.bots.list.goTo(sick.name)}
-            </Link>
-          )}
-          <span>{sub.filter(Boolean).join(" · ")}</span>
-        </div>
-      </div>
+      {headline}
       <div className="controls">
         {kind && (
           <Seg
@@ -394,14 +420,14 @@ function Fleet({
         <Link
           key={d.b.bot_id}
           to={`/bots/${encodeURIComponent(d.b.bot_id)}`}
-          className={`name${d.v < 0 ? " down" : ""}`}
+          className={`name${cursor && d.v < 0 ? " down" : ""}`}
           style={
             { top: places[i], height: wanted[i]!.h * fit, "--size": `${(wanted[i]!.size * fit).toFixed(1)}px` } as CSSProperties
           }
           onMouseEnter={() => onHot(d.b.bot_id)}
           onMouseLeave={() => onHot(null)}
         >
-          <b>{signed(d.v)}</b>
+          <b>{cursor ? signed(d.v) : <ReturnFigure of={returnOf(d.b)} />}</b>
           <span>{d.b.name}</span>
         </Link>
       ))}

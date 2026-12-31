@@ -2,9 +2,9 @@ import { type ReactNode, createContext, useContext } from "react";
 import type { BotAccount } from "../api/types";
 import { signed } from "../chart/water";
 import { type MarkPrices, useMarkPrices } from "../data/markPrices";
-import { bybitSymbol, priceAccount } from "../data/positions";
+import { bybitSymbol, onPaidIn, priceAccount } from "../data/positions";
 import { useT } from "../i18n/locale";
-import { STALE_MS, fmtPnl, whenMinute } from "./paperFormat";
+import { STALE_MS, fmtPnl, fmtUsd, whenMinute } from "./paperFormat";
 
 const Prices = createContext<MarkPrices>({ marks: {}, live: false });
 
@@ -18,6 +18,45 @@ export function PriceFeed({ accounts, children }: { accounts: BotAccount[]; chil
 }
 
 const down = (v: number | null) => (v != null && v < 0 ? " down" : "");
+
+/**
+ * A bot's return where one figure stands for it: `curve`, its curve's over the chosen range, or of a re-funded
+ * account the gain on the money paid in, whatever the range, which the money figures beside it add up to.
+ */
+export type ReturnOf = { curve: number | null; row: BotAccount | undefined };
+
+const returnAt = ({ curve, row }: ReturnOf, marks: Record<string, number>) =>
+  onPaidIn(row, marks)?.pct ?? curve;
+
+export function ReturnFigure({ of, className = "" }: { of: ReturnOf; className?: string }) {
+  const { marks } = useContext(Prices);
+  const v = returnAt(of, marks);
+  return <span className={`${className}${v == null ? " none" : down(v)}`}>{signed(v)}</span>;
+}
+
+/** The figures of several bots at once, for a sentence that compares them. */
+export function useReturns(bots: ReturnOf[]): (number | null)[] {
+  const { marks } = useContext(Prices);
+  return bots.map((b) => returnAt(b, marks));
+}
+
+/** The opening figure of a re-funded bot's page, with the money it comes from and what the curve under it reads. */
+export function PaidInLead({ row, fallback, curve }: { row: BotAccount | undefined; fallback: ReactNode; curve: number }) {
+  const t = useT().bots.paidIn;
+  const { marks } = useContext(Prices);
+  const p = onPaidIn(row, marks);
+  if (!p) return fallback;
+  return (
+    <>
+      <div className={`big${down(p.pct)}`}>{signed(p.pct)}</div>
+      <div className="under">
+        {(p.open ? t.lead : t.leadRealized)(fmtUsd(p.paid), fmtPnl(p.gain))}
+        <br />
+        {t.curve(signed(curve))}
+      </div>
+    </>
+  );
+}
 
 /** What a bot's open positions are worth now, over what it has realized. `row` is undefined until the accounts have come. */
 export function OpenPnl({ row, paper }: { row: BotAccount | undefined; paper: boolean }) {
