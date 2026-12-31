@@ -22,7 +22,22 @@ export type TickerRow = Record<
 /** Bybit writes a figure it does not have as an empty string. */
 const figure = (text: string | undefined) => (text ? Number(text) : null);
 
-export const tickerOf = (t: TickerRow): Ticker => ({
+/**
+ * The coin of a USDT contract, and how many of it the contract counts as one: a contract on a cheap coin goes by the
+ * thousand or more, as `1000PEPEUSDT` and `SHIB1000USDT`.
+ */
+export function contractCoin(symbol: string): { coin: string; per: number } {
+  const name = symbol.replace(/USDT$/, "");
+  const [, front, after] = /^(10{3,})(\D.*)$/.exec(name) ?? [];
+  if (front && after) return { coin: after, per: Number(front) };
+  const [, before] = /^(.*\D)1000$/.exec(name) ?? [];
+  return before ? { coin: before, per: 1000 } : { coin: name, per: 1 };
+}
+
+/** Bybit's spot symbol of a contract's coin. */
+export const spotSymbol = (contract: string) => contractCoin(contract).coin + (contract.endsWith("USDT") ? "USDT" : "");
+
+export const tickerOf = (t: TickerRow, spot?: Pick<TickerRow, "turnover24h">): Ticker => ({
   last: Number(t.lastPrice),
   mark: Number(t.markPrice),
   index: figure(t.indexPrice),
@@ -31,6 +46,7 @@ export const tickerOf = (t: TickerRow): Ticker => ({
   low_24h: figure(t.lowPrice24h),
   volume_24h: figure(t.volume24h),
   turnover_24h: figure(t.turnover24h),
+  spot_turnover_24h: figure(spot?.turnover24h),
   open_interest: figure(t.openInterest),
   open_interest_value: figure(t.openInterestValue),
   bid: figure(t.bid1Price),

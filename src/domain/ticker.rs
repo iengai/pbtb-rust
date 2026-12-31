@@ -19,6 +19,9 @@ pub struct Ticker {
     pub volume_24h: Option<f64>,
     /// In the quote coin.
     pub turnover_24h: Option<f64>,
+    /// The coin's own spot turnover on the same exchange, in the quote coin;
+    /// `None` where it has no spot market there or that was not read.
+    pub spot_turnover_24h: Option<f64>,
     /// In the base coin.
     pub open_interest: Option<f64>,
     /// In the quote coin.

@@ -182,6 +182,8 @@ export type Ticker = {
   volume_24h: number | null;
   /** In USDT. */
   turnover_24h: number | null;
+  /** The coin's own spot turnover on Bybit, in USDT; null too where it has no spot market there or that was not read. */
+  spot_turnover_24h: number | null;
   /** In the coin. */
   open_interest: number | null;
   /** In USDT. */

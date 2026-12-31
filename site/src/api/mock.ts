@@ -599,6 +599,7 @@ export function installMock(): void {
         low_24h: Math.min(...day.map((k) => k[3]!)),
         volume_24h: sum(5),
         turnover_24h: sum(6),
+        spot_turnover_24h: sum(6) / 5,
         open_interest: sum(5) / 3,
         open_interest_value: sum(6) / 3,
         bid: last * 0.9999,

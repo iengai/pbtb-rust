@@ -1,7 +1,7 @@
 import { api, ApiError } from "../api/client";
 import type { Ticker } from "../api/types";
 import type { Candle, Interval, Source } from "./klines";
-import { type TickerRow, tickerOf } from "./ticker";
+import { type TickerRow, spotSymbol, tickerOf } from "./ticker";
 
 /** Bybit answered, and lists no such contract: asking another way would not help. */
 export class NoSuchMarket extends Error {}
@@ -56,7 +56,11 @@ export const readCandles = (source: Source, symbol: string, interval: Interval, 
 /** The contract's market figures now. */
 export async function readTicker(source: Source, symbol: string): Promise<Ticker> {
   if (source === "server") return api.ticker(symbol);
-  const [row] = await askBybit<TickerRow>("tickers", { symbol });
+  const [[row], [spot]] = await Promise.all([
+    askBybit<TickerRow>("tickers", { symbol }),
+    // A fault of the spot read takes nothing from the contract's figures.
+    askBybit<TickerRow>("tickers", { category: "spot", symbol: spotSymbol(symbol) }).catch(() => []),
+  ]);
   if (!row) throw new NoSuchMarket(symbol);
-  return tickerOf(row);
+  return tickerOf(row, spot);
 }

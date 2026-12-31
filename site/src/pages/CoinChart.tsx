@@ -10,6 +10,8 @@ import { INTERVALS, type Interval, type Source } from "../data/klines";
 import { bybitSymbol, fundingDue, priceAccount } from "../data/positions";
 import { useCandles } from "../data/useCandles";
 import { useTicker } from "../data/useTicker";
+import { useWholeMarket } from "../data/useWholeMarket";
+import type { WholeMarket } from "../data/wholeMarket";
 import { useLang, useT } from "../i18n/locale";
 import { fillKind } from "./fillKind";
 import { STALE_MS, coinOf, fmtBig, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, whenMinute } from "./paperFormat";
@@ -92,40 +94,59 @@ function Held({ position: p, last }: { position: PaperPosition; last: number | n
   );
 }
 
-/** The contract's 24-hour figures, open interest, mark, index and best prices. */
-function Market({ ticker: m, coin }: { ticker: Ticker; coin: string }) {
+/** The contract's day, prices and open interest, and beside them what the coin turned over on Bybit and everywhere. */
+function Market({ ticker: m, whole, coin }: { ticker: Ticker; whole: WholeMarket | null; coin: string }) {
   const t = useT().bots.coinChart;
   const { lang } = useLang();
   const price = (v: number | null) => (v == null ? "—" : fmtNum(v));
-  const big = (v: number | null) => (v == null ? "—" : fmtBig(v, lang));
+  const big = (v: number | null | undefined) => (v == null ? "—" : fmtBig(v, lang));
   const change = m.change_24h == null ? null : m.change_24h * 100;
   const figures: [name: string, figure: string, unit?: string][] = [
-    [t.high24h, price(m.high_24h)],
-    [t.low24h, price(m.low_24h)],
-    [t.turnover24h, big(m.turnover_24h), "USDT"],
+    [t.range24h, `${price(m.high_24h)} / ${price(m.low_24h)}`],
     [t.volume24h, big(m.volume_24h), coin],
-    [t.openInterestValue, big(m.open_interest_value), "USDT"],
-    [t.openInterest, big(m.open_interest), coin],
-    [t.mark, price(m.mark)],
-    [t.index, price(m.index)],
-    [t.bid, price(m.bid)],
-    [t.ask, price(m.ask)],
+    [t.markIndex, `${price(m.mark)} / ${price(m.index)}`],
+    [t.bidAsk, `${price(m.bid)} / ${price(m.ask)}`],
+    [t.openInterest, big(m.open_interest_value), `USDT · ${big(m.open_interest)} ${coin}`],
   ];
   return (
-    <dl className="market">
-      <div>
-        <dt>{t.change24h}</dt>
-        <dd className={`fill${pnlTone(change)}`}>{change == null ? "—" : `${fmtPnl(change)}%`}</dd>
-      </div>
-      {figures.map(([name, figure, unit]) => (
-        <div key={name}>
-          <dt>{name}</dt>
-          <dd>
-            {figure} {unit && <small>{unit}</small>}
-          </dd>
+    <div className="market">
+      <dl>
+        <div>
+          <dt>{t.change24h}</dt>
+          <dd className={`fill${pnlTone(change)}`}>{change == null ? "—" : `${fmtPnl(change)}%`}</dd>
         </div>
-      ))}
-    </dl>
+        {figures.map(([name, figure, unit]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>
+              {figure} {unit && <small>{unit}</small>}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">{t.turnover24h}</th>
+            <th scope="col">{t.futures}</th>
+            <th scope="col">{t.spot}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Bybit</th>
+            <td>{big(m.turnover_24h)}</td>
+            <td>{big(m.spot_turnover_24h)}</td>
+          </tr>
+          <tr>
+            <th scope="row">{t.everywhere}</th>
+            <td>{big(whole?.futures)}</td>
+            <td>{big(whole?.spot)}</td>
+          </tr>
+        </tbody>
+        {whole && <caption>{t.wholeFrom(whole.venues)}</caption>}
+      </table>
+    </div>
   );
 }
 
@@ -208,6 +229,7 @@ export function CoinChart({
   const { candles, error, source, fellBack, setSource, older } = useCandles(symbol, interval);
   const absent = error instanceof NoSuchMarket;
   const ticker = useTicker(absent ? null : symbol, source);
+  const whole = useWholeMarket(symbol, ticker);
   const { Chart, failed } = useChartCode();
   const box = useRef<HTMLElement>(null);
   // The coin pressed may be a long way down the list from here.
@@ -270,7 +292,7 @@ export function CoinChart({
         </button>
       </div>
       {fellBack && <div className="hint">{t.fellBack}</div>}
-      {ticker && <Market ticker={ticker} coin={coinOf(raw)} />}
+      {ticker && <Market ticker={ticker} whole={whole} coin={coinOf(raw)} />}
       {positions.map((p) => (
         <Held key={p.position_side} position={p} last={last} />
       ))}

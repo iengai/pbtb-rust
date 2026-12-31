@@ -1265,6 +1265,7 @@ async fn a_ticker_is_asked_for_by_symbol() {
         low_24h: Some(0.09),
         volume_24h: Some(2000.0),
         turnover_24h: Some(250.5),
+        spot_turnover_24h: Some(80.5),
         open_interest: Some(1000.0),
         open_interest_value: Some(134.0),
         bid: None,
@@ -1292,6 +1293,7 @@ async fn a_ticker_is_asked_for_by_symbol() {
         json!({
             "last": 0.135, "mark": 0.134, "index": 0.1345, "change_24h": 0.35,
             "high_24h": 0.14, "low_24h": 0.09, "volume_24h": 2000.0, "turnover_24h": 250.5,
+            "spot_turnover_24h": 80.5,
             "open_interest": 1000.0, "open_interest_value": 134.0, "bid": null, "ask": 0.1351,
             "funding": {"rate": -0.031, "next_ms": 9, "interval_hours": null},
         })
