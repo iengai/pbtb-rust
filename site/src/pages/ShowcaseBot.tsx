@@ -75,7 +75,7 @@ export function ShowcaseBot() {
             </a>
           )}
         </div>
-        {ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} />}
+        {ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} now={data.generated_at} />}
         <div className="note">
           {ok?.caption ? <ChartCaption caption={ok.caption} /> : t.showcase.updated(fmtDate(data.generated_at))}
           <br />

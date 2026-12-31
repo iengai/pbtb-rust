@@ -12,6 +12,7 @@ export const bots = {
 
   // --- Bots: the listing ---
   list: {
+    configDays: (days: number) => `Running for ${days} ${days === 1 ? "day" : "days"}`,
     title: "Bots",
     // The headline: a bot that stopped while it should be running, else the
     // best performer. `ret` arrives signed.
@@ -120,6 +121,8 @@ export const bots = {
     maxDrawdownTile: (window: string) => `Max drawdown, ${window}`,
     netPnlTile: (window: string) => `Net PnL, ${window}`,
     leverage: "Leverage",
+    configRan: "Running for",
+    configRanValue: (days: number, since: string) => `${days} ${days === 1 ? "day" : "days"} (since ${since})`,
     configSwitches: "Config switches",
     monthly: "By month",
     monthlyNote: "Each month against the close before it.",

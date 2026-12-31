@@ -4,7 +4,7 @@ import { api, isRetryConflict } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotOverview, BotSummary, ExposureCap } from "../api/types";
 import { Begins, CurvePaths, useDay, useRangeLabel, useTicks } from "../chart/ReturnSea";
-import { RANGES, selectWindow } from "../chart/returnCurve";
+import { RANGES, currentSince, runDays, selectWindow } from "../chart/returnCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
 import { useNarrow, useRoom } from "../chart/useWidth";
 import { type Pt, type Span, VIEW_W, at, rangeOf, signed, spanOf, spread, until, xOf, yOf } from "../chart/water";
@@ -180,8 +180,9 @@ export function Bots() {
                             </button>
                           )}
                         </div>
-                        <div className="cfg" title={b.config?.template_name}>
-                          {configName(b.config)}
+                        <div className="cfg-cell" title={b.config?.template_name}>
+                          <div className="cfg">{configName(b.config)}</div>
+                          <ConfigDays bot={b} />
                         </div>
                         <div className="hide-sm muted">
                           {runtimeLabel(t.bots.engine, b.runtime, b.config?.engine ?? null)}
@@ -207,6 +208,14 @@ export function Bots() {
       </div>
     </>
   );
+}
+
+// How long the bot has had its config, whatever window the page shows. A bot that is off has no end to count to here.
+function ConfigDays({ bot }: { bot: BotOverview }) {
+  const t = useT();
+  const since = bot.config && statusOf(bot) !== "off" ? currentSince(bot.returns, bot.config) : null;
+  const days = since == null ? null : runDays({ since, until: null }, Date.now() / 1000);
+  return days == null ? null : <div className="hint">{t.bots.list.configDays(days)}</div>;
 }
 
 // The most each side the bot trades may hold, by its config.

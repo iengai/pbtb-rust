@@ -811,7 +811,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .period span { display: none; }
   .hide-sm, .rows .th { display: none; }
   .rows.bots .tr { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; padding: 14px 0; }
-  .rows.bots .tr .cfg { grid-area: 3 / 1; }
+  .rows.bots .tr .cfg-cell { grid-area: 3 / 1; }
   .rows.bots .tr .fig { text-align: right; }
   .rows.bots .tr .open-pnl { grid-area: 2 / 2; align-items: flex-end; text-align: right; }
   .rows.bots .tr .open-pnl .label { display: inline; }
@@ -820,7 +820,8 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .rows.bots .tr .caps .label { display: inline; margin-right: 6px; color: var(--muted); }
   .rows.bots .tr .caps .side { display: inline-block; white-space: nowrap; }
   .rows.bots .tr .caps .side + .side { margin-left: 8px; }
-  .rows.bots .tr .cfg { padding-left: 28px; font-size: 14px; color: var(--muted); }
+  .rows.bots .tr .cfg-cell { padding-left: 28px; }
+  .rows.bots .tr .cfg { font-size: 14px; color: var(--muted); }
   .rows.templates .tr { grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 14px; }
   .rows.templates .tr .held { grid-column: 1 / -1; }
   .rows.templates .tr .held:empty { display: none; }

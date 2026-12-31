@@ -34,7 +34,7 @@ export const returns = {
   lowest: (ret: string) => `Lowest ${ret}`,
   legend: {
     configSwitch: "Config switch",
-    periods: "The strip shows which config ran when.",
+    periods: "The strip shows which config ran when. Its days count its whole run, from when it was chosen until it was replaced or now, whatever period is shown.",
   },
   chart: {
     aria: "return curve",

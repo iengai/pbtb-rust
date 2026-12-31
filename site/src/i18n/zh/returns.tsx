@@ -32,7 +32,7 @@ export const returns: typeof en = {
   lowest: (ret) => `最低 ${ret}`,
   legend: {
     configSwitch: "切换配置",
-    periods: "这条是当时用的配置。",
+    periods: "这条是当时用的配置。天数是那个配置从开始用到换掉（当前的算到现在）一共跑了多少天，不随所选期间变。",
   },
   chart: {
     aria: "收益曲线",

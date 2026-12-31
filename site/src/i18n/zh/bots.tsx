@@ -9,6 +9,7 @@ export const bots: typeof en = {
 
   // --- Bots：列表页 ---
   list: {
+    configDays: (days: number) => `已跑 ${days} 天`,
     title: "机器人",
     sick: (name, ret, down) => (ret ? `${name} 停了，${down ? "沉在" : "停在"} ${ret}` : `${name} 停了`),
     leading: (name, ret) => `${name} 领先，${ret}`,
@@ -110,6 +111,8 @@ export const bots: typeof en = {
     maxDrawdownTile: (window) => `${window}最大回撤`,
     netPnlTile: (window) => `${window}净利`,
     leverage: "杠杆",
+    configRan: "已跑",
+    configRanValue: (days: number, since: string) => `${days} 天（${since} 起）`,
     configSwitches: "切换配置次数",
     monthly: "按月收益",
     monthlyNote: "每个月相对上月最后一天。",
