@@ -63,7 +63,7 @@ export const bots = {
     empty: "No bots yet. Add one to get started.",
     note:
       "“Down, should be on” is a bot you asked to run that has stopped. It comes back by itself after an " +
-      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out; a real account shows its equity against the net amount paid in instead, open PnL included, whatever the range: counted from the switch to its present config, from the re-funding of an emptied account where that came later or up to 30 days before, or, with neither, from when it was added; where money was taken out, against the most that was paid in. Its curve stays time-weighted. " +
+      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out; a real account shows its equity against the net amount paid in instead, open PnL included, whatever the range: counted from the switch to its present config, from the re-funding of an emptied account where that came later or up to 30 days before, or, with neither, from when it was added; where money was taken out, against all that was paid in. Its curve is worked out the same way. " +
       "Open PnL is priced at Bybit's live mark price, before closing fees, its percentage against the account's balance; “—” means no positions read yet, and Hyperliquid accounts are not supported. " +
       "Realized net is after fees and funding: a real bot's from the same day as its return, a paper bot's since its account opened. " +
       "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds; " +
@@ -73,10 +73,10 @@ export const bots = {
   // A real bot: its return on the money paid in.
   paidIn: {
     paid: (day: string, paid: string, out: string | null) =>
-      out == null ? `${paid} USDT net paid in since ${day}` : `at most ${paid} USDT paid in since ${day}, ${out} taken out again`,
+      out == null ? `${paid} USDT net paid in since ${day}` : `${paid} USDT paid in since ${day}, ${out} of it taken out again`,
     lead: (paid: string, gain: string) => `${gain} on ${paid}, open PnL included`,
     leadRealized: (paid: string, gain: string) => `${gain} realized on ${paid}, open PnL not counted yet`,
-    curve: (ret: string) => `The curve compounds each day's return, ${ret} over the chosen range; it leaves open PnL out`,
+    curve: (day: string) => `The curve is the return to date since ${day}, worked out as Bybit does; it ends at the figure above`,
   },
 
   // The bots beside an open one, to switch between them.
@@ -195,7 +195,7 @@ export const bots = {
     live: "Live",
     connecting: "Connecting to prices…",
     paidIn: "Net paid in (USDT)",
-    mostPaidIn: "Most paid in (USDT)",
+    putIn: "Paid in (USDT)",
     paidInSince: (day: string, out: string | null) => (out == null ? `since ${day}` : `since ${day}, ${out} taken out`),
     overPaidIn: (gain: string, pct: string) => `${gain} on what was paid in (${pct})`,
     equity: "Equity (USDT)",

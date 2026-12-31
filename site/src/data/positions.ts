@@ -46,7 +46,7 @@ export function priceAccount(account: PaperAccount, marks: Record<string, number
 }
 
 export type PaidIn = {
-  /** The account's balance at `since_ms`, without the PnL open then, and what was paid in since: at its highest where money was taken out again. */
+  /** The account's balance at `since_ms`, without the PnL open then, and what was paid in since; money taken out again stays counted. */
   paid: number;
   /** What was taken out of that. */
   out: number;
@@ -66,16 +66,15 @@ const NOT_TAKEN_OUT = 0.01;
  * bot, before the account is read, and on an account emptied before what was paid in is on record. Money taken out does
  * not shrink what the gain is measured on: an account emptied by a transfer lost what it lost, not everything. Balance and
  * trades are read moments apart, so a position closed in between is counted twice until the next read,
- * and what was paid in is recorded after the trades, so a loss booked in between shows as money taken out until then. The curve's return
- * differs, as it weighs a day on a small stake like one on a large stake.
+ * and what was paid in is recorded after the trades, so a loss booked in between shows as money taken out until then.
  */
 export function onPaidIn(row: BotAccount | undefined, marks: Record<string, number>): PaidIn | null {
   if (!row?.account || row.realized?.since_ms == null) return null;
-  const { net, since_ms, most_paid_in: most } = row.realized;
+  const { net, since_ms, put_in: put } = row.realized;
   const { balance, pnl } = priceAccount(row.account, marks);
-  if (most == null && balance < 0.01) return null;
+  if (put == null && balance < 0.01) return null;
   const left = balance - net;
-  const out = most != null && most - left > NOT_TAKEN_OUT * most ? most - left : 0;
+  const out = put != null && put - left > NOT_TAKEN_OUT * put ? put - left : 0;
   const paid = left + out;
   if (!(paid > 0)) return null;
   const gain = net + (pnl ?? 0);

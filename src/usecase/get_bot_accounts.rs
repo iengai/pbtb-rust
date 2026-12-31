@@ -21,10 +21,17 @@ pub struct BotAccount {
     pub realized_net: Option<f64>,
     /// `None` on a paper bot, and where the read failed.
     pub start: Option<TotalsStart>,
-    /// The most net money a real account held from `start` on, what it held
-    /// then included; `None` like `realized_net` or `start`, or until the
-    /// collector has recorded the money paid in.
-    pub most_paid_in: Option<f64>,
+    /// The money behind a real account's figures; `None` like `realized_net`
+    /// or `start`, or until the collector has recorded the money paid in.
+    pub stake: Option<Stake>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stake {
+    /// What the account held at `start` and every deposit since.
+    pub put_in: f64,
+    /// What its return series counts as realized before `start`.
+    pub realized_before: f64,
 }
 
 /// The accounts of all of a tenant's bots at once, for a listing. Everything
@@ -75,7 +82,7 @@ impl GetBotAccountsUseCase {
                         account: None,
                         realized_net: None,
                         start: None,
-                        most_paid_in: None,
+                        stake: None,
                     }
                 })
             })
@@ -94,7 +101,7 @@ impl GetBotAccountsUseCase {
             account,
             realized_net,
             start: None,
-            most_paid_in: None,
+            stake: None,
         })
     }
 
@@ -121,7 +128,12 @@ impl GetBotAccountsUseCase {
             account,
             realized_net,
             start: Some(start),
-            most_paid_in: realized_net.and_then(|net| capital.most_paid_in(start.since_ms, net)),
+            stake: realized_net.and_then(|net| {
+                Some(Stake {
+                    put_in: capital.put_in(start.since_ms, net)?,
+                    realized_before: capital.realized_before(net),
+                })
+            }),
         })
     }
 }

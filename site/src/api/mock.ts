@@ -51,6 +51,8 @@ function fakeSeries(b: BotDetail): BotReturnSeries {
       return_pct: (index / 100 - 1) * 100,
       realized_usdt: realized,
       cum_realized_usdt: cum,
+      // One close of a real bot has no open PnL on record.
+      ...(b.paper || i === days - 1 || i === days - 5 ? {} : { open_usdt: -12 + 9 * Math.sin(i) }),
     });
   }
   // The second paper bot was started over two days ago, after three weeks.
@@ -75,8 +77,15 @@ function fakeSeries(b: BotDetail): BotReturnSeries {
     total_realized_usdt: cum,
     points,
     config_switches: b.config ? [{ ts: b.config.updated_at, template_name: b.config.template_name }] : [],
+    ...(b.paper ? {} : { paid_in: [{ ts: start, usdt: stake }] }),
     capital_resets: b.bot_id === "b-dollardigger" ? [points[Math.floor(points.length * 0.9)]!.ts] : [],
   };
+}
+
+/** What a real bot's series says of the money behind a net realized. */
+function realBehind(b: BotDetail, net: number) {
+  const before = b.paper ? null : (fakeSeries(b).total_realized_usdt ?? 0) - net;
+  return { put_in: before == null ? null : 1000 + before, before };
 }
 
 const day = (ago: number) => (Math.floor(now() / 86400) - ago) * 86400;
@@ -412,7 +421,7 @@ export function installMock(): void {
           realized:
             b.phase === null
               ? null
-              : { net: 14.2 - i * 9, since_ms: b.paper ? null : (now() - 86400 * 2) * 1000, switched: i !== 0, refunded: i === 0 },
+              : { net: 14.2 - i * 9, since_ms: b.paper ? null : (now() - 86400 * (i === 1 ? 40 : 6)) * 1000, switched: i !== 0, refunded: i === 0, ...realBehind(b, 14.2 - i * 9) },
         })),
       }),
     listBots: () => delay({ bots: bots.map(summary) }),

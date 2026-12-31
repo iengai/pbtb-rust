@@ -5,6 +5,7 @@ import { useAction, useLoad } from "../api/hooks";
 import type { BotOverview, BotSummary, ExposureCap } from "../api/types";
 import { Begins, CurvePaths, useDay, useRangeLabel, useTicks } from "../chart/ReturnSea";
 import { RANGES, currentSince, runDays, selectWindow } from "../chart/returnCurve";
+import { withPaidIn } from "../chart/paidInCurve";
 import { useReplay, useScrub } from "../chart/useReplay";
 import { useNarrow, useRoom } from "../chart/useWidth";
 import { type Pt, type Span, VIEW_W, at, rangeOf, signed, spanOf, spread, until, xOf, yOf } from "../chart/water";
@@ -16,7 +17,7 @@ import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { byStatus, statusOf } from "../data/status";
 import { useFleet } from "./BotFleet";
-import { Freshness, OpenPnl, ReturnFigure, type ReturnOf, useReturns } from "./OpenPnl";
+import { Freshness, OpenPnl, ReturnFigure, type ReturnOf, useCalmPrices, useReturns } from "./OpenPnl";
 
 type Kind = "all" | "live" | "paper";
 
@@ -35,18 +36,20 @@ export function Bots() {
   const [unfolded, setUnfolded] = useState<{ live?: boolean; paper?: boolean }>({});
   const action = useAction();
 
+  const calm = useCalmPrices();
   const { curves, axis } = useMemo(() => {
     const out: Record<string, Pt[]> = {};
     // One window for all, ending at the newest point of any: a bot that stopped
     // long ago would otherwise bring its own old window into the shared picture
     // and squeeze every other curve to one side.
-    const to = Math.max(...(data ?? []).flatMap((b) => (b.returns?.points ?? []).map((p) => p.ts)));
-    for (const { bot_id: id, returns: s } of data ?? []) {
+    const drawn = (data ?? []).map((b) => ({ id: b.bot_id, s: withPaidIn(b.returns, accounts.data?.find((a) => a.bot_id === b.bot_id), calm) }));
+    const to = Math.max(...drawn.flatMap(({ s }) => (s?.points ?? []).map((p) => p.ts)));
+    for (const { id, s } of drawn) {
       const win = s && selectWindow(s, range, to);
       if (win?.kind === "ok") out[id] = win.view.map((p) => ({ ts: p.ts, v: p.return_pct }));
     }
     return { curves: out, axis: { from: to - (RANGES[range]!.days ?? 0) * 86400, to } };
-  }, [data, range]);
+  }, [data, accounts.data, calm, range]);
   const shown = (bots ?? []).filter((b) => kind === "all" || (kind === "paper") === b.paper);
   // Switched-off bots are folded away, out of the list and the sea, until asked
   // for. A selection with nothing else has nothing to fold them behind.

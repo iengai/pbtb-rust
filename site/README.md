@@ -19,8 +19,8 @@ exchange's colours, green for a buy, a long or a gain and red for a sell, a shor
 puts positions, trades, returns and configuration in tabs under it (`pages/AccountDesk.tsx`); on a real bot's, the balance and positions say when they were read. Its trade list opens on the present config's own trades, and the sums cover those alone.
 Pressing a coin's name in the positions or the trades opens its candles above the list (`pages/CoinChart.tsx`),
 with the bot's own trades, average entry and waiting orders on them, each candle's volume and turnover, and above them the contract's 24-hour figures, open interest, mark, index and best prices, its turnover on Bybit and on all exchanges, futures and spot, and the funding rate, its next settlement and what the position will pay; in the trades it also keeps that coin's rows alone, until pressed again.
-A real bot opens on its equity against the net amount paid in since its present config was chosen, or since a re-funding later than that or up to 30 days before, on the most ever paid in where money was taken out, open PnL included, and so do its
-rows in the list and the column of bots; its curve alone stays time-weighted (`onPaidIn` in `data/positions.ts`).
+A real bot opens on its equity against the net amount paid in since its present config was chosen, or since a re-funding later than that or up to 30 days before, on all that was put in where money was taken out, open PnL included, and so do its
+rows in the list and the column of bots (`onPaidIn` in `data/positions.ts`). Its curve is the same figure at each day's close, as Bybit draws an account's P&L, from the day that count opens and at any range, so it ends at the figure in large; what came before is not drawn (`chart/paidInCurve.ts`). A paper bot's curve, a Hyperliquid account's and the showcase's are the collector's time-weighted index.
 The bot list keeps three ages of figures apart and says how old each is: the return, from the daily curve (a real account's, from its money and the live price); a real bot's
 positions, read every five minutes; and what open positions are worth at the live price (`pages/OpenPnl.tsx`). On the config page's chart
 the backtest's equity is solid and its balance dashed. A light and a dark theme follow the system's
@@ -57,7 +57,7 @@ site/
     auth/               PKCE + OAuth (public client), session in sessionStorage
     api/                /api/v1 client, response types, load/action hooks, dev mock
     chart/              return curve (windowing, re-basing), the water pictures' geometry (water.ts) and
-                        curves (ReturnSea), replay and pointer reading, the showcase's runs, the config
+                        curves (ReturnSea), a real bot's curve on the money put in (paidInCurve), replay and pointer reading, the showcase's runs, the config
                         page's combined chart (backtest + live runs over a chosen period, presets and a brush),
                         a coin's candles (CandleChart) and what is marked on them (coinMarks)
     components/         nav, the sea and its beads, badges, banners, modal, icons, the sign-in scene

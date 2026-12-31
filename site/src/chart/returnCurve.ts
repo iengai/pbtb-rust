@@ -17,7 +17,14 @@ export type DailyPoint = {
   return_pct?: number;
   realized_usdt?: number;
   cum_realized_usdt?: number;
+  /** The open PnL at the day's close; left out where it is not known. */
+  open_usdt?: number;
+  day?: DayMade;
 };
+/** What a day of a curve on the money put in made: `base` is the equity it opened with and what was paid in on it. Not `whole`,
+ *  `usdt` is the realized money alone, as the open PnL at one of the two closes is not known. `paid` is what was paid in that day,
+ *  `total` what was made by its close. */
+export type DayMade = { usdt: number; base: number; whole: boolean; paid: number; total: number };
 export type SwitchMarker = { ts: number; template_name: string };
 export type BotReturnSeries = {
   id?: string;
@@ -34,8 +41,10 @@ export type BotReturnSeries = {
   /** The curves of the accounts a paper bot had before it was started over,
    *  oldest first, each on an index of its own. */
   earlier_accounts?: { points?: DailyPoint[] }[];
+  /** Set on a curve drawn over the money put in: the day it counts from, which no window re-bases. */
+  paid_since?: number;
 };
-export type ViewPoint = { ts: number; return_pct: number; realized_usdt?: number };
+export type ViewPoint = { ts: number; return_pct: number; realized_usdt?: number; day?: DayMade };
 
 // The stretch of a window one config was active for. The first period may
 // have opened before the window did (`startsInside` false): the config was
@@ -131,6 +140,8 @@ export type WindowCaption = {
   days: number;
   resetAt: number | null;
   updatedAt: number;
+  /** Whether the returns are over the money put in, not time-weighted. */
+  onPaidIn: boolean;
 };
 
 export type ChartWindow =
@@ -147,6 +158,8 @@ export type ChartWindow =
       axis: { from: number; to: number };
       /** When the running account's data begins, if that is well inside the axis. */
       since: number | null;
+      /** The day the returns count from where that is not the window's first, but the day the present stake began. */
+      paidSince: number | null;
       stats: WindowStats;
       caption: WindowCaption | null;
       // The coin the money figures are in.
@@ -242,8 +255,8 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     return { kind: "empty", reason: "resetAfterWindow", resetAt: reset! };
   }
 
-  // Re-base the cumulative index to the window start.
-  const base = win[0]!.index;
+  // Re-base the cumulative index to the window start; a return on the money put in counts from the day that was.
+  const base = s.paid_since != null ? 100 : win[0]!.index;
   const label: RangeLabel =
     reset != null
       ? { kind: "sinceRefunding" }
@@ -261,6 +274,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     ts: p.ts,
     return_pct: (p.index / base - 1) * 100,
     realized_usdt: p.realized_usdt,
+    day: p.day,
   }));
 
   const last = view[view.length - 1]!;
@@ -283,6 +297,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
         days,
         resetAt: reset ?? null,
         updatedAt: s.generated_at,
+        onPaidIn: s.paid_since != null,
       }
     : null;
 
@@ -293,16 +308,17 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   // Daily points do not fall on the window's edge: a day and a half is no gap.
   const since = first - axis.from > 1.5 * 86400 ? start : null;
   const sorted = (s.config_switches || []).slice().sort((a, b) => a.ts - b.ts);
-  // A config chosen before the first day traded is the one it opened with, not a switch.
-  const switches = sorted.filter((c) => c.ts >= start && c.ts <= last.ts);
+  // A config chosen before the first day traded is the one it opened with, not a switch; so is one a stake began with, on that day.
+  const begun = s.paid_since === start ? start + 86399 : start - 1;
+  const switches = sorted.filter((c) => c.ts > begun && c.ts <= last.ts);
 
   // The config already running when the view opens, then every run that starts
   // inside it; each period runs to the next head or to the view's end.
   const runs = configRuns(sorted);
-  const active = runs.filter((r) => r.since <= start).pop();
+  const active = runs.filter((r) => r.since <= Math.max(start, begun)).pop();
   const heads = [
     ...(active ? [{ ts: first, run: active, startsInside: false }] : []),
-    ...runs.filter((r) => r.since > start && r.since <= last.ts).map((run) => ({ ts: run.since, run, startsInside: true })),
+    ...runs.filter((r) => r.since > Math.max(start, begun) && r.since <= last.ts).map((run) => ({ ts: run.since, run, startsInside: true })),
   ];
   const periods: Period[] = heads.map((h, i) => ({
     start: h.ts,
@@ -322,6 +338,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     reset: reset ?? null,
     axis,
     since,
+    paidSince: s.paid_since ?? null,
     stats: { label, ret: last.return_pct, peak, maxDrawdown, days, pnl, totalPnl },
     caption,
     quote: quoteOf(s.exchange),

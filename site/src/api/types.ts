@@ -274,7 +274,9 @@ export type BotAccount = {
     since_ms: number | null;
     switched: boolean;
     refunded?: boolean;
-    /** The most net money a real account held since `since_ms`; null until the collector has recorded it. */
-    most_paid_in?: number | null;
+    /** What a real account held at `since_ms` and every deposit since; null until the collector has recorded it. */
+    put_in?: number | null;
+    /** What the account's return series counts as realized before `since_ms`; null like `put_in`. */
+    before?: number | null;
   } | null;
 };
