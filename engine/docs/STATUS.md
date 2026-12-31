@@ -6,7 +6,7 @@ Newest entry first: what changed, what was verified, next action.
 
 **Changed.** Workspace 0.2.41. Optional `entry.spike.squeeze_guard.index`: `before_minute` (the default) judges the trigger's price against the index last seen before its minute (`index_discount`), as up to 0.2.40; `snapshot` judges it against the index of the trigger's own snapshot (`index_discount_now`). A trigger judged again at due keeps the discount of its own snapshot. Lines with `squeeze_flagged` carry `squeeze_index`. The open-interest rule, `release`, the saved state and the refusal name do not change; a `defer` line and the saved deferral hold `index_discount` under either choice. Without the field no trade decision changes; an engine before 0.2.41 refuses a config with it.
 
-**Verified.** Unit tests: each choice judges only its own discount, at and just short of the limit; a snapshot without an index price does not flag; the rise still gates; the config's default, round trip and refusal of an unknown value; a paper trigger that only the snapshot's index flags, under each choice and without a guard; a due jump judged by its trigger's snapshot while the index moves after it.
+**Verified.** Unit tests: each choice judges only its own discount, at and just short of the limit; a snapshot without an index price does not flag; the rise still gates; the config's default, round trip and refusal of an unknown value; a paper trigger that only the snapshot's index flags, under each choice and without a guard; a due jump judged by its trigger's snapshot while the index moves after it; a jump `release` holds back under `snapshot` logs and saves the discount before its minute.
 
 **Next.** Image; the owner decides which bot sets the field.
 

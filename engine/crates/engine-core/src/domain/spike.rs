@@ -407,7 +407,9 @@ const OI_5M_SLOT: Ms = 15_000;
 const OI_5M_KEPT: usize = ((FIVE_MINUTES + OI_5M_TOLERANCE) / OI_5M_SLOT + 1) as usize;
 
 /// A jump `squeeze_guard.release` holds back: its trigger's time and price,
-/// the guard's read then, and when the funding history is read next.
+/// its open-interest rise over 30 minutes and its discount to the index last
+/// seen before its minute (whichever index the guard judges), and when the
+/// funding history is read next.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Deferred {
     pub ts: Ms,
