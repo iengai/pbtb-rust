@@ -49,7 +49,7 @@ export const VENUES: Venue[] = [
   },
 ];
 
-/** The body of an answer, or null for a symbol the site does not list; throws where the site was not read. */
+/** The body of an answer, or null on a 400 or 404, as for a symbol the site does not list; throws where it was not read. */
 async function ask(url: string): Promise<unknown> {
   const r = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (r.status === 400 || r.status === 404) return null;
@@ -90,10 +90,9 @@ export async function readWholeMarket(symbol: string, mark: number, bybit: numbe
   const named = new URLSearchParams({ vs_currency: "usd", symbols: coin.toLowerCase(), include_tokens: "all" });
   let unread = false;
   const [spot, ...turnovers] = await Promise.all([
-    ask(`https://api.coingecko.com/api/v3/coins/markets?${named}`).then(
-      (listed) => spotOf((listed ?? []) as Listed[], price),
-      () => before?.spot ?? null,
-    ),
+    ask(`https://api.coingecko.com/api/v3/coins/markets?${named}`)
+      .then((listed) => spotOf((listed ?? []) as Listed[], price))
+      .catch(() => before?.spot ?? null),
     ...VENUES.map((v) =>
       turnoverAt(v, coin, per, price).catch(() => {
         const last = before?.venues.find((b) => b.name === v.name)?.turnover ?? null;
