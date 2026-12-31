@@ -140,7 +140,7 @@ export const api = {
 
   /** Every bot with its config and return series in one request: what a page opens with. */
   overview: () => request<{ bots: BotOverview[] }>("GET", "/overview"),
-  /** What every bot holds and has made, for the list and a real bot's page to price. */
+  /** What every bot holds and has made, for the list, a real bot's page and the returns page to price. */
   accounts: () => request<{ accounts: BotAccount[] }>("GET", "/accounts"),
   /** A Bybit contract's candles as `[start ms, open, high, low, close, volume, turnover]`, oldest first; 404 for one it does not list. */
   klines: (symbol: string, interval: string, limit: number, end?: number) => {

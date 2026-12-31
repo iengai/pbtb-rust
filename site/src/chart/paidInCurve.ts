@@ -9,8 +9,8 @@ const CENT = 0.005;
 /**
  * A real account's series drawn the way Bybit draws an account's P&L: at the close of each day since the present config's
  * totals open, what was made by then, open PnL included, over what had been put in by then. The last point is now, and is
- * `onPaidIn`'s figure. A day whose open PnL is not on record stands on realized money alone and says so. Any other series, and one
- * whose money is not on record, comes back as it is.
+ * `onPaidIn`'s figure. A past close whose open PnL is not on record has no point, and the next one tells its day's realized money alone.
+ * Any other series, and one whose money is not on record, comes back as it is.
  */
 export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | undefined, marks: Record<string, number>): BotReturnSeries | null {
   const now = onPaidIn(row, marks);
@@ -28,6 +28,8 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
   let put = held;
   let pnl = 0;
   let realized = 0;
+  // What was realized by the last close, and whether that close has a point.
+  let closed = 0;
   let known = true;
   const add = (ts: number, cum: number, open: number | null, paid?: number) => {
     const from = level + pnl;
@@ -40,7 +42,7 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
     const total = cum + (open ?? 0);
     const base = paid ?? put;
     const pct = base > 0 ? (total / base) * 100 : 0;
-    // Between a close with open PnL and one without, only the realized money can be told.
+    // From a close without open PnL, or to one, only the realized money can be told.
     const whole = known && open != null;
     out.push({
       ts,
@@ -48,20 +50,27 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
       return_pct: pct,
       realized_usdt: cum - realized,
       cum_realized_usdt: cum,
-      day: { usdt: whole ? total - pnl : cum - realized, base: from + paidIn, whole, paid: paidIn, total },
+      day: { usdt: whole ? total - pnl : cum - closed, base: from + paidIn, whole, paid: paidIn, total },
     });
     pnl = total;
-    realized = cum;
+    realized = closed = cum;
     known = open != null;
   };
 
   const today = Math.floor(row!.account!.saved_ms / 1000 / DAY) * DAY;
   for (const p of (series.points ?? []).slice().sort((a, b) => a.ts - b.ts)) {
     if (p.ts < start || p.ts >= today || p.cum_realized_usdt == null) continue;
-    add(p.ts, p.cum_realized_usdt - before, p.open_usdt ?? null);
+    const cum = p.cum_realized_usdt - before;
+    if (p.open_usdt != null) add(p.ts, cum, p.open_usdt);
+    else {
+      closed = cum;
+      known = false;
+    }
   }
-  // An account at rest since its last day has no today to add.
-  if (out.length === 0 || !known || Math.abs(now.gain - pnl) >= CENT) add(today, net, now.open ? now.gain - net : null, now.paid);
+  const last = out[out.length - 1];
+  if (!last || !known || Math.abs(now.gain - pnl) >= CENT) add(today, net, now.open ? now.gain - net : null, now.paid);
+  // An account at rest since its last day has no today to add, but money may have come in since.
+  else out[out.length - 1] = { ...last, index: 100 + now.pct, return_pct: now.pct };
   return {
     ...series,
     generated_at: Math.max(series.generated_at ?? 0, Math.floor(row!.account!.saved_ms / 1000)),

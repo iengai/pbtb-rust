@@ -272,7 +272,8 @@ impl BotTools {
     }
 
     /// The bot's return series as the collector wrote it: a normalized
-    /// index and cumulative return, the realized PnL and the net money paid in.
+    /// index and cumulative return, the realized PnL, the net money paid in and,
+    /// on a real Bybit bot, the open PnL at each day's close.
     #[tool(annotations(read_only_hint = true))]
     pub async fn get_bot_returns(
         &self,

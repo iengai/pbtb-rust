@@ -34,7 +34,6 @@ describe("withPaidIn", () => {
   it("counts each close from the stake's first day, open PnL included, over what was put in by then", () => {
     expect(drawn.points!.map((p) => [p.ts / DAY, p.return_pct])).toEqual([
       [10, -1],
-      [11, 1],
       [12, (80 / 3000) * 100],
       [13, (20 / 3000) * 100],
     ]);
@@ -50,19 +49,30 @@ describe("withPaidIn", () => {
     expect(selectWindow(withPaidIn(long, row(70, 80), marks)!, 0)).toMatchObject({ stats: { ret: expect.closeTo(pct) }, view: { length: 31 } });
   });
 
+  it("leaves out a close whose open PnL is not on record", () => {
+    expect(drawn.points!.some((p) => p.ts === 11 * DAY)).toBe(false);
+    // Its realized money still counts in the sum.
+    expect(drawn.points!.reduce((sum, p) => sum + p.realized_usdt!, 0)).toBe(80);
+  });
+
   it("tells a day's own money and what it was made on", () => {
-    const [first, , third, now] = drawn.points!.map((p) => p.day!);
+    const [first, third, now] = drawn.points!.map((p) => p.day!);
     expect(first).toEqual({ usdt: -10, base: 1000, whole: true, paid: 0, total: -10 });
     // The close before had no open PnL on record: the realized money alone.
-    expect(third).toEqual({ usdt: 40, base: 3010, whole: false, paid: 2000, total: 80 });
+    expect(third).toEqual({ usdt: 40, base: 2990, whole: false, paid: 2000, total: 80 });
     expect(now).toEqual({ usdt: -60, base: 3080, whole: true, paid: 0, total: 20 });
     expect(shareOf(now!)).toBeCloseTo((-60 / 3080) * 100);
   });
 
   it("replaces the running day, and adds none to an account at rest", () => {
-    expect(withPaidIn(series, row(12, 50), marks)!.points!.map((p) => p.ts / DAY)).toEqual([10, 11, 12]);
+    expect(withPaidIn(series, row(12, 50), marks)!.points!.map((p) => p.ts / DAY)).toEqual([10, 12]);
     const rest = { ...series, points: [point(10, 60, 0), point(12, 100, 0)] };
-    expect(withPaidIn(rest, row(20, 50, 0), marks)!.points).toHaveLength(2);
+    const drawnRest = withPaidIn(rest, row(20, 50, 0), marks)!;
+    expect(drawnRest.points).toHaveLength(2);
+    // 500 more has come in since its last trade, which no step tells yet.
+    const more = row(20, 50, 0);
+    more.account!.balance += 500;
+    expect(withPaidIn(rest, more, marks)!.points!.at(-1)!.return_pct).toBeCloseTo((50 / 3500) * 100);
   });
 
   it("gives the month what it made over what it had", () => {

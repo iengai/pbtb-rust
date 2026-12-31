@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use aws_lambda_events::event::eventbridge::EventBridgeEvent;
@@ -17,6 +18,10 @@ use crate::{AppState, wall_ms};
 use crate::{archive, bybit, fills, hyperliquid, model, open_pnl, paper, s3_writer, trend};
 
 const DAY_MS: i64 = 86_400_000;
+
+/// How long one bot's open PnL at past closes may take, well inside what the
+/// five-minute job gives the whole curve.
+const OPEN_PNL_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub(crate) async fn function_handler(
     event: LambdaEvent<EventBridgeEvent>,
@@ -213,7 +218,13 @@ pub(crate) async fn refresh_curve(
             // A day without it is drawn on realized money alone, so a fault
             // must not cost the bot today's point; the next run asks again.
             if bot.exchange == Exchange::Bybit
-                && let Err(e) = open_pnl::fill(state, bot, &mut bot_state.days, now_ms).await
+                && let Err(e) = tokio::time::timeout(
+                    OPEN_PNL_TIMEOUT,
+                    open_pnl::fill(state, bot, &mut bot_state.days, now_ms),
+                )
+                .await
+                .context("timed out")
+                .flatten()
             {
                 tracing::warn!(bot_id = %bot.id, "working out the open PnL at the closes failed: {e:#}");
             }
