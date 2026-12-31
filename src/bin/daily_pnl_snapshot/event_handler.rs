@@ -215,7 +215,7 @@ pub(crate) async fn refresh_curve(
             let (new_days, new_pre) = model::aggregate(&ledger);
             bot_state.merge(new_days, new_pre);
             reread_flow_days(state, bot, creds, &mut bot_state, horizon_ms, now_ms).await;
-            // A day without it is drawn on realized money alone, so a fault
+            // A day without it is left out of the drawn curve alone, so a fault
             // must not cost the bot today's point; the next run asks again.
             if bot.exchange == Exchange::Bybit
                 && let Err(e) = tokio::time::timeout(

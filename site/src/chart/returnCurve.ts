@@ -43,6 +43,8 @@ export type BotReturnSeries = {
   earlier_accounts?: { points?: DailyPoint[] }[];
   /** Set on a curve drawn over the money put in: the day it counts from, which no window re-bases. */
   paid_since?: number;
+  /** Beside `paid_since`: the money realized on each day, also on one the curve has no point for. */
+  realized_days?: { ts: number; usdt: number }[];
 };
 export type ViewPoint = { ts: number; return_pct: number; realized_usdt?: number; day?: DayMade };
 
@@ -160,6 +162,8 @@ export type ChartWindow =
       since: number | null;
       /** The day the returns count from where that is not the window's first, but the day the present stake began. */
       paidSince: number | null;
+      /** The money realized on each day inside the window, where the series tells it apart from its points. */
+      realizedDays: { ts: number; usdt: number }[] | null;
       stats: WindowStats;
       caption: WindowCaption | null;
       // The coin the money figures are in.
@@ -185,12 +189,12 @@ export function maxDrawdownOf(view: ViewPoint[]): number {
 // A series' daily points, oldest first, led by the account's opening: a point is
 // its day's close, so the balance the first day started from stands a day
 // before it. With it a history of one day has a curve, and the first day's
-// return and money count. An index without its return has no opening to derive.
-export function withOpening(points: DailyPoint[] | undefined): DailyPoint[] {
+// return and money count. Points that begin later than the day they count from, `since`, are led from there. An index without its return has no opening to derive.
+export function withOpening(points: DailyPoint[] | undefined, since = Infinity): DailyPoint[] {
   const days = (points ?? []).slice().sort((a, b) => a.ts - b.ts);
   const first = days[0];
   if (first?.return_pct == null) return days;
-  return [{ ts: first.ts - 86400, index: first.index - first.return_pct, return_pct: 0 }, ...days];
+  return [{ ts: Math.min(first.ts, since) - 86400, index: first.index - first.return_pct, return_pct: 0 }, ...days];
 }
 
 // Each earlier account's curve from `from` on, ending where the next account
@@ -220,7 +224,7 @@ function earlierViews(accounts: { points?: DailyPoint[] }[], from: number, openi
 // point, or at `end` for curves drawn against one another, where a series with
 // fewer than two points inside the window has nothing to show.
 export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): ChartWindow {
-  const all = withOpening(s.points);
+  const all = withOpening(s.points, s.paid_since);
 
   if (all.length < 2) {
     return { kind: "empty", reason: "noData" };
@@ -282,7 +286,8 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   const opened = refunded?.return_pct ? true : win[0] === all[0] && all.length > (s.points ?? []).length;
   const days = opened ? view.length - 1 : view.length;
   const earned = view.slice(1);
-  const pnl = earned.every((p) => p.realized_usdt != null)
+  const realizedDays = s.realized_days?.filter((d) => d.ts > win[0]!.ts && d.ts <= last.ts) ?? null;
+  const pnl = realizedDays ? realizedDays.reduce((sum, d) => sum + d.usdt, 0) : earned.every((p) => p.realized_usdt != null)
     ? earned.reduce((sum, p) => sum + p.realized_usdt!, 0)
     : null;
   const totalPnl = s.total_realized_usdt ?? null;
@@ -304,7 +309,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
   const first = view[0]!.ts;
   const axis = { from: range.days == null ? first : Math.min(first, endTs - range.days * 86400), to: endTs };
   // The first day of data.
-  const start = opened ? view[1]!.ts : first;
+  const start = opened ? (s.paid_since ?? view[1]!.ts) : first;
   // Daily points do not fall on the window's edge: a day and a half is no gap.
   const since = first - axis.from > 1.5 * 86400 ? start : null;
   const sorted = (s.config_switches || []).slice().sort((a, b) => a.ts - b.ts);
@@ -339,6 +344,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     axis,
     since,
     paidSince: s.paid_since ?? null,
+    realizedDays,
     stats: { label, ret: last.return_pct, peak, maxDrawdown, days, pnl, totalPnl },
     caption,
     quote: quoteOf(s.exchange),

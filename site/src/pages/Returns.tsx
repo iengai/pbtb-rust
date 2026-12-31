@@ -66,7 +66,7 @@ function ReturnsPage({ accounts }: { accounts: BotAccount[] }) {
   const data = useDrawnSeries(series.loading ? null : series.data, accounts.find((a) => a.bot_id === id));
   const win = useMemo(() => (data ? selectWindow(data, range) : null), [data, range]);
   const ok = win?.kind === "ok" ? win : null;
-  const days = useMemo(() => (ok ? dailyOf(ok.view) : null), [ok]);
+  const days = useMemo(() => (ok ? dailyOf(ok.view, ok.realizedDays) : null), [ok]);
   const replay = useReplay(ok ? `${id}:${ok.axis.from}:${ok.view.length}` : "");
 
   if (!bot) {
