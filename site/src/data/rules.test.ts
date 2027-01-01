@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { BotOverview, SpikeRules } from "../api/types";
-import { compareRules, peersOf, rulesOf } from "./rules";
+import { checklist, peersOf, rulesOf } from "./rules";
 
 const config = (spike: Record<string, unknown> = {}, over: Partial<SpikeRules> = {}): SpikeRules => ({
   side: "short",
@@ -58,7 +58,7 @@ test("no block that decides a trade is left out", () => {
     symbols: { A: { take_profit: 1 } },
   });
   expect(ids(c)).toEqual([
-    ...["trigger", "watch", "runup", "max_runup.new_a", "squeeze", "squeeze_guard.release.new_b"],
+    ...["trigger", "watch", "runup", "max_runup.new_a", "squeeze", "release", "squeeze_guard.release.new_b"],
     ...["onlyCoins", "notCoins", "universe.min_age_days", "market_gates"],
     ...["scaleOut", "scale_out.new_c", "maxLoss", "size", "ladder.max_legs", "ladder.legs", "A"],
     ...["maxTotal", "maxSymbol", "risk.new_d"],
@@ -66,32 +66,30 @@ test("no block that decides a trade is left out", () => {
   expect(rulesOf(c).find((r) => r.id === "onlyCoins")?.value).toEqual(["A", "B"]);
 });
 
-test("a rule differs when another bot lacks it or sets it otherwise", () => {
-  const plain = rulesOf(config());
-  const floor = rulesOf(config({ min_turnover_14d: 5 }));
-  const differing = (c: ReturnType<typeof compareRules>) => c.rules.filter((r) => r.differs).map((r) => r.rule.id);
+const plain = rulesOf(config());
+const floor = rulesOf(config({ min_turnover_14d: 5 }));
+const unlike = (c: ReturnType<typeof checklist>) => [...c.filters, ...c.settings].filter((l) => l.unlike).map((l) => l.key);
 
-  expect(differing(compareRules(floor, [plain, plain]))).toEqual(["turnover"]);
-  expect(differing(compareRules(floor, [rulesOf(config({ min_turnover_14d: 6 }))]))).toEqual(["turnover"]);
-  expect(differing(compareRules(floor, [floor]))).toEqual([]);
-  expect(differing(compareRules(floor, []))).toEqual([]);
+test("every bot of a group gets the same lines in the same order, ticked where it has the rule", () => {
+  const odd = rulesOf(config({ new_b: 1, max_runup: { days: 1, limit: 1 } }, { exit: { take_profit: 1 } }));
+  const group = [plain, floor, odd];
+  const lists = group.map((own) => checklist(own, group.filter((o) => o !== own)));
+  const keys = (c: ReturnType<typeof checklist>) => [...c.filters.map((l) => l.key), "|", ...c.settings.map((l) => l.key)];
+  expect(keys(lists[1]!)).toEqual(keys(lists[0]!));
+  expect(keys(lists[2]!)).toEqual(keys(lists[0]!));
+  expect(keys(lists[0]!)).toContain("other:new_b");
+  // A filter no bot uses is on the list too.
+  expect(lists.map((c) => c.filters.find((l) => l.key === "oiRise4h")?.rule)).toEqual([null, null, null]);
+  expect(lists.map((c) => c.filters.find((l) => l.key === "turnover")?.rule != null)).toEqual([false, true, false]);
 });
 
-test("a rule is a bot's own where most of the others are unlike it", () => {
-  const plain = rulesOf(config());
-  const floor = rulesOf(config({ min_turnover_14d: 5 }));
-  const own = (c: ReturnType<typeof compareRules>) => c.rules.filter((r) => r.own).map((r) => r.rule.id);
-  expect(own(compareRules(floor, [plain, plain, floor]))).toEqual(["turnover"]);
-  expect(own(compareRules(floor, [plain, floor, floor]))).toEqual([]);
-  expect(own(compareRules(floor, []))).toEqual([]);
-});
-
-test("a rule is missing only where most of the others have it", () => {
-  const plain = rulesOf(config());
-  const floor = rulesOf(config({ min_turnover_14d: 5 }));
-  expect(compareRules(plain, [floor, floor, plain]).missing.map((r) => r.id)).toEqual(["turnover"]);
-  expect(compareRules(plain, [floor, plain]).missing).toEqual([]);
-  expect(compareRules(plain, []).missing).toEqual([]);
+test("a line is marked where most of the others have it otherwise", () => {
+  expect(unlike(checklist(floor, [plain, plain]))).toEqual(["turnover"]);
+  expect(unlike(checklist(floor, [plain, floor]))).toEqual([]);
+  expect(unlike(checklist(plain, [floor, floor, plain]))).toEqual(["turnover"]);
+  expect(unlike(checklist(floor, [rulesOf(config({ min_turnover_14d: 6 }))]))).toEqual(["turnover"]);
+  expect(unlike(checklist(plain, [rulesOf(config({}, { exit: { stop_loss: 3 } }))]))).toEqual(["stop"]);
+  expect(unlike(checklist(floor, []))).toEqual([]);
 });
 
 test("a bot is compared with the switched-on bots of its strategy and side", () => {

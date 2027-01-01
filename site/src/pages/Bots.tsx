@@ -17,7 +17,7 @@ import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { byStatus, statusOf } from "../data/status";
 import { useFleet } from "./BotFleet";
-import { RuleTags } from "./BotRules";
+import { RuleTicks } from "./BotRules";
 import { Freshness, OpenPnl, ReturnFigure, type ReturnOf, useCalmPrices, useReturns } from "./OpenPnl";
 
 type Kind = "all" | "live" | "paper";
@@ -198,7 +198,7 @@ export function Bots() {
                         <div className="hide-sm muted">
                           {runtimeLabel(t.bots.engine, b.runtime, b.config?.engine ?? null)}
                         </div>
-                        <RuleTags bot={b} all={data} />
+                        <RuleTicks bot={b} all={data} />
                       </div>
                     );
                   })}

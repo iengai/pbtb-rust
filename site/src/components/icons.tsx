@@ -51,6 +51,11 @@ export const Chevron = ({ size = 16 }: P) => (
     <path d="M5 7.5l5 5 5-5" />
   </svg>
 );
+export const Check = ({ size = 16 }: P) => (
+  <svg {...stroke(size)}>
+    <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+  </svg>
+);
 export const Cross = ({ size = 16 }: P) => (
   <svg {...stroke(size)}>
     <path d="M5 5l10 10M15 5L5 15" />

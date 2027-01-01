@@ -11,19 +11,20 @@ export type Rule =
   | { id: "circulating"; value: { above: number; diluted: boolean } }
   | { id: "runup"; value: { days: number; limit: number } }
   | { id: "squeeze"; value: SqueezeGuard }
+  | { id: "release"; value: Release }
   | { id: "copyOnly" | "cryptoOnly"; value: true }
   | { id: "scaleOut"; value: { step: number; parts: number; readd: number | null; rest_all: boolean } }
   | { id: "size"; value: { initial: Sizing | null; max_positions: number | null } }
   /** A field the console has no words for, by its name in the config. */
-  | { id: "other"; field: string; value: unknown };
+  | { id: "other"; field: string; filters: boolean; value: unknown };
 
 export type RuleId = Rule["id"];
+export type Release = { min_funding: number; max_wait_hours: number };
 export type Sizing = { balance_fraction?: number; equity_fraction?: number; quote?: number };
 export type SqueezeGuard = {
   max_index_discount: number;
   index: "before_minute" | "snapshot";
   min_oi_rise_30m: number | null;
-  release: { min_funding: number; max_wait_hours: number } | null;
 };
 
 type Block = Record<string, unknown>;
@@ -61,9 +62,9 @@ export function rulesOf(config: SpikeRules): Rule[] {
     // A pause of no time is none; a limit of zero is a limit.
     if (value != null && !(id === "cooldown" && value === 0)) out.push({ id, value });
   };
-  const others = (fields: Block, read: string[], prefix = "") => {
+  const others = (filters: boolean, fields: Block, read: string[], prefix = "") => {
     for (const [field, value] of Object.entries(fields)) {
-      if (!read.includes(field) && !isOff(value)) out.push({ id: "other", field: prefix + field, value });
+      if (!read.includes(field) && !isOff(value)) out.push({ id: "other", field: prefix + field, filters, value });
     }
   };
 
@@ -81,7 +82,7 @@ export function rulesOf(config: SpikeRules): Rule[] {
   const runup = block(spike.max_runup);
   if (runup) {
     out.push({ id: "runup", value: { days: num(runup.days) ?? 0, limit: num(runup.limit) ?? 0 } });
-    others(runup, RUNUP_READ, "max_runup.");
+    others(true, runup, RUNUP_READ, "max_runup.");
   }
   const above = num(spike.min_circulating_ratio);
   if (above != null) out.push({ id: "circulating", value: { above, diluted: spike.circulating === "circ_fd" } });
@@ -95,14 +96,19 @@ export function rulesOf(config: SpikeRules): Rule[] {
         max_index_discount: num(guard.max_index_discount) ?? 0,
         index: guard.index === "snapshot" ? "snapshot" : "before_minute",
         min_oi_rise_30m: num(guard.min_oi_rise_30m),
-        release: release && { min_funding: num(release.min_funding) ?? 0, max_wait_hours: num(release.max_wait_hours) ?? 0 },
       },
     });
-    others(guard, GUARD_READ, "squeeze_guard.");
-    others(release ?? {}, RELEASE_READ, "squeeze_guard.release.");
+    others(true, guard, GUARD_READ, "squeeze_guard.");
+    if (release) {
+      out.push({
+        id: "release",
+        value: { min_funding: num(release.min_funding) ?? 0, max_wait_hours: num(release.max_wait_hours) ?? 0 },
+      });
+      others(true, release, RELEASE_READ, "squeeze_guard.release.");
+    }
   }
   number("oiRise4h", spike.max_oi_rise_240m);
-  others(spike, SPIKE_READ);
+  others(true, spike, SPIKE_READ);
   if (spike.copy_trading_only === true) out.push({ id: "copyOnly", value: true });
   if (spike.crypto_only === true) out.push({ id: "cryptoOnly", value: true });
   const only = names(universe.include);
@@ -110,8 +116,8 @@ export function rulesOf(config: SpikeRules): Rule[] {
   const not = names(universe.exclude);
   if (not?.length) out.push({ id: "notCoins", value: not });
   // The engine takes no minimum age but 0 beside a spike.
-  others({ ...universe, min_age_days: universe.min_age_days || null }, UNIVERSE_READ, "universe.");
-  if (!isOff(config.market_gates)) out.push({ id: "other", field: "market_gates", value: config.market_gates });
+  others(true, { ...universe, min_age_days: universe.min_age_days || null }, UNIVERSE_READ, "universe.");
+  if (!isOff(config.market_gates)) out.push({ id: "other", field: "market_gates", filters: true, value: config.market_gates });
   number("cooldown", spike.loss_cooldown_hours);
 
   number("takeProfit", exit.take_profit);
@@ -121,52 +127,72 @@ export function rulesOf(config: SpikeRules): Rule[] {
       id: "scaleOut",
       value: { step: num(scale.step) ?? 0, parts: num(scale.parts) ?? 0, readd: num(scale.readd), rest_all: scale.rest_all === true },
     });
-    others(scale, SCALE_READ, "scale_out.");
+    others(false, scale, SCALE_READ, "scale_out.");
   }
   number("stop", exit.stop_loss);
   number("hold", exit.max_hold_hours);
-  others(exit, EXIT_READ);
+  others(false, exit, EXIT_READ);
   number("maxLoss", risk.max_symbol_loss);
   out.push({ id: "size", value: { initial: block(ladder.initial), max_positions: num(risk.max_positions) } });
   // One leg is the opening order alone.
   const legs = num(ladder.max_legs);
-  if (legs != null && legs > 1) out.push({ id: "other", field: "ladder.max_legs", value: legs });
-  others(ladder, LADDER_READ, "ladder.");
-  for (const [symbol, value] of Object.entries(config.symbols ?? {})) out.push({ id: "other", field: symbol, value });
+  if (legs != null && legs > 1) out.push({ id: "other", field: "ladder.max_legs", filters: false, value: legs });
+  others(false, ladder, LADDER_READ, "ladder.");
+  for (const [symbol, value] of Object.entries(config.symbols ?? {})) out.push({ id: "other", field: symbol, filters: false, value });
   number("maxTotal", risk.max_total_exposure);
   number("maxSymbol", risk.max_symbol_exposure);
-  others(risk, RISK_READ, "risk.");
+  others(false, risk, RISK_READ, "risk.");
   return out;
 }
 
+// What can keep a jump from being opened, in the order every bot's list has them, in use or not.
+const FILTERS = [
+  ...["change24h", "belowAth", "runup", "circulating", "turnover", "copyOnly", "cryptoOnly"],
+  ...["squeeze", "release", "oiRise4h", "cooldown"],
+] as Exclude<RuleId, "other">[];
+
+// The rest as read from the opening on; `other` is last.
+const SETTINGS: RuleId[] = [
+  ...(["onlyCoins", "notCoins", "trigger", "watch", "size", "takeProfit", "scaleOut"] as const),
+  ...(["stop", "hold", "maxLoss", "maxTotal", "maxSymbol", "other"] as const),
+];
+
+const isFilter = (r: Rule) =>
+  r.id === "other" ? r.filters : FILTERS.includes(r.id) || r.id === "onlyCoins" || r.id === "notCoins";
 const keyOf = (r: Rule) => (r.id === "other" ? `other:${r.field}` : r.id);
 
-export type Compared = {
-  /**
-   * Every rule of the bot: `differs` where another bot has none like it or sets it otherwise, `own` where
-   * most of the others do.
-   */
-  rules: { rule: Rule; differs: boolean; own: boolean }[];
-  /** Rules most of the others have and this one does not, as one of them sets it. */
-  missing: Rule[];
+/** A line of the checklist: `rule` is null where the bot does not use it. */
+export type Line = {
+  key: string;
+  id: RuleId;
+  /** The config's name of it, where `id` is `other`. */
+  field: string | null;
+  rule: Rule | null;
+  /** Most of the others have it otherwise, or only one of the two has it. */
+  unlike: boolean;
 };
 
-/** A bot's rules against those of the others that run the same strategy. */
-export function compareRules(own: Rule[], others: Rule[][]): Compared {
-  const like = (rules: Rule[], r: Rule) => rules.find((o) => keyOf(o) === keyOf(r));
-  const same = (a: Rule, b: Rule | undefined) => b != null && JSON.stringify(a.value) === JSON.stringify(b.value);
-  const missing = new Map<string, Rule>();
-  for (const rule of others.flat()) {
-    const having = others.filter((o) => like(o, rule)).length;
-    if (!like(own, rule) && having * 2 > others.length && !missing.has(keyOf(rule))) missing.set(keyOf(rule), rule);
-  }
-  return {
-    rules: own.map((rule) => {
-      const unlike = others.filter((o) => !same(rule, like(o, rule))).length;
-      return { rule, differs: unlike > 0, own: unlike * 2 > others.length };
-    }),
-    missing: [...missing.values()],
+/**
+ * A bot's rules on the list it shares with the others of its strategy. `filters` names every filter there is,
+ * and `settings` every setting one of them has, so both read the same, line by line, for each of the bots.
+ */
+export function checklist(own: Rule[], others: Rule[][]): { filters: Line[]; settings: Line[] } {
+  const maps = others.map((rules) => new Map(rules.map((r) => [keyOf(r), r])));
+  const mine = new Map(own.map((r) => [keyOf(r), r]));
+  const figures = (r: Rule | undefined) => (r ? JSON.stringify(r.value) : null);
+  const line = (key: string, id: RuleId, field: string | null): Line => {
+    const rule = mine.get(key);
+    const unlike = maps.filter((m) => figures(m.get(key)) !== figures(rule)).length;
+    return { key, id, field, rule: rule ?? null, unlike: unlike * 2 > others.length };
   };
+  // Every bot of the group finds the same rules here, whichever of them is `own`; sorted, in the same order too.
+  const found = new Map([own, ...others].flat().map((r) => [keyOf(r), r]));
+  const rest = (filters: boolean) =>
+    [...found.values()]
+      .filter((r) => isFilter(r) === filters && !(FILTERS as RuleId[]).includes(r.id))
+      .sort((a, b) => SETTINGS.indexOf(a.id) - SETTINGS.indexOf(b.id) || (keyOf(a) < keyOf(b) ? -1 : 1))
+      .map((r) => line(keyOf(r), r.id, r.id === "other" ? r.field : null));
+  return { filters: [...FILTERS.map((id) => line(id, id, null)), ...rest(true)], settings: rest(false) };
 }
 
 /** The bots a bot's rules are read against: the same strategy and side, and not switched off. */
