@@ -25,7 +25,7 @@ function Tick({ on }: { on: boolean }) {
   );
 }
 
-// Under a bot's row: every filter there is, in the same place for each bot, ticked where the bot uses it. Of the
+// Under a bot's row: the filters of its strategy, in the same place for each bot, ticked where the bot uses it. Of the
 // other settings only those unlike most of its siblings'.
 export function RuleTicks({ bot, all }: { bot: Of; all: BotOverview[] | null }) {
   const t = useT().bots.rules;
@@ -135,7 +135,7 @@ function useLineText() {
         case "squeeze":
           return t.short.squeeze(r.value);
         case "release":
-          return name(l);
+          return t.short.release(r.value);
         default:
           return words(r);
       }

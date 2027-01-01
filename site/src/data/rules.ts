@@ -148,17 +148,16 @@ export function rulesOf(config: SpikeRules): Rule[] {
 // What can keep a jump from being opened, in the order every bot's list has them, in use or not.
 const FILTERS = [
   ...["change24h", "belowAth", "runup", "circulating", "turnover", "copyOnly", "cryptoOnly"],
-  ...["squeeze", "release", "oiRise4h", "cooldown"],
+  ...["onlyCoins", "notCoins", "squeeze", "release", "oiRise4h", "cooldown"],
 ] as Exclude<RuleId, "other">[];
 
-// The rest as read from the opening on; `other` is last.
+// The settings as read from the opening on; `other` is last.
 const SETTINGS: RuleId[] = [
-  ...(["onlyCoins", "notCoins", "trigger", "watch", "size", "takeProfit", "scaleOut"] as const),
+  ...(["trigger", "watch", "size", "takeProfit", "scaleOut"] as const),
   ...(["stop", "hold", "maxLoss", "maxTotal", "maxSymbol", "other"] as const),
 ];
 
-const isFilter = (r: Rule) =>
-  r.id === "other" ? r.filters : FILTERS.includes(r.id) || r.id === "onlyCoins" || r.id === "notCoins";
+const isFilter = (r: Rule) => (r.id === "other" ? r.filters : FILTERS.includes(r.id));
 const keyOf = (r: Rule) => (r.id === "other" ? `other:${r.field}` : r.id);
 
 /** A line of the checklist: `rule` is null where the bot does not use it. */
@@ -168,13 +167,14 @@ export type Line = {
   /** The config's name of it, where `id` is `other`. */
   field: string | null;
   rule: Rule | null;
-  /** Most of the others have it otherwise, or only one of the two has it. */
+  /** Most of the others differ from this bot on it: in its figures, or in whether they use it at all. */
   unlike: boolean;
 };
 
 /**
- * A bot's rules on the list it shares with the others of its strategy. `filters` names every filter there is,
- * and `settings` every setting one of them has, so both read the same, line by line, for each of the bots.
+ * A bot's rules on the list it shares with the others of its strategy. `filters` has every one of FILTERS and
+ * any further filter a bot of the group has, `settings` every setting any of them has, so both read the same, line
+ * by line, for each bot that is switched on.
  */
 export function checklist(own: Rule[], others: Rule[][]): { filters: Line[]; settings: Line[] } {
   const maps = others.map((rules) => new Map(rules.map((r) => [keyOf(r), r])));
