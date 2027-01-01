@@ -18,7 +18,8 @@ and from the object, by re-running ``backtest_templates.py``.
 Archiving a template a bot's stored config still names is refused: the bot would
 keep running (nothing resolves a template by name at launch) but its config
 could no longer be re-applied, and the refusal is cheaper than finding out
-later.
+later. So is archiving a template another one was forked from, unless that one
+is archived with it: what the child changes is read off its parent.
 
 Usage::
 
@@ -33,9 +34,10 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from backtest_templates import republish_template_audiences, write_index
+from backtest_templates import republish_template_audiences, sync_templates, write_index
 from template_naming import resolve
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +100,36 @@ def templates_in_use(profile: str | None) -> dict[str, str]:
     return in_use
 
 
+def children(bodies: dict[str, dict]) -> dict[str, list[str]]:
+    """template id -> the templates forked from it, given id -> body.
+
+    >>> fork = {"lab": {"fork": {"parent": "tpl-a", "kind": "variant"}}}
+    >>> children({"tpl-a": {}, "tpl-b": fork, "tpl-c": fork})
+    {'tpl-a': ['tpl-b', 'tpl-c']}
+    """
+    out: dict[str, list[str]] = {}
+    for template, body in bodies.items():
+        parent = ((body.get("lab") or {}).get("fork") or {}).get("parent")
+        if parent:
+            out.setdefault(parent, []).append(template)
+    return out
+
+
+def orphaned(ids: list[str], bodies: dict[str, dict]) -> list[tuple[str, list[str]]]:
+    """Each of `ids` with the children it would leave behind in the catalogue."""
+    family = children(bodies)
+    left = [(i, [c for c in family.get(i, []) if c not in ids]) for i in ids]
+    return [(i, kids) for i, kids in left if kids]
+
+
+def catalogue(profile: str | None) -> dict[str, dict]:
+    """Every template under ``predefined/``, id -> body."""
+    with tempfile.TemporaryDirectory() as scratch:
+        sync_templates(Path(scratch), profile)
+        return {path.stem: json.loads(path.read_text(encoding="utf-8"))
+                for path in Path(scratch).glob("*.json")}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -118,6 +150,12 @@ def main() -> int:
         if blocked:
             for template, bot in blocked:
                 print(f"error: {template} is the stored config of {bot!r}", file=sys.stderr)
+            return 1
+        left = orphaned(ids, catalogue(args.profile))
+        if left:
+            for template, kids in left:
+                print(f"error: {template} is the parent of {', '.join(kids)}; archive those first",
+                      file=sys.stderr)
             return 1
 
     for template in ids:

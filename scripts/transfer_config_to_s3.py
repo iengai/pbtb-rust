@@ -86,7 +86,9 @@ from pathlib import Path
 
 import stress_gate
 from backtest_templates import params_sha
-from template_naming import FACETS, PROFILES, UNIVERSES, base_titles, engine_of, new_id, style_of
+from template_naming import (
+    FACETS, PROFILES, UNIVERSES, base_titles, engine_of, new_id, service_lab, style_of,
+)
 
 DEFAULT_BUCKET = "scalable-cluster-dev-bot-configs"
 DEFAULT_PREFIX = "predefined/"
@@ -239,6 +241,11 @@ def main() -> int:
     if args.lab:
         with open(args.lab, "r", encoding="utf-8") as fh:
             lab = json.load(fh)
+        if isinstance(lab, dict):
+            kept = existing.get("lab") or {}
+            lab = {**lab, **service_lab(kept)}
+            if kept.get("notes"):
+                lab.setdefault("notes", kept["notes"])
 
     try:
         flags = {"universe": args.universe, "capital_usdt": args.capital,

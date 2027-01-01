@@ -162,7 +162,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
     let set_template_audience_usecase = Arc::new(SetTemplateAudienceUseCase::new(
         templates.clone(),
         clock.clone(),
-        template_audience_publisher,
+        template_audience_publisher.clone(),
     ));
     let showcase_usecase = Arc::new(BotShowcaseUseCase::new(
         bots.clone(),
@@ -216,7 +216,7 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         delete_bot_usecase: Arc::new(DeleteBotUseCase::new(bots.clone(), api_keys)),
         list_templates_usecase: Arc::new(ListTemplatesUseCase::new(templates.clone())),
         apply_template_usecase: Arc::new(ApplyTemplateUseCase::new(
-            templates,
+            templates.clone(),
             bots.clone(),
             bot_configs.clone(),
             config_switches,
@@ -240,6 +240,20 @@ async fn wire(configs: &Configs) -> anyhow::Result<api::Deps> {
         stop_bot_usecase,
         restart_bot_usecase,
         get_template_usecase,
+        fork_template_usecase: Arc::new(ForkTemplateUseCase::new(templates.clone(), clock.clone())),
+        set_template_labels_usecase: Arc::new(SetTemplateLabelsUseCase::new(
+            templates.clone(),
+            clock.clone(),
+            template_audience_publisher,
+        )),
+        set_template_parent_usecase: Arc::new(SetTemplateParentUseCase::new(
+            templates.clone(),
+            clock.clone(),
+        )),
+        promote_template_usecase: Arc::new(PromoteTemplateUseCase::new(
+            templates.clone(),
+            clock.clone(),
+        )),
         get_bot_returns_usecase,
         get_paper_fills_usecase: Arc::new(GetPaperFillsUseCase::new(bots.clone(), paper_fills)),
         list_identities_usecase,

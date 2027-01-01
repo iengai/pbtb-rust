@@ -37,7 +37,7 @@ so a template can still be found in the lab's NOTES.md and STRATEGIES.md.
 
 Each run also re-derives what the config and the lineage decide (``style``,
 ``engine``, ``generation``, the sides in ``strategies``) and recomposes every
-title from the naming properties across the templates listed together, so a
+title but a fork's from the naming properties across the templates listed together, so a
 suffix appears or goes
 as templates are added and archived. Each bot's stored config, which copied
 its template's titles and properties when it was applied, is restamped onto
@@ -70,7 +70,9 @@ from backtest_templates import (
     params_sha, position_class, republish_template_audiences, trading_sha, write_index, write_json,
 )
 from rename_predefined import ARCHIVED_PREFIX, BUCKET, CATALOG, PREFIX, TABLE, aws, body_bytes
-from template_naming import FACETS, IDS, engine_of, resolve, style_of, titles, traded_sides
+from template_naming import (
+    FACETS, IDS, engine_of, resolve, service_lab, style_of, titles, traded_sides,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SITE_DIR = REPO_ROOT / "site" / "templates"
@@ -269,6 +271,7 @@ def annotate(raw: dict, readable: str) -> dict:
         "notes": notes or None,
         # The transfer's cold-start run, which a frozen lineage does not carry.
         "stress": previous.get("stress"),
+        **service_lab(previous),
     }
 
     meta["style"] = style_of(raw)
@@ -295,7 +298,10 @@ def ordered(meta: dict) -> dict:
 def curate(group: dict[str, dict]) -> dict[str, dict]:
     """id -> the annotated body, for templates listed together."""
     out = {tid: annotate(raw, readable_of(raw, tid)) for tid, raw in group.items()}
-    for tid, (title, title_zh) in titles({t: b["pbtb"] for t, b in out.items()}).items():
+    # A fork carries its parent's properties and would take its title, and both
+    # an id suffix; what it is called is set through the service.
+    composed = {t: b["pbtb"] for t, b in out.items() if "fork" not in b[LAB_KEY]}
+    for tid, (title, title_zh) in titles(composed).items():
         out[tid]["pbtb"]["title"] = title
         out[tid]["pbtb"]["title_zh"] = title_zh
     for body in out.values():

@@ -89,14 +89,22 @@ impl ListTemplatesUseCase {
     }
 }
 
-pub(crate) async fn listings(
+/// Every template of the catalogue, whole.
+pub(crate) async fn catalogue(
     templates: &dyn ConfigTemplateRepository,
-    role: Role,
-) -> Result<Vec<TemplateListing>, DomainError> {
+) -> Result<Vec<ConfigTemplate>, DomainError> {
     let mut catalogue = Vec::new();
     for name in templates.list().await? {
         catalogue.push(templates.get(&name).await?);
     }
+    Ok(catalogue)
+}
+
+pub(crate) async fn listings(
+    templates: &dyn ConfigTemplateRepository,
+    role: Role,
+) -> Result<Vec<TemplateListing>, DomainError> {
+    let catalogue = catalogue(templates).await?;
     let mut listings = Vec::new();
     for template in &catalogue {
         let name = template.name.clone();
@@ -171,6 +179,9 @@ mod tests {
         }
         async fn exists(&self, name: &str) -> Result<bool, DomainError> {
             Ok(self.0.iter().any(|t| t.name == name))
+        }
+        async fn is_taken(&self, name: &str) -> Result<bool, DomainError> {
+            self.exists(name).await
         }
         async fn save(&self, _template: &ConfigTemplate) -> Result<Option<String>, DomainError> {
             unreachable!("listing never writes")

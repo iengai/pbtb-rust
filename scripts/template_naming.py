@@ -113,6 +113,21 @@ def suffix(tid: str) -> str:
     return tid.removeprefix(ID_PREFIX)[:4].upper()
 
 
+# What the service keeps in `lab` beside the strategy lab's record: the operator's
+# name for the template and the template it was forked from.
+LAB_SERVICE = ("label", "fork")
+
+
+def service_lab(lab: dict | None) -> dict:
+    """The part of a `lab` block the service writes, which a script that
+    rewrites the block hands back.
+
+    >>> service_lab({"label": "L", "run": "r", "fork": {"parent": "tpl-x"}})
+    {'label': 'L', 'fork': {'parent': 'tpl-x'}}
+    """
+    return {k: lab[k] for k in LAB_SERVICE if k in lab} if lab else {}
+
+
 def new_id() -> str:
     return ID_PREFIX + "".join(secrets.choice(ALPHABET) for _ in range(8))
 

@@ -110,6 +110,10 @@ impl ConfigTemplateRepository for InMemoryTemplates {
         Ok(self.templates.lock().unwrap().contains_key(template_name))
     }
 
+    async fn is_taken(&self, name: &str) -> Result<bool, DomainError> {
+        self.exists(name).await
+    }
+
     async fn save(&self, template: &ConfigTemplate) -> Result<Option<String>, DomainError> {
         self.add(template.clone());
         Ok(None)

@@ -141,12 +141,21 @@ was taken over. Do not edit a template's trading content once a template is
 forked from it or a bot runs it: make the change as a new template with a `fork`.
 A parent edited anyway is flagged by its fingerprint.
 
+The service makes and keeps these records: `POST /api/v1/templates/{id}/fork`,
+`PUT …/labels`, `PUT …/parent` and `POST …/promote` ([web-api.md](web-api.md)), or the MCP
+tools of the same names. A fork gets a new id, is for the operator alone until it
+is published, copies the parent's `pbtb` and starts an empty `lab`: the parent's
+tuning record and `stress` run are not the child's. A promoted experiment whose
+parent is the main line's last version becomes the next version itself;
+otherwise its change is made to that version in a new template.
+
 `GET /templates` and the MCP `list_templates` hand `label`, `notes` and `fork` to the
 operator's account alone; no other product surface reads `lab`, and `BotConfig::from_template` leaves it out of a bot's
 copy, so the MCP `get_bot_config` tool never returns it. Write it with
 `transfer_config_to_s3.py --lab <file.json>`, which replaces the block, the
 `stress` run with it, so the gate runs again; `scripts/annotate_templates.py`
-holds the catalogue's lineage and re-applies it.
+holds the catalogue's lineage and re-applies it. Both keep `label` and `fork`, and the transfer the
+`notes` where the file has none.
 
 Everything outside `pbtb` and `lab` — `live`, `bot`, `approved_coins`,
 `coin_overrides`, `optimize`, `backtest`, `analysis`, `logging`,
@@ -187,8 +196,10 @@ title nor a property carries a claim about what the template returns.
 before (`bybit-mix10-1000u-balanced-v8`, and the optimizer-run names before
 those), and resolves an old name a stored config or history row still quotes.
 `scripts/annotate_templates.py --apply` re-derives the properties and the
-sides in `strategies`, and recomposes every title; run it after adding,
-retiring or archiving a template.
+sides in `strategies`, and recomposes every title but a fork's, which the service
+sets; a title set through the service on any other template whose properties
+compose one lasts until then. Run it after adding, retiring or archiving a
+template.
 
 Run it:
 
@@ -247,7 +258,7 @@ The copy is the Bybit template's strategy with one `backtest` block changed:
 Hyperliquid's candles (`caches/ohlcv_hl`, the lab's 1-hour candles written as
 1-minute rows), `candle_interval_minutes` 60, over the days every coin has
 less a 30-day warm-up. Fees stay the Bybit template's, above both exchanges'
-base tiers. `lab` is the Bybit template's plus `copied_from`. The transfer's
+base tiers. `lab` is the Bybit template's plus `copied_from`, without `label` and `fork`. The transfer's
 `params_sha` refusal counts templates of the copy's own exchange only.
 
 The site shows the copy's own backtest, at 1 hour, and its page says so: a
@@ -295,7 +306,7 @@ listing, the operator's included, content and history intact — deletes its
 backtest artifact and rebuilds the site index; `--restore` puts it back. It
 refuses to archive a template a bot's stored config names on either side,
 resolving the old names those configs still carry through the rename catalogue
-first. Only drawdowns measured over the **same backtest window** may be
+first, or one that another template in the catalogue was forked from. Only drawdowns measured over the **same backtest window** may be
 compared: a run that stops at 2025-04-30 never met the 2025-10-10 crash.
 Then re-run `annotate_templates.py --apply`: a title suffix the archived
 template forced on a sibling is dropped.

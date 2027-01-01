@@ -171,6 +171,9 @@ mod tests {
         async fn exists(&self, name: &str) -> Result<bool, DomainError> {
             Ok(name == self.0.name)
         }
+        async fn is_taken(&self, name: &str) -> Result<bool, DomainError> {
+            self.exists(name).await
+        }
         async fn save(&self, _template: &ConfigTemplate) -> Result<Option<String>, DomainError> {
             unreachable!("applying never writes the template")
         }

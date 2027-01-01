@@ -8,12 +8,14 @@ use std::str::FromStr;
 use futures_util::stream::{self, StreamExt};
 use http::StatusCode;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{ApiError, ApiResult, Deps, READ, WRITE, require, respond};
 use crate::domain::bot::Bot;
-use crate::domain::configtemplate::Audience;
+use crate::domain::configlineage::ForkKind;
+use crate::domain::configtemplate::{Audience, TemplateTexts};
 use crate::domain::engine::Runtime;
+use crate::domain::error::DomainError;
 use crate::domain::exchange::Exchange;
 use crate::domain::identity::{LINK_TICKET_TTL, PROVIDER_TELEGRAM};
 use crate::domain::kline::{KlineInterval, KlineQuery, MAX_KLINES};
@@ -21,9 +23,10 @@ use crate::domain::user::Role;
 use crate::interface::describe;
 use crate::interface::mcp::auth::Principal;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, LiveBotRequest, LiveFillsOutcome, LiveTarget, PaperAccountOutcome,
-    PaperFillsOutcome, PromoteOutcome, RestartOutcome, SetAudienceOutcome, SetLeaderUrlOutcome,
-    SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome, StopOutcome,
+    AddOutcome, DeleteOutcome, ForkRequest, LiveBotRequest, LiveFillsOutcome, LiveTarget,
+    PaperAccountOutcome, PaperFillsOutcome, PromoteOutcome, RestartOutcome, SetAudienceOutcome,
+    SetLeaderUrlOutcome, SetRuntimeOutcome, SetShowcaseOutcome, StartOutcome, StopOutcome,
+    TemplateLineage,
 };
 
 pub(super) struct Handlers<'a> {
@@ -108,6 +111,50 @@ pub(super) struct LeaderBody {
 pub(super) struct AudienceBody {
     /// `everyone` publishes the template, `operator` retires it.
     pub audience: String,
+}
+
+/// The texts of a template to write; one left out, or `null`, stays as it is.
+/// A blank `label` or `notes` removes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LabelsBody {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub title_zh: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ForkBody {
+    /// `variant`, an experiment, or `next`, the main line's next version.
+    pub kind: ForkKind,
+    /// A JSON Merge Patch (RFC 7386) of the parent's config.
+    pub patch: Map<String, Value>,
+    pub label: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// The parent's titles when left out.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub title_zh: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParentBody {
+    /// The parent's id; `null` takes the record away. The key is required, so
+    /// that an empty body does not take it away by omission.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub parent: Option<String>,
+    /// Required with a parent.
+    #[serde(default)]
+    pub kind: Option<ForkKind>,
 }
 
 #[derive(Deserialize)]
@@ -1062,6 +1109,96 @@ impl Handlers<'_> {
             body["status"].as_str().unwrap_or("unknown"),
         );
         Self::ok(body)
+    }
+
+    /// Make a new template from this one and a change to it, for the operator's
+    /// account alone until it is published.
+    pub async fn fork_template(&self, name: &str, body: ForkBody) -> ApiResult {
+        require(self.principal, WRITE)?;
+        let request = ForkRequest {
+            kind: body.kind,
+            patch: body.patch,
+            texts: TemplateTexts {
+                label: Some(body.label),
+                notes: body.notes,
+                title: body.title,
+                title_zh: body.title_zh,
+            },
+        };
+        let usecase = &self.deps.mcp.fork_template_usecase;
+        let outcome = usecase.execute(self.role(), name, &request).await;
+        let made = self.template_written("fork_template", "forking the template", name, outcome)?;
+        Ok(respond(StatusCode::CREATED, describe::lineage(&made, true)))
+    }
+
+    /// Rewrite what a template is called; its strategy is written back as read.
+    pub async fn set_template_labels(&self, name: &str, body: LabelsBody) -> ApiResult {
+        require(self.principal, WRITE)?;
+        let texts = TemplateTexts {
+            label: body.label,
+            notes: body.notes,
+            title: body.title,
+            title_zh: body.title_zh,
+        };
+        let usecase = &self.deps.mcp.set_template_labels_usecase;
+        let outcome = usecase.execute(self.role(), name, &texts).await;
+        let now =
+            self.template_written("set_template_labels", "naming the template", name, outcome)?;
+        Self::ok(describe::texts(&now))
+    }
+
+    /// Record which template this one was made from, or take the record away.
+    pub async fn set_template_parent(&self, name: &str, body: ParentBody) -> ApiResult {
+        require(self.principal, WRITE)?;
+        let parent = match (&body.parent, body.kind) {
+            (None, _) => None,
+            (Some(parent), Some(kind)) => Some((parent.as_str(), kind)),
+            (Some(_), None) => {
+                return Err(ApiError::BadRequest(
+                    "kind must be `variant` or `next`".into(),
+                ));
+            }
+        };
+        let usecase = &self.deps.mcp.set_template_parent_usecase;
+        let outcome = usecase.execute(self.role(), name, parent).await;
+        let now = self.template_written(
+            "set_template_parent",
+            "setting the template's parent",
+            name,
+            outcome,
+        )?;
+        Self::ok(describe::lineage(&now, true))
+    }
+
+    /// Take an experiment's change into the main line. Answers with the
+    /// template that is the main line's last version now. No bot moves.
+    pub async fn promote_template(&self, name: &str) -> ApiResult {
+        require(self.principal, WRITE)?;
+        let usecase = &self.deps.mcp.promote_template_usecase;
+        let outcome = usecase.execute(self.role(), name).await;
+        let now: TemplateLineage =
+            self.template_written("promote_template", "promoting the template", name, outcome)?;
+        Self::ok(describe::lineage(&now, true))
+    }
+
+    /// Audit a write to a template and unwrap what it answers with: a 404 for
+    /// a name the catalogue does not have.
+    fn template_written<T>(
+        &self,
+        route: &str,
+        action: &str,
+        name: &str,
+        outcome: Result<Option<T>, DomainError>,
+    ) -> Result<T, ApiError> {
+        let status = match &outcome {
+            Ok(Some(_)) => "written",
+            Ok(None) => "not_found",
+            Err(_) => "error",
+        };
+        self.audit_template(route, name, status);
+        outcome
+            .map_err(|e| ApiError::from_domain(action, e))?
+            .ok_or(ApiError::NotFound)
     }
 
     // ---------------------------------------------------------------- backtests

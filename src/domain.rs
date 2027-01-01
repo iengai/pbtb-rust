@@ -23,6 +23,7 @@ pub mod secret;
 pub mod showcase;
 pub mod templateaudience;
 pub mod templatebacktest;
+pub mod templatefamily;
 pub mod ticker;
 pub mod user;
 

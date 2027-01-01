@@ -28,8 +28,10 @@ their absence against the tool registry rather than trusting review:
   position parameters in one call. Only named, validated fields are exposed
   (`set_strategy_side`, `apply_template`, `set_bot_runtime`). The risk level is
   not among them: it comes from the template ([web-api.md](web-api.md#routes)).
+  `fork_template` takes a config patch, and makes a new template of it: no bot
+  holds the result until `apply_template`.
 
-Every write is logged with principal, tool, bot id and outcome.
+Every write is logged with principal, tool, bot or template id and outcome.
 
 The browser console's REST surface (`/api/v1`, [web-api.md](web-api.md)) shares
 this function, this bearer check and these use cases, and the two cover the same
@@ -62,6 +64,7 @@ is key entry (`POST /bots`, `POST /bots/{id}/go-live`), signup, the alerts (`GET
 | `set_bot_runtime` | `bots:write` | `py` (passivbot) or `rs` (pb-runner) |
 | `add_paper_bot` | `bots:write` | a Bybit paper bot from `{name, starting_balance_usdt}` (above 0, at most 1,000,000): `added` / `already_exists` (an existing bot of that name is left as it is), with the bot's `exchange` and `paper` (false when the name belongs to a bot with real keys); stopped, no config until a template is applied |
 | `delete_bot` | `bots:write` | destructive; `confirm` must equal `bot_id` |
+| `fork_template`, `set_template_labels`, `set_template_parent`, `promote_template` | `bots:write` | the REST routes `fork`, `labels`, `parent`, `promote` ([web-api.md](web-api.md#routes)), for the operator's account alone; what a template changes of its parent comes as `change_count`, and as `changes` only with the `config:read` scope too; a refused `promote_template` names the path of a clash, never a value |
 
 Config changes take effect on a bot's next start or restart. A running task
 keeps the config and the binary it started with; `restart_bot` is how a change
@@ -126,7 +129,7 @@ document could mint one for any subject.
 Scopes come from the token's `scope` claim, and only the three this server
 defines survive it: `bots:read`, `bots:write`, and `config:read` for a
 trading config's parameters: the one tool that hands over a full one, and what a
-template changes of its parent in the operator's `list_templates`. A token that asked for nothing gets
+template changes of its parent in the operator's `list_templates` and template writes. A token that asked for nothing gets
 nothing and is refused by the first tool it reaches. A floor of read access
 would make the claim decorative: this surface lists every bot in the tenant.
 

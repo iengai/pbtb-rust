@@ -7,18 +7,20 @@ use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabiliti
 use rmcp::{tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::Deps;
 use super::auth::{Authenticator, Principal, SCOPE_CONFIG_READ, SCOPE_READ, SCOPE_WRITE};
 use crate::domain::bot::Bot;
+use crate::domain::configlineage::ForkKind;
+use crate::domain::configtemplate::TemplateTexts;
 use crate::domain::engine::Runtime;
 use crate::domain::error::DomainError;
 use crate::domain::identity::{LINK_TICKET_TTL, PROVIDER_TELEGRAM};
 use crate::interface::describe;
 use crate::interface::redaction::redact;
 use crate::usecase::{
-    AddOutcome, DeleteOutcome, PaperAccountOutcome, PaperFillsOutcome, RestartOutcome,
+    AddOutcome, DeleteOutcome, ForkRequest, PaperAccountOutcome, PaperFillsOutcome, RestartOutcome,
     SetRuntimeOutcome, StartOutcome, StopOutcome,
 };
 use std::str::FromStr;
@@ -78,6 +80,86 @@ pub struct DeleteArgs {
     pub confirm: String,
 }
 
+/// How a template stands to the one it is made from.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KindArg {
+    /// An experiment that changes one variable of its parent.
+    Variant,
+    /// The next version of the main line.
+    Next,
+}
+
+impl From<KindArg> for ForkKind {
+    fn from(kind: KindArg) -> Self {
+        match kind {
+            KindArg::Variant => Self::Variant,
+            KindArg::Next => Self::Next,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForkTemplateArgs {
+    /// The template to fork, a name from `list_templates`.
+    pub template_name: String,
+    pub kind: KindArg,
+    /// A JSON Merge Patch (RFC 7386) of the parent's config: only the keys that
+    /// change, nested as in the config; `null` removes a key, an array is
+    /// replaced whole. It may not write `pbtb`, `lab` or the live user.
+    pub patch: Map<String, Value>,
+    /// The operator's own name for the new template.
+    pub label: String,
+    /// The operator's notes: why the experiment is run.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// The public titles, the parent's when left out. They name no filter and
+    /// no threshold.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub title_zh: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateLabelsArgs {
+    /// A template name from `list_templates`.
+    pub template_name: String,
+    /// The operator's own name for it. Any text left out stays as it is; a
+    /// blank `label` or `notes` removes it.
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// The public titles. They name no filter and no threshold.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub title_zh: Option<String>,
+}
+
+/// The template a template was made from.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParentArg {
+    /// A template name from `list_templates`.
+    pub template_name: String,
+    pub kind: KindArg,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateParentArgs {
+    /// A template name from `list_templates`.
+    pub template_name: String,
+    /// `null` takes the record of a parent away.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(required)]
+    pub parent: Option<ParentArg>,
+}
+
 /// What a client is told the server is for, ahead of any tool call. It names the
 /// two boundaries a caller would otherwise discover by hitting them: there is no
 /// way to reach another tenant, and keys are not entered here.
@@ -135,6 +217,31 @@ impl BotTools {
         )]))
     }
 
+    /// Audit a write to a template and unwrap what it answers with.
+    fn template_written<T>(
+        principal: &Principal,
+        tool: &str,
+        action: &str,
+        template: &str,
+        outcome: Result<Option<T>, DomainError>,
+    ) -> Result<T, McpError> {
+        let status = match &outcome {
+            Ok(Some(_)) => "written",
+            Ok(None) => "not_found",
+            Err(_) => "error",
+        };
+        tracing::info!(
+            principal = %principal.user_id,
+            tool,
+            template,
+            outcome = status,
+            "mcp write"
+        );
+        outcome
+            .map_err(|e| failed(action, e))?
+            .ok_or_else(|| no_template(template))
+    }
+
     /// The caller's bot by id. Looked up within the tenant, so a bot that
     /// exists under another one answers exactly like a bot that does not exist.
     async fn find_bot(&self, user_id: &str, bot_id: &str) -> Result<Bot, McpError> {
@@ -155,6 +262,10 @@ impl BotTools {
 /// than in a chat, not better.
 fn failed(action: &str, err: DomainError) -> McpError {
     McpError::internal_error(redact(action, &err), None)
+}
+
+fn no_template(name: &str) -> McpError {
+    McpError::resource_not_found(format!("no template {name:?}"), None)
 }
 
 #[tool_router(vis = "pub")]
@@ -454,10 +565,126 @@ impl BotTools {
             .execute(principal.role, &args.template_name)
             .await
             .map_err(|e| failed("reading the template", e))?
-            .ok_or_else(|| {
-                McpError::resource_not_found(format!("no template {:?}", args.template_name), None)
-            })?;
+            .ok_or_else(|| no_template(&args.template_name))?;
         Self::ok(describe::template(&preview))
+    }
+
+    /// Make a new template from an existing one and a change to it. For the
+    /// operator's account alone, and so is the new template until it is
+    /// published. The parent and every bot on it stay as they are. What was
+    /// changed is listed only with the `config:read` scope, else counted.
+    #[tool]
+    pub async fn fork_template(
+        &self,
+        Parameters(args): Parameters<ForkTemplateArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let principal = self.principal(SCOPE_WRITE)?;
+        let request = ForkRequest {
+            kind: args.kind.into(),
+            patch: args.patch,
+            texts: TemplateTexts {
+                label: Some(args.label),
+                notes: args.notes,
+                title: args.title,
+                title_zh: args.title_zh,
+            },
+        };
+        let outcome = self
+            .deps
+            .fork_template_usecase
+            .execute(principal.role, &args.template_name, &request)
+            .await;
+        let made = Self::template_written(
+            &principal,
+            "fork_template",
+            "forking the template",
+            &args.template_name,
+            outcome,
+        )?;
+        Self::ok(describe::lineage(&made, principal.has(SCOPE_CONFIG_READ)))
+    }
+
+    /// Rewrite what a template is called: the operator's name and notes, the
+    /// public titles. For the operator's account alone; the strategy is not
+    /// touched.
+    #[tool]
+    pub async fn set_template_labels(
+        &self,
+        Parameters(args): Parameters<TemplateLabelsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let principal = self.principal(SCOPE_WRITE)?;
+        let texts = TemplateTexts {
+            label: args.label,
+            notes: args.notes,
+            title: args.title,
+            title_zh: args.title_zh,
+        };
+        let outcome = self
+            .deps
+            .set_template_labels_usecase
+            .execute(principal.role, &args.template_name, &texts)
+            .await;
+        let now = Self::template_written(
+            &principal,
+            "set_template_labels",
+            "naming the template",
+            &args.template_name,
+            outcome,
+        )?;
+        Self::ok(describe::texts(&now))
+    }
+
+    /// Record which template a template was made from, for one made without the
+    /// record, or take the record away. For the operator's account alone; the
+    /// strategy is not touched. Check what the answer says it changes.
+    #[tool]
+    pub async fn set_template_parent(
+        &self,
+        Parameters(args): Parameters<TemplateParentArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let principal = self.principal(SCOPE_WRITE)?;
+        let parent = args
+            .parent
+            .as_ref()
+            .map(|p| (p.template_name.as_str(), p.kind.into()));
+        let outcome = self
+            .deps
+            .set_template_parent_usecase
+            .execute(principal.role, &args.template_name, parent)
+            .await;
+        let now = Self::template_written(
+            &principal,
+            "set_template_parent",
+            "setting the template's parent",
+            &args.template_name,
+            outcome,
+        )?;
+        Self::ok(describe::lineage(&now, principal.has(SCOPE_CONFIG_READ)))
+    }
+
+    /// Take an experiment's change into the main line: the experiment becomes
+    /// the next version, or, where the main line has moved on since, a new
+    /// template makes the same change to its last version. Answers with that
+    /// template. For the operator's account alone; no bot is moved onto it.
+    #[tool]
+    pub async fn promote_template(
+        &self,
+        Parameters(args): Parameters<TemplateRef>,
+    ) -> Result<CallToolResult, McpError> {
+        let principal = self.principal(SCOPE_WRITE)?;
+        let outcome = self
+            .deps
+            .promote_template_usecase
+            .execute(principal.role, &args.template_name)
+            .await;
+        let now = Self::template_written(
+            &principal,
+            "promote_template",
+            "promoting the template",
+            &args.template_name,
+            outcome,
+        )?;
+        Self::ok(describe::lineage(&now, principal.has(SCOPE_CONFIG_READ)))
     }
 
     /// Mint a one-time link that binds a Telegram account to the caller's own

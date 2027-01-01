@@ -7,7 +7,7 @@
 //! make it worth running, and a caller who can read them can run it anywhere.
 //! [`spike_rules`] and a template's `changes` are the exception, both for the
 //! operator's account alone: the REST adapter adds the first to the operator's
-//! own bots, and [`listing`] carries both on a template.
+//! own bots, [`listing`] carries both on a template, and [`lineage`] the second.
 
 use serde_json::{Value, json};
 
@@ -16,11 +16,13 @@ use crate::domain::bot::Bot;
 use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
 use crate::domain::configlineage::Change;
 use crate::domain::configswitch::{StartKind, TotalsStart};
-use crate::domain::configtemplate::Audience;
+use crate::domain::configtemplate::{Audience, TemplateTexts};
 use crate::domain::livefill::LiveHistory;
 use crate::domain::markettrend::DAY_SECS;
 use crate::domain::paperfill::{PaperAccount, PaperFill, PaperTotals};
-use crate::usecase::{BotAccount, TaskImage, TemplateInternal, TemplateListing, TemplatePreview};
+use crate::usecase::{
+    BotAccount, TaskImage, TemplateInternal, TemplateLineage, TemplateListing, TemplatePreview,
+};
 
 /// An alert: `kind`, the `id` to confirm it with, and what the console words it
 /// from. Every time is in Unix seconds; a day is its first second, UTC.
@@ -205,6 +207,32 @@ fn internal(internal: &TemplateInternal, parameters: bool) -> Value {
         body["rules"] = internal.spike_strategy.as_ref().map(spike_rules).into();
     }
     body
+}
+
+/// What a write to a template's record answers: where the template stands now.
+/// What it changes of its parent is strategy parameters, and so only counted
+/// for a caller who may not read `parameters`.
+pub(crate) fn lineage(lineage: &TemplateLineage, parameters: bool) -> Value {
+    let mut body = json!({
+        "name": lineage.name,
+        "fork": lineage.fork,
+        "fingerprint": lineage.fingerprint,
+        "change_count": lineage.changes.len(),
+    });
+    if parameters {
+        body["changes"] = lineage.changes.iter().map(change).collect();
+    }
+    body
+}
+
+/// What a template is called, on the operator's surfaces.
+pub(crate) fn texts(texts: &TemplateTexts) -> Value {
+    json!({
+        "label": texts.label,
+        "notes": texts.notes,
+        "title": texts.title,
+        "title_zh": texts.title_zh,
+    })
 }
 
 /// A side of a change that is not there has no key, so that a value of `null`

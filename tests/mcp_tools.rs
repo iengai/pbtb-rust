@@ -410,6 +410,71 @@ async fn no_read_only_tool_hands_a_config_to_a_caller_without_config_read() {
     }
 }
 
+/// A token that may write but not read a config, for an account of `0`.
+struct WriteOnly(Role);
+
+impl Authenticator for WriteOnly {
+    fn authenticate(&self) -> Option<Principal> {
+        Some(Principal {
+            role: self.0,
+            scopes: HashSet::from([SCOPE_WRITE.to_string()]),
+            ..BotsOnly.authenticate()?
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_templates_family_is_kept_by_the_operator_and_its_changes_need_the_config_scope() {
+    let h = harness!();
+    h.templates.add(a_template("main"));
+    let fork = |spacing: f64| {
+        json!({
+            "template_name": "main",
+            "kind": "variant",
+            "label": "x",
+            "patch": { "bot": { "long": { "entry_grid_spacing_pct": spacing } } },
+        })
+    };
+
+    let full = h.mcp_tools(operator());
+    let made = payload(full.fork_template(params(fork(0.05))).await.expect("fork"));
+    assert_eq!(made["change_count"], json!(1));
+    assert_eq!(
+        made["changes"],
+        json!([{ "path": "bot.long.entry_grid_spacing_pct", "from": 0.06, "to": 0.05 }])
+    );
+
+    let narrow = h.mcp_tools(Arc::new(WriteOnly(Role::Operator)));
+    let made = payload(
+        narrow
+            .fork_template(params(fork(0.04)))
+            .await
+            .expect("fork"),
+    );
+    assert_eq!(made["change_count"], json!(1));
+    let name = made["name"].clone();
+    let parent = json!({
+        "template_name": name,
+        "parent": { "template_name": "main", "kind": "variant" },
+    });
+    let named = narrow.set_template_parent(params(parent)).await;
+    let named = payload(named.expect("parent"));
+    let labels = json!({ "template_name": name, "label": "y" });
+    let labelled = narrow.set_template_labels(params(labels)).await;
+    let promote = json!({ "template_name": name });
+    let promoted = narrow.promote_template(params(promote)).await;
+    let promoted = payload(promoted.expect("promote"));
+    assert_eq!(promoted["fork"]["kind"], json!("next"));
+    for answer in [made, named, payload(labelled.expect("labels")), promoted] {
+        assert!(!answer.to_string().contains("grid_spacing"), "{answer}");
+    }
+
+    let member = h.mcp_tools(Arc::new(WriteOnly(Role::Member)));
+    let refused = member.fork_template(params(fork(0.03))).await;
+    let refused = refused.expect_err("the operator's");
+    assert!(refused.message.contains("operator"), "{}", refused.message);
+}
+
 /// The operator's own token without `config:read`.
 struct OperatorBotsOnly;
 
@@ -707,6 +772,10 @@ async fn the_registry_exposes_no_whole_config_overwrite() {
         "set_bot_runtime",
         "add_paper_bot",
         "delete_bot",
+        "fork_template",
+        "set_template_labels",
+        "set_template_parent",
+        "promote_template",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
