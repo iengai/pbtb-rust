@@ -17,6 +17,12 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 const SPOT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Bybit's "params error", which an unlisted symbol gets.
 const PARAMS_ERROR: i64 = 10001;
+/// Bybit's "too many visits".
+const RATE_LIMITED: i64 = 10006;
+/// The waits before asking again after that answer. The API function goes out
+/// by an address it shares with other AWS customers, and Bybit counts requests
+/// by address, so others can spend the limit for a moment.
+const RATE_LIMIT_WAITS: [Duration; 2] = [Duration::from_millis(400), Duration::from_millis(1200)];
 
 #[derive(Debug, thiserror::Error)]
 enum Fault {
@@ -167,6 +173,21 @@ fn ticker(row: &TickerRow) -> Result<Ticker, Fault> {
     })
 }
 
+/// The answer of `ask`, asked again while it is that the limit is spent.
+async fn past_rate_limit<T, F, A>(ask: F) -> Result<T, Fault>
+where
+    F: Fn() -> A,
+    A: Future<Output = Result<T, Fault>>,
+{
+    for wait in RATE_LIMIT_WAITS {
+        match ask().await {
+            Err(Fault::Refused(RATE_LIMITED, _)) => tokio::time::sleep(wait).await,
+            answer => return answer,
+        }
+    }
+    ask().await
+}
+
 pub struct BybitMarket {
     http: reqwest::Client,
 }
@@ -178,6 +199,15 @@ impl BybitMarket {
     }
 
     async fn read<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        category: &str,
+        params: &[(&str, String)],
+    ) -> Result<Option<Vec<T>>, Fault> {
+        past_rate_limit(|| self.ask(path, category, params)).await
+    }
+
+    async fn ask<T: DeserializeOwned>(
         &self,
         path: &str,
         category: &str,
@@ -246,6 +276,7 @@ impl TickerRepository for BybitMarket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn candles_come_oldest_first() {
@@ -273,6 +304,25 @@ mod tests {
             candles(vec![vec!["1".into(), "2".into()]]),
             Err(Fault::Row)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_spent_limit_is_asked_past_and_other_faults_are_not() {
+        let ask = async |refusals: usize, code: i64| {
+            let asked = AtomicUsize::new(0);
+            let answer = past_rate_limit(|| async {
+                if asked.fetch_add(1, Ordering::Relaxed) < refusals {
+                    return Err(Fault::Refused(code, "no".into()));
+                }
+                Ok(())
+            })
+            .await;
+            (answer.is_ok(), asked.into_inner())
+        };
+        assert_eq!(ask(0, RATE_LIMITED).await, (true, 1));
+        assert_eq!(ask(2, RATE_LIMITED).await, (true, 3));
+        assert_eq!(ask(9, RATE_LIMITED).await, (false, 3));
+        assert_eq!(ask(9, 10016).await, (false, 1));
     }
 
     #[test]
