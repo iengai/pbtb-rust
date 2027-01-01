@@ -64,6 +64,8 @@ export type ConfigDescription = {
   exposure_caps?: ExposureCap[] | null;
   /** Sent to the operator's account alone; null on a strategy that is not a spike one. */
   rules?: SpikeRules | null;
+  /** Equal to the template's `internal.fingerprint` while neither was changed. The operator's account alone. */
+  fingerprint?: string;
   leverage: number | null;
   coins: { long: string[]; short: string[] } | null;
   updated_at: number;
@@ -128,6 +130,33 @@ export type TemplateListing = {
   exchange: string;
   min_vip_level: number;
   audience: "everyone" | "operator";
+  /** The operator's own record of it; no other account is sent one. */
+  internal?: TemplateRecord;
+};
+
+/** Where a template comes from: an experiment (`variant`) on its parent, or the main line's `next` version. */
+export type Fork = {
+  parent: string;
+  kind: "variant" | "next";
+  at: number;
+  /** The parent was named after the fact. */
+  adopted?: boolean;
+  /** The experiment whose change a main-line version took in. */
+  merged_from?: string | null;
+};
+
+export type TemplateRecord = {
+  label: string | null;
+  notes: string | null;
+  fork: Fork | null;
+  fingerprint: string;
+  /** The parent's trading content is not what it was at the fork. */
+  parent_moved: boolean;
+  /** The parent is not in the catalogue. */
+  parent_missing: boolean;
+  /** Against the parent as it is now; null without one. `from` is absent on a new path, `to` on a removed one. */
+  changes: { path: string; from?: unknown; to?: unknown }[] | null;
+  rules: SpikeRules | null;
 };
 
 /** One of the operator's own bots as the showcase switchboard lists it: the link the public

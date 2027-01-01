@@ -30,12 +30,16 @@ import {
   type TemplateSummary,
 } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
+import { recordsOf } from "../data/family";
 import { ApplyDialog, AudienceDialog } from "./TemplateDialogs";
+import { FamilyTree } from "./TemplateFamily";
 import { SORTS, SORT_KEYS, type SortKey, fmtGain, fmtMetric, sortTemplates, tradedLabels, wipedOut } from "./metrics";
 
 // The two classes of the catalogue: published (offered to everyone) and
 // retired (`audience: operator`, the operator's account alone).
 type Catalogue = "published" | "retired";
+// The operator's third tab is no catalogue: every template by its parent.
+type Tab = Catalogue | "family";
 const POSITION_CLASSES = ["single", "multi"] as const;
 
 // Whether a template passes the exchange and engine-line filters ("all" passes everything).
@@ -69,7 +73,7 @@ export function Configs() {
   // the API knows no account for) the published ones alone.
   const me = useLoad(() => (session ? api.me() : Promise.resolve(null)), session ? "me" : "me:none");
   const operator = me.data?.role === "operator";
-  const [tab, setTab] = useState<Catalogue>("published");
+  const [tab, setTab] = useState<Tab>("published");
   // The list's first split: templates that hold one position at a time, and those that hold several.
   const [positions, setPositions] = useState<string>("all");
   // A template is made for one exchange and applies to that exchange's bots
@@ -83,7 +87,8 @@ export function Configs() {
   const [dialog, setDialog] = useState<"apply" | "audience" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const navigate = useNavigate();
-  const catalogue: Catalogue = operator ? tab : "published";
+  const catalogue: Catalogue = operator && tab === "retired" ? "retired" : "published";
+  const family = operator && tab === "family";
   // Each template's audience: the operator's tabs read it live from the API,
   // so a retire or publish shows at once; everyone else's list reads the public
   // overlay the switch rewrites, and the committed snapshot while there is none.
@@ -100,14 +105,16 @@ export function Configs() {
     [live.data],
   );
 
+  const records = useMemo(() => recordsOf(live.data?.templates ?? []), [live.data]);
+
   const offered = useMemo(
     () =>
-      (data ?? []).filter(
+      (data ?? []).map((tpl) => ({ ...tpl, label: records.get(tpl.name)?.internal?.label })).filter(
         (tpl) =>
           (liveRetired.get(tpl.name) ?? isRetired(tpl, overlay.data?.published ?? null)) ===
           (catalogue === "retired"),
       ),
-    [data, catalogue, liveRetired, overlay.data],
+    [data, catalogue, liveRetired, overlay.data, records],
   );
   // The templates of this catalogue the snapshot holds no backtest of: a
   // publish reaches the list at once (the operator's, from the API) or within
@@ -123,6 +130,7 @@ export function Configs() {
             name: tpl.name,
             title: tpl.title,
             title_zh: tpl.title_zh ?? null,
+            label: tpl.internal?.label,
             engine: tpl.engine ?? null,
             exchange: tpl.exchange,
           }))
@@ -221,19 +229,23 @@ export function Configs() {
   const count = shown.length + pendingShown.length;
   const direction = SORTS[sort.key].desc !== sort.flip ? "desc" : "asc";
 
+  const tabs = operator && (
+    <Seg
+      label={t.configs.list.catalogue}
+      options={(["published", "retired", "family"] as const).map((v) => ({
+        v,
+        label: v === "family" ? t.configs.family.tab : t.configs.list.tabs[v],
+      }))}
+      value={tab}
+      onChange={(v) => {
+        setTab(v);
+        resetFilters();
+      }}
+    />
+  );
   const filters = (
     <div className="controls">
-      {operator && (
-        <Seg
-          label={t.configs.list.catalogue}
-          options={(["published", "retired"] as const).map((v) => ({ v, label: t.configs.list.tabs[v] }))}
-          value={tab}
-          onChange={(v) => {
-            setTab(v);
-            resetFilters();
-          }}
-        />
-      )}
+      {tabs}
       <Seg
         label={t.configs.detail.positions}
         options={[
@@ -296,6 +308,30 @@ export function Configs() {
       </button>
     </div>
   );
+
+  if (family) {
+    return (
+      <>
+        <Sea
+          height={300}
+          zero={230}
+          over={
+            <div className="over">
+              <div className="lead wide">
+                <h1>{t.configs.family.title}</h1>
+                <div className="sub">{t.configs.family.lead}</div>
+              </div>
+              <div className="controls">{tabs}</div>
+            </div>
+          }
+        />
+        <div className="wrap">
+          <ErrorBanner error={live.error} onRetry={live.reload} />
+          <FamilyTree records={records} bots={mine.data ?? []} />
+        </div>
+      </>
+    );
+  }
 
   return (
     <>

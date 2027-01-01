@@ -18,6 +18,7 @@ import { useLang, useT } from "../i18n/locale";
 import { byStatus, statusOf } from "../data/status";
 import { useFleet } from "./BotFleet";
 import { RuleTicks } from "./BotRules";
+import { useRecords } from "./TemplateFamily";
 import { Freshness, OpenPnl, ReturnFigure, type ReturnOf, useCalmPrices, useReturns } from "./OpenPnl";
 
 type Kind = "all" | "live" | "paper";
@@ -32,6 +33,7 @@ export function Bots() {
   const held = accounts.data ?? [];
   const returnsAt = Math.max(0, ...(data ?? []).map((b) => b.returns?.generated_at ?? 0)) || null;
   const catalog = useLoad(() => staticData.templates(), "templates:titles");
+  const records = useRecords(data);
   const [kind, setKind] = useState<Kind>("all");
   const [hot, setHot] = useState<string | null>(null);
   const [unfolded, setUnfolded] = useState<{ live?: boolean; paper?: boolean }>({});
@@ -65,6 +67,8 @@ export function Bots() {
 
   const configName = (c: BotOverview["config"]) => {
     if (!c) return "—";
+    const label = records.get(c.template_name)?.internal?.label;
+    if (label) return label;
     return templateTitle(
       catalog.data?.find((row) => row.name === c.template_name) ?? { name: c.template_name, title: c.title, title_zh: c.title_zh },
       lang,
@@ -198,7 +202,7 @@ export function Bots() {
                         <div className="hide-sm muted">
                           {runtimeLabel(t.bots.engine, b.runtime, b.config?.engine ?? null)}
                         </div>
-                        <RuleTicks bot={b} all={data} />
+                        <RuleTicks bot={b} all={data} records={records} />
                       </div>
                     );
                   })}

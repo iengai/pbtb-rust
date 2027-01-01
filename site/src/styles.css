@@ -411,6 +411,9 @@ h2 a { color: inherit; }
 .ticks li.unused, .rule-list li.unused { color: var(--faint); }
 .ticks li.unlike { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); font-weight: 600; }
 .rules .set { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; }
+.rules .set:first-child, .rule-list .set { margin: 0 0 8px; }
+.rule-list .set { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.rule-list .set .tag { margin-left: 0; }
 .tag.on { --tone: var(--accent); }
 .rules .tag, .rule-list .tag { white-space: normal; }
 .ticks .tick-box { margin-top: 1px; }
@@ -423,6 +426,16 @@ h2 a { color: inherit; }
 .rule-list h3 { margin: 28px 0 10px; }
 .rule-list li { gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
 .rule-list .hint { margin-top: 12px; }
+.rows.family .th, .rows.family .tr { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) minmax(0, 1fr); }
+.rows.family .on { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.record .field, .record form { margin-bottom: 18px; }
+.record .rule-list { margin-bottom: 18px; }
+.rows.family .tags, .record .tags { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.rows.family .tag, .record .tag { white-space: normal; }
+.rows.family .branch { border-left: 2px solid var(--edge); padding-left: 12px; }
+.record textarea { min-height: 72px; height: auto; resize: vertical; padding-top: 10px; }
+.record .diff { font-size: 13px; overflow-wrap: anywhere; }
+.record .diff li { padding: 4px 0; }
 .rows.templates .th, .rows.templates .tr { grid-template-columns: 1.9fr 120px 100px 80px 100px 1.4fr; }
 .rows.profile .th, .rows.profile .tr { grid-template-columns: 100px 110px 100px minmax(0, 1fr); }
 .rows.reference .th, .rows.reference .tr { grid-template-columns: minmax(0, 1fr) 110px 100px; }
@@ -853,6 +866,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .rows.bots .tr .rules { grid-row: 4; margin: 6px 0 0; font-size: 13px; }
   .ticks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rows.bots .tr .cfg { font-size: 14px; color: var(--muted); }
+  .rows.family .tr { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .rows.templates .tr { grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 14px; }
   .rows.templates .tr .held { grid-column: 1 / -1; }
   .rows.templates .tr .held:empty { display: none; }

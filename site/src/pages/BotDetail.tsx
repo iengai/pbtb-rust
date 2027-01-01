@@ -39,6 +39,7 @@ import { useLang, useT } from "../i18n/locale";
 import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
 import { RuleList } from "./BotRules";
+import { useRecords } from "./TemplateFamily";
 import { PaidInLead, useDrawnSeries } from "./OpenPnl";
 import { GoLiveDialog } from "./GoLive";
 import { FillSums, LiveFillsCard, PaperFillsCard } from "./PaperFills";
@@ -89,6 +90,7 @@ function BotPage({ id }: { id: string }) {
   const [fetched, setSeries] = useState<BotReturnSeries | null | undefined>(undefined);
   // What the list already holds of this bot stands in until its own answers arrive.
   const { data: fleet, accounts, range, setRange, refresh, drop } = useFleet();
+  const records = useRecords(fleet);
   const row = accounts.data?.find((a) => a.bot_id === id);
   const listed = fleet?.find((b) => b.bot_id === id);
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -143,8 +145,11 @@ function BotPage({ id }: { id: string }) {
   const ranUntil = status === "off" || status === "alarm" ? (d?.observed_at ?? null) : Date.now() / 1000;
   const since = config ? currentSince(series, config) : null;
   const ranDays = since == null ? null : runDays({ since, until: null }, ranUntil);
-  const configPage = catalog.data?.some((tpl) => tpl.name === config?.template_name);
-  const configTitle = config ? templateTitle({ ...config, name: config.template_name }, lang) : null;
+  const record = records.get(config?.template_name ?? "");
+  const configPage = record != null || catalog.data?.some((tpl) => tpl.name === config?.template_name);
+  const configTitle = config
+    ? templateTitle({ ...(record ?? config), name: config.template_name, label: record?.internal?.label }, lang)
+    : null;
 
   const start = () =>
     action.run(async () => {
@@ -245,7 +250,7 @@ function BotPage({ id }: { id: string }) {
             <div className="k">{t.bots.detail.tunedOn}</div>
             <div>{config.tuned_on ? t.bots.detail.tunedOnValue(config.tuned_on) : "—"}</div>
           </div>
-          <RuleList bot={d} all={fleet} />
+          <RuleList bot={d} all={fleet} records={records} />
         </>
       ) : (
         <p className="lede">{t.bots.detail.noConfig}</p>
@@ -577,6 +582,7 @@ function TemplateDialog({
   const { lang } = useLang();
   const current = bot.config?.template_name ?? null;
   const label = (listed: TemplateListing) => {
+    if (listed.internal?.label) return listed.internal.label;
     const tpl = catalog.data?.find((row) => row.name === listed.name);
     return tpl ? templateTitle(tpl, lang) : listed.title || listed.name;
   };

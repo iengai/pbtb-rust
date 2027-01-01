@@ -63,10 +63,11 @@ site/
     components/         nav, the sea and its beads, badges, banners, modal, icons, the sign-in scene
     data/               static JSON access (templates/, the showcase), a bot's status in one word, Bybit's
                         public mark-price stream and what positions are worth at it, a coin's
-                        candles and funding from Bybit or through the server, the check for a newer build
+                        candles and funding from Bybit or through the server, a spike bot's checklist (rules) and which
+                        template it is held against (family), the check for a newer build
     i18n/               English + Simplified Chinese catalogs (see Languages below)
     pages/              Login, Signup, Callback, BotFleet (the bots Bots and BotDetail share, and the rail), Bots, BotDetail,
-                        AddBot, CoinChart, Configs, ConfigDetail (+ ConfigChart),
+                        AddBot, CoinChart, Configs, ConfigDetail (+ ConfigChart, and TemplateFamily: the operator's tree of templates and a template's own record),
                         Account, Returns, Showcase (+ ShowcaseManage), ShowcaseBot
   templates/            strategy-template backtests (committed; see below)
   dist/                 build output (gitignored)

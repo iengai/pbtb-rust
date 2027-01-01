@@ -175,6 +175,8 @@ export function parsePublished(value: unknown): Set<string> | null {
 /** A published template as the overlay describes it: enough to list one the committed snapshot
  *  holds no backtest of. `engine` is the major line (`v9`). */
 export type OverlayTemplate = {
+  /** The operator's own name for it, added from the API; in no public file. */
+  label?: string | null;
   name: string;
   title: string | null;
   title_zh: string | null;

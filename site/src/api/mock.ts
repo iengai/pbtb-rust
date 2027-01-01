@@ -4,7 +4,7 @@
 
 import { saveSession } from "../auth/oauth";
 import { api, ApiError } from "./client";
-import type { AccountOrder, Alert, BotDetail, BotSummary, ConfigDescription, GoLiveBody, Me, PaperFill, Phase, TemplateListing, Ticker } from "./types";
+import type { AccountOrder, Alert, BotDetail, BotSummary, ConfigDescription, Fork, GoLiveBody, Me, PaperFill, Phase, SpikeRules, TemplateListing, TemplateRecord, Ticker } from "./types";
 import type { BotReturnSeries } from "../chart/returnCurve";
 import type { TemplateBacktest } from "../data/static";
 
@@ -29,8 +29,24 @@ const config = (name: string, version: string, coins: string[], short = false): 
   updated_at: now() - 86400 * 3,
 });
 
-// Bots on one spike strategy whose rules differ, with made-up numbers.
-const spikeBot = (name: string, paper: boolean, spike: Record<string, unknown>, step = 0.05): BotDetail => ({
+// A spike strategy's rules, with made-up numbers.
+const spikeRules = (spike: Record<string, unknown>, step = 0.05): SpikeRules => ({
+  side: "short",
+  spike: {
+    ...{ rise: 0.5, window_seconds: 120, check_seconds: 1, delay_seconds: 10, min_change_24h: -0.5 },
+    ...{ min_below_ath: 0.5, copy_trading_only: true, crypto_only: true, max_runup: { days: 10, limit: 1 } },
+    ...spike,
+  },
+  exit: { scale_out: { step, parts: 3, readd: 0.05 }, stop_loss: 0.5, max_hold_hours: 240 },
+  ladder: { initial: { balance_fraction: 0.1 }, max_legs: 1 },
+  symbols: null,
+  risk: { max_positions: 10 },
+  market_gates: null,
+  universe: {},
+});
+
+// Bots on one spike strategy whose rules differ.
+const spikeBot = (name: string, paper: boolean, template: string, spike: Record<string, unknown>, step = 0.05): BotDetail => ({
   bot_id: `b-${name}`,
   name,
   exchange: "bybit",
@@ -44,27 +60,15 @@ const spikeBot = (name: string, paper: boolean, spike: Record<string, unknown>, 
   observed_at: now() - 3600,
   restarts: 0,
   config: {
-    ...config("tpl-spike000", "1", []),
+    ...config(template, "1", []),
+    fingerprint: template,
     engine: "pbtb1",
     sides: { long: false, short: true },
     risk: null,
     exposure_caps: [{ side: "short", limit: 1, implied: true }],
     leverage: null,
     coins: null,
-    rules: {
-      side: "short",
-      spike: {
-        ...{ rise: 0.5, window_seconds: 120, check_seconds: 1, delay_seconds: 10, min_change_24h: -0.5 },
-        ...{ min_below_ath: 0.5, copy_trading_only: true, crypto_only: true, max_runup: { days: 10, limit: 1 } },
-        ...spike,
-      },
-      exit: { scale_out: { step, parts: 3, readd: 0.05 }, stop_loss: 0.5, max_hold_hours: 240 },
-      ladder: { initial: { balance_fraction: 0.1 }, max_legs: 1 },
-      symbols: null,
-      risk: { max_positions: 10 },
-      market_gates: null,
-      universe: {},
-    },
+    rules: spikeRules(spike, step),
   },
 });
 const guard = { max_index_discount: 0.05, index: "snapshot" };
@@ -245,13 +249,13 @@ let bots: BotDetail[] = [
       coins: null,
     },
   },
-  spikeBot("spike-live", false, { squeeze_guard: guard }),
-  spikeBot("spike-control", true, { squeeze_guard: guard }),
-  spikeBot("spike-release", true, { squeeze_guard: { ...guard, release: { min_funding: -0.0005, max_wait_hours: 48 } } }),
-  spikeBot("spike-floor", true, { squeeze_guard: guard, min_turnover_14d: 1_000_000 }),
-  spikeBot("spike-oi", true, { squeeze_guard: guard, max_oi_rise_240m: 1 }),
-  spikeBot("spike-new-rule", true, { squeeze_guard: guard, a_new_rule: 0.5 }),
-  spikeBot("spike-plain", true, {}, 0.1),
+  spikeBot("spike-live", false, "tpl-spikev20", { squeeze_guard: guard }),
+  spikeBot("spike-control", true, "tpl-spikev20", { squeeze_guard: guard }),
+  spikeBot("spike-release", true, "tpl-spikerel", { squeeze_guard: { ...guard, release: { min_funding: -0.0005, max_wait_hours: 48 } } }),
+  spikeBot("spike-floor", true, "tpl-spikeflr", { squeeze_guard: guard, min_turnover_14d: 1_000_000 }),
+  spikeBot("spike-oi", true, "tpl-spikeoi0", { squeeze_guard: guard, max_oi_rise_240m: 1 }),
+  spikeBot("spike-new-rule", true, "tpl-spikenew", { squeeze_guard: guard, a_new_rule: 0.5, min_change_24h: null }),
+  spikeBot("spike-plain", true, "tpl-spikev10", {}, 0.1),
 ];
 
 const me: Me = {
@@ -280,6 +284,51 @@ const templates: TemplateListing[] = [
   // A published template the committed snapshot holds no backtest of.
   { name: "tpl-v9nobt00", title: "v9 basket · no backtest yet", title_zh: "v9 组合 · 暂无回测", engine: "v9", exchange: "bybit", min_vip_level: 0, audience: "everyone" },
 ];
+
+for (const tpl of templates) {
+  const none = { label: null, notes: null, fork: null, changes: null, rules: null };
+  tpl.internal = { ...none, fingerprint: tpl.name, parent_moved: false, parent_missing: false };
+}
+
+// The spike strategy's family: two versions of its main line, and experiments on each.
+const release = { min_funding: -0.0005, max_wait_hours: 48 };
+const spikeTemplate = (
+  name: string,
+  label: string | null,
+  fork: Fork | null,
+  rules: SpikeRules,
+  changes: TemplateRecord["changes"],
+  over: Partial<TemplateRecord> = {},
+): TemplateListing => ({
+  ...{ name, title: `Sudden-jump short · ${name.slice(-4)}`, title_zh: `急涨做空 · ${name.slice(-4)}`, engine: "pbtb1" },
+  ...{ exchange: "bybit", min_vip_level: 0, audience: "operator" },
+  internal: { label, notes: null, fork, fingerprint: name, parent_moved: false, parent_missing: false, changes, rules, ...over },
+});
+const on = (parent: string, kind: Fork["kind"], over: Partial<Fork> = {}): Fork => ({ parent, kind, at: now() - 86400 * 5, adopted: true, ...over });
+const spikePath = (field: string) => `strategy.entry.spike.${field}`;
+templates.push(
+  spikeTemplate("tpl-spikev10", "急涨做空 第一版", null, spikeRules({}, 0.1), null),
+  spikeTemplate("tpl-spikeold", "第一版＋成交额门槛", on("tpl-spikev10", "variant"), spikeRules({ min_turnover_14d: 1_000_000 }, 0.1), [
+    { path: spikePath("min_turnover_14d"), to: 1_000_000 },
+  ]),
+  spikeTemplate("tpl-spikev20", "急涨做空 主线", on("tpl-spikev10", "next"), spikeRules({ squeeze_guard: guard }), [
+    { path: spikePath("squeeze_guard"), to: guard },
+    { path: "strategy.exit.scale_out.step", from: 0.1, to: 0.05 },
+  ]),
+  spikeTemplate("tpl-spikerel", "补开版", on("tpl-spikev20", "variant"), spikeRules({ squeeze_guard: { ...guard, release } }), [
+    { path: spikePath("squeeze_guard.release"), to: release },
+  ]),
+  spikeTemplate("tpl-spikeflr", "成交额门槛版", on("tpl-spikev20", "variant"), spikeRules({ squeeze_guard: guard, min_turnover_14d: 1_000_000 }), [
+    { path: spikePath("min_turnover_14d"), to: 1_000_000 },
+  ]),
+  spikeTemplate("tpl-spikeoi0", "持仓量版", on("tpl-spikev20", "variant"), spikeRules({ squeeze_guard: guard, max_oi_rise_240m: 1 }), [
+    { path: spikePath("max_oi_rise_240m"), to: 1 },
+  ]),
+  spikeTemplate("tpl-spikenew", null, on("tpl-spikev20", "variant"), spikeRules({ squeeze_guard: guard, a_new_rule: 0.5, min_change_24h: null }), [
+    { path: spikePath("a_new_rule"), to: 0.5 },
+    { path: spikePath("min_change_24h"), from: -0.5 },
+  ], { parent_moved: true }),
+);
 
 // A backtest only the API serves: a grid that averages down and once nearly loses it all.
 const engineBacktest: TemplateBacktest = (() => {
@@ -695,6 +744,12 @@ export function installMock(): void {
       const status = tpl.audience === audience ? "unchanged" : "updated";
       tpl.audience = audience;
       return delay({ status, audience });
+    },
+    setTemplateLabels: (name: string, { label, notes }: { label: string; notes: string }) => {
+      const own = templates.find((x) => x.name === name)?.internal;
+      if (!own) return Promise.reject(new ApiError(404, { error: "not found" }, "not found"));
+      Object.assign(own, { label: label.trim() || null, notes: notes.trim() || null });
+      return delay({ label: own.label, notes: own.notes });
     },
   });
 }
