@@ -2768,6 +2768,223 @@ mod tests {
         }
     }
 
+    fn oi_quotes(price: f64) -> BTreeMap<String, Ticker> {
+        BTreeMap::from([(
+            "A".to_string(),
+            Ticker {
+                price,
+                index: Some(1.3),
+                open_interest: Some(3000.0),
+                ..Ticker::default()
+            },
+        )])
+    }
+
+    fn oi_limit_trader(limit: Option<f64>) -> PaperTrader {
+        let mut t = spike_trader();
+        t.cfg.entry.spike.as_mut().unwrap().max_oi_rise_240m = limit;
+        t
+    }
+
+    /// Ten minutes of quiet snapshots, then a jump; returns the trigger's
+    /// time.
+    fn jump_with_oi(t: &mut PaperTrader, state: &mut PaperState) -> Ms {
+        let mut now = 0;
+        while now <= 600_000 {
+            t.on_tickers(state, &oi_quotes(1.0), now, now);
+            now += 3_000;
+        }
+        t.on_tickers(state, &oi_quotes(1.2), now, now);
+        now
+    }
+
+    #[test]
+    fn an_open_interest_rise_over_four_hours_at_the_limit_refuses_the_jump() {
+        let min = MINUTE_MS;
+        for (limit, base, refused) in [
+            (Some(2.0), 500.0, true),
+            (Some(2.0), 1000.0, true),
+            (Some(2.0), 1001.0, false),
+            (None, 500.0, false),
+        ] {
+            let mut t = oi_limit_trader(limit);
+            t.desk
+                .squeeze
+                .fill_oi("A", &[(-230 * min, base), (-20 * min, 3000.0)]);
+            let mut state = PaperState::new(100.0, 0);
+            let now = jump_with_oi(&mut t, &mut state);
+            let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+            assert!((e.oi_rise_240m.unwrap() - (3000.0 / base - 1.0)).abs() < 1e-12);
+            assert_eq!(e.refused, refused.then_some("oi_buildup"));
+            assert_eq!(e.squeeze_flagged, None);
+            if limit.is_some() {
+                assert_eq!(
+                    serde_json::to_value(e.oi_source).unwrap(),
+                    serde_json::json!({
+                        "at": "snapshots", "before_30m": "history", "before_240m": "history"
+                    })
+                );
+            } else {
+                assert!(e.oi_source.is_empty());
+            }
+            t.on_tickers(&mut state, &oi_quotes(1.25), now + 3_000, now + 3_000);
+            let fills = t.on_tickers(&mut state, &oi_quotes(1.3), now + 6_000, now + 6_000);
+            assert_eq!(fills.len(), usize::from(!refused));
+            assert_eq!(t.desk.log.iter().any(|e| e.kind == "due"), !refused);
+        }
+    }
+
+    #[test]
+    fn a_jump_missing_its_four_hour_boundary_is_judged_when_due_on_the_history() {
+        let min = MINUTE_MS;
+        for (rows, refused) in [
+            (None, false),
+            (Some(vec![(-230 * min, 500.0)]), true),
+            (Some(vec![(-230 * min, 1500.0)]), false),
+        ] {
+            let mut t = oi_limit_trader(Some(2.0));
+            let mut state = PaperState::new(100.0, 0);
+            let now = jump_with_oi(&mut t, &mut state);
+            let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+            assert_eq!(
+                (e.oi_rise_240m, e.squeeze_flagged, e.refused),
+                (None, None, None)
+            );
+            assert_eq!(
+                t.desk.ask_oi_history(),
+                vec![("A".to_string(), vec![-230 * min, -20 * min])]
+            );
+            if let Some(r) = &rows {
+                t.desk.squeeze.fill_oi("A", r);
+            }
+            t.on_tickers(&mut state, &oi_quotes(1.25), now + 3_000, now + 3_000);
+            let fills = t.on_tickers(&mut state, &oi_quotes(1.3), now + 6_000, now + 6_000);
+            let due = t.desk.log.iter().find(|e| e.kind == "due").unwrap();
+            assert_eq!(due.refused, refused.then_some("oi_buildup"));
+            assert_eq!(due.opened, Some(!refused));
+            assert_eq!(fills.len(), usize::from(!refused));
+            assert_eq!(due.squeeze_flagged, None);
+            assert_eq!(due.squeeze_index, None);
+            if let Some(r) = &rows {
+                assert!((due.oi_rise_240m.unwrap() - (3000.0 / r[0].1 - 1.0)).abs() < 1e-12);
+                assert_eq!(
+                    serde_json::to_value(due.oi_source).unwrap(),
+                    serde_json::json!({"at": "snapshots", "before_240m": "history"})
+                );
+            } else {
+                assert_eq!(due.oi_rise_240m, None);
+            }
+        }
+        // Without a rule on the rises the history is not asked.
+        let mut t = oi_limit_trader(None);
+        jump_with_oi(&mut t, &mut PaperState::new(100.0, 0));
+        assert!(t.desk.ask_oi_history().is_empty());
+    }
+
+    #[test]
+    fn an_open_interest_build_up_is_named_only_when_no_other_rule_refuses() {
+        let min = MINUTE_MS;
+        let rows = [(-230 * min, 500.0), (-20 * min, 3000.0)];
+        let mut t = oi_limit_trader(Some(2.0));
+        t.cfg.entry.spike.as_mut().unwrap().squeeze_guard = Some(SqueezeGuard {
+            max_index_discount: 0.05,
+            index: SqueezeIndex::BeforeMinute,
+            min_oi_rise_30m: None,
+            release: None,
+        });
+        t.desk.squeeze.fill_oi("A", &rows);
+        jump_with_oi(&mut t, &mut PaperState::new(100.0, 0));
+        let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+        assert_eq!(e.refused, Some("squeeze"));
+        assert_eq!(e.squeeze_flagged, Some(true));
+        assert!((e.oi_rise_240m.unwrap() - 5.0).abs() < 1e-12);
+
+        let mut t = oi_limit_trader(Some(2.0));
+        t.desk.squeeze.fill_oi("A", &rows);
+        let spec = t.cfg.entry.spike.clone().unwrap();
+        let mut now = 0;
+        while now <= 600_000 {
+            t.desk
+                .snapshot(&spec, &oi_quotes(1.0), &BTreeSet::new(), now, now);
+            now += 3_000;
+        }
+        let held = BTreeSet::from(["A".to_string()]);
+        t.desk.snapshot(&spec, &oi_quotes(1.2), &held, now, now);
+        let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+        assert_eq!(e.refused, Some("held"));
+        assert!((e.oi_rise_240m.unwrap() - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_due_jump_the_guard_flags_is_named_squeeze_before_an_open_interest_build_up() {
+        let min = MINUTE_MS;
+        // The boundaries the history fills before the jump comes due, and
+        // what refuses it then.
+        for (rows, refused) in [
+            (
+                vec![(-230 * min, 500.0), (-20 * min, 900.0)],
+                Some("squeeze"),
+            ),
+            (vec![(-230 * min, 500.0)], Some("oi_buildup")),
+            (vec![(-230 * min, 1500.0)], None),
+        ] {
+            let mut t = oi_limit_trader(Some(2.0));
+            t.cfg.entry.spike.as_mut().unwrap().squeeze_guard = Some(SqueezeGuard {
+                max_index_discount: 0.05,
+                index: SqueezeIndex::BeforeMinute,
+                min_oi_rise_30m: Some(0.1),
+                release: None,
+            });
+            let mut state = PaperState::new(100.0, 0);
+            let now = jump_with_oi(&mut t, &mut state);
+            let e = t.desk.log.iter().find(|e| e.kind == "trigger").unwrap();
+            assert_eq!((e.squeeze_flagged, e.refused), (Some(false), None));
+            t.desk.squeeze.fill_oi("A", &rows);
+            t.on_tickers(&mut state, &oi_quotes(1.25), now + 3_000, now + 3_000);
+            let fills = t.on_tickers(&mut state, &oi_quotes(1.3), now + 6_000, now + 6_000);
+            let due = t.desk.log.iter().find(|e| e.kind == "due").unwrap();
+            assert_eq!(due.refused, refused);
+            assert_eq!(due.squeeze_flagged, Some(refused == Some("squeeze")));
+            assert_eq!(due.squeeze_index, Some(SqueezeIndex::BeforeMinute));
+            assert_eq!(fills.len(), usize::from(refused.is_none()));
+        }
+    }
+
+    #[test]
+    fn a_later_jump_of_the_same_symbol_under_the_limit_opens() {
+        let min = MINUTE_MS;
+        let mut t = oi_limit_trader(Some(2.0));
+        t.desk.squeeze.fill_oi(
+            "A",
+            &[
+                (-230 * min, 500.0),
+                (-225 * min, 1500.0),
+                (-20 * min, 3000.0),
+                (-15 * min, 3000.0),
+            ],
+        );
+        let mut state = PaperState::new(100.0, 0);
+        let mut now = jump_with_oi(&mut t, &mut state) + 3_000;
+        while now <= 900_000 {
+            t.on_tickers(&mut state, &oi_quotes(1.0), now, now);
+            now += 3_000;
+        }
+        t.on_tickers(&mut state, &oi_quotes(1.2), now, now);
+        t.on_tickers(&mut state, &oi_quotes(1.25), now + 3_000, now + 3_000);
+        let fills = t.on_tickers(&mut state, &oi_quotes(1.3), now + 6_000, now + 6_000);
+        assert_eq!(fills.len(), 1);
+        let log: Vec<_> = t.desk.log.iter().map(|e| (e.kind, e.refused)).collect();
+        assert_eq!(
+            log,
+            [
+                ("trigger", Some("oi_buildup")),
+                ("trigger", None),
+                ("due", None)
+            ]
+        );
+        assert!((t.desk.log[1].oi_rise_240m.unwrap() - 1.0).abs() < 1e-12);
+    }
+
     #[test]
     fn a_jump_deferred_under_the_snapshots_index_saves_the_discount_before_the_minute() {
         let mut t = index_guard_trader(Some(SqueezeIndex::Snapshot), None);

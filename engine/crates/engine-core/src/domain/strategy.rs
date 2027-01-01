@@ -244,6 +244,20 @@ pub struct SpikeEntry {
     /// Live and paper only: a trigger file does not carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_turnover_14d: Option<f64>,
+    /// A jump is refused when the open interest at its 5-minute boundary
+    /// stands at least this fraction above the one 240 minutes before; an
+    /// unknown rise passes. Live and paper only: a trigger file carries no
+    /// open interest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_oi_rise_240m: Option<f64>,
+}
+
+impl SpikeEntry {
+    /// Whether a rule judges a jump's open-interest rises, so that a
+    /// boundary the bot did not see is read from the exchange's history.
+    pub fn judges_oi_rises(&self) -> bool {
+        self.squeeze_guard.is_some() || self.max_oi_rise_240m.is_some()
+    }
 }
 
 /// Refuses a jump on a perpetual that trades well under its index while its
@@ -939,6 +953,15 @@ impl StrategyConfig {
                     "entry.spike.squeeze_guard.release needs a finite min_funding and max_wait_hours > 0",
                 );
             }
+            if s.max_oi_rise_240m.is_some_and(|m| !positive(m)) {
+                return err("entry.spike.max_oi_rise_240m must be > 0");
+            }
+            if s.max_oi_rise_240m.is_some() && s.squeeze_guard.is_some_and(|g| g.release.is_some())
+            {
+                return err(
+                    "entry.spike.max_oi_rise_240m cannot be set with entry.spike.squeeze_guard.release",
+                );
+            }
         }
         if let Some(o) = &self.exit.scale_out {
             if !positive(o.step) || o.parts == 0 || o.readd.is_some_and(|r| !positive(r)) {
@@ -1362,6 +1385,62 @@ mod tests {
         for bad in [f64::NAN, f64::INFINITY] {
             plain.entry.spike.as_mut().unwrap().min_turnover_14d = Some(bad);
             assert!(plain.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn a_spike_open_interest_limit_is_optional_finite_and_positive_and_not_with_a_release() {
+        let doc = |limit: Option<f64>, guard: Option<serde_json::Value>| {
+            let mut v = serde_json::json!({
+                "version": 1, "name": "t", "side": "short",
+                "features": {}, "universe": {}, "score": { "terms": [] },
+                "entry": { "top_n": 1, "spike": {
+                    "rise": 0.12, "window_seconds": 540, "check_seconds": 2 } },
+                "ladder": { "initial": { "balance_fraction": 0.15 }, "max_legs": 1 },
+                "exit": { "take_profit": 0.02 },
+                "risk": { "max_positions": 6 }
+            });
+            if let Some(l) = limit {
+                v["entry"]["spike"]["max_oi_rise_240m"] = l.into();
+            }
+            if let Some(g) = guard {
+                v["entry"]["spike"]["squeeze_guard"] = g;
+            }
+            v.to_string()
+        };
+        let limit = |c: &StrategyConfig| c.entry.spike.as_ref().unwrap().max_oi_rise_240m;
+        let judges = |c: &StrategyConfig| c.entry.spike.as_ref().unwrap().judges_oi_rises();
+        let guard = serde_json::json!({ "max_index_discount": 0.05 });
+        let mut plain = StrategyConfig::from_json(&doc(None, None)).unwrap();
+        assert_eq!(limit(&plain), None);
+        assert!(!judges(&plain));
+        // A config without the field is written back without it.
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("max_oi_rise_240m"));
+        assert_eq!(StrategyConfig::from_json(&text).unwrap(), plain);
+        let set = StrategyConfig::from_json(&doc(Some(2.0), None)).unwrap();
+        assert_eq!(limit(&set), Some(2.0));
+        assert!(judges(&set));
+        let text = serde_json::to_string(&set).unwrap();
+        assert_eq!(StrategyConfig::from_json(&text).unwrap(), set);
+        for bad in [0.0, -1.0] {
+            let e = StrategyConfig::from_json(&doc(Some(bad), None)).unwrap_err();
+            assert!(e.0.contains("max_oi_rise_240m"), "{}", e.0);
+        }
+        for bad in [f64::NAN, f64::INFINITY] {
+            plain.entry.spike.as_mut().unwrap().max_oi_rise_240m = Some(bad);
+            assert!(plain.validate().is_err());
+        }
+        let release = serde_json::json!({
+            "max_index_discount": 0.05,
+            "release": { "min_funding": -0.0005, "max_wait_hours": 24 }
+        });
+        let e = StrategyConfig::from_json(&doc(Some(2.0), Some(release))).unwrap_err();
+        assert!(e.0.contains("max_oi_rise_240m"), "{}", e.0);
+        for l in [None, Some(2.0)] {
+            let c = StrategyConfig::from_json(&doc(l, Some(guard.clone()))).unwrap();
+            assert_eq!(limit(&c), l);
+            assert!(judges(&c));
         }
     }
 

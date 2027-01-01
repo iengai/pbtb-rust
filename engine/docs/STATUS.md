@@ -2,6 +2,14 @@
 
 Newest entry first: what changed, what was verified, next action.
 
+## 2027-01-01 -- spike entries can refuse a 4-hour open-interest build-up
+
+**Changed.** Workspace 0.2.42. Optional `entry.spike.max_oi_rise_240m` (a fraction): a trigger whose `oi_rise_240m` (the open interest at its 5-minute boundary over the one 240 minutes before, - 1) is at or above it is refused as `oi_buildup`, after every other rule, `squeeze` included. A missing rise passes at the trigger; the boundaries it lacks are read from the exchange's history as under `squeeze_guard`, with or without a guard, and the trigger is judged again when it comes due (`oi_buildup` on the `due` line; a rise still missing opens). Each trigger is judged alone and nothing is remembered for the symbol. The trigger line carries `oi_source` under the field as under a guard. A config that sets the field with `squeeze_guard.release` is refused; `fp-run` and `fp-serve` refuse any config with it. Without the field no trade decision changes; an engine before 0.2.42 refuses a config with it. Why: a paper test of leaving out jumps that follow a 4-hour build-up of open interest; the limit stays in runtime config.
+
+**Verified.** Unit tests: the config's default, round trip, refusal of 0, a negative and a non-finite limit and of the field beside `release`; a rise above and at the limit refused and one just under it opened; a trigger without its 240-minute boundary asks the history without a guard and is refused when due on a filled rise above the limit, opens on one under it and opens while still missing; a trigger the guard also flags logs `squeeze` and a held symbol `held`; a due jump the guard flags on the filled boundaries logs `squeeze`, one it does not flag `oi_buildup`; a later jump of the same symbol under the limit opens; `fp-run` refuses the field.
+
+**Next.** Image; only the paper bot made for the test sets the field.
+
 ## 2026-12-31 -- the squeeze guard can judge the snapshot's own index
 
 **Changed.** Workspace 0.2.41. Optional `entry.spike.squeeze_guard.index`: `before_minute` (the default) judges the trigger's price against the index last seen before its minute (`index_discount`), as up to 0.2.40; `snapshot` judges it against the index of the trigger's own snapshot (`index_discount_now`). A trigger judged again at due keeps the discount of its own snapshot. Lines with `squeeze_flagged` carry `squeeze_index`. The open-interest rule, `release`, the saved state and the refusal name do not change; a `defer` line and the saved deferral hold `index_discount` under either choice. Without the field no trade decision changes; an engine before 0.2.41 refuses a config with it.
