@@ -236,9 +236,9 @@ export function CoinChart({
   const whole = useWholeMarket(symbol, ticker);
   const { Chart, failed } = useChartCode();
   const box = useRef<HTMLElement>(null);
-  // The coin pressed may be a long way down the list from here.
+  // The coin pressed may be a long way down the page from here, and the figures above the candles are still to come.
   useLayoutEffect(() => {
-    box.current?.scrollIntoView({ block: "nearest" });
+    box.current?.scrollIntoView({ block: "start" });
   }, [symbol]);
 
   const last = candles?.at(-1)?.close ?? null;

@@ -429,7 +429,7 @@ h2 a { color: inherit; }
 .toggle[aria-checked="true"]::before { background: var(--accent); }
 .toggle[aria-checked="true"]::after { transform: translateX(14px); }
 /* One coin's chart, over the list it was opened from. */
-.coin-chart { margin-bottom: 24px; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 16px; scroll-margin: 12px; }
+.coin-chart { padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 16px; scroll-margin: 12px; }
 .coin-chart .chart-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .coin-chart h3 { margin: 0 auto 0 0; font-size: 18px; font-weight: 600; }
 .coin-chart h3 b { margin-left: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }

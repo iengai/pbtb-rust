@@ -91,6 +91,7 @@ function BotPage({ id }: { id: string }) {
   const row = accounts.data?.find((a) => a.bot_id === id);
   const listed = fleet?.find((b) => b.bot_id === id);
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [chart, setChart] = useState<string | null>(null);
   const action = useAction();
   const scrub = useScrub();
   const { lang } = useLang();
@@ -353,6 +354,8 @@ function BotPage({ id }: { id: string }) {
               row={row}
               real={!d.paper}
               fills={(d.paper ? fills : trades).data?.fills}
+              chart={chart}
+              onChart={setChart}
               sums={
                 d.paper ? (
                   <FillSums totals={fills.data} loading={fills.loading} />
@@ -367,9 +370,9 @@ function BotPage({ id }: { id: string }) {
               buttons={buttons}
               zones={{
                 trades: d.paper ? (
-                  <PaperFillsCard botId={id} fills={fills} account={account.data} />
+                  <PaperFillsCard botId={id} fills={fills} chart={chart} onChart={setChart} />
                 ) : (
-                  <LiveFillsCard botId={id} fills={trades} account={held.data} />
+                  <LiveFillsCard botId={id} fills={trades} chart={chart} onChart={setChart} />
                 ),
                 returns: (
                   <>
