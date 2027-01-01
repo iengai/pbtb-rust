@@ -83,5 +83,11 @@ export function changedLines(tpl: TemplateListing, records: Records): Line[] | n
   return changed(checklist(rulesOf(own), [], rulesOf(parent)));
 }
 
+// The blocks of a config `rules` carries.
+const LISTED = /^strategy\.(side|universe|ladder|symbols|exit|risk|entry\.(spike|market_gates))(\.|$)/;
+
+/** How many of a template's changes from its parent no checklist line can show. */
+export const unlisted = (tpl: TemplateListing) => (tpl.internal?.changes ?? []).filter((c) => !LISTED.test(c.path)).length;
+
 export const changed = (list: { filters: Line[]; settings: Line[] }) =>
   [...list.filters, ...list.settings].filter((l) => l.unlike);

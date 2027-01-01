@@ -327,7 +327,8 @@ export function Configs() {
         />
         <div className="wrap">
           <ErrorBanner error={live.error} onRetry={live.reload} />
-          <FamilyTree records={records} bots={mine.data ?? []} />
+          {live.loading && !live.data && <Loading what={t.configs.list.templates} />}
+          {live.data && <FamilyTree records={records} bots={mine.data ?? []} />}
         </div>
       </>
     );

@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotOverview, TemplateListing } from "../api/types";
 import { Badge, ErrorBanner, HolderBots, AccountBadge, templateTitle } from "../components/ui";
-import { type Node, type Records, changedLines, childrenOf, familiesOf, marksOf, parentOf, recordsOf } from "../data/family";
+import { type Node, type Records, changedLines, childrenOf, familiesOf, marksOf, parentOf, recordsOf, unlisted } from "../data/family";
 import { checklist, rulesOf } from "../data/rules";
 import { type Lang, useLang, useT } from "../i18n/locale";
 import { Lines, useLineText } from "./BotRules";
@@ -16,21 +16,26 @@ export const recordName = (tpl: TemplateListing, lang: Lang) => templateTitle({ 
 
 /** The operator's catalogue; empty for any other account, whose bots carry no fingerprint and who is sent no record. */
 export function useRecords(bots: BotOverview[] | null): Records {
-  const operator = bots?.some((b) => b.config?.fingerprint != null) ?? false;
-  const list = useLoad(
-    () => (operator ? api.listTemplates() : Promise.resolve(null)),
-    operator ? "templates:records" : "templates:records:none",
-  );
+  // A bot moved to another template, or one whose config changed, may be on a template made since.
+  const configs = (bots ?? []).flatMap((b) => (b.config?.fingerprint ? [`${b.config.template_name}:${b.config.fingerprint}`] : []));
+  const key = [...new Set(configs)].sort().join(" ");
+  const list = useLoad(() => (key ? api.listTemplates() : Promise.resolve(null)), `templates:records:${key}`);
   return useMemo(() => recordsOf(list.data?.templates ?? []), [list.data]);
 }
 
 export function MarkTags({ tpl, records }: { tpl: TemplateListing; records: Records }) {
   const t = useT().configs.family;
-  return marksOf(tpl, records).map((m) => (
-    <span key={m} className="tag">
-      {t.marks[m]}
-    </span>
-  ));
+  const more = tpl.internal?.rules ? unlisted(tpl) : 0;
+  return (
+    <>
+      {more > 0 && <span className="tag">{t.outside(more)}</span>}
+      {marksOf(tpl, records).map((m) => (
+        <span key={m} className="tag">
+          {t.marks[m]}
+        </span>
+      ))}
+    </>
+  );
 }
 
 // What a template changes from its parent, in the checklist's words where both have one.
@@ -46,7 +51,7 @@ function ChangeTags({ tpl, records }: { tpl: TemplateListing; records: Records }
           {text.change(l)}
         </span>
       ))}
-      {lines.length === 0 && tpl.internal?.changes && (
+      {lines.length === 0 && tpl.internal?.changes && !(tpl.internal.rules && fields > 0) && (
         <span className="muted">{fields > 0 ? t.configs.family.fields(fields) : t.configs.family.same}</span>
       )}
       {lines.length > 1 && tpl.internal?.fork?.kind === "variant" && <span className="tag">{t.bots.rules.apart(lines.length)}</span>}
