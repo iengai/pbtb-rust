@@ -298,12 +298,16 @@ Bucket: {project}-{env}-bot-configs
   before it, - 1; left out without one; no rule reads it), and under `squeeze_guard`
   `squeeze_flagged` (when true, refused as `squeeze` unless an earlier rule
   refused it), `squeeze_index` (the guard's `index`: `before_minute` when it
-  judges `index_discount`, `snapshot` when it judges `index_discount_now`) and `oi_source` (per boundary of the rises, `snapshots` or
-  `history`)) or `due` (whether it opened; under `max_runup` judged again, with
+  judges `index_discount`, `snapshot` when it judges `index_discount_now`), under
+  `squeeze_guard` or `max_oi_rise_240m` `oi_source` (per boundary of the
+  rises, `snapshots` or `history`), and under `max_oi_rise_240m` `refused`
+  `oi_buildup` when no other rule refused it and `oi_rise_240m` is at or above
+  the limit) or `due` (whether it opened; under `max_runup` judged again, with
   `runup_low` and `refused` `runup`; under `min_turnover_14d` judged again,
   `refused` `turnover`; for a trigger whose rises lacked a
   boundary, the rises filled from the open-interest history, `oi_source`,
-  `squeeze_flagged`, `squeeze_index` and `refused` `squeeze`; on paper, `refused` `delisting`
+  under `squeeze_guard` `squeeze_flagged`, `squeeze_index` and `refused`
+  `squeeze`, and under `max_oi_rise_240m` `refused` `oi_buildup`; on paper, `refused` `delisting`
   for a symbol the exchange has scheduled to delist), or, on paper under
   `squeeze_guard.release`, `defer` (a flagged trigger held back:
   `deferred_ts`, `deferred_price`, and the trigger's `index_discount`, whatever

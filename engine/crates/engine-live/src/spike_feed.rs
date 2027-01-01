@@ -271,8 +271,8 @@ pub async fn read_late_runup(
     add_runup_hours(market, desk, &late, now, r.span(), Duration::ZERO).await;
 }
 
-/// Under `squeeze_guard`, the open-interest boundaries a pending jump's
-/// rises lacked at its trigger (after a start, or a 5-minute bucket without a
+/// Under `squeeze_guard` or `max_oi_rise_240m`, the open-interest boundaries
+/// a pending jump's rises lacked at its trigger (after a start, or a 5-minute bucket without a
 /// snapshot), read once from the exchange's 5-minute history, asked from 5
 /// minutes before the first to 5 minutes after the last so that neither
 /// bound of the request decides whether a boundary row comes back: only
@@ -280,7 +280,7 @@ pub async fn read_late_runup(
 /// leaves them missing, and the jump never waits for it; a round that runs
 /// past `OI_ROUND_LIMIT` leaves the rest for the next round.
 pub async fn read_oi_history(market: &BybitPublic, desk: &mut SpikeDesk, spec: &SpikeEntry) {
-    if spec.squeeze_guard.is_none() {
+    if !spec.judges_oi_rises() {
         return;
     }
     let began = Instant::now();

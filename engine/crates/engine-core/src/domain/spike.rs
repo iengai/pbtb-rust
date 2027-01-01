@@ -484,7 +484,8 @@ pub struct SqueezeMarks {
 
 /// The index discounts and open-interest rises at a trigger, logged with
 /// every jump; `squeeze_guard` judges only `oi_rise_30m` and the discount its
-/// `index` names: `discount` (`before_minute`) or `discount_now` (`snapshot`).
+/// `index` names: `discount` (`before_minute`) or `discount_now` (`snapshot`),
+/// and `max_oi_rise_240m` judges `oi_rise_240m`.
 /// `None` where the value is missing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SqueezeRead {
@@ -712,6 +713,15 @@ pub fn squeeze_flagged(g: &SqueezeGuard, r: &SqueezeRead) -> bool {
             .is_none_or(|m| r.oi_rise_30m.is_some_and(|x| x >= m))
 }
 
+/// `max_oi_rise_240m`: a rise over 240 minutes at or above it fails; an
+/// unknown rise passes.
+pub fn oi_buildup_refusal(spec: &SpikeEntry, oi_rise_240m: Option<f64>) -> Option<&'static str> {
+    let limit = spec.max_oi_rise_240m?;
+    oi_rise_240m
+        .is_some_and(|r| r >= limit)
+        .then_some("oi_buildup")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,6 +744,7 @@ mod tests {
             max_runup: None,
             squeeze_guard: None,
             min_turnover_14d: None,
+            max_oi_rise_240m: None,
         }
     }
 
@@ -1292,6 +1303,22 @@ mod tests {
         // The rise gates under `snapshot` too.
         for oi in [Some(0.09), None] {
             assert!(!squeeze_flagged(&snapshot, &r(None, Some(-0.2), oi)));
+        }
+    }
+
+    #[test]
+    fn the_open_interest_limit_refuses_a_rise_at_or_above_it_and_passes_an_unknown_one() {
+        let mut s = spec();
+        assert_eq!(oi_buildup_refusal(&s, Some(9.0)), None);
+        s.max_oi_rise_240m = Some(0.2);
+        for (rise, want) in [
+            (Some(0.2), Some("oi_buildup")),
+            (Some(2.0), Some("oi_buildup")),
+            (Some(0.19), None),
+            (Some(-0.3), None),
+            (None, None),
+        ] {
+            assert_eq!(oi_buildup_refusal(&s, rise), want);
         }
     }
 

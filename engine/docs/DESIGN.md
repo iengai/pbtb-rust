@@ -104,7 +104,12 @@ the open interest at the trigger's 5-minute boundary rose that much over
 30 minutes (`SqueezeMarks`, from the same tickers; an open-interest
 boundary the bot did not see is read from the exchange's 5-minute history
 before the trigger comes due, and the guard judges the trigger again
-then, on the discount read at the trigger; a value still missing passes); any other missing fact fails) and is not within `loss_cooldown_hours` of a
+then, on the discount read at the trigger; a value still missing passes); with
+`max_oi_rise_240m` an open interest at that boundary less than that fraction
+above the one 240 minutes before it (judged after every other rule and
+refused as `oi_buildup`; a boundary the bot did not see is read and the
+trigger judged again in the same way, and a rise still missing passes); any
+other missing fact fails) and is not within `loss_cooldown_hours` of a
 losing close on that symbol (`Account.last_loss_exit_ms`)
 opens at the market at the first snapshot `delay_seconds` after its
 `check_seconds` mark (a snapshot answers some ms past it; on a real
@@ -128,8 +133,8 @@ The backtest has no snapshots: its jumps come from a trigger file
 minute with the same `refusal`, the row's price standing for the highest
 snapshot and the run-up low taken from the backtest's own 1h bars and the
 trigger hour's 1m candles; a held or pending symbol is skipped. A config
-with `squeeze_guard` or `min_turnover_14d` is refused: a trigger file has no
-index prices, open interest or turnover. A row that
+with `squeeze_guard`, `max_oi_rise_240m` or `min_turnover_14d` is refused: a
+trigger file has no index prices, open interest or turnover. A row that
 passes opens in the minute of its `due_ts`, after that minute's
 liquidation test and take-profits, through `spike_entries` at the row's
 `due_price` as taker with slippage and the first-leg jitter keyed by the
@@ -445,6 +450,14 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   behind the ticker pass of the same step and shares the IP's request
   limit with every bot behind the NAT; it is made only for a jump that
   passed every other rule.
+- `max_oi_rise_240m` judges `oi_rise_240m` on the same boundaries, read from
+  the history in the same way with or without a guard. For 240 minutes after
+  a start the boundary 240 minutes back is one the bot did not see, so the
+  rule rests on that read: with `delay_seconds` 0, or a read that fails or is
+  slow, the rise stays missing and the jump passes. Each trigger is judged
+  alone: a later jump of the same symbol under the limit opens. A config that
+  sets it with `squeeze_guard.release` is refused, and `fp-run` refuses any
+  config with it.
 - `squeeze_guard.release` (paper only: a real key refuses the config at
   start, `fp-run` refuses any guard) defers a flagged jump instead of
   refusing it, one per symbol, saved in `engine_state.json`. Its funding

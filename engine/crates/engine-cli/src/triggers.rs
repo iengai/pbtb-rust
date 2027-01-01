@@ -71,6 +71,9 @@ fn check_watch(meta: &Value, spec: &SpikeEntry) -> Result<()> {
             "entry.spike.squeeze_guard needs live index prices and open interest; a trigger file has neither"
         );
     }
+    if spec.max_oi_rise_240m.is_some() {
+        bail!("entry.spike.max_oi_rise_240m needs live open interest; a trigger file has none");
+    }
     if spec.min_turnover_14d.is_some() {
         bail!(
             "entry.spike.min_turnover_14d needs the market-data bucket's turnover table; a trigger file has no turnover"
@@ -282,6 +285,11 @@ mod tests {
         }));
         let err = load(&csv, &floored).err().unwrap();
         assert!(err.to_string().contains("min_turnover_14d"), "{err}");
+        let limited = spec(serde_json::json!({
+            "minute_lows_above": 0.05, "max_oi_rise_240m": 2.0
+        }));
+        let err = load(&csv, &limited).err().unwrap();
+        assert!(err.to_string().contains("max_oi_rise_240m"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
