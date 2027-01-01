@@ -13,13 +13,14 @@ use serde_json::Value;
 const BASE_URL: &str = "https://api.bybit.com";
 /// Shorter than the API function's own limit, so a hang ends as an answer.
 const TIMEOUT: Duration = Duration::from_secs(8);
-/// The spot figure is an extra, which the contract's own do not wait long for.
-const SPOT_TIMEOUT: Duration = Duration::from_millis(1500);
+/// The spot figure is an extra, which the contract's own do not wait long for;
+/// it leaves room for the waits of `RATE_LIMIT_WAITS`.
+const SPOT_TIMEOUT: Duration = Duration::from_millis(2500);
 /// Bybit's "params error", which an unlisted symbol gets.
 const PARAMS_ERROR: i64 = 10001;
-/// Bybit's "too many visits".
-const RATE_LIMITED: i64 = 10006;
-/// The waits before asking again after that answer. The API function goes out
+/// Bybit's "too many visits" and "over the IP limit".
+const RATE_LIMITED: [i64; 2] = [10006, 10018];
+/// The waits before asking again after such an answer. The API function goes out
 /// by an address it shares with other AWS customers, and Bybit counts requests
 /// by address, so others can spend the limit for a moment.
 const RATE_LIMIT_WAITS: [Duration; 2] = [Duration::from_millis(400), Duration::from_millis(1200)];
@@ -181,7 +182,9 @@ where
 {
     for wait in RATE_LIMIT_WAITS {
         match ask().await {
-            Err(Fault::Refused(RATE_LIMITED, _)) => tokio::time::sleep(wait).await,
+            Err(Fault::Refused(code, _)) if RATE_LIMITED.contains(&code) => {
+                tokio::time::sleep(wait).await
+            }
             answer => return answer,
         }
     }
@@ -319,9 +322,9 @@ mod tests {
             .await;
             (answer.is_ok(), asked.into_inner())
         };
-        assert_eq!(ask(0, RATE_LIMITED).await, (true, 1));
-        assert_eq!(ask(2, RATE_LIMITED).await, (true, 3));
-        assert_eq!(ask(9, RATE_LIMITED).await, (false, 3));
+        assert_eq!(ask(0, 10006).await, (true, 1));
+        assert_eq!(ask(2, 10006).await, (true, 3));
+        assert_eq!(ask(9, 10018).await, (false, 3));
         assert_eq!(ask(9, 10016).await, (false, 1));
     }
 
