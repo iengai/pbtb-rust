@@ -2,7 +2,7 @@ import cases from "../../../tests/fixtures/paid_in_curve.json";
 import { describe, expect, it } from "vitest";
 import type { BotAccount } from "../api/types";
 import { onPaidIn } from "../data/positions";
-import { withPaidIn } from "./paidInCurve";
+import { lastDays, withPaidIn } from "./paidInCurve";
 import { type BotReturnSeries, selectWindow } from "./returnCurve";
 import { monthlyReturns, shareOf } from "./water";
 
@@ -63,19 +63,55 @@ describe("withPaidIn", () => {
     got.forEach((p, i) => {
       const [, pct, own] = c.points[i]!;
       expect(p.return_pct).toBeCloseTo(pct!, 3);
-      if (own == null) expect(p.day!.whole).toBe(false);
+      if (own == null) expect(p.day!.whole && shareOf(p.day!) != null).toBe(false);
       else expect(shareOf(p.day!)).toBeCloseTo(own, 3);
     });
+    for (const [days, want] of c.windows as [number, number[][] | null][]) {
+      const from = got.at(-1)!.ts - days * DAY;
+      // Where it reaches back to the opening, a day before the stake's first, the curve itself is shown.
+      expect(Math.min(got[0]!.ts, Math.floor(c.since) * DAY) - DAY >= from).toBe(want == null);
+      if (!want) continue;
+      const inside = got.filter((p) => p.ts >= from);
+      const stretch = inside.length > 1 ? inside : got.slice(-2);
+      const pct = lastDays(stretch)?.pct ?? [];
+      expect(pct).toHaveLength(want.length);
+      want.forEach(([day, v], i) => {
+        expect(stretch[i]!.ts).toBe(day! * DAY);
+        expect(pct[i]).toBeCloseTo(v!, 3);
+      });
+    }
   });
 
-  it("ends at the figure in large, whatever the range", () => {
+  it("counts from the stake's first day where the range reaches back to it, and else from the range's own", () => {
     const pct = onPaidIn(row(13, 80), marks)!.pct;
     for (const range of [0, 1, 2]) {
-      expect(selectWindow(drawn, range)).toMatchObject({ kind: "ok", paidSince: 10 * DAY, stats: { ret: expect.closeTo(pct) } });
+      expect(selectWindow(drawn, range)).toMatchObject({ kind: "ok", paidSince: 10 * DAY, made: null, stats: { ret: expect.closeTo(pct) } });
     }
-    // A window that opens after the stake is not re-based to its own first day.
-    const long = { ...series, points: Array.from({ length: 60 }, (_, i) => point(10 + i, 50 + i, 0)) };
-    expect(selectWindow(withPaidIn(long, row(70, 80), marks)!, 0)).toMatchObject({ stats: { ret: expect.closeTo(pct) }, view: { length: 31 } });
+    // 30 in all, 15 of it by day 40: 3015 held then, and now 80 realized with 60 lost on what is open.
+    const long = { ...series, points: Array.from({ length: 60 }, (_, i) => point(10 + i, 50 + i / 2, 0)) };
+    const win = selectWindow(withPaidIn(long, row(70, 80), marks)!, 0);
+    expect(win).toMatchObject({
+      onPaidIn: true,
+      paidSince: null,
+      since: null,
+      made: { usdt: 5, equity: 3015, paid: 0 },
+      stats: { ret: expect.closeTo((5 / 3015) * 100), days: 31 },
+      view: { length: 31, 0: { ts: 40 * DAY, return_pct: 0 } },
+    });
+    // The curve under 0% as a whole, above it in the last 30 days.
+    const back = { ...long, points: long.points.map((p, i) => ({ ...p, cum_realized_usdt: 50 - (i < 20 ? 15 * i : 300 - 5 * (i - 20)) })) };
+    const fell = withPaidIn(back, row(70, -100), marks)!;
+    expect(fell.points!.at(-1)!.return_pct).toBeLessThan(0);
+    expect(selectWindow(fell, 0)).toMatchObject({ made: { usdt: 90 } });
+  });
+
+  it("takes the look-backs a public curve brings, its percentages not telling them", () => {
+    const points = Array.from({ length: 60 }, (_, i) => ({ ts: (10 + i) * DAY, index: 100 - i, return_pct: -i, day_pct: -1 }));
+    const own = points.slice(-31).map((p, i) => ({ ts: p.ts, return_pct: i }));
+    const open = { points, paid_since: 10 * DAY, windows: [{ days: 30, points: own }] };
+    expect(selectWindow(open, 0)).toMatchObject({ paidSince: null, onPaidIn: true, stats: { ret: expect.closeTo(30) }, view: { 30: { day_pct: -1 } } });
+    expect(selectWindow(open, 1)).toMatchObject({ paidSince: 10 * DAY, stats: { ret: expect.closeTo(-59) } });
+    expect(selectWindow({ ...open, windows: [{ days: 30, points: [] }] }, 0)).toMatchObject({ kind: "empty", reason: "wipedOut" });
   });
 
   it("leaves out a close whose open PnL is not on record", () => {
@@ -98,10 +134,10 @@ describe("withPaidIn", () => {
 
   it("tells a day's own money and what it was made on", () => {
     const [first, third, now] = drawn.points!.map((p) => p.day!);
-    expect(first).toEqual({ usdt: -10, base: 1000, whole: true, paid: 0, total: -10 });
+    expect(first).toEqual({ usdt: -10, base: 1000, whole: true, paid: 0, total: -10, put: 1000, equity: 990 });
     // The close before had no open PnL on record: the realized money alone.
-    expect(third).toEqual({ usdt: 40, base: 2990, whole: false, paid: 2000, total: 80 });
-    expect(now).toEqual({ usdt: -60, base: 3080, whole: true, paid: 0, total: 20 });
+    expect(third).toEqual({ usdt: 40, base: 2990, whole: false, paid: 2000, total: 80, put: 3000, equity: 3080 });
+    expect(now).toEqual({ usdt: -60, base: 3080, whole: true, paid: 0, total: 20, put: 3000, equity: 3020 });
     expect(shareOf(now!)).toBeCloseTo((-60 / 3080) * 100);
   });
 

@@ -2,7 +2,7 @@
 // runs a config page shows under its backtest.
 export const showcase = {
   title: "Showcase",
-  lead: "Real accounts of the operator's own bots. A return is the PnL to date, open positions included, over the money put in. Percentages only, no amounts.",
+  lead: "Real accounts of the operator's own bots. A return is what was made in the chosen range, open positions included, over the equity at its start and what was paid in since. Percentages only, no amounts.",
   leading: (name: string, ret: string) => `${name} leads at ${ret}`,
   peakAndDrop: (peak: string, drop: string) => `peak ${peak}, max drawdown ${drop}`,
   oneScale: "Every curve is on the same scale, so heights compare directly.",

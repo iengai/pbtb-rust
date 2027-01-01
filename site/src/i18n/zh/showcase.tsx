@@ -2,7 +2,7 @@ import { showcase as en } from "../en/showcase";
 
 export const showcase: typeof en = {
   title: "公开展示",
-  lead: "运营者自己的实盘账户。收益率是累计盈亏（含浮动盈亏）除以投入的本金，只有百分比，没有金额。",
+  lead: "运营者自己的实盘账户。收益率是所选期间的盈亏（含浮动盈亏）除以期初权益加期间转入，只有百分比，没有金额。",
   leading: (name, ret) => `${name} 领先，${ret}`,
   peakAndDrop: (peak, drop) => `最高 ${peak}，最大回撤 ${drop}`,
   oneScale: "几条曲线用同一把尺，高低可以直接比。",

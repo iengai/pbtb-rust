@@ -63,9 +63,9 @@ export const bots = {
     empty: "No bots yet. Add one to get started.",
     note:
       "“Down, should be on” is a bot you asked to run that has stopped. It comes back by itself after an " +
-      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out; a real account shows its equity against the net amount paid in instead, open PnL included, whatever the range: counted from the switch to its present config, from the re-funding of an emptied account where that came later or up to 30 days before, or, with neither, from when it was added; where money was taken out, against all that was paid in. Its curve is worked out the same way. " +
+      "out-of-memory stop or a Restart; after anything else, start it. Returns are time-weighted, with deposits and open PnL left out; a real account's is what it made in the chosen range, open PnL included, over its equity at the start of the range and what was paid in during it, money taken out not subtracted. It reaches back no further than the switch to its present config, the re-funding of an emptied account where that came later or up to 30 days before, or, with neither, the day it was added. Its curve is worked out the same way. " +
       "Open PnL is priced at Bybit's live mark price, before closing fees, its percentage against the account's balance; “—” means no positions read yet, and Hyperliquid accounts are not supported. " +
-      "Realized net is after fees and funding: a real bot's from the same day as its return, a paper bot's since its account opened. " +
+      "Realized net is after fees and funding: a real bot's since the earliest day its return reaches back to, a paper bot's since its account opened. " +
       "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds; " +
       "“est.” is worked out from the first order, the adds and the number of positions, because the config sets no total cap.",
   },
@@ -77,13 +77,17 @@ export const bots = {
     lead: (paid: string, gain: string) => `${gain} on ${paid}, open PnL included`,
     leadRealized: (paid: string, gain: string) => `${gain} realized on ${paid}, open PnL not counted yet`,
     curve: (day: string) => `The curve is the return to date since ${day}, worked out as Bybit does; it ends at the figure above`,
+    made: (range: string, gain: string) => `${gain} USDT in ${range}, open PnL included`,
+    madeRealized: (range: string, gain: string) => `${gain} USDT in ${range}, what is open now not counted yet`,
+    madeOn: (day: string, equity: string, paid: string | null) =>
+      `on the ${equity} USDT it was worth at the close of ${day}${paid == null ? "" : ` and ${paid} paid in since`}`,
   },
 
   // The bots beside an open one, to switch between them.
   rail: {
     label: "Switch bot",
     returns: (range: string) => `Returns, ${range} · Open PnL (USDT)`,
-    onPaidIn: "return on net paid in",
+    onPaidIn: "return on the money in it",
     resize: "Drag to change the width, double-click to reset",
     showOff: (n: number) => `${n} switched off`,
   },

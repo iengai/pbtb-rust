@@ -165,7 +165,7 @@ export function BotRail({ id, children }: { id: string; children?: ReactNode }) 
                         <StatusSign status={b.status} />
                         <span className="ellipsis">{b.name}</span>
                         <span className="figs">
-                          <ReturnFigure of={{ curve: b.ret, row: rowOf(b.bot_id) }} className="ret" />
+                          <ReturnFigure of={{ curve: b.ret, row: rowOf(b.bot_id), series: b.returns, range }} className="ret" />
                           <RailPnl row={rowOf(b.bot_id)} />
                         </span>
                       </NavLink>

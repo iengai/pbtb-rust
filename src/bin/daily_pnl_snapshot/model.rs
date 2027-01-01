@@ -531,6 +531,7 @@ pub fn public_series(
         current_return_pct,
         paid_since: None,
         points,
+        windows: Vec::new(),
         config_switches,
         capital_resets,
         runs: Vec::new(),

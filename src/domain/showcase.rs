@@ -29,6 +29,19 @@ pub struct PublicPoint {
     pub day_pct: Option<f64>,
 }
 
+/// The look-backs the site offers, in days (`RANGES` in
+/// `site/src/chart/returnCurve.ts`).
+pub const LOOK_BACKS: [i64; 3] = [30, 90, 180];
+
+/// A look-back that opens after `paid_since`, its return counted from its own
+/// first point ([`crate::domain::returncurve::last_days`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicWindow {
+    pub days: i64,
+    /// Empty where the account held nothing to measure a return on.
+    pub points: Vec<PublicRunPoint>,
+}
+
 /// One stretch a bot ran one config for on one stake, its return counted from
 /// the stretch's own start on the money put in then and since.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,6 +98,10 @@ pub struct PublicBotSeries {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_since: Option<i64>,
     pub points: Vec<PublicPoint>,
+    /// Only beside `paid_since`: percentages alone do not tell a look-back's
+    /// return. One that is not here reaches back to `paid_since`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<PublicWindow>,
     pub config_switches: Vec<PublicSwitch>,
     pub capital_resets: Vec<PublicReset>,
     /// Newest first. Only beside `paid_since`: a time-weighted curve's
@@ -222,6 +239,7 @@ mod tests {
                     day_pct: None,
                 })
                 .collect(),
+            windows: vec![],
             config_switches: vec![PublicSwitch {
                 ts: 0,
                 template_name: "tpl-a".into(),
