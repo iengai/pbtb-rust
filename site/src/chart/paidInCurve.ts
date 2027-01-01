@@ -9,7 +9,7 @@ const CENT = 0.005;
 /**
  * A real account's series drawn the way Bybit draws an account's P&L: at the close of each day since the present config's
  * totals open, what was made by then, open PnL included, over what had been put in by then. The last point is now, and is
- * `onPaidIn`'s figure. A past close whose open PnL is not on record has no point, and the next one tells its day's realized money alone.
+ * `onPaidIn`'s figure; `lastDays` counts a shorter stretch of it by itself. A past close whose open PnL is not on record has no point, and the next one tells its day's realized money alone.
  * The collector works the showcase's percentages out by the same rule (`Capital::curve`, `src/domain/returncurve.rs`).
  * Any other series, and one whose money is not on record, comes back as it is.
  */
@@ -51,7 +51,7 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
       return_pct: pct,
       realized_usdt: cum - realized,
       cum_realized_usdt: cum,
-      day: { usdt: whole ? total - pnl : cum - closed, base: from + paidIn, whole, paid: paidIn, total },
+      day: { usdt: whole ? total - pnl : cum - closed, base: from + paidIn, whole, paid: paidIn, total, put: base, equity: level + total },
     });
     pnl = total;
     realized = closed = cum;
@@ -76,7 +76,7 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
     add(today, net, now.open ? now.gain - net : null, now.paid);
   } else {
     // An account at rest since its last day has no today to add, but money may have come in since.
-    out[out.length - 1] = { ...last, index: 100 + now.pct, return_pct: now.pct };
+    out[out.length - 1] = { ...last, index: 100 + now.pct, return_pct: now.pct, day: { ...last.day!, total: now.gain, put: now.paid } };
   }
   return {
     ...series,
@@ -89,4 +89,20 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
     paid_since: start,
     realized_days: days,
   };
+}
+
+/** What a stretch of days made, on the equity it opened with and what was paid in during it. */
+export type Made = { usdt: number; equity: number; paid: number };
+
+/**
+ * Days of a curve on the money put in counted by themselves: at each close what was made since the first of them, over the
+ * equity at that close and what was paid in since. Null where there was no money to measure on. The collector works the
+ * showcase's out by the same rule (`last_days`, `src/domain/returncurve.rs`).
+ */
+export function lastDays(points: DailyPoint[]): { pct: number[]; made: Made } | null {
+  const base = points[0]!.day!;
+  const since = (p: DailyPoint): Made => ({ usdt: p.day!.total - base.total, equity: base.equity, paid: p.day!.put - base.put });
+  const share = ({ usdt, equity, paid }: Made) => (equity + paid > 0 ? (usdt / (equity + paid)) * 100 : 0);
+  const made = since(points[points.length - 1]!);
+  return made.equity + made.paid > 0 ? { pct: points.map((p) => share(since(p))), made } : null;
 }

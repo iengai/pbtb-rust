@@ -11,6 +11,7 @@
 // never does.
 
 import { quoteOf } from "../data/exchange";
+import { type Made, lastDays } from "./paidInCurve";
 
 export type DailyPoint = {
   ts: number;
@@ -26,8 +27,8 @@ export type DailyPoint = {
 };
 /** What a day of a curve on the money put in made: `base` is the equity it opened with and what was paid in on it. Not `whole`,
  *  `usdt` is the realized money alone, as the open PnL at one of the two closes is not known. `paid` is what was paid in that day,
- *  `total` what was made by its close. */
-export type DayMade = { usdt: number; base: number; whole: boolean; paid: number; total: number };
+ *  `total` what was made by its close on `put`, all that was put in by then, and `equity` what the account was worth at it. */
+export type DayMade = { usdt: number; base: number; whole: boolean; paid: number; total: number; put: number; equity: number };
 export type SwitchMarker = { ts: number; template_name: string };
 export type BotReturnSeries = {
   id?: string;
@@ -44,8 +45,10 @@ export type BotReturnSeries = {
   /** The curves of the accounts a paper bot had before it was started over,
    *  oldest first, each on an index of its own. */
   earlier_accounts?: { points?: DailyPoint[] }[];
-  /** Set on a curve drawn over the money put in: the day it counts from, which no window re-bases. */
+  /** Set on a curve drawn over the money put in: the day it counts from. */
   paid_since?: number;
+  /** Beside `paid_since` on a public curve: the presets that open after it, each counted from its own first point; none where there was no money. */
+  windows?: { days: number; points: { ts: number; return_pct: number }[] }[];
   /** Beside `paid_since`: the money realized on each day, also on one the curve has no point for. */
   realized_days?: { ts: number; usdt: number }[];
 };
@@ -165,8 +168,12 @@ export type ChartWindow =
       axis: { from: number; to: number };
       /** When the running account's data begins, if that is well inside the axis. */
       since: number | null;
-      /** The day the returns count from where that is not the window's first, but the day the present stake began. */
+      /** Whether the returns are over the money put in, not time-weighted. */
+      onPaidIn: boolean;
+      /** On such a window that reaches back to it: the day the present stake began, which the returns count from. */
       paidSince: number | null;
+      /** On such a window that opens later, the money its return comes from; null where only percentages are known. */
+      made: Made | null;
       /** The money realized on each day inside the window, where the series tells it apart from its points. */
       realizedDays: { ts: number; usdt: number }[] | null;
       stats: WindowStats;
@@ -225,7 +232,9 @@ function earlierViews(accounts: { points?: DailyPoint[] }[], from: number, openi
 
 // The selected look-back window of a series, re-based to its first point (0%
 // at the window start), so every preset reads as "return over this period" —
-// the way a stock chart shows 1M / 3M / 1Y. The window ends at the series' last
+// the way a stock chart shows 1M / 3M / 1Y. A return on the money put in is
+// worked out anew from the money there at the window's start, as its
+// percentages alone do not tell it. The window ends at the series' last
 // point, or at `end` for curves drawn against one another, where a series with
 // fewer than two points inside the window has nothing to show.
 export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): ChartWindow {
@@ -264,8 +273,24 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     return { kind: "empty", reason: "resetAfterWindow", resetAt: reset! };
   }
 
-  // Re-base the cumulative index to the window start; a return on the money put in counts from the day that was.
-  const base = s.paid_since != null ? 100 : win[0]!.index;
+  const onPaidIn = s.paid_since != null;
+  let made: Made | null = null;
+  let dead = false;
+  const published = onPaidIn ? s.windows?.find((w) => w.days === range.days) : undefined;
+  if (published) {
+    dead = published.points.length === 0;
+    const known = new Map(win.map((p) => [p.ts, p]));
+    if (!dead) win = published.points.map((p) => ({ ...known.get(p.ts), ts: p.ts, index: 100 + p.return_pct }));
+  } else if (onPaidIn && win[0]!.day) {
+    const own = lastDays(win);
+    dead = own == null;
+    made = own?.made ?? null;
+    win = win.map((p, i) => ({ ...p, index: 100 + (own?.pct[i] ?? 0) }));
+  }
+  const paidSince = onPaidIn && !published && !win[0]!.day ? s.paid_since! : null;
+
+  // Re-base the cumulative index to the window start.
+  const base = onPaidIn ? 100 : win[0]!.index;
   const label: RangeLabel =
     reset != null
       ? { kind: "sinceRefunding" }
@@ -275,7 +300,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
 
   // Nothing left to measure against: the account was already at zero when this
   // window opened. Any percentage here would be invented.
-  if (!(base > DEAD_EPS)) {
+  if (dead || !(base > DEAD_EPS)) {
     return { kind: "empty", reason: "wipedOut", label };
   }
 
@@ -308,7 +333,7 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
         days,
         resetAt: reset ?? null,
         updatedAt: s.generated_at,
-        onPaidIn: s.paid_since != null,
+        onPaidIn,
       }
     : null;
 
@@ -349,7 +374,9 @@ export function selectWindow(s: BotReturnSeries, rangeI: number, end?: number): 
     reset: reset ?? null,
     axis,
     since,
-    paidSince: s.paid_since ?? null,
+    onPaidIn,
+    paidSince,
+    made,
     realizedDays,
     stats: { label, ret: last.return_pct, peak, maxDrawdown, days, pnl, totalPnl },
     caption,

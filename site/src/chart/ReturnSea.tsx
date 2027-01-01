@@ -303,7 +303,7 @@ export function CurveSea({
   const money = near ? [...ok.earlier.flat(), ...ok.view].find((p) => p.ts === near.ts)?.realized_usdt : null;
   const point = near ? ok.view.find((p) => p.ts === near.ts) : undefined;
   const made = point?.day;
-  const alone = !near || (made && !made.whole) ? null : made ? shareOf(made) : point && ok.paidSince != null ? (point.day_pct ?? null) : dayOf([...past, pts].find((c) => c.includes(near))!, near.ts);
+  const alone = !near || (made && !made.whole) ? null : made ? shareOf(made) : point && ok.onPaidIn ? (point.day_pct ?? null) : dayOf([...past, pts].find((c) => c.includes(near))!, near.ts);
   const cursor = near != null || replay.playing;
 
   const figure = (

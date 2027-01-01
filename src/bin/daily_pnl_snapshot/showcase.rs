@@ -7,8 +7,10 @@ use anyhow::{Context, Result};
 use pbtb_rust::domain::Bot;
 use pbtb_rust::domain::configswitch::{ConfigSwitchEvent, ConfigSwitchRepository, TotalsStart};
 use pbtb_rust::domain::exchange::Exchange;
-use pbtb_rust::domain::returncurve::{Capital, Close, Holding};
-use pbtb_rust::domain::showcase::{PublicBotSeries, PublicPoint, PublicRun, PublicRunPoint};
+use pbtb_rust::domain::returncurve::{Capital, Close, Holding, last_days};
+use pbtb_rust::domain::showcase::{
+    LOOK_BACKS, PublicBotSeries, PublicPoint, PublicRun, PublicRunPoint, PublicWindow,
+};
 use pbtb_rust::infra::livefillstore::S3LiveFillStore;
 
 use crate::model::{ReturnSeries, compute_points, public_series, round_cap, round4};
@@ -156,6 +158,19 @@ fn put_on_paid_in(
             day_pct: p.day_pct.map(round4),
         })
         .collect();
+    series.windows = LOOK_BACKS
+        .iter()
+        .filter_map(|&days| {
+            let points = last_days(&curve, start.since_ms, days)?
+                .into_iter()
+                .map(|(ts, pct)| PublicRunPoint {
+                    ts,
+                    return_pct: round4(pct),
+                })
+                .collect();
+            Some(PublicWindow { days, points })
+        })
+        .collect();
     series.current_return_pct = series.points.last().map_or(0.0, |p| p.return_pct);
     series.paid_since = Some(start.since_ms.div_euclid(1000 * DAY_S) * DAY_S);
     if let Some(now) = now {
@@ -256,6 +271,7 @@ mod tests {
             current_return_pct: 0.0,
             paid_since: None,
             points: vec![],
+            windows: vec![],
             config_switches: vec![],
             capital_resets: vec![],
             runs: vec![],

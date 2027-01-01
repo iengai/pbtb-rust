@@ -68,6 +68,8 @@ export function Bots() {
   const returnOf = (b: BotSummary): ReturnOf => ({
     curve: curves[b.bot_id]?.at(-1)?.v ?? null,
     row: held.find((a) => a.bot_id === b.bot_id),
+    series: data?.find((d) => d.bot_id === b.bot_id)?.returns ?? null,
+    range,
   });
   const start = (bot: BotSummary) =>
     void action.run(async () => {

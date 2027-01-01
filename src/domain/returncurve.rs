@@ -111,11 +111,15 @@ impl Capital {
                 level = next + before;
             }
             put += paid;
+            let put_in = stake.unwrap_or(put);
             let share = |of: f64, base: f64| if base > 0.0 { of / base * 100.0 } else { 0.0 };
             let point = PaidInPoint {
                 ts,
-                return_pct: share(total, stake.unwrap_or(put)),
+                return_pct: share(total, put_in),
                 day_pct: (whole && held + paid > 0.0).then(|| share(total - made, held + paid)),
+                made: total,
+                put_in,
+                equity: level + total,
             };
             made = total;
             point
@@ -137,6 +141,7 @@ impl Capital {
                 // but money may have come in since.
                 Some(p) if known && (gain - last).abs() < CENT => {
                     p.return_pct = gain / stake * 100.0;
+                    (p.made, p.put_in) = (gain, stake);
                 }
                 _ => points.push(add(end, gain, known, Some(stake))),
             }
@@ -185,7 +190,36 @@ pub struct Holding {
     pub open: Option<f64>,
 }
 
-/// One day of [`Capital::curve`], in percent.
+/// The last `days` days of a [`Capital::curve`] by themselves, as (day,
+/// percent): what was made since the close they open at, open PnL included,
+/// over the equity at that close and what was paid in since. `None` where they
+/// reach back to `since_ms`, which the curve itself counts from; empty where
+/// there was no money to measure on. `paidInCurve.ts` draws the owner's by the
+/// same rule.
+pub fn last_days(curve: &[PaidInPoint], since_ms: i64, days: i64) -> Option<Vec<(i64, f64)>> {
+    const DAY_S: i64 = 86_400;
+    let (first, last) = (curve.first()?, curve.last()?);
+    let from = last.ts - days * DAY_S;
+    if first.ts.min(day_of(since_ms)) - DAY_S >= from {
+        return None;
+    }
+    // A last close with none before it in the window is told from the one before.
+    let opening = curve.iter().position(|p| p.ts >= from)?;
+    let opening = opening.min(curve.len().checked_sub(2)?);
+    let base = &curve[opening];
+    let stake = |p: &PaidInPoint| base.equity + p.put_in - base.put_in;
+    if stake(last) <= 0.0 {
+        return Some(Vec::new());
+    }
+    let share = |p: &PaidInPoint| {
+        let on = stake(p);
+        let made = p.made - base.made;
+        if on > 0.0 { made / on * 100.0 } else { 0.0 }
+    };
+    Some(curve[opening..].iter().map(|p| (p.ts, share(p))).collect())
+}
+
+/// One day of [`Capital::curve`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaidInPoint {
     pub ts: i64,
@@ -193,11 +227,19 @@ pub struct PaidInPoint {
     /// What the day made of the equity it opened with and the money paid in on
     /// it; `None` where the close before has no open PnL on record.
     pub day_pct: Option<f64>,
+    /// Made by this close since the curve began, open PnL included.
+    made: f64,
+    /// What `return_pct` is measured on.
+    put_in: f64,
+    /// What the account was worth at this close, open PnL included.
+    equity: f64,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Window = (i64, Option<Vec<(i64, f64)>>);
 
     #[derive(serde::Deserialize)]
     struct Case {
@@ -209,6 +251,8 @@ mod tests {
         closes: Vec<(i64, f64, Option<f64>)>,
         now: Now,
         points: Vec<(i64, f64, Option<f64>)>,
+        /// Look-backs in days; no points where the curve itself is shown.
+        windows: Vec<Window>,
     }
 
     #[derive(serde::Deserialize)]
@@ -257,6 +301,17 @@ mod tests {
                 assert_eq!(p.day_pct.is_some(), day.is_some(), "{}: {p:?}", c.name);
                 let own = p.day_pct.unwrap_or(0.0) - day.unwrap_or(0.0);
                 assert!(own.abs() < 1e-3, "{}: {p:?}", c.name);
+            }
+            for (days, points) in &c.windows {
+                let got = last_days(&curve, ms(c.since), *days);
+                let what = format!("{}, {days} days: {got:?}", c.name);
+                assert_eq!(got.is_some(), points.is_some(), "{what}");
+                let (got, points) = (got.unwrap_or_default(), points.iter().flatten());
+                assert_eq!(got.len(), points.clone().count(), "{what}");
+                for (&(ts, pct), &(d, want)) in got.iter().zip(points) {
+                    assert_eq!(ts, d * DAY, "{what}");
+                    assert!((pct - want).abs() < 1e-3, "{what}");
+                }
             }
         }
     }

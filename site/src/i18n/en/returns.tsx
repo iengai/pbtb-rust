@@ -2,7 +2,7 @@
 // empty states, the pointed day's figures and axis dates.
 export const returns = {
   title: "Return Curves",
-  lead: "Return and realized PnL of your bots: a real bot's is its PnL to date at each day's close, open positions included, over the money put in; a paper bot's is time-weighted. Updated within minutes of a real bot's trades and daily for a paper bot. Balances stay off the page.",
+  lead: "Return and realized PnL of your bots: a real bot's is what it made in the chosen range, open positions included, over its equity at the start and what was paid in since; a paper bot's is time-weighted. Updated within minutes of a real bot's trades and daily for a paper bot. Balances stay off the page.",
   noBots: "You have no bots yet.",
   noData: "No return data for this bot yet — it appears once the bot has traded.",
   botLabel: "Bot",
@@ -53,7 +53,7 @@ export const returns = {
       [
         c.exchange,
         `${c.days} ${c.days === 1 ? "day" : "days"} shown`,
-        c.onPaidIn ? "PnL to date over the money put in, open PnL included" : "time-weighted, deposit-adjusted",
+        c.onPaidIn ? "PnL over the equity at the start and what was paid in since, open PnL included" : "time-weighted, deposit-adjusted",
         ...(c.resetAt ? [`index restarted ${c.resetAt}, when the wiped account was re-funded`] : []),
         `updated ${c.updatedAt} UTC`,
       ].join(" · "),

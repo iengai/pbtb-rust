@@ -1,7 +1,8 @@
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { BotAccount } from "../api/types";
 import { withPaidIn } from "../chart/paidInCurve";
-import type { BotReturnSeries } from "../chart/returnCurve";
+import { useRangeLabel } from "../chart/ReturnSea";
+import { type BotReturnSeries, type ChartWindow, selectWindow } from "../chart/returnCurve";
 import { signed } from "../chart/water";
 import { type MarkPrices, useMarkPrices } from "../data/markPrices";
 import { bybitSymbol, onPaidIn, priceAccount } from "../data/positions";
@@ -49,17 +50,23 @@ export const useCalmPrices = () => useContext(CalmPrices);
 const down = (v: number | null) => (v != null && v < 0 ? " down" : "");
 
 /**
- * A bot's return where one figure stands for it: `curve`, its curve's over the chosen range, or of a real account the
- * gain on the money its present config was given, whatever the range, which the money figures beside it add up to.
+ * A bot's return over the chosen range where one figure stands for it: `curve`, its curve's, or of a real account the one
+ * its page shows, at the live price. An account with no curve yet has the gain on the money its present config was given.
  */
-export type ReturnOf = { curve: number | null; row: BotAccount | undefined };
+export type ReturnOf = { curve: number | null; row: BotAccount | undefined; series: BotReturnSeries | null; range: number };
 
-const returnAt = ({ curve, row }: ReturnOf, marks: Record<string, number>) =>
-  onPaidIn(row, marks)?.pct ?? curve;
+function returnAt({ curve, row, series, range }: ReturnOf, marks: Record<string, number>): number | null {
+  const now = onPaidIn(row, marks);
+  const drawn = now && withPaidIn(series, row, marks);
+  if (drawn?.paid_since == null) return now?.pct ?? curve;
+  const win = selectWindow(drawn, range);
+  return win.kind === "ok" ? win.stats.ret : null;
+}
 
 export function ReturnFigure({ of, className = "" }: { of: ReturnOf; className?: string }) {
   const { marks } = useContext(Prices);
-  const v = returnAt(of, marks);
+  const { curve, row, series, range } = of;
+  const v = useMemo(() => returnAt({ curve, row, series, range }, marks), [curve, row, series, range, marks]);
   return <span className={`${className}${v == null ? " none" : down(v)}`}>{signed(v)}</span>;
 }
 
@@ -69,12 +76,26 @@ export function useReturns(bots: ReturnOf[]): (number | null)[] {
   return bots.map((b) => returnAt(b, marks));
 }
 
-/** The opening figure of a real bot's page, with the money it comes from. */
-export function PaidInLead({ row, fallback }: { row: BotAccount | undefined; fallback: ReactNode }) {
+/** The opening figure of a real bot's page over the drawn window, with the money it comes from. */
+export function PaidInLead({ win, row, fallback }: { win: ChartWindow | null; row: BotAccount | undefined; fallback: ReactNode }) {
   const t = useT().bots.paidIn;
+  const rangeLabel = useRangeLabel();
   const { marks } = useContext(Prices);
   const p = onPaidIn(row, marks);
   if (!p) return fallback;
+  if (win?.kind === "ok" && win.made) {
+    const { usdt, equity, paid } = win.made;
+    return (
+      <>
+        <div className={`big${down(win.stats.ret)}`}>{signed(win.stats.ret)}</div>
+        <div className="under">
+          {(p.open ? t.made : t.madeRealized)(rangeLabel(win.stats.label), fmtPnl(usdt))}
+          <br />
+          {t.madeOn(whenDay(win.view[0]!.ts * 1000), fmtUsd(equity), paid >= 0.005 ? fmtUsd(paid) : null)}
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <div className={`big${down(p.pct)}`}>{signed(p.pct)}</div>

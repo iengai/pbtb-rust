@@ -124,6 +124,8 @@ export type ShowcaseBot = {
   current_return_pct: number;
   paid_since?: number;
   points: ShowcasePoint[];
+  /** The look-backs that open after `paid_since`, each counted from its own first point. */
+  windows?: { days: number; points: { ts: number; return_pct: number }[] }[];
   config_switches: ShowcaseSwitch[];
   capital_resets: ShowcaseReset[];
   /** Newest first; beside `paid_since` alone, and left out when there is none. */

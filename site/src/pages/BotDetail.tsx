@@ -309,7 +309,7 @@ function BotPage({ id }: { id: string }) {
           range={range}
           onRange={setRange}
           scrub={scrub}
-          lead={(own) => <PaidInLead row={row} fallback={own} />}
+          lead={(own) => <PaidInLead win={win} row={row} fallback={own} />}
           message={
             <>
               {t.bots.detail.noReturnData}

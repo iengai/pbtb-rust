@@ -222,6 +222,7 @@ mod tests {
                 return_pct: 2.0,
                 day_pct: None,
             }],
+            windows: vec![],
             config_switches: vec![],
             capital_resets: vec![],
             runs: vec![],
