@@ -64,7 +64,7 @@ export const returns = {
       refundedHint: "Everything before that date was earned on capital that no longer exists.",
       wipedOut: (range: string) =>
         `Account was already at zero when this ${range} window opened — no return to compute.`,
-      wipedOutHint: "The capital was lost earlier in this bot's history.",
+      wipedOutHint: "Its money was lost or taken out before then.",
     },
   },
 };

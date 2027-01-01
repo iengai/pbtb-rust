@@ -51,22 +51,22 @@ const down = (v: number | null) => (v != null && v < 0 ? " down" : "");
 
 /**
  * A bot's return over the chosen range where one figure stands for it: `curve`, its curve's, or of a real account the one
- * its page shows, at the live price. An account with no curve yet has the gain on the money its present config was given.
+ * its page shows, at the live price, over a range that ends at `end` or, without it, at the series' last day. An account with no curve yet has the gain on the money its present config was given.
  */
-export type ReturnOf = { curve: number | null; row: BotAccount | undefined; series: BotReturnSeries | null; range: number };
+export type ReturnOf = { curve: number | null; row: BotAccount | undefined; series: BotReturnSeries | null; range: number; end?: number };
 
-function returnAt({ curve, row, series, range }: ReturnOf, marks: Record<string, number>): number | null {
+function returnAt({ curve, row, series, range, end }: ReturnOf, marks: Record<string, number>): number | null {
   const now = onPaidIn(row, marks);
   const drawn = now && withPaidIn(series, row, marks);
   if (drawn?.paid_since == null) return now?.pct ?? curve;
-  const win = selectWindow(drawn, range);
+  const win = selectWindow(drawn, range, end);
   return win.kind === "ok" ? win.stats.ret : null;
 }
 
 export function ReturnFigure({ of, className = "" }: { of: ReturnOf; className?: string }) {
   const { marks } = useContext(Prices);
-  const { curve, row, series, range } = of;
-  const v = useMemo(() => returnAt({ curve, row, series, range }, marks), [curve, row, series, range, marks]);
+  const { curve, row, series, range, end } = of;
+  const v = useMemo(() => returnAt({ curve, row, series, range, end }, marks), [curve, row, series, range, end, marks]);
   return <span className={`${className}${v == null ? " none" : down(v)}`}>{signed(v)}</span>;
 }
 

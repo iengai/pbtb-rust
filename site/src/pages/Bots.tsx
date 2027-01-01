@@ -37,18 +37,22 @@ export function Bots() {
   const action = useAction();
 
   const calm = useCalmPrices();
-  const { curves, axis } = useMemo(() => {
+  const { curves, ends, axis } = useMemo(() => {
     const out: Record<string, Pt[]> = {};
+    const ends: Record<string, number | undefined> = {};
     // One window for all, ending at the newest point of any: a bot that stopped
     // long ago would otherwise bring its own old window into the shared picture
-    // and squeeze every other curve to one side.
+    // and squeeze every other curve to one side. One whose last day is the one
+    // before keeps the window its own page shows.
     const drawn = (data ?? []).map((b) => ({ id: b.bot_id, s: withPaidIn(b.returns, accounts.data?.find((a) => a.bot_id === b.bot_id), calm) }));
     const to = Math.max(...drawn.flatMap(({ s }) => (s?.points ?? []).map((p) => p.ts)));
     for (const { id, s } of drawn) {
-      const win = s && selectWindow(s, range, to);
+      const last = Math.max(...(s?.points ?? []).map((p) => p.ts));
+      ends[id] = to - last > 86400 ? to : undefined;
+      const win = s && selectWindow(s, range, ends[id]);
       if (win?.kind === "ok") out[id] = win.view.map((p) => ({ ts: p.ts, v: p.return_pct }));
     }
-    return { curves: out, axis: { from: to - (RANGES[range]!.days ?? 0) * 86400, to } };
+    return { curves: out, ends, axis: { from: to - (RANGES[range]!.days ?? 0) * 86400, to } };
   }, [data, accounts.data, calm, range]);
   const shown = (bots ?? []).filter((b) => kind === "all" || (kind === "paper") === b.paper);
   // Switched-off bots are folded away, out of the list and the sea, until asked
@@ -70,6 +74,7 @@ export function Bots() {
     row: held.find((a) => a.bot_id === b.bot_id),
     series: data?.find((d) => d.bot_id === b.bot_id)?.returns ?? null,
     range,
+    end: ends[b.bot_id],
   });
   const start = (bot: BotSummary) =>
     void action.run(async () => {
