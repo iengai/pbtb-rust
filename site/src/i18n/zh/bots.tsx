@@ -4,6 +4,7 @@ import { bots as en } from "../en/bots";
 const trim = (v: number) => String(+v.toFixed(3));
 const pct = (v: number) => `${trim(v * 100)}%`;
 const span = (s: number) => (s >= 60 && s % 60 === 0 ? `${s / 60} 分钟` : `${s} 秒`);
+const hours = (h: number) => (h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`);
 const steps = (step: number, parts: number) =>
   parts <= 6 ? `${Array.from({ length: parts }, (_, i) => trim(step * (i + 1) * 100)).join("/")}%` : `每 ${pct(step)} 一档，共 ${parts} 档`;
 const size = (s: Sizing | null, balance: string, equity: string) =>
@@ -134,7 +135,7 @@ export const bots: typeof en = {
         `防逼空：比${v.index === "snapshot" ? "同一时刻" : "前一分钟"}的指数低 ${pct(v.max_index_discount)} 以上` +
         (v.min_oi_rise_30m == null ? "" : `、且 30 分钟持仓量涨 ${pct(v.min_oi_rise_30m)} 以上`) +
         (v.release
-          ? `先不开，资金费率回到 ${pct(v.release.min_funding)} 以上再开，最多等 ${trim(v.release.max_wait_hours / 24)} 天`
+          ? `先不开，资金费率回到 ${pct(v.release.min_funding)} 以上再开，最多等 ${hours(v.release.max_wait_hours)}`
           : "就不开"),
       oiRise4h: (v) => `开单前 4 小时持仓量涨 ${pct(v)} 以上不开`,
       copyOnly: "只开能带单的币",
@@ -146,7 +147,7 @@ export const bots: typeof en = {
         (v.readd == null ? "" : `，反向走 ${pct(v.readd)} 补回`) +
         (v.rest_all ? "，止盈单一次挂齐" : ""),
       stop: (v) => `止损 ${pct(v)}`,
-      hold: (v) => `最多拿 ${v % 24 === 0 ? `${v / 24} 天` : `${v} 小时`}`,
+      hold: (v) => `最多拿 ${hours(v)}`,
       size: (v) => `每单用${size(v.initial, "余额", "权益")}，最多 ${v.max_positions ?? "—"} 单`,
       other: (field, value) => `${field}：${value}`,
     },

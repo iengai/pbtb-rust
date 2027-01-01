@@ -2279,6 +2279,7 @@ async fn a_spike_strategys_rules_reach_the_operator_alone() {
         assert_eq!(seen["rules"]["spike"]["rise"], json!(0.5), "{path}");
         assert_eq!(seen["rules"]["exit"]["stop_loss"], json!(2.0), "{path}");
         assert_eq!(seen["rules"]["risk"]["max_positions"], json!(2), "{path}");
+        assert_eq!(seen["rules"]["ladder"]["max_legs"], json!(1), "{path}");
         let withheld = config(body(&member.handle(get(path)).await));
         assert!(withheld.is_object(), "{path}");
         assert_eq!(withheld.get("rules"), None, "{path}");

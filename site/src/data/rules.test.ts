@@ -6,7 +6,8 @@ const config = (spike: Record<string, unknown> = {}, over: Partial<SpikeRules> =
   side: "short",
   spike: { rise: 0.5, window_seconds: 60, check_seconds: 1, ...spike },
   exit: { stop_loss: 2 },
-  initial: { quote: 10 },
+  ladder: { initial: { quote: 10 }, max_legs: 1 },
+  symbols: {},
   risk: { max_positions: 2 },
   market_gates: null,
   universe: {},
@@ -39,6 +40,10 @@ test("a field without words is listed by its name, wherever it stands", () => {
   ]);
 });
 
+test("a zero that switches a field off is no rule", () => {
+  expect(ids(config({ loss_cooldown_hours: 0 }, { universe: { min_age_days: 0 } }))).toEqual(ids(config()));
+});
+
 test("no block that decides a trade is left out", () => {
   const nested = {
     max_runup: { days: 1, limit: 1, new_a: 1 },
@@ -49,11 +54,14 @@ test("no block that decides a trade is left out", () => {
     risk: { max_positions: 2, max_symbol_loss: 1, max_total_exposure: 1, max_symbol_exposure: 1, new_d: 1 },
     universe: { min_age_days: 9, include: ["B", "A"], exclude: ["C"] },
     market_gates: [{ new_e: 1 }],
+    ladder: { initial: { quote: 10 }, max_legs: 2, legs: [{ distance: 1 }] },
+    symbols: { A: { take_profit: 1 } },
   });
   expect(ids(c)).toEqual([
     ...["trigger", "watch", "runup", "max_runup.new_a", "squeeze", "squeeze_guard.release.new_b"],
     ...["onlyCoins", "notCoins", "universe.min_age_days", "market_gates"],
-    ...["scaleOut", "scale_out.new_c", "maxLoss", "size", "maxTotal", "maxSymbol", "risk.new_d"],
+    ...["scaleOut", "scale_out.new_c", "maxLoss", "size", "ladder.max_legs", "ladder.legs", "A"],
+    ...["maxTotal", "maxSymbol", "risk.new_d"],
   ]);
   expect(rulesOf(c).find((r) => r.id === "onlyCoins")?.value).toEqual(["A", "B"]);
 });

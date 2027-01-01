@@ -40,6 +40,7 @@ const RELEASE_READ = ["min_funding", "max_wait_hours"];
 const SCALE_READ = ["step", "parts", "readd", "rest_all"];
 const EXIT_READ = ["take_profit", "scale_out", "stop_loss", "max_hold_hours"];
 const UNIVERSE_READ = ["include", "exclude"];
+const LADDER_READ = ["initial", "max_legs"];
 const RISK_READ = ["max_positions", "max_total_exposure", "max_symbol_exposure", "max_symbol_loss"];
 
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
@@ -52,11 +53,13 @@ export function rulesOf(config: SpikeRules): Rule[] {
   const { spike } = config;
   const exit = config.exit ?? {};
   const risk = config.risk ?? {};
+  const ladder = config.ladder ?? {};
   const universe = config.universe ?? {};
   const out: Rule[] = [];
   const number = (id: Extract<Rule, { value: number }>["id"], v: unknown) => {
     const value = num(v);
-    if (value != null) out.push({ id, value });
+    // A pause of no time is none; a limit of zero is a limit.
+    if (value != null && !(id === "cooldown" && value === 0)) out.push({ id, value });
   };
   const others = (fields: Block, read: string[], prefix = "") => {
     for (const [field, value] of Object.entries(fields)) {
@@ -106,7 +109,8 @@ export function rulesOf(config: SpikeRules): Rule[] {
   if (only) out.push({ id: "onlyCoins", value: only });
   const not = names(universe.exclude);
   if (not?.length) out.push({ id: "notCoins", value: not });
-  others(universe, UNIVERSE_READ, "universe.");
+  // The engine takes no minimum age but 0 beside a spike.
+  others({ ...universe, min_age_days: universe.min_age_days || null }, UNIVERSE_READ, "universe.");
   if (!isOff(config.market_gates)) out.push({ id: "other", field: "market_gates", value: config.market_gates });
   number("cooldown", spike.loss_cooldown_hours);
 
@@ -123,7 +127,12 @@ export function rulesOf(config: SpikeRules): Rule[] {
   number("hold", exit.max_hold_hours);
   others(exit, EXIT_READ);
   number("maxLoss", risk.max_symbol_loss);
-  out.push({ id: "size", value: { initial: config.initial, max_positions: num(risk.max_positions) } });
+  out.push({ id: "size", value: { initial: block(ladder.initial), max_positions: num(risk.max_positions) } });
+  // One leg is the opening order alone.
+  const legs = num(ladder.max_legs);
+  if (legs != null && legs > 1) out.push({ id: "other", field: "ladder.max_legs", value: legs });
+  others(ladder, LADDER_READ, "ladder.");
+  for (const [symbol, value] of Object.entries(config.symbols ?? {})) out.push({ id: "other", field: symbol, value });
   number("maxTotal", risk.max_total_exposure);
   number("maxSymbol", risk.max_symbol_exposure);
   others(risk, RISK_READ, "risk.");
