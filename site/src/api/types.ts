@@ -1,5 +1,6 @@
-// Response shapes of `/api/v1` (docs/web-api.md). No route ever carries a
-// strategy's parameters or exchange keys, so none of these do.
+// Response shapes of `/api/v1` (docs/web-api.md). No route carries a
+// strategy's parameters or exchange keys, but for `rules` of the operator's own
+// bots, sent to the operator's account alone.
 
 import type { BotReturnSeries } from "../chart/returnCurve";
 
@@ -37,7 +38,9 @@ export type SpikeRules = {
   spike: Record<string, unknown>;
   market_gates: unknown[] | null;
   universe: Record<string, unknown> | null;
-  initial: { balance_fraction?: number; equity_fraction?: number; quote?: number } | null;
+  ladder: Record<string, unknown> | null;
+  /** Settings of single coins, by symbol. */
+  symbols: Record<string, unknown> | null;
   exit: Record<string, unknown> | null;
   risk: Record<string, unknown> | null;
 };

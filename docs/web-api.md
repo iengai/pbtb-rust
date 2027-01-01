@@ -148,8 +148,8 @@ is left out; the whole field is `null` where the config could not be read.
 `config.rules` is on `GET /overview` and `GET /bots/{id}` for the operator's
 account only, absent for anyone else and on templates: the blocks of a
 self-built engine's `entry.spike` strategy that decide when it opens, how much
-and when it closes, `{side, spike, market_gates, universe, initial, exit, risk}`,
-as the config holds them; `null` on any other strategy. The wording and the comparison of bots
+and when it closes, `{side, spike, market_gates, universe, ladder, symbols, exit,
+risk}`, as the config holds them; `null` on any other strategy. The wording and the comparison of bots
 are the site's (`site/src/data/rules.ts`), which shows a field it has no words
 for by its name.
 
