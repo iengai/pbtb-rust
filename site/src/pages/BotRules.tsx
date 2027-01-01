@@ -1,111 +1,144 @@
 import type { BotOverview, ConfigDescription } from "../api/types";
-import { type Rule, compareRules, peersOf, rulesOf } from "../data/rules";
+import { Check } from "../components/icons";
+import { type Line, type Rule, checklist, peersOf, rulesOf } from "../data/rules";
 import { useT } from "../i18n/locale";
 
 type Of = { bot_id: string; config: ConfigDescription | null };
 
-function useRules(bot: Of, all: BotOverview[] | null) {
+function useChecklist(bot: Of, all: BotOverview[] | null) {
   const t = useT().bots.rules;
   const config = bot.config?.rules;
   if (!config) return null;
   const peers = peersOf(bot, all ?? []);
-  const compared = compareRules(
-    rulesOf(config),
-    peers.flatMap((p) => (p.config?.rules ? [rulesOf(p.config.rules)] : [])),
-  );
-  return { name: t.strategy[config.side], peers, ...compared };
+  const others = peers.flatMap((p) => (p.config?.rules ? [rulesOf(p.config.rules)] : []));
+  return { name: t.strategy[config.side], peers, ...checklist(rulesOf(config), others) };
 }
 
-// Under a bot's row: the rules not every bot on its strategy shares, then those most of them have and it does not,
-// filled in where it is unlike most. Shared rules are only counted; with no bot to compare with, every rule is shown.
-export function RuleTags({ bot, all }: { bot: Of; all: BotOverview[] | null }) {
+const lineClass = (l: Line) => [l.rule ? "" : "unused", l.unlike ? "unlike" : ""].filter(Boolean).join(" ");
+
+function Tick({ on }: { on: boolean }) {
   const t = useT().bots.rules;
-  const text = useRuleText();
-  const of = useRules(bot, all);
+  return (
+    <span className="tick-box" role="img" aria-label={on ? t.used : t.unused}>
+      {on && <Check size={14} />}
+    </span>
+  );
+}
+
+// Under a bot's row: every filter there is, in the same place for each bot, ticked where the bot uses it. Of the
+// other settings only those unlike most of its siblings'.
+export function RuleTicks({ bot, all }: { bot: Of; all: BotOverview[] | null }) {
+  const t = useT().bots.rules;
+  const text = useLineText();
+  const of = useChecklist(bot, all);
   if (!of) return null;
-  const alone = of.peers.length === 0;
-  const shown = of.rules.filter((r) => alone || r.differs).sort((a, b) => Number(b.own) - Number(a.own));
-  const same = of.rules.filter((r) => !shown.includes(r));
+  const settings = of.settings.filter((l) => l.unlike);
   return (
     <div className="rules">
-      <span>{of.name}</span>
-      {shown.map(({ rule, own }) => (
-        <span key={text.of(rule)} className={own ? "tag solid on" : "tag"}>
-          {text.of(rule)}
-        </span>
-      ))}
-      {of.missing.map((rule) => (
-        <span key={text.without(rule)} className="tag solid on">
-          {text.without(rule)}
-        </span>
-      ))}
-      {same.length > 0 && (
-        <span className="muted">{shown.length + of.missing.length > 0 ? t.alike(same.length) : t.allAlike(same.length)}</span>
+      <ul className="ticks">
+        {of.filters.map((l) => (
+          <li key={l.key} className={lineClass(l)} title={text.full(l)}>
+            <Tick on={l.rule != null} />
+            <span>{text.short(l)}</span>
+          </li>
+        ))}
+      </ul>
+      {settings.length > 0 && (
+        <div className="set">
+          <span className="muted">{t.otherSettings}</span>
+          {settings.map((l) => (
+            <span key={l.key} className="tag solid on">
+              {text.full(l)}
+            </span>
+          ))}
+        </div>
       )}
     </div>
   );
 }
 
-// Every rule of one bot, with those marked that set it apart.
+// The same list on the bot's own page, in full words and with every setting.
 export function RuleList({ bot, all }: { bot: Of; all: BotOverview[] | null }) {
   const t = useT().bots.rules;
-  const text = useRuleText();
-  const of = useRules(bot, all);
+  const text = useLineText();
+  const of = useChecklist(bot, all);
   if (!of) return null;
-  return (
-    <div className="rule-list">
-      <h3>{t.title(of.name)}</h3>
+  const list = (title: string, lines: Line[]) => (
+    <>
+      <h3>{title}</h3>
       <ul>
-        {of.rules.map(({ rule, own }) => (
-          <li key={text.of(rule)}>
-            <span>{text.of(rule)}</span>
-            {own && <span className="tag solid on">{t.differs}</span>}
-          </li>
-        ))}
-        {of.missing.map((rule) => (
-          <li key={text.without(rule)} className="without">
-            <span>{text.without(rule)}</span>
-            <span className="tag">{t.othersHave}</span>
+        {lines.map((l) => (
+          <li key={l.key} className={lineClass(l)}>
+            <Tick on={l.rule != null} />
+            <span>{text.full(l)}</span>
+            {l.unlike && <span className="tag solid on">{t.unlike}</span>}
           </li>
         ))}
       </ul>
+    </>
+  );
+  return (
+    <div className="rule-list">
+      {list(t.filters(of.name), of.filters)}
+      {list(t.settings, of.settings)}
       {/* Without the other bots at hand there is nothing to say about them. */}
       {all && <div className="hint">{of.peers.length > 0 ? t.against(of.peers.map((p) => p.name)) : t.noPeers}</div>}
     </div>
   );
 }
 
-function useRuleText() {
+function useLineText() {
   const t = useT().bots.rules;
+  const name = (l: Line) => (l.id === "other" ? (l.field ?? "") : t.names[l.id]);
+  const words = (r: Rule): string => {
+    switch (r.id) {
+      case "trigger":
+        return t.text.trigger(r.value);
+      case "watch":
+        return t.text.watch(r.value);
+      case "onlyCoins":
+      case "notCoins":
+        return t.text[r.id](r.value);
+      case "circulating":
+        return t.text.circulating(r.value);
+      case "runup":
+        return t.text.runup(r.value);
+      case "squeeze":
+        return t.text.squeeze(r.value);
+      case "release":
+        return t.text.release(r.value);
+      case "copyOnly":
+      case "cryptoOnly":
+        return t.text[r.id];
+      case "scaleOut":
+        return t.text.scaleOut(r.value);
+      case "size":
+        return t.text.size(r.value);
+      case "other":
+        return t.text.other(r.field, typeof r.value === "object" ? JSON.stringify(r.value) : String(r.value));
+      default:
+        return t.text[r.id](r.value);
+    }
+  };
   return {
-    of: (r: Rule): string => {
+    full: (l: Line) => (l.rule ? words(l.rule) : t.without(name(l))),
+    short: (l: Line): string => {
+      const r = l.rule;
+      if (!r) return name(l);
       switch (r.id) {
-        case "trigger":
-          return t.text.trigger(r.value);
-        case "watch":
-          return t.text.watch(r.value);
-        case "onlyCoins":
-        case "notCoins":
-          return t.text[r.id](r.value);
-        case "circulating":
-          return t.text.circulating(r.value);
-        case "runup":
-          return t.text.runup(r.value);
+        case "change24h":
+        case "belowAth":
+        case "turnover":
+        case "oiRise4h":
+        case "cooldown":
+          return t.short[r.id](r.value);
         case "squeeze":
-          return t.text.squeeze(r.value);
-        case "copyOnly":
-        case "cryptoOnly":
-          return t.text[r.id];
-        case "scaleOut":
-          return t.text.scaleOut(r.value);
-        case "size":
-          return t.text.size(r.value);
-        case "other":
-          return t.text.other(r.field, typeof r.value === "object" ? JSON.stringify(r.value) : String(r.value));
+          return t.short.squeeze(r.value);
+        case "release":
+          return name(l);
         default:
-          return t.text[r.id](r.value);
+          return words(r);
       }
     },
-    without: (r: Rule): string => t.without(r.id === "other" ? r.field : t.names[r.id]),
   };
 }

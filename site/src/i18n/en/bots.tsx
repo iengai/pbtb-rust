@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { Sizing, SqueezeGuard } from "../../data/rules";
+import type { Release, Sizing, SqueezeGuard } from "../../data/rules";
 
 const trim = (v: number) => String(+v.toFixed(3));
 const pct = (v: number) => `${trim(v * 100)}%`;
@@ -88,37 +88,39 @@ export const bots = {
   // --- What a spike strategy opens, skips and closes by; the numbers are the config's ---
   rules: {
     strategy: { long: "Buys sudden jumps", short: "Shorts sudden jumps" },
-    title: (strategy: string) => `Rules: ${strategy}`,
-    differs: "unlike most of its siblings",
-    othersHave: "most of its siblings have it",
-    alike: (n: number) => `${n} more the same as its siblings`,
-    allAlike: (n: number) => `All ${n} rules the same as its siblings`,
+    filters: (strategy: string) => `Filters: ${strategy}`,
+    settings: "Opening, closing and size",
+    otherSettings: "Other settings that differ",
+    used: "used",
+    unused: "not used",
+    unlike: "unlike most of its siblings",
     against: (names: string[]) => `Compared with the switched-on bots of the same strategy: ${names.join(", ")}.`,
     noPeers: "No other switched-on bot runs this strategy.",
-    without: (name: string) => `No ${name}`,
+    without: (name: string) => `${name} (not used)`,
     names: {
-      trigger: "trigger",
-      watch: "price check interval",
-      onlyCoins: "coin list",
-      notCoins: "excluded coins",
-      maxLoss: "loss limit per coin",
-      maxTotal: "total exposure cap",
-      maxSymbol: "exposure cap per coin",
-      change24h: "24h change limit",
-      belowAth: "distance from the all-time high",
-      runup: "run-up limit",
-      circulating: "circulating supply limit",
-      turnover: "turnover floor",
-      squeeze: "squeeze guard",
-      oiRise4h: "4-hour open interest limit",
-      copyOnly: "copy-trading coins only",
-      cryptoOnly: "crypto only",
-      cooldown: "pause after a loss",
-      takeProfit: "take-profit",
-      scaleOut: "stepped take-profit",
-      stop: "stop-loss",
-      hold: "time limit",
-      size: "size",
+      trigger: "Trigger",
+      watch: "Price checks",
+      onlyCoins: "Coin list",
+      notCoins: "Excluded coins",
+      maxLoss: "Loss limit per coin",
+      maxTotal: "Total exposure cap",
+      maxSymbol: "Exposure cap per coin",
+      change24h: "24h change",
+      belowAth: "Below the high",
+      runup: "Run-up",
+      circulating: "Circulating supply",
+      turnover: "Turnover floor",
+      squeeze: "Squeeze guard",
+      release: "Opens once funding is back",
+      oiRise4h: "4h open interest",
+      copyOnly: "Copy-trading coins only",
+      cryptoOnly: "Crypto only",
+      cooldown: "Pause after a loss",
+      takeProfit: "Take-profit",
+      scaleOut: "Stepped take-profit",
+      stop: "Stop-loss",
+      hold: "Time limit",
+      size: "Size",
     },
     text: {
       trigger: (v: { rise: number; window_seconds: number; delay_seconds: number }) =>
@@ -138,10 +140,11 @@ export const bots = {
         `Circulating supply above ${pct(v.above)}${v.diluted ? " of the maximum" : ""}`,
       turnover: (v: number) => `Daily turnover at least ${v.toLocaleString("en-US")} USDT (14-day median)`,
       squeeze: (v: SqueezeGuard) =>
-        `Squeeze guard: ${v.release ? "waits" : "skips"} when ${pct(v.max_index_discount)} or more under the index` +
+        `Squeeze guard: skips when ${pct(v.max_index_discount)} or more under the index` +
         (v.index === "snapshot" ? " of the same moment" : " of the minute before") +
-        (v.min_oi_rise_30m == null ? "" : ` and open interest is up ${pct(v.min_oi_rise_30m)} in 30 minutes`) +
-        (v.release ? `, opens once funding is at least ${pct(v.release.min_funding)}, within ${v.release.max_wait_hours} hours` : ""),
+        (v.min_oi_rise_30m == null ? "" : ` and open interest is up ${pct(v.min_oi_rise_30m)} in 30 minutes`),
+      release: (v: Release) =>
+        `What the squeeze guard held back opens once funding is at least ${pct(v.min_funding)}, within ${v.max_wait_hours} hours`,
       oiRise4h: (v: number) => `Skips when open interest is up ${pct(v)} or more over the last 4 hours`,
       copyOnly: "Copy-trading coins only",
       cryptoOnly: "Crypto only",
@@ -156,6 +159,15 @@ export const bots = {
       size: (v: { initial: Sizing | null; max_positions: number | null }) =>
         `${size(v.initial, "of the balance", "of the equity")} a position, at most ${v.max_positions ?? "—"}`,
       other: (field: string, value: string) => `${field}: ${value}`,
+    },
+    // As it stands in the bots list, where a line has little room.
+    short: {
+      change24h: (v: number) => `24h change ≥ ${pct(v)}`,
+      belowAth: (v: number) => `Below the high ≥ ${pct(v)}`,
+      turnover: (v: number) => `Turnover ≥ ${v.toLocaleString("en-US")}`,
+      squeeze: (v: SqueezeGuard) => `Squeeze guard: ${pct(v.max_index_discount)}`,
+      oiRise4h: (v: number) => `4h open interest < +${pct(v)}`,
+      cooldown: (v: number) => `Pause after a loss: ${v} h`,
     },
   },
 

@@ -5,6 +5,7 @@ const trim = (v: number) => String(+v.toFixed(3));
 const pct = (v: number) => `${trim(v * 100)}%`;
 const span = (s: number) => (s >= 60 && s % 60 === 0 ? `${s / 60} 分钟` : `${s} 秒`);
 const hours = (h: number) => (h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`);
+const usdt = (v: number) => (v >= 10_000 ? `${trim(v / 10_000)} 万` : trim(v));
 const steps = (step: number, parts: number) =>
   parts <= 6 ? `${Array.from({ length: parts }, (_, i) => trim(step * (i + 1) * 100)).join("/")}%` : `每 ${pct(step)} 一档，共 ${parts} 档`;
 const size = (s: Sizing | null, balance: string, equity: string) =>
@@ -83,14 +84,15 @@ export const bots: typeof en = {
   // --- 急涨策略的条件清单，数字都来自配置 ---
   rules: {
     strategy: { long: "急涨做多", short: "急涨做空" },
-    title: (strategy) => `条件清单 · ${strategy}`,
-    differs: "和多数同类不同",
-    othersHave: "同类大多有",
-    alike: (n) => `其余 ${n} 条和同类相同`,
-    allAlike: (n) => `${n} 条条件都和同类相同`,
+    filters: (strategy) => `门槛条件 · ${strategy}`,
+    settings: "开仓、平仓和仓位",
+    otherSettings: "其他不同的设置",
+    used: "用了",
+    unused: "没用",
+    unlike: "和多数同类不同",
     against: (names) => `对比的是同一策略里没停用的：${names.join("、")}。`,
     noPeers: "现在没有别的机器人在用这个策略。",
-    without: (name) => `没有${name}`,
+    without: (name) => `${name}（没用）`,
     names: {
       trigger: "触发条件",
       watch: "看盘频率",
@@ -99,15 +101,16 @@ export const bots: typeof en = {
       maxLoss: "单币亏损上限",
       maxTotal: "总敞口上限",
       maxSymbol: "单币敞口上限",
-      change24h: "24h 涨跌限制",
-      belowAth: "离历史高点的限制",
-      runup: "前期涨幅上限",
-      circulating: "流通率限制",
+      change24h: "24h 涨跌",
+      belowAth: "离历史高点",
+      runup: "前期涨幅",
+      circulating: "流通率",
       turnover: "成交额门槛",
       squeeze: "防逼空",
-      oiRise4h: "4 小时持仓量涨幅限制",
-      copyOnly: "“只开能带单的币”",
-      cryptoOnly: "“只开加密货币”",
+      release: "资金费恢复后补开",
+      oiRise4h: "4 小时持仓量",
+      copyOnly: "只开能带单的币",
+      cryptoOnly: "只开加密货币",
       cooldown: "亏损后暂停",
       takeProfit: "止盈",
       scaleOut: "分批止盈",
@@ -130,13 +133,12 @@ export const bots: typeof en = {
       belowAth: (v) => `比历史高点低 ${pct(v)} 以上`,
       runup: (v) => `${v.days} 天涨幅 < ${pct(v.limit)}`,
       circulating: (v) => `流通率 > ${pct(v.above)}${v.diluted ? "（按最大供应量）" : ""}`,
-      turnover: (v) => `日成交额 ≥ ${v >= 10_000 ? `${trim(v / 10_000)} 万` : trim(v)} U（14 天中位数）`,
+      turnover: (v) => `日成交额 ≥ ${usdt(v)} U（14 天中位数）`,
       squeeze: (v) =>
         `防逼空：比${v.index === "snapshot" ? "同一时刻" : "前一分钟"}的指数低 ${pct(v.max_index_discount)} 以上` +
         (v.min_oi_rise_30m == null ? "" : `、且 30 分钟持仓量涨 ${pct(v.min_oi_rise_30m)} 以上`) +
-        (v.release
-          ? `先不开，资金费率回到 ${pct(v.release.min_funding)} 以上再开，最多等 ${hours(v.release.max_wait_hours)}`
-          : "就不开"),
+        "就不开",
+      release: (v) => `被防逼空拦下的，资金费率回到 ${pct(v.min_funding)} 以上再补开，最多等 ${hours(v.max_wait_hours)}`,
       oiRise4h: (v) => `开单前 4 小时持仓量涨 ${pct(v)} 以上不开`,
       copyOnly: "只开能带单的币",
       cryptoOnly: "只开加密货币",
@@ -150,6 +152,14 @@ export const bots: typeof en = {
       hold: (v) => `最多拿 ${hours(v)}`,
       size: (v) => `每单用${size(v.initial, "余额", "权益")}，最多 ${v.max_positions ?? "—"} 单`,
       other: (field, value) => `${field}：${value}`,
+    },
+    short: {
+      change24h: (v) => `24h 涨跌 ≥ ${pct(v)}`,
+      belowAth: (v) => `离高点 ≥ ${pct(v)}`,
+      turnover: (v) => `日成交 ≥ ${usdt(v)} U`,
+      squeeze: (v) => `防逼空：低于指数 ${pct(v.max_index_discount)}`,
+      oiRise4h: (v) => `4 小时持仓量涨 < ${pct(v)}`,
+      cooldown: (v) => `亏损后停 ${hours(v)}`,
     },
   },
 
