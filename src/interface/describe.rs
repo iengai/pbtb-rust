@@ -5,6 +5,8 @@
 //! functions carry cannot hold on one surface while lapsing on the other: a
 //! config is *described*, never dumped. The strategy's own parameters are what
 //! make it worth running, and a caller who can read them can run it anywhere.
+//! [`spike_rules`] is the exception, which the REST adapter adds to the
+//! operator's own bots for the operator's account alone.
 
 use serde_json::{Value, json};
 
@@ -135,6 +137,23 @@ pub(crate) fn config(config: &BotConfig, funds: Option<f64>) -> Value {
             .map(|c| json!({ "long": c.long, "short": c.short })),
         "updated_at": config.updated_at,
     })
+}
+
+/// What decides when a spike strategy opens, how much and when it closes, or
+/// `None` on any other strategy. `spike`, `exit`, `risk` and `universe` are the
+/// config's own blocks, whole, so a field one of them gains is in it. They are
+/// strategy parameters: for the operator's own bots alone.
+pub(crate) fn spike_rules(config: &BotConfig) -> Option<Value> {
+    let strategy = config.spike_strategy()?;
+    Some(json!({
+        "side": strategy["side"],
+        "spike": strategy["entry"]["spike"],
+        "market_gates": strategy["entry"]["market_gates"],
+        "universe": strategy["universe"],
+        "initial": strategy["ladder"]["initial"],
+        "exit": strategy["exit"],
+        "risk": strategy["risk"],
+    }))
 }
 
 fn exposure_cap(cap: &ExposureCap) -> Value {

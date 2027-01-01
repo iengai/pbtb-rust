@@ -96,7 +96,7 @@ returning `ReactNode`, which is why catalog files are `.tsx`. Components read `t
 `useT()`.
 
 The pure modules — `chart/returnCurve.ts`, `chart/showcase.ts`, `chart/combo.ts`, `chart/water.ts`, `chart/coinMarks.ts`, `data/klines.ts`,
-`pages/metrics.ts`, `pages/fillKind.ts`, `data/positions.ts` — stay language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
+`pages/metrics.ts`, `pages/fillKind.ts`, `data/positions.ts`, `data/rules.ts` — stay language-free: they return structured data (an enum-like reason, numbers, timestamps) rather than
 sentences, and the React side (`ReturnSea.tsx`, `ComboChart.tsx`, the pages) resolves it through
 `t`.
 

@@ -1111,6 +1111,8 @@ impl Handlers<'_> {
     /// A bot's config described, or `None` where there is none to show: the bot
     /// has no config yet, the state the add flow leaves it in, or the read
     /// failed. Either is logged and costs the bot its config, not the response.
+    /// The operator's own bots carry their `rules` too, which are strategy
+    /// parameters and reach no other account.
     async fn config_of(&self, bot: &Bot) -> Option<Value> {
         let bot_id = bot.id.as_str();
         match self
@@ -1120,7 +1122,13 @@ impl Handlers<'_> {
             .execute(self.user_id(), bot_id)
             .await
         {
-            Ok(config) => Some(describe::config(&config, bot.paper_balance())),
+            Ok(config) => {
+                let mut described = describe::config(&config, bot.paper_balance());
+                if self.role().is_operator() {
+                    described["rules"] = json!(describe::spike_rules(&config));
+                }
+                Some(described)
+            }
             Err(e) => {
                 tracing::info!(bot_id, error = %e, "no config to describe for the bot");
                 None

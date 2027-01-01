@@ -5,7 +5,8 @@
 //! wrong: that nothing answers without the bearer, that a token's scope is
 //! honoured, that a bot in another tenant is indistinguishable from none, that
 //! the routes which accept exchange keys store them and never return them,
-//! and that no route hands out a strategy's parameters.
+//! and that no route hands out a strategy's parameters, but for the rules of
+//! the operator's own spike bots, to the operator alone.
 
 mod common;
 
@@ -2243,6 +2244,45 @@ async fn a_ladder_in_usdt_is_read_against_a_paper_bots_starting_balance() {
         of_real,
         json!([{ "side": "short", "limit": null, "usdt": 300.0, "implied": true }])
     );
+}
+
+#[tokio::test]
+async fn a_spike_strategys_rules_reach_the_operator_alone() {
+    let h = harness!();
+    let bot = a_paper_bot(USER, "pp");
+    h.given_bot(bot.clone()).await;
+    put_config(
+        &h,
+        &bot,
+        json!({
+            "engine": { "name": "pbtb", "major": 1 },
+            "pbtb": { "name": "tpl", "exchange": "bybit" },
+            "live": { "user": "" },
+            "strategy": {
+                "side": "short",
+                "entry": { "spike": { "rise": 0.5 } },
+                "exit": { "stop_loss": 2.0 },
+                "ladder": { "initial": { "balance_fraction": 0.5 }, "max_legs": 1 },
+                "risk": { "max_positions": 2 }
+            },
+        }),
+    );
+
+    let operator = h.http_api(TOKEN);
+    let member = h.http_api_with(at_level(USER, 9));
+    for path in ["/bots/pp", "/overview"] {
+        let config = |v: Value| match path {
+            "/overview" => v["bots"][0]["config"].clone(),
+            _ => v["config"].clone(),
+        };
+        let seen = config(body(&operator.handle(get(path)).await));
+        assert_eq!(seen["rules"]["spike"]["rise"], json!(0.5), "{path}");
+        assert_eq!(seen["rules"]["exit"]["stop_loss"], json!(2.0), "{path}");
+        assert_eq!(seen["rules"]["risk"]["max_positions"], json!(2), "{path}");
+        let withheld = config(body(&member.handle(get(path)).await));
+        assert!(withheld.is_object(), "{path}");
+        assert_eq!(withheld.get("rules"), None, "{path}");
+    }
 }
 
 // ---------------------------------------------------------------- alerts

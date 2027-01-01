@@ -1,4 +1,19 @@
 import type { ReactNode } from "react";
+import type { Sizing, SqueezeGuard } from "../../data/rules";
+
+const trim = (v: number) => String(+v.toFixed(3));
+const pct = (v: number) => `${trim(v * 100)}%`;
+const span = (s: number) => (s >= 60 && s % 60 === 0 ? `${s / 60} min` : `${s} s`);
+const steps = (step: number, parts: number) =>
+  parts <= 6 ? `${Array.from({ length: parts }, (_, i) => trim(step * (i + 1) * 100)).join("/")}%` : `every ${pct(step)}, ${parts} times`;
+const size = (s: Sizing | null, balance: string, equity: string) =>
+  s?.balance_fraction != null
+    ? `${pct(s.balance_fraction)} ${balance}`
+    : s?.equity_fraction != null
+      ? `${pct(s.equity_fraction)} ${equity}`
+      : s?.quote != null
+        ? `${trim(s.quote)} USDT`
+        : "—";
 
 // The bots area: the listing, one bot's detail with all of its dialogs, and the
 // three-step add flow. Bot names, ids, template names, coin symbols, exchange
@@ -68,6 +83,80 @@ export const bots = {
       "Realized net is after fees and funding: a real bot's since the earliest day its return reaches back to, a paper bot's since its account opened. " +
       "Max exposure is the most the config lets a side's positions add up to, as a multiple of the account's funds; " +
       "“est.” is worked out from the first order, the adds and the number of positions, because the config sets no total cap.",
+  },
+
+  // --- What a spike strategy opens, skips and closes by; the numbers are the config's ---
+  rules: {
+    strategy: { long: "Buys sudden jumps", short: "Shorts sudden jumps" },
+    title: (strategy: string) => `Rules: ${strategy}`,
+    differs: "unlike most of its siblings",
+    othersHave: "most of its siblings have it",
+    alike: (n: number) => `${n} more the same as its siblings`,
+    allAlike: (n: number) => `All ${n} rules the same as its siblings`,
+    against: (names: string[]) => `Compared with the switched-on bots of the same strategy: ${names.join(", ")}.`,
+    noPeers: "No other switched-on bot runs this strategy.",
+    without: (name: string) => `No ${name}`,
+    names: {
+      trigger: "trigger",
+      watch: "price check interval",
+      onlyCoins: "coin list",
+      notCoins: "excluded coins",
+      maxLoss: "loss limit per coin",
+      maxTotal: "total exposure cap",
+      maxSymbol: "exposure cap per coin",
+      change24h: "24h change limit",
+      belowAth: "distance from the all-time high",
+      runup: "run-up limit",
+      circulating: "circulating supply limit",
+      turnover: "turnover floor",
+      squeeze: "squeeze guard",
+      oiRise4h: "4-hour open interest limit",
+      copyOnly: "copy-trading coins only",
+      cryptoOnly: "crypto only",
+      cooldown: "pause after a loss",
+      takeProfit: "take-profit",
+      scaleOut: "stepped take-profit",
+      stop: "stop-loss",
+      hold: "time limit",
+      size: "size",
+    },
+    text: {
+      trigger: (v: { rise: number; window_seconds: number; delay_seconds: number }) =>
+        `Up ${pct(v.rise)} within ${span(v.window_seconds)}${v.delay_seconds ? `, opens ${span(v.delay_seconds)} later` : ""}`,
+      watch: (v: { check_seconds: number; minute_lows_above: number | null }) =>
+        `Checks prices every ${span(v.check_seconds)}` +
+        (v.minute_lows_above == null ? "" : `, and the minute lows of coins up ${pct(v.minute_lows_above)} or more`),
+      onlyCoins: (v: string[]) => `Only ${v.join(", ")}`,
+      notCoins: (v: string[]) => `Never ${v.join(", ")}`,
+      maxLoss: (v: number) => `Closes a coin whose open loss passes ${pct(v)} of the equity`,
+      maxTotal: (v: number) => `Total exposure at most ${trim(v)}x the equity`,
+      maxSymbol: (v: number) => `Exposure per coin at most ${trim(v)}x the equity`,
+      change24h: (v: number) => `24h change at least ${pct(v)}`,
+      belowAth: (v: number) => `At least ${pct(v)} below the all-time high`,
+      runup: (v: { days: number; limit: number }) => `Up less than ${pct(v.limit)} over ${v.days} days`,
+      circulating: (v: { above: number; diluted: boolean }) =>
+        `Circulating supply above ${pct(v.above)}${v.diluted ? " of the maximum" : ""}`,
+      turnover: (v: number) => `Daily turnover at least ${v.toLocaleString("en-US")} USDT (14-day median)`,
+      squeeze: (v: SqueezeGuard) =>
+        `Squeeze guard: ${v.release ? "waits" : "skips"} when ${pct(v.max_index_discount)} or more under the index` +
+        (v.index === "snapshot" ? " of the same moment" : " of the minute before") +
+        (v.min_oi_rise_30m == null ? "" : ` and open interest is up ${pct(v.min_oi_rise_30m)} in 30 minutes`) +
+        (v.release ? `, opens once funding is at least ${pct(v.release.min_funding)}, within ${v.release.max_wait_hours} hours` : ""),
+      oiRise4h: (v: number) => `Skips when open interest is up ${pct(v)} or more over the last 4 hours`,
+      copyOnly: "Copy-trading coins only",
+      cryptoOnly: "Crypto only",
+      cooldown: (v: number) => `No new position for ${v} hours after a loss on the coin`,
+      takeProfit: (v: number) => `Takes profit at ${pct(v)}`,
+      scaleOut: (v: { step: number; parts: number; readd: number | null; rest_all: boolean }) =>
+        `Takes profit at ${steps(v.step, v.parts)}` +
+        (v.readd == null ? "" : `, adds back at ${pct(v.readd)} against`) +
+        (v.rest_all ? ", all orders placed at once" : ""),
+      stop: (v: number) => `Stops out at ${pct(v)} against`,
+      hold: (v: number) => `Holds at most ${v % 24 === 0 ? `${v / 24} days` : `${v} hours`}`,
+      size: (v: { initial: Sizing | null; max_positions: number | null }) =>
+        `${size(v.initial, "of the balance", "of the equity")} a position, at most ${v.max_positions ?? "—"}`,
+      other: (field: string, value: string) => `${field}: ${value}`,
+    },
   },
 
   // A real bot: its return on the money paid in.

@@ -31,6 +31,17 @@ export type ExposureCap = {
   implied?: boolean;
 };
 
+/** The blocks of a self-built engine's `entry.spike` strategy that decide when it opens, how much and when it closes, as its config holds them. */
+export type SpikeRules = {
+  side: "long" | "short";
+  spike: Record<string, unknown>;
+  market_gates: unknown[] | null;
+  universe: Record<string, unknown> | null;
+  initial: { balance_fraction?: number; equity_fraction?: number; quote?: number } | null;
+  exit: Record<string, unknown> | null;
+  risk: Record<string, unknown> | null;
+};
+
 export type ConfigDescription = {
   template_name: string;
   title: string | null;
@@ -48,6 +59,8 @@ export type ConfigDescription = {
   risk: { long: number; short: number } | null;
   /** The most each traded side may hold. */
   exposure_caps?: ExposureCap[] | null;
+  /** Sent to the operator's account alone; null on a strategy that is not a spike one. */
+  rules?: SpikeRules | null;
   leverage: number | null;
   coins: { long: string[]; short: string[] } | null;
   updated_at: number;
@@ -129,7 +142,7 @@ export type TemplateDescription = {
   version: string | null;
   description: string | null;
   min_vip_level: number;
-} & Partial<Omit<ConfigDescription, "risk" | "exposure_caps" | "leverage" | "updated_at">>;
+} & Partial<Omit<ConfigDescription, "risk" | "exposure_caps" | "rules" | "leverage" | "updated_at">>;
 
 export type StartStatus = "started" | "already_running" | "already_starting";
 export type StopStatus = "stopped" | "not_running" | "already_stopping";

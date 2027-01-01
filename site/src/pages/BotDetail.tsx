@@ -38,6 +38,7 @@ import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
+import { RuleList } from "./BotRules";
 import { PaidInLead, useDrawnSeries } from "./OpenPnl";
 import { GoLiveDialog } from "./GoLive";
 import { FillSums, LiveFillsCard, PaperFillsCard } from "./PaperFills";
@@ -244,6 +245,7 @@ function BotPage({ id }: { id: string }) {
             <div className="k">{t.bots.detail.tunedOn}</div>
             <div>{config.tuned_on ? t.bots.detail.tunedOnValue(config.tuned_on) : "—"}</div>
           </div>
+          <RuleList bot={d} all={fleet} />
         </>
       ) : (
         <p className="lede">{t.bots.detail.noConfig}</p>
