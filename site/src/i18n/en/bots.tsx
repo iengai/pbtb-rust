@@ -165,7 +165,10 @@ export const bots = {
       change24h: (v: number) => `24h change ≥ ${pct(v)}`,
       belowAth: (v: number) => `Below the high ≥ ${pct(v)}`,
       turnover: (v: number) => `Turnover ≥ ${v.toLocaleString("en-US")}`,
-      squeeze: (v: SqueezeGuard) => `Squeeze guard: ${pct(v.max_index_discount)}`,
+      squeeze: (v: SqueezeGuard) =>
+        `Squeeze guard: ${pct(v.max_index_discount)} under the ${v.index === "snapshot" ? "index now" : "last minute's index"}` +
+        (v.min_oi_rise_30m == null ? "" : `, open interest +${pct(v.min_oi_rise_30m)}`),
+      release: (v: Release) => `Opens at funding ≥ ${pct(v.min_funding)} within ${v.max_wait_hours} h`,
       oiRise4h: (v: number) => `4h open interest < +${pct(v)}`,
       cooldown: (v: number) => `Pause after a loss: ${v} h`,
     },

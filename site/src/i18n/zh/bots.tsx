@@ -157,7 +157,10 @@ export const bots: typeof en = {
       change24h: (v) => `24h 涨跌 ≥ ${pct(v)}`,
       belowAth: (v) => `离高点 ≥ ${pct(v)}`,
       turnover: (v) => `日成交 ≥ ${usdt(v)} U`,
-      squeeze: (v) => `防逼空：低于指数 ${pct(v.max_index_discount)}`,
+      squeeze: (v) =>
+        `防逼空：低于${v.index === "snapshot" ? "同刻" : "上一分钟"}指数 ${pct(v.max_index_discount)}` +
+        (v.min_oi_rise_30m == null ? "" : `、持仓量涨 ${pct(v.min_oi_rise_30m)}`),
+      release: (v) => `资金费 ≥ ${pct(v.min_funding)} 后补开（${hours(v.max_wait_hours)}内）`,
       oiRise4h: (v) => `4 小时持仓量涨 < ${pct(v)}`,
       cooldown: (v) => `亏损后停 ${hours(v)}`,
     },
