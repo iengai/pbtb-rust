@@ -37,7 +37,8 @@ config: templates and bots are *described* — name, description, sides, coins,
 risk level, exposure caps, leverage, engine line — and the `bot` section stays on the server.
 `tests/web_api.rs` asserts on the responses rather than trusting review.
 One exception, for the operator's account alone: `config.rules` on the
-operator's own bots (below), so the console can list what a bot filters by.
+operator's own bots, and `internal.changes` / `internal.rules` on `GET /templates`
+(both below), so the console can list what a bot or a template filters by.
 
 Note that the MCP tool `get_bot_config` does return the stored config. It is
 the one call on any surface that does, and it sits behind a scope of its own
@@ -113,8 +114,8 @@ All under `/api/v1`. Bodies and responses are JSON; every response carries
 | `PUT /bots/{id}/leader` | write | — | `{url: string\|null}` → `updated` / `unchanged`; the page, on the bot's exchange, of the copy-trading leader a paper bot replicates, which every bot answer carries as `leader_url` (`null` where none); 400 for a link off the exchange's site, 409 `not_paper` for a bot on a real key |
 | `PUT /bots/{id}/showcase` | write | — | `{public: bool}` → `updated` / `unchanged` with `public` and `published`; puts one of the caller's bots on the public showcase page or takes it off, keeping its `public_url` either way, and writes or removes its public artifact at once, which the showcase CDN serves within about half a minute (`published`: whether the artifact is on the public prefix now, `false` for a hidden bot and for a shown one with no collected curve yet); a publish fault after the choice is saved answers 503 `retryable` or 500, and repeating the call repairs it; 403 `operator_only` unless the account is the operator's |
 | `GET /showcase` | read | — | `{bots:[{bot_id, name, exchange, public_url, public}]}`: the caller's own bots as showcase candidates; 403 `operator_only` unless the account is the operator's |
-| `GET /templates` | read | Choose config | `{templates:[{name, title, title_zh, engine, exchange, min_vip_level, audience}]}`; `engine` is the engine line (`v9`, or `pbtb1` for the self-built engine), null on an unreadable stamp; a template applies to bots of its `exchange` only; nothing is hidden by level; `audience` is `everyone` (published) or `operator` (retired), and an `operator` one is listed to the operator's account only |
-| `GET /templates/{name}` | read | — | the template described (with `min_vip_level`), never its parameters |
+| `GET /templates` | read | Choose config | `{templates:[{name, title, title_zh, engine, exchange, min_vip_level, audience}]}`; `engine` is the engine line (`v9`, or `pbtb1` for the self-built engine), null on an unreadable stamp; a template applies to bots of its `exchange` only; nothing is hidden by level; `audience` is `everyone` (published) or `operator` (retired), and an `operator` one is listed to the operator's account only, whose rows alone carry `internal` (below) |
+| `GET /templates/{name}` | read | — | the template described (with `min_vip_level`), never its parameters; 404 for an operator-only one unless the account is the operator's, as for an unknown name |
 | `GET /backtests` | read | — | `{backtests:[…]}`: the headline rows (the shape of the site's `templates/index.json`, no curve) of the backtests kept off the public site, which are the self-built engine's templates ([data-model.md](data-model.md), `backtests/`); only the templates `GET /templates` lists the caller; empty when none was uploaded |
 | `GET /backtests/{name}` | read | — | one of them with its curve, the shape of the site's `templates/<name>.json`; 404 for a template with none and, the same, for one the caller is not listed |
 | `PUT /templates/{name}/audience` | write | — | `{audience: "everyone"\|"operator"}` → `updated` / `unchanged` with `audience`; publishes or retires a listed template by rewriting its object (404 for a name `GET /templates` would not list, so no object is created); 403 `operator_only` unless the account is the operator's; then republishes the public catalogue's overlay, an unchanged audience included, which the showcase CDN serves within about half a minute; a publish fault after the save answers 503 `retryable` or 500, and repeating the call repairs it |
@@ -146,12 +147,23 @@ the account, or over 100M USDT where its size is not known. A side switched off 
 is left out; the whole field is `null` where the config could not be read.
 
 `config.rules` is on `GET /overview` and `GET /bots/{id}` for the operator's
-account only, absent for anyone else and on templates: the blocks of a
+account only, absent for anyone else: the blocks of a
 self-built engine's `entry.spike` strategy that decide when it opens, how much
 and when it closes, `{side, spike, market_gates, universe, ladder, symbols, exit,
 risk}`, as the config holds them; `null` on any other strategy. The wording and the comparison of bots
 are the site's (`site/src/data/rules.ts`), which shows a field it has no words
-for by its name.
+for by its name. Beside it, `config.fingerprint` is the sha256 of the config's
+trading content, equal to the template's `internal.fingerprint` while neither
+was changed.
+
+`internal`, on the operator's `GET /templates` rows, is the template's own
+record (`lab`, [config-transfer.md](config-transfer.md)) read against its parent:
+`{label, notes, fork, fingerprint, parent_moved, parent_missing, changes, rules}`.
+`fork` names the parent (`null` without one); `parent_moved`: the parent's
+trading content is not what it was at the fork; `parent_missing`: the parent is
+not in the catalogue. `changes` is `[{path, from, to}]` against the parent as it
+is now (`from` absent on a new path, `to` on a removed one), `null` without a
+parent to compare with; `rules` is what `config.rules` is on a bot.
 
 A bot's risk level (per-side wallet exposure, and the leverage derived from
 it) comes from its template and is not a setting on any surface: there is no
@@ -191,8 +203,9 @@ is already on never trips it. A template may ask for a level
 (`pbtb.min_vip_level` in its JSON, absent = 0): applying one above the caller's
 is refused, listing and describing are not. A template may instead be retired,
 the operator's alone (`pbtb.audience: "operator"`, absent = everyone): a member is
-not listed it and is refused applying it; describing it is open to anyone with
-its id, since the showcase charts link to it. The operator switches it with
+not listed it, is refused applying it, and is answered 404 when asking for it by
+its id. A showcase chart that names it links to the committed backtest, which
+needs no route here. The operator switches it with
 `PUT /templates/{name}/audience` (the console's Configs page). Levels are changed with
 `python scripts/ops/pbtb_ops.py set-vip`; lowering one stops nothing, it
 only refuses the next start past the new ceiling.

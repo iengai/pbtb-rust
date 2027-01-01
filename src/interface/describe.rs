@@ -5,20 +5,22 @@
 //! functions carry cannot hold on one surface while lapsing on the other: a
 //! config is *described*, never dumped. The strategy's own parameters are what
 //! make it worth running, and a caller who can read them can run it anywhere.
-//! [`spike_rules`] is the exception, which the REST adapter adds to the
-//! operator's own bots for the operator's account alone.
+//! [`spike_rules`] and a template's `changes` are the exception, both for the
+//! operator's account alone: the REST adapter adds the first to the operator's
+//! own bots, and [`listing`] carries both on a template.
 
 use serde_json::{Value, json};
 
 use crate::domain::alert::Alert;
 use crate::domain::bot::Bot;
 use crate::domain::botconfig::{BotConfig, ExposureCap, ExposureLimit};
+use crate::domain::configlineage::Change;
 use crate::domain::configswitch::{StartKind, TotalsStart};
 use crate::domain::configtemplate::Audience;
 use crate::domain::livefill::LiveHistory;
 use crate::domain::markettrend::DAY_SECS;
 use crate::domain::paperfill::{PaperAccount, PaperFill, PaperTotals};
-use crate::usecase::{BotAccount, TaskImage, TemplateListing, TemplatePreview};
+use crate::usecase::{BotAccount, TaskImage, TemplateInternal, TemplateListing, TemplatePreview};
 
 /// An alert: `kind`, the `id` to confirm it with, and what the console words it
 /// from. Every time is in Unix seconds; a day is its first second, UTC.
@@ -139,13 +141,11 @@ pub(crate) fn config(config: &BotConfig, funds: Option<f64>) -> Value {
     })
 }
 
-/// What decides when a spike strategy opens, how much and when it closes, or
-/// `None` on any other strategy: the config's own blocks, whole, so a field one
-/// of them gains is in it. They are strategy parameters: for the operator's own
-/// bots alone.
-pub(crate) fn spike_rules(config: &BotConfig) -> Option<Value> {
-    let strategy = config.spike_strategy()?;
-    Some(json!({
+/// What decides when a spike strategy ([`BotConfig::spike_strategy`]) opens, how
+/// much and when it closes: the config's own blocks, whole, so a field one of
+/// them gains is in it. They are strategy parameters: for the operator alone.
+pub(crate) fn spike_rules(strategy: &Value) -> Value {
+    json!({
         "side": strategy["side"],
         "spike": strategy["entry"]["spike"],
         "market_gates": strategy["entry"]["market_gates"],
@@ -154,7 +154,7 @@ pub(crate) fn spike_rules(config: &BotConfig) -> Option<Value> {
         "symbols": strategy["symbols"],
         "exit": strategy["exit"],
         "risk": strategy["risk"],
-    }))
+    })
 }
 
 fn exposure_cap(cap: &ExposureCap) -> Value {
@@ -168,9 +168,11 @@ fn exposure_cap(cap: &ExposureCap) -> Value {
 }
 
 /// A template as the chooser lists it: its id, its titles, its engine line,
-/// the level it asks for and whom it is offered to.
-pub(crate) fn listing(listing: &TemplateListing) -> Value {
-    json!({
+/// the level it asks for and whom it is offered to. On the operator's listing
+/// each carries `internal` too, its strategy parameters (`changes`, `rules`)
+/// only where the caller may read `parameters`.
+pub(crate) fn listing(listing: &TemplateListing, parameters: bool) -> Value {
+    let mut body = json!({
         "name": listing.name,
         "title": listing.title,
         "title_zh": listing.title_zh,
@@ -178,7 +180,43 @@ pub(crate) fn listing(listing: &TemplateListing) -> Value {
         "exchange": listing.exchange.as_str(),
         "min_vip_level": listing.min_vip_level,
         "audience": Audience::of(listing.operator_only).as_str(),
-    })
+    });
+    if let Some(internal) = &listing.internal {
+        body["internal"] = self::internal(internal, parameters);
+    }
+    body
+}
+
+fn internal(internal: &TemplateInternal, parameters: bool) -> Value {
+    let mut body = json!({
+        "label": internal.label,
+        "notes": internal.notes,
+        "fork": internal.fork,
+        "fingerprint": internal.fingerprint,
+        "parent_moved": internal.parent_moved,
+        "parent_missing": internal.parent_missing,
+    });
+    if parameters {
+        body["changes"] = internal
+            .changes
+            .as_ref()
+            .map(|changes| changes.iter().map(change).collect::<Vec<_>>())
+            .into();
+        body["rules"] = internal.spike_strategy.as_ref().map(spike_rules).into();
+    }
+    body
+}
+
+/// A side of a change that is not there has no key, so that a value of `null`
+/// is told from none.
+fn change(change: &Change) -> Value {
+    let mut body = json!({ "path": change.path.join(".") });
+    for (key, value) in [("from", &change.from), ("to", &change.to)] {
+        if let Some(value) = value {
+            body[key] = value.clone();
+        }
+    }
+    body
 }
 
 /// A template described through the same accessors a bot's config is, since a

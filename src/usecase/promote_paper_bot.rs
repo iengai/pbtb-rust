@@ -217,13 +217,7 @@ impl PromotePaperBotUseCase {
     /// Marks the return curve and opens the account's trade totals; losing it
     /// misplaces both and must not fail the move.
     async fn mark_switch(&self, config: &BotConfig) {
-        let event = ConfigSwitchEvent::template(
-            config.user_id.clone(),
-            config.bot_id.clone(),
-            config.template_name.clone(),
-            config.template_version.clone().filter(|v| !v.is_empty()),
-            config.updated_at,
-        );
+        let event = ConfigSwitchEvent::of_config(config);
         if let Err(e) = self.config_switches.record(&event).await {
             tracing::warn!(
                 user_id = %config.user_id,

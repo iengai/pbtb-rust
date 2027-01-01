@@ -1,6 +1,7 @@
 use crate::domain::botconfig::BotConfig;
 use crate::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use crate::domain::error::DomainError;
+use crate::domain::user::Role;
 use std::sync::Arc;
 
 /// A template as stored, and the config a bot would hold after applying it.
@@ -26,16 +27,20 @@ impl GetTemplateUseCase {
         }
     }
 
-    /// `None` when no template by that name exists; a missing template is an
-    /// answer, not a fault.
+    /// `None` when no template by that name exists for `role`: an
+    /// operator-only one answers anyone else exactly as an unknown name does.
     pub async fn execute(
         &self,
+        role: Role,
         template_name: &str,
     ) -> Result<Option<TemplatePreview>, DomainError> {
         if !self.template_repository.exists(template_name).await? {
             return Ok(None);
         }
         let template = self.template_repository.get(template_name).await?;
+        if !template.admits(role) {
+            return Ok(None);
+        }
         let config = BotConfig::from_template(String::new(), String::new(), &template, 0)?;
         Ok(Some(TemplatePreview { template, config }))
     }

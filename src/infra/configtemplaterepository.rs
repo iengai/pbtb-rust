@@ -39,6 +39,7 @@ impl ConfigTemplateRepository for S3TemplateRepository {
             .await
             .map_err(|e| sdk_err("Failed to get template from S3", e))?;
 
+        let version = result.version_id().map(str::to_owned);
         let bytes = result
             .body
             .collect()
@@ -52,7 +53,7 @@ impl ConfigTemplateRepository for S3TemplateRepository {
         Ok(ConfigTemplate {
             name: template_name.to_string(),
             description: Option::from("".to_string()),
-            version: Option::from("".to_string()),
+            version,
             config_data: json_value,
         })
     }
@@ -107,9 +108,10 @@ impl ConfigTemplateRepository for S3TemplateRepository {
         }
     }
 
-    async fn save(&self, template: &ConfigTemplate) -> Result<(), DomainError> {
+    async fn save(&self, template: &ConfigTemplate) -> Result<Option<String>, DomainError> {
         let body = template_body(&template.config_data)?;
-        self.client
+        let written = self
+            .client
             .put_object()
             .bucket(&self.bucket_name)
             .key(Self::template_key(&template.name))
@@ -118,7 +120,7 @@ impl ConfigTemplateRepository for S3TemplateRepository {
             .send()
             .await
             .map_err(|e| sdk_err("Failed to write template to S3", e))?;
-        Ok(())
+        Ok(written.version_id().map(str::to_owned))
     }
 }
 

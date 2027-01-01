@@ -207,8 +207,12 @@ Bucket: {project}-{env}-bot-configs
   republishes the public catalogue's overlay (`public/templates/audience.json`
   below); an audience edited in the object directly reaches the public pages
   at the next switch, an unchanged one included, or template script run. Beside it, `lab` is the strategy
-  lab's record of the tuning (run, seeds, genome, verdicts); no surface reads
-  it and a bot's copy of the template drops it.
+  lab's record of the tuning (run, seeds, genome, verdicts) and the operator's own:
+  `label`, `notes` and `fork`, the template it was made from
+  ([config-transfer.md](config-transfer.md)). It is read to the operator's account
+  alone and a bot's copy of the template drops it. `fork.parent_version` names a
+  version of the parent's object, so neither `predefined/` nor `retired/` may
+  get a rule that expires old versions.
 - `retired/` — an archived template, offered to no one. `S3TemplateRepository::list`
   scans `predefined/` only, so an object here is absent from the Telegram
   chooser, the API and the site while its content and version history stay

@@ -64,7 +64,7 @@ pub use get_ticker::GetTickerUseCase;
 pub use issue_link_ticket::{IssueLinkTicketUseCase, PURPOSE_START};
 pub use list_bots::ListBotsUseCase;
 pub use list_identities::ListIdentitiesUseCase;
-pub use list_templates::{ListTemplatesUseCase, TemplateListing};
+pub use list_templates::{ListTemplatesUseCase, TemplateInternal, TemplateListing};
 pub use notify_bot_stopped::NotifyBotStoppedUseCase;
 pub use promote_paper_bot::{LiveBotRequest, LiveTarget, PromoteOutcome, PromotePaperBotUseCase};
 pub use reconcile_stopped_task::{ReconcileOutcome, ReconcileStoppedTaskUseCase, StopInfo};

@@ -410,6 +410,57 @@ async fn no_read_only_tool_hands_a_config_to_a_caller_without_config_read() {
     }
 }
 
+/// The operator's own token without `config:read`.
+struct OperatorBotsOnly;
+
+impl Authenticator for OperatorBotsOnly {
+    fn authenticate(&self) -> Option<Principal> {
+        Some(Principal {
+            role: Role::Operator,
+            ..BotsOnly.authenticate()?
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_templates_changes_take_the_config_scope_and_its_record_the_operator() {
+    let h = harness!();
+    let mut child = a_template("child");
+    child.config_data["pbtb"]["audience"] = json!("operator");
+    child.config_data["lab"] = json!({
+        "label": "tighter",
+        "fork": { "parent": "main", "kind": "variant", "parent_sha": "x", "at": 1 }
+    });
+    child.config_data["bot"]["long"]["entry_grid_spacing_pct"] = json!(0.05);
+    h.templates.add(a_template("main"));
+    h.templates.add(child);
+
+    let mut seen = Vec::new();
+    for who in [
+        operator(),
+        Arc::new(OperatorBotsOnly) as Arc<dyn Authenticator>,
+    ] {
+        let listed = payload(h.mcp_tools(who).list_templates().await.expect("list"));
+        let rows = listed["templates"].as_array().unwrap().clone();
+        let row = rows.into_iter().find(|t| t["name"] == "child").unwrap();
+        assert_eq!(row["internal"]["label"], json!("tighter"));
+        seen.push(row["internal"].get("changes").cloned());
+    }
+    let spacing = json!([{ "path": "bot.long.entry_grid_spacing_pct", "from": 0.06, "to": 0.05 }]);
+    assert_eq!(seen, vec![Some(spacing), None]);
+
+    let member = h.mcp_tools(Arc::new(BotsOnly));
+    let listed = payload(member.list_templates().await.expect("list"));
+    assert!(!listed.to_string().contains("internal"), "{listed}");
+    for name in ["child", "no-such"] {
+        let refused = member
+            .describe_template(params(json!({ "template_name": name })))
+            .await
+            .expect_err("not found");
+        assert_eq!(refused.message, format!("no template {name:?}"));
+    }
+}
+
 #[tokio::test]
 async fn whoami_reports_the_account_the_token_resolved_to() {
     let h = harness!();

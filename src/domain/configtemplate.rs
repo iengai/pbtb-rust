@@ -1,3 +1,4 @@
+use crate::domain::configlineage::{Fork, fingerprint};
 use crate::domain::engine::EngineLine;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::{Exchange, declared_exchange};
@@ -53,6 +54,8 @@ pub struct ConfigTemplate {
     pub name: String,
     pub description: Option<String>,
     pub config_data: serde_json::Value,
+    /// The stored object's version, which names these very bytes for as long
+    /// as the store keeps them; `None` where it keeps no versions.
     pub version: Option<String>,
 }
 
@@ -65,8 +68,8 @@ impl ConfigTemplate {
     ///
     /// It lives in the template file because that is the one place a template
     /// carries metadata already, and an operator can change it by editing the
-    /// object in S3 without a deploy. Reading a template is never gated; only
-    /// applying it is.
+    /// object in S3 without a deploy. The level gates applying
+    /// alone: listing and reading the template are not its business.
     pub fn min_vip_level(&self) -> u8 {
         self.config_data
             .get("pbtb")
@@ -81,8 +84,8 @@ impl ConfigTemplate {
     /// means everyone. It lives in the template file like the level, and is set
     /// from the console's switch, which also republishes the public catalogue's
     /// overlay; an edit of the object in S3 reaches the public pages at the
-    /// next switch or template script run. Reading a template is never gated;
-    /// listing and applying it are.
+    /// next switch or template script run. To anyone else the template does not
+    /// exist: it is neither listed, described nor applied.
     pub fn is_operator_only(&self) -> bool {
         self.config_data
             .get("pbtb")
@@ -145,6 +148,39 @@ impl ConfigTemplate {
             .filter(|s| !s.is_empty())
     }
 
+    /// The name the operator knows the template by (`lab.label`).
+    pub fn label(&self) -> Option<&str> {
+        self.lab_text("label")
+    }
+
+    /// The operator's notes on it (`lab.notes`).
+    pub fn notes(&self) -> Option<&str> {
+        self.lab_text("notes")
+    }
+
+    /// The template it was made from (`lab.fork`); `None` on one without a
+    /// parent, and on a block that cannot be read.
+    pub fn fork(&self) -> Option<Fork> {
+        let fork = self.config_data.get("lab")?.get("fork")?;
+        Fork::deserialize(fork)
+            .inspect_err(|e| tracing::warn!(template = %self.name, "unreadable lab.fork: {e}"))
+            .ok()
+    }
+
+    fn lab_text(&self, field: &str) -> Option<&str> {
+        self.config_data
+            .get("lab")
+            .and_then(|m| m.get(field))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// See [`fingerprint`].
+    pub fn fingerprint(&self) -> String {
+        fingerprint(&self.config_data)
+    }
+
     /// The engine line the template runs on; see [`EngineLine::of_config`].
     pub fn engine_line(&self) -> Result<EngineLine, DomainError> {
         EngineLine::of_config(&self.config_data)
@@ -163,13 +199,15 @@ pub trait ConfigTemplateRepository: Send + Sync {
     /// Check if template exists
     async fn exists(&self, template_name: &str) -> Result<bool, DomainError>;
 
-    /// Write a template back under its name.
-    async fn save(&self, template: &ConfigTemplate) -> Result<(), DomainError>;
+    /// Write a template back under its name and return the version written,
+    /// as [`ConfigTemplate::version`] has it.
+    async fn save(&self, template: &ConfigTemplate) -> Result<Option<String>, DomainError>;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::configlineage::ForkKind;
     use serde_json::json;
 
     fn template(config_data: serde_json::Value) -> ConfigTemplate {
@@ -282,6 +320,32 @@ mod tests {
             template(json!({ "pbtb": { "min_vip_level": 1000 } })).min_vip_level(),
             u8::MAX
         );
+    }
+
+    #[test]
+    fn the_internal_record_reads_the_lab_block() {
+        let bare = template(json!({ "pbtb": { "label": "x", "fork": {} } }));
+        assert_eq!(
+            (bare.label(), bare.notes(), bare.fork()),
+            (None, None, None)
+        );
+
+        let fork = json!({ "parent": "tpl-p", "kind": "variant", "parent_sha": "ab", "at": 7 });
+        let child = template(json!({ "lab": { "label": " L ", "notes": "N", "fork": fork } }));
+        assert_eq!((child.label(), child.notes()), (Some("L"), Some("N")));
+        let read = child.fork().expect("a fork");
+        assert_eq!(
+            (read.parent.as_str(), read.kind),
+            ("tpl-p", ForkKind::Variant)
+        );
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            fork,
+            "what does not apply is not written"
+        );
+
+        let odd = template(json!({ "lab": { "fork": { "parent": "tpl-p", "kind": "twig" } } }));
+        assert_eq!(odd.fork(), None);
     }
 
     #[test]

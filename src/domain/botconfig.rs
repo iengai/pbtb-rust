@@ -1,4 +1,5 @@
 use crate::domain::ConfigTemplate;
+use crate::domain::configlineage;
 use crate::domain::engine::{EngineLine, EngineVersion};
 use crate::domain::engineladder::{self, FullSize};
 use crate::domain::error::DomainError;
@@ -264,6 +265,17 @@ fn object_at<'a>(
     })
 }
 
+/// See [`BotConfig::spike_strategy`].
+pub fn spike_strategy(config_data: &Value) -> Option<&Value> {
+    let EngineLine::Pbtb(_) = EngineLine::of_config(config_data).ok()? else {
+        return None;
+    };
+    let strategy = config_data.get("strategy")?;
+    at(strategy, &["entry", "spike"])
+        .is_some_and(Value::is_object)
+        .then_some(strategy)
+}
+
 fn v9_side(side: &str) -> Result<&'static V9Side, DomainError> {
     match side {
         "long" => Ok(&V9_LONG),
@@ -290,8 +302,8 @@ impl BotConfig {
     /// The live.user field is overridden with the bot_id so the running task
     /// reports under the correct identity.
     ///
-    /// The template's `lab` block stays with the template: it is the strategy
-    /// lab's record of the tuning (optimizer run, seeds, internal verdicts),
+    /// The template's `lab` block stays with the template: it is the operator's
+    /// record of it (the tuning run, the internal name, the parent template),
     /// nothing a bot runs reads it, and a bot's stored config is handed back
     /// whole by `get_bot_config`.
     pub fn from_template(
@@ -432,17 +444,17 @@ impl BotConfig {
             .collect())
     }
 
+    /// See [`configlineage::fingerprint`]: equal to the template's for as
+    /// long as nothing that trades was changed on the bot or in the template.
+    pub fn fingerprint(&self) -> String {
+        configlineage::fingerprint(&self.config_data)
+    }
+
     /// The `strategy` block of a self-built engine config that opens by
     /// `entry.spike`; `None` on any other strategy. It is the strategy's
     /// parameters: for the operator alone.
     pub fn spike_strategy(&self) -> Option<&Value> {
-        let EngineLine::Pbtb(_) = self.engine_line().ok()? else {
-            return None;
-        };
-        let strategy = self.config_data.get("strategy")?;
-        at(strategy, &["entry", "spike"])
-            .is_some_and(Value::is_object)
-            .then_some(strategy)
+        spike_strategy(&self.config_data)
     }
 
     /// Wallet-exposure limit of one side. A `risk` object under `bot.<side>`
@@ -1090,7 +1102,7 @@ mod tests {
                 "bot": { "long": { "total_wallet_exposure_limit": 1.0 } },
                 "live": { "leverage": 2.0 },
                 "pbtb": { "name": "bybit-x", "title": "X" },
-                "lab": { "member": "6501db3f96", "notes": "internal" }
+                "lab": { "member": "6501db3f96", "notes": "internal", "label": "L", "fork": {} }
             }),
             version: None,
         };

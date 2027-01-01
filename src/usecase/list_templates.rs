@@ -1,9 +1,12 @@
-use crate::domain::configtemplate::ConfigTemplateRepository;
+use crate::domain::botconfig::spike_strategy;
+use crate::domain::configlineage::{Change, Fork, config_diff};
+use crate::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use crate::domain::engine::EngineLine;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::Exchange;
 use crate::domain::templateaudience::PublishedTemplate;
 use crate::domain::user::Role;
+use serde_json::Value;
 use std::sync::Arc;
 
 /// One template as a chooser shows it: its id, the title a reader picks it by,
@@ -21,6 +24,47 @@ pub struct TemplateListing {
     pub engine: Option<EngineLine>,
     pub min_vip_level: u8,
     pub operator_only: bool,
+    /// On the operator's own listing alone.
+    pub internal: Option<TemplateInternal>,
+}
+
+/// What the operator keeps on a template and reads off it against its parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateInternal {
+    pub label: Option<String>,
+    pub notes: Option<String>,
+    pub fork: Option<Fork>,
+    pub fingerprint: String,
+    /// The parent's trading content is not what it was at the fork.
+    pub parent_moved: bool,
+    /// The parent is not in the catalogue: archived, or never there.
+    pub parent_missing: bool,
+    /// Against the parent as it is now; `None` without one to compare with.
+    pub changes: Option<Vec<Change>>,
+    /// See [`spike_strategy`].
+    pub spike_strategy: Option<Value>,
+}
+
+impl TemplateInternal {
+    fn of(template: &ConfigTemplate, catalogue: &[ConfigTemplate]) -> Self {
+        let fork = template.fork();
+        let parent = fork
+            .as_ref()
+            .and_then(|f| catalogue.iter().find(|t| t.name == f.parent));
+        Self {
+            label: template.label().map(str::to_owned),
+            notes: template.notes().map(str::to_owned),
+            fingerprint: template.fingerprint(),
+            parent_moved: fork
+                .as_ref()
+                .zip(parent)
+                .is_some_and(|(f, p)| p.fingerprint() != f.parent_sha),
+            parent_missing: fork.is_some() && parent.is_none(),
+            changes: parent.map(|p| config_diff(&p.config_data, &template.config_data)),
+            spike_strategy: spike_strategy(&template.config_data).cloned(),
+            fork,
+        }
+    }
 }
 
 pub struct ListTemplatesUseCase {
@@ -50,9 +94,13 @@ pub(crate) async fn listings(
     templates: &dyn ConfigTemplateRepository,
     role: Role,
 ) -> Result<Vec<TemplateListing>, DomainError> {
-    let mut listings = Vec::new();
+    let mut catalogue = Vec::new();
     for name in templates.list().await? {
-        let template = templates.get(&name).await?;
+        catalogue.push(templates.get(&name).await?);
+    }
+    let mut listings = Vec::new();
+    for template in &catalogue {
+        let name = template.name.clone();
         if !template.admits(role) {
             continue;
         }
@@ -73,6 +121,9 @@ pub(crate) async fn listings(
             engine: template.engine_line().ok(),
             min_vip_level: template.min_vip_level(),
             operator_only: template.is_operator_only(),
+            internal: role
+                .is_operator()
+                .then(|| TemplateInternal::of(template, &catalogue)),
             name,
         });
     }
@@ -102,7 +153,6 @@ pub(crate) async fn published_templates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::configtemplate::ConfigTemplate;
     use crate::domain::engine::EngineVersion;
     use async_trait::async_trait;
     use serde_json::json;
@@ -123,7 +173,7 @@ mod tests {
         async fn exists(&self, name: &str) -> Result<bool, DomainError> {
             Ok(self.0.iter().any(|t| t.name == name))
         }
-        async fn save(&self, _template: &ConfigTemplate) -> Result<(), DomainError> {
+        async fn save(&self, _template: &ConfigTemplate) -> Result<Option<String>, DomainError> {
             unreachable!("listing never writes")
         }
     }
@@ -160,6 +210,7 @@ mod tests {
             engine: Some(EngineLine::Passivbot(EngineVersion::new(7))),
             min_vip_level: 0,
             operator_only: false,
+            internal: None,
         }
     }
 
@@ -172,6 +223,7 @@ mod tests {
             engine: Some(EngineLine::Passivbot(EngineVersion::new(7))),
             min_vip_level: 5,
             operator_only: false,
+            internal: None,
         }
     }
 
@@ -184,6 +236,7 @@ mod tests {
             engine: Some(EngineLine::Passivbot(EngineVersion::new(7))),
             min_vip_level: 0,
             operator_only: true,
+            internal: None,
         }
     }
 
@@ -206,7 +259,52 @@ mod tests {
 
         let listed = uc.execute(Role::Operator).await.expect("list");
 
+        let listed: Vec<_> = listed
+            .into_iter()
+            .map(|l| {
+                assert!(l.internal.is_some(), "{}", l.name);
+                TemplateListing {
+                    internal: None,
+                    ..l
+                }
+            })
+            .collect();
         assert_eq!(listed, vec![open(), gated(), internal()]);
+    }
+
+    #[tokio::test]
+    async fn a_template_is_read_against_its_parent() {
+        let parent = template("main", json!({ "strategy": { "rise": 1 } }));
+        let fork = |parent_sha: &str, of: &str| json!({ "fork": { "parent": of, "kind": "variant", "parent_sha": parent_sha, "at": 1 } });
+        let sha = parent.fingerprint();
+        let child = |name: &str, lab: Value| {
+            template(
+                name,
+                json!({ "lab": lab, "strategy": { "rise": 1, "floor": 2 } }),
+            )
+        };
+        let uc = ListTemplatesUseCase::new(Arc::new(Templates(vec![
+            child("child", fork(&sha, "main")),
+            child("stale", fork("older", "main")),
+            child("orphan", fork(&sha, "archived")),
+            parent,
+        ])));
+
+        let listed = uc.execute(Role::Operator).await.expect("list");
+
+        let read = |name: &str| {
+            let listing = listed.iter().find(|l| l.name == name).unwrap();
+            let i = listing.internal.clone().unwrap();
+            let paths = i
+                .changes
+                .map(|c| c.iter().map(|c| c.path.join(".")).collect::<Vec<_>>());
+            (i.parent_moved, i.parent_missing, paths)
+        };
+        let floor = || Some(vec!["strategy.floor".to_string()]);
+        assert_eq!(read("child"), (false, false, floor()));
+        assert_eq!(read("stale"), (true, false, floor()));
+        assert_eq!(read("orphan"), (false, true, None));
+        assert_eq!(read("main"), (false, false, None));
     }
 
     #[tokio::test]
