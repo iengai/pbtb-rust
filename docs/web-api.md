@@ -119,6 +119,10 @@ All under `/api/v1`. Bodies and responses are JSON; every response carries
 | `GET /backtests` | read | — | `{backtests:[…]}`: the headline rows (the shape of the site's `templates/index.json`, no curve) of the backtests kept off the public site, which are the self-built engine's templates ([data-model.md](data-model.md), `backtests/`); only the templates `GET /templates` lists the caller; empty when none was uploaded |
 | `GET /backtests/{name}` | read | — | one of them with its curve, the shape of the site's `templates/<name>.json`; 404 for a template with none and, the same, for one the caller is not listed |
 | `PUT /templates/{name}/audience` | write | — | `{audience: "everyone"\|"operator"}` → `updated` / `unchanged` with `audience`; publishes or retires a listed template by rewriting its object (404 for a name `GET /templates` would not list, so no object is created); 403 `operator_only` unless the account is the operator's; then republishes the public catalogue's overlay, an unchanged audience included, which the showcase CDN serves within about half a minute; a publish fault after the save answers 503 `retryable` or 500, and repeating the call repairs it |
+| `POST /templates/{name}/fork` | write | — | `{kind: "variant"\|"next", patch, label, notes?, title?, title_zh?}` → 201 with the new template's lineage (below); `patch` is a JSON Merge Patch (RFC 7386) of the parent's config; the new template is operator-only; 400 for a patch that writes `pbtb`, `lab` or a per-bot value, that changes nothing, or that leaves no launchable config, for a blank `label`, and for a `next` of a parent that has one or is not on the main line |
+| `PUT /templates/{name}/labels` | write | — | `{label?, notes?, title?, title_zh?}` → the four as they are now; one left out stays, a blank `label` or `notes` removes it, a blank title is 400; a title of a published template also republishes the public catalogue's overlay, with the faults of `audience` |
+| `PUT /templates/{name}/parent` | write | — | `{parent, kind}` → the lineage; names the parent of a template made without the record (`fork.adopted`), and on the parent already recorded changes `kind` alone; `parent: null` removes the record; 400 for a parent that is not in the catalogue, is the template or comes from it, for a `next` as above, and for making a version that has a `next` a `variant` |
+| `POST /templates/{name}/promote` | write | — | no body → the lineage of the main line's last version, which is the experiment itself (`kind` now `next`) or, where the main line has moved on, a new template with the experiment's change made to that version (`fork.merged_from`); 400 for a template that is no experiment, one whose main line is archived, one whose parent was edited since the fork, and a change to a value the main line changed too |
 
 A template is addressed by its opaque id (`tpl-…`) and read by its `title` /
 `title_zh`, which every described config carries alongside `template_name`,
@@ -165,6 +169,13 @@ not in the catalogue. `changes` is `[{path, from, to}]` against the parent as it
 is now (`from` absent on a new path, `to` on a removed one), `null` without a
 parent to compare with; `rules` is what `config.rules` is on a bot.
 
+The four routes that write a template's family are the operator's alone (403
+`operator_only`), answer 404 for a name `GET /templates` does not list, and write
+template objects only: no bot's config is read or written and nothing starts or
+stops. A lineage is `{name, fork, fingerprint, change_count, changes}`, `changes`
+as in `internal`, `[]` without a parent. The catalogue has no lock: two forks at
+once can both become a parent's `next`.
+
 A bot's risk level (per-side wallet exposure, and the leverage derived from
 it) comes from its template and is not a setting on any surface: there is no
 route, tool or button that writes it. `UpdateRiskLevelUseCase` stays in the
@@ -209,7 +220,7 @@ its id. The operator switches it with
 `python scripts/ops/pbtb_ops.py set-vip`; lowering one stops nothing, it
 only refuses the next start past the new ceiling.
 
-Every write is logged with principal, route, bot id and outcome.
+Every write is logged with principal, route, bot or template id and outcome.
 
 ## CORS
 

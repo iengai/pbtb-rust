@@ -1638,6 +1638,284 @@ async fn a_templates_internal_record_reaches_the_operator_alone() {
     }
 }
 
+/// A spike template of the self-built engine, as the family routes meet one.
+fn a_spike_template(name: &str) -> ConfigTemplate {
+    ConfigTemplate {
+        name: name.to_string(),
+        description: None,
+        version: Some("v1".to_string()),
+        config_data: json!({
+            "engine": { "name": "pbtb", "major": 1 },
+            "pbtb": { "name": name, "title": "Spikes", "exchange": "bybit" },
+            "strategy": {
+                "side": "short",
+                "entry": { "spike": { "rise": 0.30000000000000004, "days": 3 } },
+                "exit": { "steps": [1, 2] },
+            },
+        }),
+    }
+}
+
+fn write_template(method: &str, path: &str, send: Value) -> Request<Bytes> {
+    request(
+        method,
+        &format!("/templates/{path}"),
+        Some(TOKEN),
+        Some(send),
+    )
+}
+
+fn fork_of(parent: &str, kind: &str, spike: Value) -> Request<Bytes> {
+    write_template(
+        "POST",
+        &format!("{parent}/fork"),
+        json!({
+            "kind": kind,
+            "label": "tighter",
+            "patch": { "strategy": { "entry": { "spike": spike } } },
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_fork_is_a_new_operator_only_template_and_leaves_its_parent_alone() {
+    use pbtb_rust::domain::configtemplate::ConfigTemplateRepository;
+
+    let h = harness!();
+    h.templates.add(a_spike_template("main"));
+    let api = h.http_api(TOKEN);
+
+    let made = api
+        .handle(fork_of("main", "variant", json!({ "guard": {"x": 1} })))
+        .await;
+    assert_eq!(made.status(), StatusCode::CREATED);
+    let made = body(&made);
+    assert_eq!(
+        made["changes"],
+        json!([{ "path": "strategy.entry.spike.guard", "to": { "x": 1 } }])
+    );
+    assert_eq!(made["fork"]["parent"], json!("main"));
+    assert_eq!(made["fork"]["parent_version"], json!("v1"));
+    assert_eq!(made["fork"]["at"], json!(NOW));
+
+    let child = h
+        .templates
+        .get(made["name"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(child.is_operator_only());
+    assert_eq!(child.label(), Some("tighter"));
+    assert_eq!(made["fingerprint"], json!(child.fingerprint()));
+    let mut expected = a_spike_template("main").config_data;
+    expected["strategy"]["entry"]["spike"]["guard"] = json!({ "x": 1 });
+    assert_eq!(child.config_data["strategy"], expected["strategy"]);
+    assert_eq!(
+        h.templates.get("main").await.unwrap().config_data,
+        a_spike_template("main").config_data
+    );
+}
+
+#[tokio::test]
+async fn a_fork_that_is_none_is_refused_and_writes_nothing() {
+    use pbtb_rust::domain::configtemplate::ConfigTemplateRepository;
+
+    let h = harness!();
+    h.templates.add(a_spike_template("main"));
+    let api = h.http_api(TOKEN);
+    let next = api
+        .handle(fork_of("main", "next", json!({ "days": 4 })))
+        .await;
+    assert_eq!(next.status(), StatusCode::CREATED);
+
+    let patched = |patch: Value| {
+        write_template(
+            "POST",
+            "main/fork",
+            json!({ "kind": "variant", "label": "x", "patch": patch }),
+        )
+    };
+    for (send, status) in [
+        (fork_of("main", "variant", json!({ "days": 3.0 })), 400),
+        (fork_of("main", "next", json!({ "days": 5 })), 400),
+        (fork_of("main", "sideways", json!({ "days": 5 })), 400),
+        (fork_of("no-such", "variant", json!({ "days": 5 })), 404),
+        (patched(json!({ "pbtb": { "min_vip_level": 0 } })), 400),
+        (patched(json!({ "live": { "user": "bot" } })), 400),
+        (patched(json!({ "engine": { "major": 0 } })), 400),
+        (patched(json!("strategy")), 400),
+        (
+            write_template(
+                "POST",
+                "main/fork",
+                json!({ "kind": "variant", "label": " ", "patch": { "strategy": { "exit": null } } }),
+            ),
+            400,
+        ),
+    ] {
+        let what = format!("{:?}", send.body());
+        assert_eq!(api.handle(send).await.status().as_u16(), status, "{what}");
+    }
+    assert_eq!(h.templates.list().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_parent_is_named_after_the_fact_and_taken_away_again() {
+    let h = harness!();
+    h.templates.add(a_spike_template("main"));
+    let mut other = a_spike_template("other");
+    other.config_data["strategy"]["entry"]["spike"]["days"] = json!(5);
+    h.templates.add(other);
+    let api = h.http_api(TOKEN);
+    let parent = |name: &str, send: Value| write_template("PUT", &format!("{name}/parent"), send);
+
+    let named = api
+        .handle(parent(
+            "other",
+            json!({ "parent": "main", "kind": "variant" }),
+        ))
+        .await;
+    assert_eq!(named.status(), StatusCode::OK);
+    let named = body(&named);
+    assert_eq!(named["fork"]["adopted"], json!(true));
+    assert_eq!(
+        named["changes"],
+        json!([{ "path": "strategy.entry.spike.days", "from": 3, "to": 5 }])
+    );
+
+    for (name, send, status) in [
+        ("main", json!({ "parent": "other", "kind": "variant" }), 400),
+        ("main", json!({ "parent": "main", "kind": "variant" }), 400),
+        ("other", json!({ "parent": "no-such", "kind": "next" }), 400),
+        ("other", json!({ "parent": "main" }), 400),
+        ("other", json!({}), 400),
+        ("no-such", json!({ "parent": null }), 404),
+    ] {
+        let what = format!("{name} {send}");
+        let answer = api.handle(parent(name, send)).await;
+        assert_eq!(answer.status().as_u16(), status, "{what}");
+    }
+
+    let cleared = body(&api.handle(parent("other", json!({ "parent": null }))).await);
+    assert_eq!(cleared["fork"], Value::Null);
+    assert_eq!(cleared["changes"], json!([]));
+}
+
+#[tokio::test]
+async fn an_experiment_joins_the_main_line_itself_or_as_its_change_on_a_newer_version() {
+    use pbtb_rust::domain::configtemplate::ConfigTemplateRepository;
+
+    let h = harness!();
+    h.templates.add(a_spike_template("main"));
+    let api = h.http_api(TOKEN);
+    let mut made = Vec::new();
+    for spike in [
+        json!({ "floor": 1 }),
+        json!({ "guard": { "x": 1.5 } }),
+        json!({ "floor": 2 }),
+    ] {
+        let answer = body(&api.handle(fork_of("main", "variant", spike)).await);
+        made.push(answer["name"].as_str().unwrap().to_string());
+    }
+    let promote = |name: &str| write_template("POST", &format!("{name}/promote"), json!({}));
+
+    let first = body(&api.handle(promote(&made[0])).await);
+    assert_eq!(first["name"], json!(made[0]), "the config that ran");
+    assert_eq!(first["fork"]["kind"], json!("next"));
+    assert_eq!(h.templates.list().await.unwrap().len(), 4);
+
+    let second = body(&api.handle(promote(&made[1])).await);
+    assert_eq!(second["fork"]["parent"], json!(made[0]));
+    assert_eq!(second["fork"]["merged_from"], json!(made[1]));
+    assert_eq!(
+        second["changes"],
+        json!([{ "path": "strategy.entry.spike.guard", "to": { "x": 1.5 } }])
+    );
+    let merged = h
+        .templates
+        .get(second["name"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        merged.config_data["strategy"]["entry"]["spike"],
+        json!({ "rise": 0.30000000000000004, "days": 3, "floor": 1, "guard": { "x": 1.5 } })
+    );
+
+    let clash = api.handle(promote(&made[2])).await;
+    assert_eq!(clash.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        body(&clash)
+            .to_string()
+            .contains("strategy.entry.spike.floor")
+    );
+    for name in ["main", made[0].as_str()] {
+        let refused = api.handle(promote(name)).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "no experiment");
+    }
+    assert_eq!(h.templates.list().await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn a_new_title_of_a_published_template_reaches_the_public_catalogue() {
+    let h = harness!();
+    h.templates.add(a_spike_template("main"));
+    let api = h.http_api(TOKEN);
+    let labels = |send: Value| write_template("PUT", "main/labels", send);
+
+    let named = api
+        .handle(labels(json!({ "label": "floor", "notes": "why" })))
+        .await;
+    assert_eq!(
+        body(&named),
+        json!({ "label": "floor", "notes": "why", "title": "Spikes", "title_zh": null })
+    );
+    assert!(h.template_audiences.published().is_empty());
+
+    let titled = api
+        .handle(labels(json!({ "title_zh": "急涨", "notes": "" })))
+        .await;
+    assert_eq!(
+        body(&titled),
+        json!({ "label": "floor", "notes": null, "title": "Spikes", "title_zh": "急涨" })
+    );
+    let overlay = h.template_audiences.published().pop().unwrap();
+    assert_eq!(overlay.templates[0].title_zh.as_deref(), Some("急涨"));
+
+    for (send, status) in [
+        (labels(json!({ "title": " " })), 400),
+        (labels(json!({ "lable": "typo" })), 400),
+        (write_template("PUT", "no-such/labels", json!({})), 404),
+    ] {
+        assert_eq!(api.handle(send).await.status().as_u16(), status);
+    }
+}
+
+#[tokio::test]
+async fn a_templates_family_is_written_by_the_operator_alone() {
+    use pbtb_rust::domain::configtemplate::ConfigTemplateRepository;
+
+    let h = harness!();
+    h.templates.add(a_spike_template("main"));
+    let member = h.http_api_with(at_level(USER, 9));
+    for name in ["main", "no-such"] {
+        for send in [
+            fork_of(name, "variant", json!({ "days": 4 })),
+            write_template("PUT", &format!("{name}/labels"), json!({ "label": "x" })),
+            write_template("PUT", &format!("{name}/parent"), json!({ "parent": null })),
+            write_template("POST", &format!("{name}/promote"), json!({})),
+        ] {
+            let path = send.uri().to_string();
+            let refused = member.handle(send).await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(body(&refused)["error"], json!("operator_only"));
+        }
+    }
+    assert_eq!(h.templates.list().await.unwrap(), ["main"]);
+    assert_eq!(
+        h.templates.get("main").await.unwrap().config_data,
+        a_spike_template("main").config_data
+    );
+}
+
 #[tokio::test]
 async fn the_operator_retires_and_publishes_a_template() {
     use pbtb_rust::domain::configtemplate::ConfigTemplateRepository;

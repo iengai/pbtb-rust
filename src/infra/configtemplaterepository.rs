@@ -23,6 +23,29 @@ impl S3TemplateRepository {
     fn template_key(template_name: &str) -> String {
         format!("predefined/{template_name}.json")
     }
+
+    async fn has_object(&self, key: &str) -> Result<bool, DomainError> {
+        match self
+            .client
+            .head_object()
+            .bucket(&self.bucket_name)
+            .key(key)
+            .send()
+            .await
+        {
+            Ok(_) => Ok(true),
+            // A 404/NotFound is a genuine absence; anything else is a real read
+            // failure that must surface rather than read back as "no template".
+            Err(e) => {
+                let error_msg = format!("{e:?}");
+                if error_msg.contains("NotFound") || error_msg.contains("404") {
+                    Ok(false)
+                } else {
+                    Err(sdk_err("Failed to check template existence", e))
+                }
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -84,28 +107,14 @@ impl ConfigTemplateRepository for S3TemplateRepository {
     }
 
     async fn exists(&self, template_name: &str) -> Result<bool, DomainError> {
-        let key = Self::template_key(template_name);
+        self.has_object(&Self::template_key(template_name)).await
+    }
 
-        match self
-            .client
-            .head_object()
-            .bucket(&self.bucket_name)
-            .key(&key)
-            .send()
-            .await
-        {
-            Ok(_) => Ok(true),
-            // A 404/NotFound is a genuine absence; anything else is a real read
-            // failure that must surface rather than read back as "no template".
-            Err(e) => {
-                let error_msg = format!("{e:?}");
-                if error_msg.contains("NotFound") || error_msg.contains("404") {
-                    Ok(false)
-                } else {
-                    Err(sdk_err("Failed to check template existence", e))
-                }
-            }
-        }
+    async fn is_taken(&self, template_name: &str) -> Result<bool, DomainError> {
+        Ok(self.exists(template_name).await?
+            || self
+                .has_object(&format!("retired/{template_name}.json"))
+                .await?)
     }
 
     async fn save(&self, template: &ConfigTemplate) -> Result<Option<String>, DomainError> {

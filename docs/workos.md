@@ -35,7 +35,7 @@ build-time variables.
 | --- | --- | --- |
 | `bots:read` | `permission_01M221PCDBDFH9GCXK82TMX6KF` | list bots, read status and described config |
 | `bots:write` | `permission_01M221PK4BMQ38V0F3E320GFHZ` | start/stop, change config fields, add/delete, unlink |
-| `config:read` | `permission_01M24YZMAJ6QJ6GNJ5F2VA7FWB` | read a bot's stored passivbot config, strategy parameters included, and the parameters in the operator's template listing |
+| `config:read` | `permission_01M24YZMAJ6QJ6GNJ5F2VA7FWB` | read a bot's stored passivbot config, strategy parameters included, and the parameters in the operator's template listing and template writes |
 
 `config:read` belongs to the **MCP** application only. The web console never
 returns a config, so assigning it there would hand every browser sign-in the

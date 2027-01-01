@@ -18,8 +18,10 @@
 //!    the backtest's headline — and the `bot` section stays on the server.
 //!    One exception, for the operator's account alone: `config.rules`
 //!    (`describe::spike_rules`) on the operator's own bots, and the same with
-//!    what a template changes of its parent in the template listing.
-//! 3. **Every write is audited** with principal, route, bot and outcome.
+//!    what a template changes of its parent in the template listing and in the
+//!    answers to the writes of a template's family.
+//! 3. **Every write is audited** with principal, route, bot or template, and
+//!    outcome.
 //!
 //! Tenant isolation is the same rule as everywhere else: `user_id` comes from
 //! the verified token, no route takes one, and a bot outside the caller's tenant
@@ -273,6 +275,16 @@ impl WebApi {
             (&Method::PUT, ["templates", name, "audience"]) => {
                 h.set_template_audience(name, parse(body)?).await
             }
+            (&Method::PUT, ["templates", name, "labels"]) => {
+                h.set_template_labels(name, parse(body)?).await
+            }
+            (&Method::PUT, ["templates", name, "parent"]) => {
+                h.set_template_parent(name, parse(body)?).await
+            }
+            (&Method::POST, ["templates", name, "fork"]) => {
+                h.fork_template(name, parse(body)?).await
+            }
+            (&Method::POST, ["templates", name, "promote"]) => h.promote_template(name).await,
 
             (&Method::GET, ["backtests"]) => h.list_backtests().await,
             (&Method::GET, ["backtests", template]) => h.get_backtest(template).await,

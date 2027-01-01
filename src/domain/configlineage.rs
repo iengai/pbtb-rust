@@ -2,6 +2,7 @@
 //! of its parent (`lab.fork`), the fingerprint of a config's trading content,
 //! and the differences between two configs.
 
+use crate::domain::error::DomainError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -21,6 +22,9 @@ pub const PER_BOT_PATHS: [&[&str]; 3] = [
     &["live", "account", "user"],
     &["live", "real_money"],
 ];
+
+/// The blocks that say what a template is, rather than what it trades.
+const METADATA: [&str; 2] = ["pbtb", "lab"];
 
 /// A label in the engine's reports that no order depends on.
 const LABEL_PATH: &[&str] = &["strategy", "name"];
@@ -82,12 +86,13 @@ pub struct Change {
 /// scripts' `trading_sha` is another value; the two are never compared.
 pub fn fingerprint(config: &Value) -> String {
     // serde_json's map iterates in key order, so equal content prints equal.
-    hex::encode(Sha256::digest(trading_content(config).to_string()))
+    let content = numbers_by_value(trading_content(config));
+    hex::encode(Sha256::digest(content.to_string()))
 }
 
-/// What `child` changes of `parent`'s trading content, in key order. Empty
-/// exactly where the two fingerprints are equal. Objects are walked, anything
-/// else, an array included, is compared whole.
+/// What `child` changes of `parent`'s trading content, in key order, each value
+/// as its config writes it. Empty exactly where the two fingerprints are equal.
+/// Objects are walked, anything else, an array included, is compared whole.
 pub fn config_diff(parent: &Value, child: &Value) -> Vec<Change> {
     let mut changes = Vec::new();
     walk(
@@ -101,7 +106,7 @@ pub fn config_diff(parent: &Value, child: &Value) -> Vec<Change> {
 
 fn walk(path: &mut Vec<String>, from: &Value, to: &Value, out: &mut Vec<Change>) {
     let (Value::Object(old), Value::Object(new)) = (from, to) else {
-        if from != to {
+        if numbers_by_value(from.clone()) != numbers_by_value(to.clone()) {
             out.push(Change {
                 path: path.clone(),
                 from: Some(from.clone()),
@@ -130,7 +135,7 @@ fn walk(path: &mut Vec<String>, from: &Value, to: &Value, out: &mut Vec<Change>)
 fn trading_content(config: &Value) -> Value {
     let mut content = config.clone();
     let Some(fields) = content.as_object_mut() else {
-        return numbers_by_value(content);
+        return content;
     };
     let [block, key] = PAPER_FILL_BUFFER;
     let fill_buffer = fields.get(block).and_then(|b| b.get(key)).cloned();
@@ -147,7 +152,126 @@ fn trading_content(config: &Value) -> Value {
         remove(fields, path);
     }
     remove(fields, LABEL_PATH);
-    numbers_by_value(content)
+    content
+}
+
+/// `config` with `patch` applied, a JSON Merge Patch (RFC 7386): an object is
+/// merged key by key, `null` removes a key, anything else replaces the value.
+/// Refused where the patch writes metadata or a value set for one bot, which a
+/// template's trading content does not hold.
+pub fn patched(config: &Value, patch: &Map<String, Value>) -> Result<Value, DomainError> {
+    let metadata = METADATA.iter().map(std::slice::from_ref);
+    let refused = metadata
+        .chain(PER_BOT_PATHS)
+        .find(|path| writes(patch, path));
+    if let Some(path) = refused {
+        return Err(DomainError::InvalidConfig(format!(
+            "the patch writes {}, which is not a template's trading content",
+            path.join(".")
+        )));
+    }
+    let mut out = config.clone();
+    merge(&mut out, &Value::Object(patch.clone()));
+    Ok(out)
+}
+
+/// Whether a merge patch writes `path`, or replaces an object on the way to it.
+fn writes(patch: &Map<String, Value>, path: &[&str]) -> bool {
+    let [key, rest @ ..] = path else {
+        return true;
+    };
+    match patch.get(*key) {
+        None => false,
+        Some(Value::Object(inner)) => writes(inner, rest),
+        Some(_) => true,
+    }
+}
+
+fn merge(target: &mut Value, patch: &Value) {
+    let Value::Object(patch) = patch else {
+        *target = patch.clone();
+        return;
+    };
+    let fields = object(target);
+    for (key, value) in patch {
+        if value.is_null() {
+            fields.remove(key);
+        } else {
+            merge(fields.entry(key.clone()).or_insert(Value::Null), value);
+        }
+    }
+}
+
+/// `value` as an object, made an empty one where it is anything else.
+fn object(value: &mut Value) -> &mut Map<String, Value> {
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
+    }
+    value.as_object_mut().expect("an object by now")
+}
+
+/// `config` with the differences [`config_diff`] found made to it. What the
+/// diff leaves out, the metadata and the per-bot values, stays as it is.
+pub fn with_changes(config: &Value, changes: &[Change]) -> Value {
+    let mut out = config.clone();
+    for change in changes {
+        let path: Vec<&str> = change.path.iter().map(String::as_str).collect();
+        match (&change.to, &change.from) {
+            (Some(to), _) => set(&mut out, &path, to),
+            (None, Some(from)) => unset(object(&mut out), &path, from),
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// An object is set key by key, so that a key beside it which the diff does
+/// not cover is kept.
+fn set(target: &mut Value, path: &[&str], to: &Value) {
+    match (path, to) {
+        ([key, rest @ ..], _) => {
+            let inner = object(target).entry(*key).or_insert(Value::Null);
+            set(inner, rest, to);
+        }
+        ([], Value::Object(fields)) => {
+            object(target);
+            for (key, value) in fields {
+                set(target, &[key], value);
+            }
+        }
+        ([], _) => *target = to.clone(),
+    }
+}
+
+/// Remove what the diff saw at `path`, key by key, so that a key
+/// beside it which the diff does not cover is kept.
+fn unset(fields: &mut Map<String, Value>, path: &[&str], from: &Value) {
+    let [key, rest @ ..] = path else { return };
+    let inner = fields.get_mut(*key).and_then(Value::as_object_mut);
+    if let Some(inner) = inner {
+        if !rest.is_empty() {
+            return unset(inner, rest, from);
+        }
+        for (key, value) in from.as_object().into_iter().flatten() {
+            unset(inner, &[key], value);
+        }
+        if !inner.is_empty() {
+            return;
+        }
+    }
+    if rest.is_empty() {
+        fields.remove(*key);
+    }
+}
+
+/// The first path of `ours` that `theirs` changes too: the same one, or one
+/// inside the other.
+pub fn overlap<'a>(ours: &'a [Change], theirs: &[Change]) -> Option<&'a Change> {
+    ours.iter().find(|a| {
+        theirs
+            .iter()
+            .any(|b| a.path.starts_with(&b.path) || b.path.starts_with(&a.path))
+    })
 }
 
 /// Remove `path`, and every object on the way to it that is then empty: one
@@ -283,7 +407,7 @@ mod tests {
                 change(
                     "strategy.entry.spike.guard",
                     None,
-                    Some(json!({ "limit": 1 }))
+                    Some(json!({ "limit": 1.0 }))
                 ),
                 change(
                     "strategy.entry.spike.rise",
@@ -297,5 +421,91 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    fn patch(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_patch_merges_objects_replaces_the_rest_and_removes_on_null() {
+        let out = patched(
+            &config(),
+            &patch(json!({
+                "strategy": {
+                    "entry": { "spike": { "days": null, "guard": { "limit": 1.5, "off": null } } },
+                    "exit": { "steps": [4] },
+                },
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            out["strategy"],
+            json!({
+                "name": "a",
+                "entry": { "spike": { "rise": 0.5, "guard": { "limit": 1.5 } } },
+                "exit": { "steps": [4] },
+            })
+        );
+        assert_eq!(out["lab"], config()["lab"]);
+    }
+
+    #[test]
+    fn a_patch_writes_no_metadata_and_no_per_bot_value() {
+        for (refused, path) in [
+            (json!({ "pbtb": { "title": "x" } }), "pbtb"),
+            (json!({ "lab": null }), "lab"),
+            (json!({ "live": { "user": "bot" } }), "live.user"),
+            (json!({ "live": null }), "live.user"),
+            (json!({ "live": { "account": 1 } }), "live.account.user"),
+            (
+                json!({ "live": { "real_money": { "leverage": 5 } } }),
+                "live.real_money",
+            ),
+        ] {
+            let err = patched(&config(), &patch(refused.clone())).unwrap_err();
+            assert!(
+                err.to_string().contains(&format!("writes {path},")),
+                "{refused}: {err}"
+            );
+        }
+        assert!(patched(&config(), &patch(json!({ "live": { "leverage": 5 } }))).is_ok());
+    }
+
+    #[test]
+    fn a_diff_applied_to_its_parent_gives_the_child_and_keeps_what_it_leaves_out() {
+        let parent = with(|c| {
+            c["backtest"] =
+                json!({ "start_date": "2024", "limit_order_fill_buffer_fraction": 0.1 });
+            c["live"] = json!({ "user": "bot", "leverage": 3 });
+        });
+        let child = with(|c| {
+            c["lab"] = json!({ "label": "child" });
+            c["strategy"]["entry"]["spike"] = json!({ "rise": 0.30000000000000004, "guard": {} });
+            c["strategy"]["exit"] = json!({});
+            c["paper"] = json!({ "slippage": null });
+        });
+        let out = with_changes(&parent, &config_diff(&parent, &child));
+        assert!(same(&out, &child));
+        assert_eq!(out["lab"], parent["lab"]);
+        assert_eq!(out["backtest"], json!({ "start_date": "2024" }));
+        assert_eq!(out["live"], json!({ "user": "bot" }));
+
+        let back = with_changes(&out, &config_diff(&out, &parent));
+        assert_eq!(back, parent);
+    }
+
+    #[test]
+    fn changes_overlap_on_the_same_path_or_on_one_inside_the_other() {
+        let of = |path: &[&str]| Change {
+            path: path.iter().map(|k| k.to_string()).collect(),
+            from: None,
+            to: Some(json!(1)),
+        };
+        let ours = [of(&["a", "b"])];
+        assert!(overlap(&ours, &[of(&["a", "b"])]).is_some());
+        assert!(overlap(&ours, &[of(&["a"])]).is_some());
+        assert!(overlap(&ours, &[of(&["a", "b", "c"])]).is_some());
+        assert!(overlap(&ours, &[of(&["a", "bc"]), of(&["b"])]).is_none());
     }
 }

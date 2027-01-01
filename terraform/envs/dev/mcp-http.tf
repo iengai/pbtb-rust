@@ -241,8 +241,8 @@ resource "aws_iam_role_policy" "mcp_http_app" {
         Resource = "${module.chart_bucket.bucket_arn}/${local.chart_public_prefix}/bots/*"
       },
       {
-        # The template switch rewrites the public catalogue's overlay, the ids
-        # of the templates offered to everyone, whole. It never reads it back.
+        # The template switch and a new title rewrite the public catalogue's
+        # overlay, the templates offered to everyone, whole. Neither reads it back.
         Sid      = "WritePublicTemplateAudiences"
         Effect   = "Allow"
         Action   = ["s3:PutObject"]

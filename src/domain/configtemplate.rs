@@ -1,6 +1,6 @@
 use crate::domain::botconfig::spike_strategy;
-use crate::domain::configlineage::{Change, Fork, config_diff, fingerprint};
-use crate::domain::engine::EngineLine;
+use crate::domain::configlineage::{Change, Fork, ForkKind, config_diff, fingerprint};
+use crate::domain::engine::{EngineLine, Runtime};
 use crate::domain::error::DomainError;
 use crate::domain::exchange::{Exchange, declared_exchange};
 use crate::domain::user::Role;
@@ -85,7 +85,7 @@ impl ConfigTemplate {
     /// means everyone. It lives in the template file like the level, and is set
     /// from the console's switch, which also republishes the public catalogue's
     /// overlay; an edit of the object in S3 reaches the public pages at the
-    /// next switch or template script run. Anyone else is not listed
+    /// next switch, retitling or template script run. Anyone else is not listed
     /// it, is told it is not found when asking for it by name, and is refused
     /// applying it.
     pub fn is_operator_only(&self) -> bool {
@@ -106,20 +106,143 @@ impl ConfigTemplate {
     /// mark at all. Refused on a file whose root or `pbtb` block is not an
     /// object, which is not a template this can edit without losing data.
     pub fn set_operator_only(&mut self, operator_only: bool) -> Result<(), DomainError> {
-        let malformed =
-            || DomainError::InvalidConfig(format!("template {} is not an object", self.name));
-        let root = self.config_data.as_object_mut().ok_or_else(malformed)?;
-        let meta = root
-            .entry("pbtb")
-            .or_insert_with(|| serde_json::Value::Object(Default::default()))
-            .as_object_mut()
-            .ok_or_else(malformed)?;
+        let meta = self.block_mut("pbtb")?;
         if operator_only {
             meta.insert("audience".to_string(), "operator".into());
         } else {
             meta.remove("audience");
         }
         Ok(())
+    }
+
+    /// One of the template's own blocks, made where there is none. Refused
+    /// where the root or the block is not an object, which is not a template
+    /// this can edit without losing data.
+    fn block_mut(
+        &mut self,
+        block: &str,
+    ) -> Result<&mut serde_json::Map<String, serde_json::Value>, DomainError> {
+        let malformed =
+            || DomainError::InvalidConfig(format!("template {} is not an object", self.name));
+        self.config_data
+            .as_object_mut()
+            .ok_or_else(malformed)?
+            .entry(block)
+            .or_insert_with(|| serde_json::Value::Object(Default::default()))
+            .as_object_mut()
+            .ok_or_else(malformed)
+    }
+
+    /// Write one of the block's texts; a blank one removes it.
+    fn set_text(&mut self, block: &str, field: &str, text: &str) -> Result<(), DomainError> {
+        let fields = self.block_mut(block)?;
+        match text.trim() {
+            "" => fields.remove(field),
+            text => fields.insert(field.to_string(), text.into()),
+        };
+        Ok(())
+    }
+
+    /// Write the texts that `texts` names and leave the others. Refuses a
+    /// blank title: a template without one shows as its id.
+    pub fn set_texts(&mut self, texts: &TemplateTexts) -> Result<(), DomainError> {
+        for (block, field, text) in [
+            ("lab", "label", &texts.label),
+            ("lab", "notes", &texts.notes),
+            ("pbtb", "title", &texts.title),
+            ("pbtb", "title_zh", &texts.title_zh),
+        ] {
+            let Some(text) = text else { continue };
+            if block == "pbtb" && text.trim().is_empty() {
+                return Err(DomainError::InvalidConfig(format!("{field} is blank")));
+            }
+            self.set_text(block, field, text)?;
+        }
+        Ok(())
+    }
+
+    /// Record where the template comes from, or with `None` that it has no
+    /// parent.
+    pub fn set_fork(&mut self, fork: Option<&Fork>) -> Result<(), DomainError> {
+        let Some(fork) = fork else {
+            self.block_mut("lab")?.remove("fork");
+            return Ok(());
+        };
+        let fork = serde_json::to_value(fork)
+            .map_err(|e| DomainError::InvalidConfig(format!("fork record: {e}")))?;
+        self.block_mut("lab")?.insert("fork".to_string(), fork);
+        Ok(())
+    }
+
+    /// A record of this template, as it is now, for a child of it.
+    pub fn as_parent(&self, kind: ForkKind, at: i64) -> Fork {
+        Fork {
+            parent: self.name.clone(),
+            kind,
+            parent_sha: self.fingerprint(),
+            parent_version: self.version.clone(),
+            at,
+            adopted: false,
+            merged_from: None,
+            rebased_from: None,
+        }
+    }
+
+    /// The record that names `parent` as this template's. One that names it
+    /// already is kept, with `kind` as given: it is of an earlier moment, and
+    /// so says more. Any other is made now, and marked as made after the fact.
+    pub fn fork_naming(&self, parent: &ConfigTemplate, kind: ForkKind, at: i64) -> Fork {
+        match self.fork() {
+            Some(known) if known.parent == parent.name => Fork { kind, ..known },
+            _ => Fork {
+                adopted: true,
+                ..parent.as_parent(kind, at)
+            },
+        }
+    }
+
+    /// A new template under `id` that trades `config_data`, this template's
+    /// own with a change made to it. It takes over this one's public metadata,
+    /// is for the operator alone until it is published, and starts an
+    /// operator's record of its own. Refused where the change leaves the
+    /// trading content as it was, or a config no bot could launch.
+    pub fn child(
+        &self,
+        id: String,
+        config_data: serde_json::Value,
+        fork: &Fork,
+        texts: &TemplateTexts,
+    ) -> Result<ConfigTemplate, DomainError> {
+        let mut child = ConfigTemplate {
+            name: id.clone(),
+            description: self.description.clone(),
+            config_data,
+            version: None,
+        };
+        if child.fingerprint() == self.fingerprint() {
+            return Err(DomainError::InvalidConfig(format!(
+                "nothing is changed of {}",
+                self.name
+            )));
+        }
+        child
+            .engine_line()?
+            .ensure_trades_on(Runtime::default(), child.exchange()?)?;
+        child.block_mut("lab")?.clear();
+        let meta = child.block_mut("pbtb")?;
+        meta.insert("name".to_string(), id.clone().into());
+        // A side may name another template than the one it is listed in; only
+        // the parent's own name moves.
+        let sides = meta.get_mut("strategies").and_then(|s| s.as_array_mut());
+        for side in sides.into_iter().flatten() {
+            if side["name"] == self.name.as_str() {
+                side["name"] = id.clone().into();
+            }
+        }
+        child.set_operator_only(true)?;
+        child.set_texts(texts)?;
+        child.set_fork(Some(fork))?;
+        Ok(child)
     }
 
     /// The exchange the template was made for (`pbtb.exchange`); see
@@ -169,6 +292,16 @@ impl ConfigTemplate {
             .ok()
     }
 
+    /// What it is called, as it is now.
+    pub fn texts(&self) -> TemplateTexts {
+        TemplateTexts {
+            label: self.label().map(str::to_owned),
+            notes: self.notes().map(str::to_owned),
+            title: self.title().map(str::to_owned),
+            title_zh: self.title_zh().map(str::to_owned),
+        }
+    }
+
     fn lab_text(&self, field: &str) -> Option<&str> {
         self.config_data
             .get("lab")
@@ -199,6 +332,33 @@ impl ConfigTemplate {
     }
 }
 
+/// What a template is called. `None` leaves a text as it is; a blank `label`
+/// or `notes` removes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TemplateTexts {
+    pub label: Option<String>,
+    pub notes: Option<String>,
+    pub title: Option<String>,
+    pub title_zh: Option<String>,
+}
+
+/// A template id as `scripts/template_naming.py` makes them: `tpl-` and eight
+/// characters without the ones a reader confuses (0/o, 1/l/i).
+pub fn random_template_id() -> String {
+    const ALPHABET: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
+    // Bytes from here up would favour the first letters.
+    const EVEN: u8 = (256 / ALPHABET.len() * ALPHABET.len()) as u8;
+    let mut id = String::from("tpl-");
+    while id.len() < 12 {
+        let mut byte = [0u8];
+        getrandom::fill(&mut byte).expect("the OS random source");
+        if byte[0] < EVEN {
+            id.push(ALPHABET[usize::from(byte[0]) % ALPHABET.len()] as char);
+        }
+    }
+    id
+}
+
 /// Repository interface for configuration templates
 #[async_trait]
 pub trait ConfigTemplateRepository: Send + Sync {
@@ -210,6 +370,10 @@ pub trait ConfigTemplateRepository: Send + Sync {
 
     /// Check if template exists
     async fn exists(&self, template_name: &str) -> Result<bool, DomainError>;
+
+    /// Whether the id names a template in the catalogue or an archived one,
+    /// which comes back under it.
+    async fn is_taken(&self, template_name: &str) -> Result<bool, DomainError>;
 
     /// Write a template back under its name and return the version written,
     /// as [`ConfigTemplate::version`] has it.
@@ -368,5 +532,138 @@ mod tests {
             template(json!({ "pbtb": { "title": "XRP only · Bold · $100" } })).title(),
             Some("XRP only · Bold · $100")
         );
+    }
+
+    /// A child of [`parent`], with one value changed.
+    fn child(
+        change: serde_json::Value,
+        texts: &TemplateTexts,
+    ) -> Result<ConfigTemplate, DomainError> {
+        let parent = parent();
+        let mut config = parent.config_data.clone();
+        config["strategy"] = change;
+        let fork = parent.as_parent(ForkKind::Variant, 7);
+        parent.child("tpl-new".to_string(), config, &fork, texts)
+    }
+
+    fn parent() -> ConfigTemplate {
+        ConfigTemplate {
+            name: "tpl-old".to_string(),
+            version: Some("v1".to_string()),
+            ..template(json!({
+                "engine": { "name": "pbtb", "major": 1 },
+                "pbtb": {
+                    "name": "tpl-old",
+                    "title": "T",
+                    "min_vip_level": 2,
+                    "strategies": [
+                        { "name": "tpl-old", "side": "short" },
+                        { "name": "tpl-other", "side": "long" },
+                    ],
+                },
+                "lab": { "label": "old", "notes": "n", "stress": {} },
+                "strategy": { "rise": 1 },
+            }))
+        }
+    }
+
+    #[test]
+    fn a_child_takes_the_public_metadata_and_starts_its_own_record() {
+        let texts = TemplateTexts {
+            label: Some(" new ".to_string()),
+            title_zh: Some("新".to_string()),
+            ..TemplateTexts::default()
+        };
+        let child = child(json!({ "rise": 2 }), &texts).unwrap();
+        assert_eq!(
+            child.config_data["pbtb"],
+            json!({
+                "name": "tpl-new",
+                "title": "T",
+                "title_zh": "新",
+                "min_vip_level": 2,
+                "audience": "operator",
+                "strategies": [
+                    { "name": "tpl-new", "side": "short" },
+                    { "name": "tpl-other", "side": "long" },
+                ],
+            })
+        );
+        assert_eq!(
+            child.config_data["lab"],
+            json!({
+                "label": "new",
+                "fork": {
+                    "parent": "tpl-old",
+                    "kind": "variant",
+                    "parent_sha": parent().fingerprint(),
+                    "parent_version": "v1",
+                    "at": 7,
+                },
+            })
+        );
+        assert_eq!(child.fork(), Some(parent().as_parent(ForkKind::Variant, 7)));
+    }
+
+    #[test]
+    fn a_child_that_changes_nothing_or_could_not_launch_is_refused() {
+        let none = TemplateTexts::default();
+        for same in [
+            json!({ "rise": 1.0 }),
+            json!({ "rise": 1, "name": "label" }),
+        ] {
+            let err = child(same, &none).unwrap_err();
+            assert!(err.to_string().contains("nothing is changed"), "{err}");
+        }
+        let broken = |edit: serde_json::Value| {
+            let parent = parent();
+            let mut config = parent.config_data.clone();
+            for (key, value) in edit.as_object().unwrap() {
+                config[key] = value.clone();
+            }
+            let fork = parent.as_parent(ForkKind::Variant, 7);
+            parent.child("tpl-new".to_string(), config, &fork, &none)
+        };
+        assert!(broken(json!({ "engine": { "name": "pbtb", "major": 0 } })).is_err());
+        assert!(
+            broken(json!({ "strategy": {}, "pbtb": { "exchange": "hyperliquid" } })).is_err(),
+            "the engine has no client for that exchange"
+        );
+    }
+
+    #[test]
+    fn texts_left_out_stay_and_blank_ones_go_except_a_title() {
+        let mut tpl = parent();
+        tpl.set_texts(&TemplateTexts {
+            notes: Some("  ".to_string()),
+            title: Some("New".to_string()),
+            ..TemplateTexts::default()
+        })
+        .unwrap();
+        assert_eq!(tpl.label(), Some("old"));
+        assert_eq!(tpl.notes(), None);
+        assert_eq!(tpl.title(), Some("New"));
+        assert_eq!(tpl.fingerprint(), parent().fingerprint());
+        let blank = TemplateTexts {
+            title: Some(" ".to_string()),
+            ..TemplateTexts::default()
+        };
+        assert!(tpl.set_texts(&blank).is_err());
+    }
+
+    #[test]
+    fn a_template_id_is_spelled_as_the_scripts_spell_one() {
+        let ids: std::collections::HashSet<String> =
+            (0..200).map(|_| random_template_id()).collect();
+        assert_eq!(ids.len(), 200);
+        for id in ids {
+            let code = id.strip_prefix("tpl-").unwrap();
+            assert_eq!(code.len(), 8);
+            assert!(
+                code.chars()
+                    .all(|c| matches!(c, '2'..='9' | 'a'..='z') && !"ilo".contains(c)),
+                "{id}"
+            );
+        }
     }
 }

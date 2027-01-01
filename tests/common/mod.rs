@@ -514,6 +514,23 @@ impl Harness {
                 clock.clone(),
             )),
             get_template_usecase: Arc::new(GetTemplateUseCase::new(self.templates.clone())),
+            fork_template_usecase: Arc::new(ForkTemplateUseCase::new(
+                self.templates.clone(),
+                clock.clone(),
+            )),
+            set_template_labels_usecase: Arc::new(SetTemplateLabelsUseCase::new(
+                self.templates.clone(),
+                clock.clone(),
+                Some(self.template_audiences.clone()),
+            )),
+            set_template_parent_usecase: Arc::new(SetTemplateParentUseCase::new(
+                self.templates.clone(),
+                clock.clone(),
+            )),
+            promote_template_usecase: Arc::new(PromoteTemplateUseCase::new(
+                self.templates.clone(),
+                clock.clone(),
+            )),
             get_bot_returns_usecase: Some(Arc::new(GetBotReturnsUseCase::new(self.curves.clone()))),
             get_paper_fills_usecase: Arc::new(GetPaperFillsUseCase::new(
                 self.bots.clone(),

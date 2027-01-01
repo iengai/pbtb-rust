@@ -12,7 +12,9 @@
 //!    adds a paper bot, which has no credential, from a name and a balance.
 //! 2. **No whole-config overwrite.** `update_bot_config` replaces a live bot's
 //!    position parameters wholesale; only named, validated fields are exposed.
-//! 3. **Every write is audited** with principal, tool, bot and outcome.
+//!    `fork_template` patches a config into a new template, never into a bot.
+//! 3. **Every write is audited** with principal, tool, bot or template, and
+//!    outcome.
 //!
 //! The launch path reuses `StartBotUseCase`, so a tool call claims the same
 //! DynamoDB start lock a button does; a restart stops the task and leaves the
@@ -60,6 +62,10 @@ pub struct Deps {
     pub stop_bot_usecase: Arc<StopBotUseCase>,
     pub restart_bot_usecase: Arc<RestartBotUseCase>,
     pub get_template_usecase: Arc<GetTemplateUseCase>,
+    pub fork_template_usecase: Arc<ForkTemplateUseCase>,
+    pub set_template_labels_usecase: Arc<SetTemplateLabelsUseCase>,
+    pub set_template_parent_usecase: Arc<SetTemplateParentUseCase>,
+    pub promote_template_usecase: Arc<PromoteTemplateUseCase>,
     /// `None` where no chart bucket is configured; the surface then says so
     /// rather than failing.
     pub get_bot_returns_usecase: Option<Arc<GetBotReturnsUseCase>>,

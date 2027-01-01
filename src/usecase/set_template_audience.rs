@@ -68,23 +68,33 @@ impl SetTemplateAudienceUseCase {
             template.set_operator_only(operator_only)?;
             self.templates.save(&template).await?;
         }
-        self.reconcile().await?;
+        publish_overlay(
+            self.templates.as_ref(),
+            self.clock.as_ref(),
+            self.publisher.as_deref(),
+        )
+        .await?;
         Ok(if unchanged {
             SetAudienceOutcome::Unchanged { operator_only }
         } else {
             SetAudienceOutcome::Updated { operator_only }
         })
     }
+}
 
-    async fn reconcile(&self) -> Result<(), DomainError> {
-        let Some(publisher) = &self.publisher else {
-            return Ok(());
-        };
-        let templates = published_templates(self.templates.as_ref()).await?;
-        publisher
-            .publish(&PublishedTemplates::new(self.clock.now(), templates))
-            .await
-    }
+/// Rebuild the public catalogue's overlay from every listed template.
+pub(crate) async fn publish_overlay(
+    templates: &dyn ConfigTemplateRepository,
+    clock: &dyn Clock,
+    publisher: Option<&dyn TemplateAudiencePublisher>,
+) -> Result<(), DomainError> {
+    let Some(publisher) = publisher else {
+        return Ok(());
+    };
+    let published = published_templates(templates).await?;
+    publisher
+        .publish(&PublishedTemplates::new(clock.now(), published))
+        .await
 }
 
 #[cfg(test)]
@@ -133,6 +143,9 @@ mod tests {
         }
         async fn exists(&self, name: &str) -> Result<bool, DomainError> {
             Ok(self.rows.lock().unwrap().iter().any(|t| t.name == name))
+        }
+        async fn is_taken(&self, name: &str) -> Result<bool, DomainError> {
+            self.exists(name).await
         }
         async fn save(&self, template: &ConfigTemplate) -> Result<Option<String>, DomainError> {
             *self.writes.lock().unwrap() += 1;

@@ -15,7 +15,7 @@ those at ``candle_interval_minutes`` 60, over the days every coin has, less
 ``WARMUP_DAYS`` at the start. Everything outside ``backtest`` is the Bybit
 template's, fees included (above both exchanges' base tiers). ``pbtb`` is
 dropped for the transfer to write; ``lab`` is kept, with the id it was copied
-from.
+from and without the operator's name for the original and its place in a family.
 
     python scripts/hyperliquid_copy.py --from tpl-wjcxjbar --out hl.json --lab-out hl-lab.json
     python scripts/transfer_config_to_s3.py --config hl.json --lab hl-lab.json \\
@@ -33,6 +33,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from backtest_templates import DEFAULT_PB_V8
+from template_naming import LAB_SERVICE
 
 HL_SOURCE_DIR = "caches/ohlcv_hl"
 CANDLE_MINUTES = 60
@@ -85,7 +86,9 @@ def hyperliquid_copy(template: dict, start: str, end: str) -> tuple[dict, dict]:
         market_settings={**(backtest.get("market_settings") or {}), "overrides": overrides},
     )
     config["backtest"] = backtest
-    lab = {**(template.get("lab") or {}), "copied_from": meta.get("name")}
+    # The copy is a template of its own, not a second child of the original's parent.
+    lab = {k: v for k, v in (template.get("lab") or {}).items() if k not in LAB_SERVICE}
+    lab["copied_from"] = meta.get("name")
     return config, lab
 
 
