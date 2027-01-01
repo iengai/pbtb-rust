@@ -34,7 +34,8 @@ passivbot schema is one top-level `pbtb` object:
 
 With --lab it also writes a top-level `lab` object beside `pbtb`: the strategy
 lab's record of the tuning (source config, run, member, seeds, genome, notes).
-No surface reads it and a bot built from the template does not copy it; see
+Only the operator's own template listing reads of it (`label`, `notes`,
+`fork`), and a bot built from the template does not copy it; see
 scripts/annotate_templates.py for the fields.
 
 Everything else (`bot`, `live`, `approved_coins`, `forced_mode_*`, leverage,

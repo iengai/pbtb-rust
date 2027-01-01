@@ -60,6 +60,14 @@ pub struct Fork {
     pub rebased_from: Option<String>,
 }
 
+impl Fork {
+    /// Whether the parent's trading content is not what it was at the fork.
+    /// `now` is the parent's present [`fingerprint`].
+    pub fn parent_moved(&self, now: &str) -> bool {
+        self.parent_sha != now
+    }
+}
+
 /// One difference between two configs. `from` is `None` where the path is new,
 /// `to` where it is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -6,7 +6,8 @@
 //! honoured, that a bot in another tenant is indistinguishable from none, that
 //! the routes which accept exchange keys store them and never return them,
 //! and that no route hands out a strategy's parameters, but for the rules of
-//! the operator's own spike bots, to the operator alone.
+//! the operator's own spike bots and what a template changes of its parent, to
+//! the operator alone.
 
 mod common;
 

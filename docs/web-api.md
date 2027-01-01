@@ -204,8 +204,7 @@ is already on never trips it. A template may ask for a level
 is refused, listing and describing are not. A template may instead be retired,
 the operator's alone (`pbtb.audience: "operator"`, absent = everyone): a member is
 not listed it, is refused applying it, and is answered 404 when asking for it by
-its id. A showcase chart that names it links to the committed backtest, which
-needs no route here. The operator switches it with
+its id. The operator switches it with
 `PUT /templates/{name}/audience` (the console's Configs page). Levels are changed with
 `python scripts/ops/pbtb_ops.py set-vip`; lowering one stops nothing, it
 only refuses the next start past the new ceiling.

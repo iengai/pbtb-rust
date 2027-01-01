@@ -1531,6 +1531,27 @@ mod tests {
     }
 
     #[test]
+    fn what_is_written_for_one_bot_leaves_the_fingerprint_alone() {
+        let engine = json!({
+            "engine": { "name": "pbtb", "major": 1 }, "live": {}, "strategy": { "side": "short" }
+        });
+        for data in [
+            sample_config(0).config_data,
+            v9_config().config_data,
+            engine,
+        ] {
+            let mut config = sample_config(0);
+            config.config_data = data;
+            let before = config.fingerprint();
+            config.set_live_user("another").unwrap();
+            if config.engine_line().unwrap().passivbot().is_none() {
+                config.consent_to_real_money(Some(5)).unwrap();
+            }
+            assert_eq!(config.fingerprint(), before, "{}", config.config_data);
+        }
+    }
+
+    #[test]
     fn real_money_is_a_self_built_engine_field_with_a_checked_leverage() {
         let mut config = v9_config();
         assert!(config.consent_to_real_money(Some(5)).is_err());

@@ -137,12 +137,12 @@ everyone reads, which names no filter and no threshold. `fork`
 of the main line; `parent_sha` is the fingerprint of the parent's trading content
 then and `parent_version` the S3 version of its object. `adopted` marks a parent
 named after the fact, `merged_from` and `rebased_from` the experiment whose change
-was taken over. A template's trading content is not edited after it is made: a
-change is a new template with a `fork`, and an edited parent is flagged by its
-fingerprint.
+was taken over. Do not edit a template's trading content once a template is
+forked from it or a bot runs it: make the change as a new template with a `fork`.
+A parent edited anyway is flagged by its fingerprint.
 
 `GET /templates` and the MCP `list_templates` hand `label`, `notes` and `fork` to the
-operator's account alone; nothing else reads `lab`, and `BotConfig::from_template` leaves it out of a bot's
+operator's account alone; no other product surface reads `lab`, and `BotConfig::from_template` leaves it out of a bot's
 copy, so the MCP `get_bot_config` tool never returns it. Write it with
 `transfer_config_to_s3.py --lab <file.json>`, which replaces the block, the
 `stress` run with it, so the gate runs again; `scripts/annotate_templates.py`

@@ -16,8 +16,9 @@
 //!    makes a bot worth running, and a caller who can read it can run it
 //!    elsewhere. Templates and bots are described — name, sides, coins, risk,
 //!    the backtest's headline — and the `bot` section stays on the server.
-//!    One exception: the operator's own bots carry `config.rules`
-//!    (`describe::spike_rules`) to the operator's account.
+//!    One exception, for the operator's account alone: `config.rules`
+//!    (`describe::spike_rules`) on the operator's own bots, and the same with
+//!    what a template changes of its parent in the template listing.
 //! 3. **Every write is audited** with principal, route, bot and outcome.
 //!
 //! Tenant isolation is the same rule as everywhere else: `user_id` comes from
