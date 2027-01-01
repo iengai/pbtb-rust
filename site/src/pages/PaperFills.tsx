@@ -297,25 +297,30 @@ function FillsCard({
   const kept = filterFills(listed, { coin, kind });
   const newestFirst = [...kept].reverse().slice(0, shown);
   const keptPnl = kept.reduce<number | null>((sum, f) => (sum == null || f.pnl == null ? null : sum + f.pnl), 0);
-  // The one coin listed has its chart open; the whole list closes it.
+  // Narrowing the list to a coin opens its chart, and going back to the whole list closes it. The chart outlives the
+  // list, which comes back whole from another tab.
   const setCoin = (c: string | null) => {
     setCoinAlone(c);
     onChart(all.find((f) => coinOf(f.symbol) === c)?.symbol ?? null);
   };
-  // The coin button just pressed and where it stood: the list changes around it, not under the reader.
-  const pressed = useRef<{ button: HTMLElement; top: number } | null>(null);
+  // The control just pressed and where it stood: the page changes around it, not under the reader.
+  const pressed = useRef<{ control: HTMLElement; top: number } | null>(null);
+  const hold = (control: HTMLElement) => {
+    pressed.current = { control, top: control.getBoundingClientRect().top };
+  };
+  const filters = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!pressed.current) return;
-    const { button, top } = pressed.current;
+    const { control, top } = pressed.current;
     pressed.current = null;
-    window.scrollBy(0, button.getBoundingClientRect().top - top);
+    window.scrollBy(0, control.getBoundingClientRect().top - top);
   }, [coin]);
   const toggleCoin = (f: PaperFill, button: HTMLElement) => {
     const next = coin == null ? coinOf(f.symbol) : null;
     const place = filterFills(listed, { coin: next, kind }).reverse().indexOf(f);
     // The page moves to a chart that opens; with none to open, the row pressed stays where it is.
     const opens = next != null && (chart == null || bybitSymbol(chart) !== bybitSymbol(f.symbol));
-    pressed.current = !opens ? { button, top: button.getBoundingClientRect().top } : null;
+    if (!opens) hold(button);
     setCoin(next);
     setShown((n) => Math.max(n, place + 1));
   };
@@ -333,13 +338,14 @@ function FillsCard({
             <div className="msg">{none}</div>
           ) : (
             <>
-              <div className="fill-filters">
+              <div className="fill-filters" ref={filters}>
                 <Filter
                   label={p.coin}
                   all={p.allCoins}
                   value={coin}
                   options={choices.coins.map((c) => ({ v: c, name: c }))}
                   onChange={(c) => {
+                    if (c == null && filters.current) hold(filters.current);
                     setCoin(c);
                     setShown(PAGE);
                   }}
