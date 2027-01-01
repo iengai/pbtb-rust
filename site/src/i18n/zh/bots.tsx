@@ -64,7 +64,7 @@ export const bots: typeof en = {
       "标“推算”的是配置没写总上限，按首单、加仓和持仓数算出的加满值。",
   },
 
-  // --- 实盘：按净投入算的收益 ---
+  // --- 实盘：按投入过的本金算的收益 ---
   paidIn: {
     paid: (day: string, net: string) => `${day}起净投入 ${net} USDT`,
     overNet: "收益率 = 盈亏 ÷ 净投入",
