@@ -72,8 +72,9 @@ export const bots = {
 
   // A real bot: its return on the money paid in.
   paidIn: {
-    paid: (day: string, paid: string, out: string | null) =>
-      out == null ? `${paid} USDT net paid in since ${day}` : `${paid} USDT paid in since ${day}, ${out} of it taken out again`,
+    paid: (day: string, net: string) => `${net} USDT net paid in since ${day}`,
+    overNet: "Return = PnL ÷ net paid in",
+    overAll: (all: string, out: string) => `Return = PnL ÷ ${all} USDT, the net paid in plus the ${out} taken out`,
     lead: (paid: string, gain: string) => `${gain} on ${paid}, open PnL included`,
     leadRealized: (paid: string, gain: string) => `${gain} realized on ${paid}, open PnL not counted yet`,
     curve: (day: string) => `The curve is the return to date since ${day}, worked out as Bybit does; it ends at the figure above`,
@@ -199,9 +200,9 @@ export const bots = {
     live: "Live",
     connecting: "Connecting to prices…",
     paidIn: "Net paid in (USDT)",
-    putIn: "Paid in (USDT)",
-    paidInSince: (day: string, out: string | null) => (out == null ? `since ${day}` : `since ${day}, ${out} taken out`),
-    overPaidIn: (gain: string, pct: string) => `${gain} on what was paid in (${pct})`,
+    paidInSince: (day: string, moved: { all: string; out: string } | null) =>
+      moved == null ? `since ${day}` : `since ${day}, ${moved.all} in, ${moved.out} out`,
+    overPaidIn: (gain: string, pct: string | null) => `${gain} on net paid in${pct == null ? "" : ` (${pct})`}`,
     equity: "Equity (USDT)",
     balance: "Balance (USDT)",
     unrealized: "Unrealized PnL (USDT)",

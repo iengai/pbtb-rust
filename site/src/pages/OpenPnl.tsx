@@ -101,9 +101,11 @@ export function PaidInLead({ win, row, fallback }: { win: ChartWindow | null; ro
       <div className={`big${down(p.pct)}`}>{signed(p.pct)}</div>
       <div className="under">
         {(p.open ? t.lead : t.leadRealized)(
-          t.paid(whenDay(p.since_ms), fmtUsd(p.paid), p.out > 0 ? fmtUsd(p.out) : null),
+          t.paid(whenDay(p.since_ms), fmtUsd(p.paid - p.out)),
           fmtPnl(p.gain),
         )}
+        <br />
+        {p.out > 0 ? t.overAll(fmtUsd(p.paid), fmtUsd(p.out)) : t.overNet}
         <br />
         {t.curve(whenDay(p.since_ms))}
       </div>
