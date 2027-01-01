@@ -59,7 +59,7 @@ export const returns: typeof en = {
       refunded: (date) => `账户于 ${date} 重新注资，此后的数据还不够，暂时画不出曲线。`,
       refundedHint: "该日期之前的收益，来自已经不存在的本金。",
       wipedOut: (range) => `本窗口（${range}）开始时账户已归零，无法计算收益率。`,
-      wipedOutHint: "本金在这个机器人更早的历史里已经亏光。",
+      wipedOutHint: "在那之前，里面的钱已经亏光或转走。",
     },
   },
 };

@@ -1,5 +1,5 @@
 import type { BotAccount } from "../api/types";
-import { onPaidIn } from "../data/positions";
+import { NOT_TAKEN_OUT, onPaidIn } from "../data/positions";
 import type { BotReturnSeries, DailyPoint } from "./returnCurve";
 
 const DAY = 86400;
@@ -51,7 +51,7 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
       return_pct: pct,
       realized_usdt: cum - realized,
       cum_realized_usdt: cum,
-      day: { usdt: whole ? total - pnl : cum - closed, base: from + paidIn, whole, paid: paidIn, total, put: base, equity: level + total },
+      day: { usdt: whole ? total - pnl : cum - closed, base: from + paidIn, whole, paid: paidIn, total, put: paid == null ? put : withUnrecorded(put, paid), equity: level + total },
     });
     pnl = total;
     realized = closed = cum;
@@ -76,7 +76,7 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
     add(today, net, now.open ? now.gain - net : null, now.paid);
   } else {
     // An account at rest since its last day has no today to add, but money may have come in since.
-    out[out.length - 1] = { ...last, index: 100 + now.pct, return_pct: now.pct, day: { ...last.day!, total: now.gain, put: now.paid } };
+    out[out.length - 1] = { ...last, index: 100 + now.pct, return_pct: now.pct, day: { ...last.day!, total: now.gain, put: withUnrecorded(put, now.paid) } };
   }
   return {
     ...series,
@@ -90,6 +90,9 @@ export function withPaidIn(series: BotReturnSeries | null, row: BotAccount | und
     realized_days: days,
   };
 }
+
+/** The deposits on record, or the present stake where it holds one not recorded yet. A smaller gap is no money that moved. */
+const withUnrecorded = (put: number, stake: number) => (stake - put > NOT_TAKEN_OUT * put ? stake : put);
 
 /** What a stretch of days made, on the equity it opened with and what was paid in during it. */
 export type Made = { usdt: number; equity: number; paid: number };

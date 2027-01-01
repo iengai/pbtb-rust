@@ -111,14 +111,13 @@ impl Capital {
                 level = next + before;
             }
             put += paid;
-            let put_in = stake.unwrap_or(put);
             let share = |of: f64, base: f64| if base > 0.0 { of / base * 100.0 } else { 0.0 };
             let point = PaidInPoint {
                 ts,
-                return_pct: share(total, put_in),
+                return_pct: share(total, stake.unwrap_or(put)),
                 day_pct: (whole && held + paid > 0.0).then(|| share(total - made, held + paid)),
                 made: total,
-                put_in,
+                put_in: stake.map_or(put, |stake| with_unrecorded(put, stake)),
                 equity: level + total,
             };
             made = total;
@@ -141,7 +140,7 @@ impl Capital {
                 // but money may have come in since.
                 Some(p) if known && (gain - last).abs() < CENT => {
                     p.return_pct = gain / stake * 100.0;
-                    (p.made, p.put_in) = (gain, stake);
+                    (p.made, p.put_in) = (gain, with_unrecorded(p.put_in, stake));
                 }
                 _ => points.push(add(end, gain, known, Some(stake))),
             }
@@ -150,12 +149,24 @@ impl Capital {
     }
 }
 
+/// How far apart two records of the same money may be, as a share of it.
+const SAME_MONEY: f64 = 0.01;
+
+/// The deposits on record, or `stake` where it holds one not recorded yet. A
+/// smaller gap is no money that moved.
+fn with_unrecorded(put: f64, stake: f64) -> f64 {
+    if stake - put > SAME_MONEY * put {
+        stake
+    } else {
+        put
+    }
+}
+
 /// What an account's return is measured on: `put_in`, or `left`, its balance
 /// less what it realized, where the two differ by no more than two records of
 /// the same money may.
 fn stake(put_in: f64, left: f64) -> Option<f64> {
-    const NOT_TAKEN_OUT: f64 = 0.01;
-    let stake = if put_in - left > NOT_TAKEN_OUT * put_in {
+    let stake = if put_in - left > SAME_MONEY * put_in {
         put_in
     } else {
         left
@@ -229,7 +240,7 @@ pub struct PaidInPoint {
     pub day_pct: Option<f64>,
     /// Made by this close since the curve began, open PnL included.
     made: f64,
-    /// What `return_pct` is measured on.
+    /// Everything put in by then.
     put_in: f64,
     /// What the account was worth at this close, open PnL included.
     equity: f64,

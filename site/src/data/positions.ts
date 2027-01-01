@@ -59,7 +59,7 @@ export type PaidIn = {
 };
 
 /** A gap between the two readings of the money paid in, as a share of it, that is no withdrawal: they come from two records. */
-const NOT_TAKEN_OUT = 0.01;
+export const NOT_TAKEN_OUT = 0.01;
 
 /**
  * A real account's gain on the money its present config was given, from the moment its totals open at. Null on a paper
