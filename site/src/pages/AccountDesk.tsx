@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { Loaded } from "../api/hooks";
 import type { BotAccount, PaperAccount, PaperFill } from "../api/types";
@@ -56,7 +56,7 @@ type Tab = (typeof TABS)[number];
 
 /**
  * A bot's page below its curve, laid out like an exchange's: the account's worth and its trades' sums on top, always in
- * view, and one zone at a time under it. A real account is read every few minutes, so its figures say when. The tab is in the address, so a reload or the way back keeps it.
+ * view, and one zone at a time under it. A coin's chart opens between the two and stays there from zone to zone. A real account is read every few minutes, so its figures say when. The tab is in the address, so a reload or the way back keeps it.
  * Prices tick here alone, so the zones handed in are not drawn again with each one.
  */
 export function AccountDesk({
@@ -64,6 +64,8 @@ export function AccountDesk({
   row,
   real,
   fills,
+  chart,
+  onChart,
   sums,
   buttons,
   zones,
@@ -72,8 +74,11 @@ export function AccountDesk({
   /** The same account as the list of bots holds it, with what it has realized. */
   row: BotAccount | undefined;
   real: boolean;
-  /** The bot's trades, for a held coin's chart. */
+  /** The bot's trades, for a coin's chart. */
   fills: PaperFill[] | undefined;
+  /** The coin whose chart is open, as the bot's records spell it. */
+  chart: string | null;
+  onChart: (symbol: string | null) => void;
   /** What the bot's trades add up to, under the account's own figures. */
   sums: ReactNode;
   buttons: ReactNode;
@@ -129,6 +134,16 @@ export function AccountDesk({
         </div>
         {buttons}
       </div>
+      {chart && (
+        <CoinChart
+          key={bybitSymbol(chart)}
+          symbol={chart}
+          account={d}
+          real={real}
+          fills={fills}
+          onClose={() => onChart(null)}
+        />
+      )}
       <div className="zone">
         <div className="tabs" role="tablist">
           {TABS.map((x) => (
@@ -147,7 +162,11 @@ export function AccountDesk({
           ))}
         </div>
         <div className="zone-body" role="tabpanel" id="zone" aria-labelledby={`tab-${tab}`}>
-          {tab === "positions" ? <Positions account={account} priced={a} readAt={readAt} real={real} fills={fills} /> : zones[tab]}
+          {tab === "positions" ? (
+            <Positions account={account} priced={a} readAt={readAt} real={real} chart={chart} onChart={onChart} />
+          ) : (
+            zones[tab]
+          )}
         </div>
       </div>
     </>
@@ -159,22 +178,21 @@ function Positions({
   priced: a,
   readAt,
   real,
-  fills,
+  chart,
+  onChart,
 }: {
   account: Loaded<PaperAccount | null>;
   priced: PricedAccount | null;
   /** When a real account was read; null on a paper one, and while there is no account to show. */
   readAt: string | null;
   real: boolean;
-  fills: PaperFill[] | undefined;
+  chart: string | null;
+  onChart: (symbol: string | null) => void;
 }) {
   const t = useT().bots.paperAccount;
-  const [chart, setChart] = useState<string | null>(null);
+  const charted = chart && bybitSymbol(chart);
   return (
     <section>
-      {chart && (
-        <CoinChart key={chart} symbol={chart} account={account.data} real={real} fills={fills} onClose={() => setChart(null)} />
-      )}
       {!a && account.loading && <Loading what={t.loading} />}
       {!a && !account.loading && !account.error && <div className="msg">{real ? t.noRealAccount : t.noAccount}</div>}
       {a && a.positions.length === 0 && <div className="msg">{t.none}</div>}
@@ -193,8 +211,8 @@ function Positions({
               <PositionRow
                 position={p}
                 key={`${p.symbol}-${p.position_side}`}
-                open={chart === p.symbol}
-                onCoin={() => setChart(chart === p.symbol ? null : p.symbol)}
+                open={charted === bybitSymbol(p.symbol)}
+                onCoin={() => onChart(charted === bybitSymbol(p.symbol) ? null : p.symbol)}
               />
             ))}
           </div>

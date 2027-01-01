@@ -1,11 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Loaded } from "../api/hooks";
-import type { LiveFills, PaperAccount, PaperFill, PaperFills } from "../api/types";
+import type { LiveFills, PaperFill, PaperFills } from "../api/types";
 import { Chevron, Cross } from "../components/icons";
 import { Loading } from "../components/ui";
 import { Facts, Seg } from "../components/Sea";
+import { bybitSymbol } from "../data/positions";
 import { useT } from "../i18n/locale";
-import { CoinChart } from "./CoinChart";
 import { fillAction, fillKind, filterChoices, filterFills, withoutFunding, type KindChoice } from "./fillKind";
 import { paperFillsCsv } from "./paperFillsCsv";
 import { coinOf, fmtFunding, fmtNum, fmtPnl, fmtUsd, pnlTone, when, whenMinute } from "./paperFormat";
@@ -185,18 +185,21 @@ export function FillSums({
   );
 }
 
+/** The coin whose chart is open above the page's tabs, as the bot's records spell it, and the way to open another or, with null, none. */
+type Charted = { chart: string | null; onChart: (symbol: string | null) => void };
+
 /** A paper bot's simulated trades: they reach no exchange, so the console is where they are read. */
 export function PaperFillsCard({
   botId,
   fills,
-  account,
+  chart,
+  onChart,
 }: {
   botId: string;
   fills: Loaded<PaperFills | null>;
-  account: PaperAccount | null;
-}) {
+} & Charted) {
   const p = useT().bots.paperFills;
-  return <FillsCard name={`${botId}-paper-fills`} hint={p.hint} none={p.none} fills={fills} account={account} real={false} />;
+  return <FillsCard name={`${botId}-paper-fills`} hint={p.hint} none={p.none} fills={fills} chart={chart} onChart={onChart} />;
 }
 
 /**
@@ -206,12 +209,12 @@ export function PaperFillsCard({
 export function LiveFillsCard({
   botId,
   fills,
-  account,
+  chart,
+  onChart,
 }: {
   botId: string;
   fills: Loaded<LiveFills | null>;
-  account: PaperAccount | null;
-}) {
+} & Charted) {
   const p = useT().bots.liveFills;
   const [whole, setWhole] = useState(false);
   const d = fills.data;
@@ -244,8 +247,8 @@ export function LiveFillsCard({
         hint={through ? p.hint(when(through)) : p.hintUnread}
         none={!through ? p.unread : since == null ? p.none : p.noneSince}
         fills={fills}
-        account={account}
-        real
+        chart={chart}
+        onChart={onChart}
         since={since}
         total={since == null ? undefined : current?.total}
         summed={since != null}
@@ -259,8 +262,8 @@ function FillsCard({
   hint,
   none,
   fills,
-  account,
-  real,
+  chart,
+  onChart,
   since = null,
   total: counted,
   summed = true,
@@ -270,24 +273,16 @@ function FillsCard({
   hint: string;
   none: string;
   fills: Loaded<PaperFills | null>;
-  /** What the bot holds, for the chart of the one coin listed. */
-  account: PaperAccount | null;
-  real: boolean;
   /** Lists the rows from this moment on, Unix milliseconds; null lists all. */
   since?: number | null;
   /** How many rows there are from `since` on, also past the API's cap; the whole history's own count if left out. */
   total?: number;
   /** Whether the rows a filter keeps are summed. */
   summed?: boolean;
-}) {
+} & Charted) {
   const p = useT().bots.paperFills;
   const [shown, setShown] = useState(PAGE);
   const [coin, setCoinAlone] = useState<string | null>(null);
-  const [charted, setCharted] = useState(true);
-  const setCoin = (c: string | null) => {
-    setCoinAlone(c);
-    setCharted(true);
-  };
   const [kind, setKind] = useState<KindChoice | null>(null);
   const d = fills.data;
   const [funding, setFunding] = useState(true);
@@ -302,20 +297,30 @@ function FillsCard({
   const kept = filterFills(listed, { coin, kind });
   const newestFirst = [...kept].reverse().slice(0, shown);
   const keptPnl = kept.reduce<number | null>((sum, f) => (sum == null || f.pnl == null ? null : sum + f.pnl), 0);
-  const symbol = coin == null ? null : all.find((f) => coinOf(f.symbol) === coin)?.symbol;
-  // The coin button just pressed and where it stood: the list changes around it, not under the reader.
-  const pressed = useRef<{ button: HTMLElement; top: number } | null>(null);
+  // Narrowing the list to a coin opens its chart, and going back to the whole list closes it. The chart outlives the
+  // list, which comes back whole from another tab.
+  const setCoin = (c: string | null) => {
+    setCoinAlone(c);
+    onChart(all.find((f) => coinOf(f.symbol) === c)?.symbol ?? null);
+  };
+  // The control just pressed and where it stood: the page changes around it, not under the reader.
+  const pressed = useRef<{ control: HTMLElement; top: number } | null>(null);
+  const hold = (control: HTMLElement) => {
+    pressed.current = { control, top: control.getBoundingClientRect().top };
+  };
+  const filters = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!pressed.current) return;
-    const { button, top } = pressed.current;
+    const { control, top } = pressed.current;
     pressed.current = null;
-    window.scrollBy(0, button.getBoundingClientRect().top - top);
+    window.scrollBy(0, control.getBoundingClientRect().top - top);
   }, [coin]);
   const toggleCoin = (f: PaperFill, button: HTMLElement) => {
     const next = coin == null ? coinOf(f.symbol) : null;
     const place = filterFills(listed, { coin: next, kind }).reverse().indexOf(f);
-    // The list of one coin opens at its chart, the whole list at the row it was left from.
-    pressed.current = next == null ? { button, top: button.getBoundingClientRect().top } : null;
+    // The page moves to a chart that opens; with none to open, the row pressed stays where it is.
+    const opens = next != null && (chart == null || bybitSymbol(chart) !== bybitSymbol(f.symbol));
+    if (!opens) hold(button);
     setCoin(next);
     setShown((n) => Math.max(n, place + 1));
   };
@@ -333,13 +338,14 @@ function FillsCard({
             <div className="msg">{none}</div>
           ) : (
             <>
-              <div className="fill-filters">
+              <div className="fill-filters" ref={filters}>
                 <Filter
                   label={p.coin}
                   all={p.allCoins}
                   value={coin}
                   options={choices.coins.map((c) => ({ v: c, name: c }))}
                   onChange={(c) => {
+                    if (c == null && filters.current) hold(filters.current);
                     setCoin(c);
                     setShown(PAGE);
                   }}
@@ -378,16 +384,6 @@ function FillsCard({
                   {filtered ? p.exportFiltered : p.exportCsv}
                 </button>
               </div>
-              {symbol && charted && (
-                <CoinChart
-                  key={symbol}
-                  symbol={symbol}
-                  account={account}
-                  real={real}
-                  fills={d.fills}
-                  onClose={() => setCharted(false)}
-                />
-              )}
               {kept.length === 0 && <div className="msg">{p.noMatch}</div>}
               <div className="rows paper-fills" hidden={kept.length === 0}>
                 <div className="th">
