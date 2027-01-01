@@ -143,7 +143,6 @@ export const configs = {
     notEnough: "Not enough backtest points to plot.",
   },
 
-  // The operator's switch between the two catalogues.
   // --- The operator's alone: parents, experiments and internal names ---
   family: {
     tab: "Lineage",
@@ -157,8 +156,8 @@ export const configs = {
     bots: "Bots on it",
     main: "main line",
     experiment: "experiment",
-    root: "parent template",
     fields: (n: number) => `${n} settings differ`,
+    outside: (n: number) => `${n} more settings differ, outside the list`,
     same: "no difference",
     marks: {
       behind: "main line has moved on",
@@ -180,6 +179,7 @@ export const configs = {
     absent: "none",
   },
 
+  // The operator's switch between the two catalogues.
   audience: {
     retire: "Retire",
     publish: "Publish",

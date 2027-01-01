@@ -214,7 +214,10 @@ export function stageOf(line: Line, group: { paper: boolean; rules: Rule[] }[]):
   return users.length > 0 ? "trial" : null;
 }
 
-/** The bots a bot's rules are read against: the same strategy and side, and not switched off. */
+/**
+ * The other bots on the same strategy and side that are not switched off: whose lines a bot's list shares, and whom it
+ * is compared with where it has no base.
+ */
 export function peersOf(
   bot: { bot_id: string; config: { rules?: SpikeRules | null } | null },
   all: BotOverview[],

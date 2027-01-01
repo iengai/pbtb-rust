@@ -96,19 +96,6 @@ export const configs: typeof en = {
       }K线${own ? "（本页）" : ""}`,
   },
 
-  chart: {
-    aria: "回测与实盘收益曲线",
-    brushAria: "期间",
-    hint: "每条曲线都从所选期间内自己的第一个点起算 0%；实盘例外，始终从那段运行自己的开头算起。点选预设期间，或在图下方的缩略条上拖动选取任意区间。对数轴上相同的倍数间距相同。",
-    whole: "全部",
-    over: (from, to) => `回测权益，${from} → ${to}`,
-    scaleLabel: "坐标",
-    scale: { log: "对数", linear: "线性" },
-    backtest: "回测权益",
-    balance: "回测余额",
-    notEnough: "回测数据点不足，暂时画不出曲线。",
-  },
-
   // --- 只有管理员看得到：母模板、子模板和内部名 ---
   family: {
     tab: "来源",
@@ -122,8 +109,8 @@ export const configs: typeof en = {
     bots: "在用的机器人",
     main: "主线",
     experiment: "实验",
-    root: "母模板",
     fields: (n) => `${n} 处设置不同`,
+    outside: (n) => `清单之外还有 ${n} 处不同`,
     same: "没有不同",
     marks: {
       behind: "主线已更新",
@@ -143,6 +130,19 @@ export const configs: typeof en = {
     adopted: "事后补记的",
     all: (n) => `全部差异（${n}）`,
     absent: "没有",
+  },
+
+  chart: {
+    aria: "回测与实盘收益曲线",
+    brushAria: "期间",
+    hint: "每条曲线都从所选期间内自己的第一个点起算 0%；实盘例外，始终从那段运行自己的开头算起。点选预设期间，或在图下方的缩略条上拖动选取任意区间。对数轴上相同的倍数间距相同。",
+    whole: "全部",
+    over: (from, to) => `回测权益，${from} → ${to}`,
+    scaleLabel: "坐标",
+    scale: { log: "对数", linear: "线性" },
+    backtest: "回测权益",
+    balance: "回测余额",
+    notEnough: "回测数据点不足，暂时画不出曲线。",
   },
 
   audience: {

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Fork, SpikeRules, TemplateListing, TemplateRecord } from "../api/types";
-import { baseOf, changed, changedLines, familiesOf, marksOf, recordsOf } from "./family";
+import { baseOf, changed, changedLines, familiesOf, marksOf, recordsOf, unlisted } from "./family";
 import { checklist, rulesOf } from "./rules";
 
 const rules = (spike: Record<string, unknown> = {}): SpikeRules => ({
@@ -54,6 +54,12 @@ test("an experiment changes the one line, and is marked where its main line has 
   expect(marksOf(all.get("x1")!, all)).toEqual(["behind"]);
   expect(marksOf(all.get("x2")!, all)).toEqual([]);
   expect(marksOf(all.get("lost")!, all)).toEqual(["parentArchived"]);
+});
+
+test("a change the checklist has no line for is counted", () => {
+  const changes = ["strategy.entry.spike.rise", "strategy.exit", "strategy.risk.max_positions", "live.leverage", "strategy.exits"];
+  expect(unlisted(tpl("x", undefined, {}, { changes: changes.map((path) => ({ path, to: 1 })) }))).toBe(2);
+  expect(unlisted(tpl("x"))).toBe(0);
 });
 
 test("a bot is held against its template's parent, and one on the parent against that itself", () => {
