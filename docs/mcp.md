@@ -124,8 +124,9 @@ would publish the very secret that signs tokens, and anyone who could read the
 document could mint one for any subject.
 
 Scopes come from the token's `scope` claim, and only the three this server
-defines survive it: `bots:read`, `bots:write`, and `config:read` for the one
-tool that hands over a full trading config. A token that asked for nothing gets
+defines survive it: `bots:read`, `bots:write`, and `config:read` for a
+trading config's parameters: the one tool that hands over a full one, and what a
+template changes of its parent in the operator's `list_templates`. A token that asked for nothing gets
 nothing and is refused by the first tool it reaches. A floor of read access
 would make the claim decorative: this surface lists every bot in the tenant.
 

@@ -1,5 +1,4 @@
-use crate::domain::botconfig::spike_strategy;
-use crate::domain::configlineage::{Change, Fork, config_diff};
+use crate::domain::configlineage::{Change, Fork};
 use crate::domain::configtemplate::{ConfigTemplate, ConfigTemplateRepository};
 use crate::domain::engine::EngineLine;
 use crate::domain::error::DomainError;
@@ -41,7 +40,7 @@ pub struct TemplateInternal {
     pub parent_missing: bool,
     /// Against the parent as it is now; `None` without one to compare with.
     pub changes: Option<Vec<Change>>,
-    /// See [`spike_strategy`].
+    /// See [`ConfigTemplate::spike_strategy`].
     pub spike_strategy: Option<Value>,
 }
 
@@ -58,10 +57,10 @@ impl TemplateInternal {
             parent_moved: fork
                 .as_ref()
                 .zip(parent)
-                .is_some_and(|(f, p)| p.fingerprint() != f.parent_sha),
+                .is_some_and(|(f, p)| f.parent_moved(&p.fingerprint())),
             parent_missing: fork.is_some() && parent.is_none(),
-            changes: parent.map(|p| config_diff(&p.config_data, &template.config_data)),
-            spike_strategy: spike_strategy(&template.config_data).cloned(),
+            changes: parent.map(|p| template.changes_from(p)),
+            spike_strategy: template.spike_strategy().cloned(),
             fork,
         }
     }

@@ -41,7 +41,8 @@ pub struct ConfigSwitchEvent {
     pub template_name: String,
     /// The start of the applied config's fingerprint
     /// ([`crate::domain::configlineage::fingerprint`]), which tells apart two
-    /// contents of one template. `None` or empty on an older event.
+    /// contents of one template. `None` or empty where none was
+    /// recorded.
     pub template_version: Option<String>,
     pub applied_at: i64,
 }

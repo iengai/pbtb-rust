@@ -1,4 +1,5 @@
-use crate::domain::configlineage::{Fork, fingerprint};
+use crate::domain::botconfig::spike_strategy;
+use crate::domain::configlineage::{Change, Fork, config_diff, fingerprint};
 use crate::domain::engine::EngineLine;
 use crate::domain::error::DomainError;
 use crate::domain::exchange::{Exchange, declared_exchange};
@@ -84,8 +85,9 @@ impl ConfigTemplate {
     /// means everyone. It lives in the template file like the level, and is set
     /// from the console's switch, which also republishes the public catalogue's
     /// overlay; an edit of the object in S3 reaches the public pages at the
-    /// next switch or template script run. To anyone else the template does not
-    /// exist: it is neither listed, described nor applied.
+    /// next switch or template script run. Anyone else is not listed
+    /// it, is told it is not found when asking for it by name, and is refused
+    /// applying it.
     pub fn is_operator_only(&self) -> bool {
         self.config_data
             .get("pbtb")
@@ -179,6 +181,16 @@ impl ConfigTemplate {
     /// See [`fingerprint`].
     pub fn fingerprint(&self) -> String {
         fingerprint(&self.config_data)
+    }
+
+    /// What it changes of `parent`'s trading content; see [`config_diff`].
+    pub fn changes_from(&self, parent: &ConfigTemplate) -> Vec<Change> {
+        config_diff(&parent.config_data, &self.config_data)
+    }
+
+    /// See [`spike_strategy`].
+    pub fn spike_strategy(&self) -> Option<&serde_json::Value> {
+        spike_strategy(&self.config_data)
     }
 
     /// The engine line the template runs on; see [`EngineLine::of_config`].

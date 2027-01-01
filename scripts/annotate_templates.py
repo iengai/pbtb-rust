@@ -8,7 +8,8 @@ A template's JSON carries two blocks of ours, split by who may read them:
   can reach a user.
 * ``lab`` is ours: the strategy-lab config the template was harvested as, the
   optimizer run and population member, the seeds that run warm-started from,
-  the genome it belongs to, the lab's verdicts and notes. No surface reads it,
+  the genome it belongs to, the lab's verdicts and notes. Only the operator's
+  own template listing reads of it (``label``, ``notes``, ``fork``),
   and ``BotConfig::from_template`` leaves it out of a bot's copy, which the MCP
   ``get_bot_config`` tool returns whole.
 
