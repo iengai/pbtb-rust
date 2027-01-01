@@ -134,14 +134,14 @@ mod tests {
         async fn exists(&self, name: &str) -> Result<bool, DomainError> {
             Ok(self.rows.lock().unwrap().iter().any(|t| t.name == name))
         }
-        async fn save(&self, template: &ConfigTemplate) -> Result<(), DomainError> {
+        async fn save(&self, template: &ConfigTemplate) -> Result<Option<String>, DomainError> {
             *self.writes.lock().unwrap() += 1;
             let mut rows = self.rows.lock().unwrap();
             match rows.iter_mut().find(|t| t.name == template.name) {
                 Some(row) => *row = template.clone(),
                 None => rows.push(template.clone()),
             }
-            Ok(())
+            Ok(None)
         }
     }
 

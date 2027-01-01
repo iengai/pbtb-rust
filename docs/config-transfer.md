@@ -102,7 +102,7 @@ is the console's, `lab` is ours.
 
 Anything under `pbtb` can reach a user.
 
-### `lab` — the strategy lab's record
+### `lab` — the operator's record
 
 ```json
 "lab": {
@@ -112,7 +112,12 @@ Anything under `pbtb` can reach a user.
   "run": "1b750084", "member": "8914adeb2d",
   "seeds": ["cap1000_iter6_winner", "…"],
   "genome": "6501db3f96", "branch": "let-profits-run",
-  "notes": "…"
+  "notes": "…",
+  "label": "…",
+  "fork": {
+    "parent": "tpl-…", "kind": "variant", "at": 1798816533,
+    "parent_sha": "…", "parent_version": "…"
+  }
 }
 ```
 
@@ -125,7 +130,19 @@ and free-text `notes`. The name before the rename stays as `original_name`.
 `stress` is the transfer's cold-start run (below), which the transfer reads
 back to decide whether an overwrite runs the gate again.
 
-No product surface reads `lab`, and `BotConfig::from_template` leaves it out of a bot's
+`label` is the name the operator knows the template by, beside the `title`
+everyone reads, which names no filter and no threshold. `fork`
+(`src/domain/configlineage.rs`) is the template it was made from: `kind` is
+`variant`, an experiment that changes one variable, or `next`, the next version
+of the main line; `parent_sha` is the fingerprint of the parent's trading content
+then and `parent_version` the S3 version of its object. `adopted` marks a parent
+named after the fact, `merged_from` and `rebased_from` the experiment whose change
+was taken over. A template's trading content is not edited after it is made: a
+change is a new template with a `fork`, and an edited parent is flagged by its
+fingerprint.
+
+`GET /templates` and the MCP `list_templates` hand `label`, `notes` and `fork` to the
+operator's account alone; nothing else reads `lab`, and `BotConfig::from_template` leaves it out of a bot's
 copy, so the MCP `get_bot_config` tool never returns it. Write it with
 `transfer_config_to_s3.py --lab <file.json>`, which replaces the block, the
 `stress` run with it, so the gate runs again; `scripts/annotate_templates.py`

@@ -1,3 +1,4 @@
+use crate::domain::botconfig::BotConfig;
 use crate::domain::error::DomainError;
 use async_trait::async_trait;
 
@@ -38,11 +39,29 @@ pub struct ConfigSwitchEvent {
     pub bot_id: String,
     pub kind: ConfigSwitchKind,
     pub template_name: String,
+    /// The start of the applied config's fingerprint
+    /// ([`crate::domain::configlineage::fingerprint`]), which tells apart two
+    /// contents of one template. `None` or empty on an older event.
     pub template_version: Option<String>,
     pub applied_at: i64,
 }
 
+const VERSION_CHARS: usize = 12;
+
 impl ConfigSwitchEvent {
+    /// A bot taking `config`, the one just saved for it.
+    pub fn of_config(config: &BotConfig) -> Self {
+        let mut version = config.fingerprint();
+        version.truncate(VERSION_CHARS);
+        Self::template(
+            config.user_id.clone(),
+            config.bot_id.clone(),
+            config.template_name.clone(),
+            Some(version),
+            config.updated_at,
+        )
+    }
+
     /// A switch to a whole template — the only kind recorded today.
     pub fn template(
         user_id: String,

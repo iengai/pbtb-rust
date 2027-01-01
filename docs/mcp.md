@@ -50,8 +50,8 @@ is key entry (`POST /bots`, `POST /bots/{id}/go-live`), signup, the alerts (`GET
 | `get_bot_returns` | `bots:read` | the collector's return series; a tool error where no chart bucket is configured |
 | `get_paper_fills` | `bots:read` | a paper bot's simulated trades and funding settlements, the newest 1000 with totals over all (`GET /bots/{id}/paper-fills` shape); refused for a bot on a real key |
 | `get_paper_account` | `bots:read` | a paper bot's simulated balance, open positions and waiting orders, with no market price (`GET /bots/{id}/paper-account` shape); refused for a bot on a real key |
-| `list_templates` | `bots:read` | `{name, title, title_zh, engine, exchange, min_vip_level, audience}` each; nothing is hidden by level; a template whose `audience` is `operator` (retired) is listed to the operator's account only |
-| `describe_template` | `bots:read` | one template described, never its parameters |
+| `list_templates` | `bots:read` | `{name, title, title_zh, engine, exchange, min_vip_level, audience}` each; nothing is hidden by level; a template whose `audience` is `operator` (retired) is listed to the operator's account only, whose rows alone carry `internal` ([web-api.md](web-api.md#routes)), its `changes` and `rules` (strategy parameters) only with the `config:read` scope |
+| `describe_template` | `bots:read` | one template described, never its parameters; an operator-only one is not found unless the account is the operator's |
 | `issue_telegram_bind_ticket` | `bots:write` | a one-time link binding a Telegram account to the caller's own; only the account holder may open it |
 | `unbind_telegram` | `bots:write` | releases the caller's bound Telegram id |
 | `start_bot` | `bots:write` | claims the DynamoDB start lock; idempotent; refused past the level's running-bot ceiling |

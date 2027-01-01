@@ -1418,7 +1418,7 @@ async fn a_paper_bot_carries_the_page_of_the_leader_it_replicates() {
 async fn a_template_is_described_never_dumped() {
     let h = harness!();
     h.templates.add(a_template("v7-template"));
-    let api = h.http_api(TOKEN);
+    let api = h.http_api_with(at_level(USER, 0));
 
     let listing = api.handle(get("/templates")).await;
     assert_eq!(
@@ -1483,7 +1483,7 @@ async fn a_template_above_the_callers_level_is_refused_but_never_hidden() {
         "the catalogue shows what a higher level unlocks"
     );
     let described = api.handle(get("/templates/gated")).await;
-    assert_eq!(described.status(), StatusCode::OK, "reading is never gated");
+    assert_eq!(described.status(), StatusCode::OK, "a level gates applying");
     assert_eq!(body(&described)["min_vip_level"], json!(3));
 
     let refused = api
@@ -1555,7 +1555,9 @@ async fn the_templates_listing_offers_an_operator_only_template_to_the_operator_
         "the top level is still a member: {listed}"
     );
     let described = member.handle(get("/templates/internal")).await;
-    assert_eq!(described.status(), StatusCode::OK, "reading is never gated");
+    assert_eq!(described.status(), StatusCode::NOT_FOUND);
+    let unknown = member.handle(get("/templates/no-such")).await;
+    assert_eq!(body(&described), body(&unknown), "no telling the two apart");
     let refused = member.handle(apply()).await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(body(&refused)["error"], json!("operator_only"));
@@ -1583,6 +1585,8 @@ async fn the_templates_listing_offers_an_operator_only_template_to_the_operator_
             (json!("open"), json!("everyone")),
         ]
     );
+    let described = operator.handle(get("/templates/internal")).await;
+    assert_eq!(described.status(), StatusCode::OK);
     let applied = operator.handle(apply()).await;
     assert_eq!(
         applied.status(),
@@ -1591,6 +1595,46 @@ async fn the_templates_listing_offers_an_operator_only_template_to_the_operator_
         String::from_utf8_lossy(applied.body())
     );
     assert!(h.configs.get_saved(USER, "abot").is_some());
+}
+
+#[tokio::test]
+async fn a_templates_internal_record_reaches_the_operator_alone() {
+    let h = harness!();
+    let parent = a_template("main");
+    let mut child = a_template("child");
+    child.config_data["bot"]["long"]["n_positions"] = json!(2);
+    child.config_data["lab"] = json!({
+        "label": "two positions",
+        "notes": "why",
+        "fork": { "parent": "main", "kind": "variant", "parent_sha": parent.fingerprint(), "at": 1 }
+    });
+    h.templates.add(parent);
+    h.templates.add(child);
+    let of = |v: Value, name: &str| {
+        let rows = v["templates"].as_array().unwrap().clone();
+        rows.into_iter().find(|t| t["name"] == name).unwrap()
+    };
+
+    let operator = h.http_api(TOKEN);
+    let seen = of(body(&operator.handle(get("/templates")).await), "child");
+    let internal = &seen["internal"];
+    assert_eq!(internal["label"], json!("two positions"));
+    assert_eq!(internal["notes"], json!("why"));
+    assert_eq!(internal["fork"]["parent"], json!("main"));
+    assert_eq!(internal["parent_moved"], json!(false));
+    assert_eq!(
+        internal["changes"],
+        json!([{ "path": "bot.long.n_positions", "from": 1, "to": 2 }])
+    );
+    assert_eq!(internal["rules"], Value::Null, "not a spike strategy");
+
+    let member = h.http_api_with(at_level(USER, 9));
+    let listed = body(&member.handle(get("/templates")).await);
+    assert_eq!(of(listed.clone(), "child").get("internal"), None);
+    let described = body(&member.handle(get("/templates/child")).await);
+    for answer in [listed, described] {
+        assert!(!answer.to_string().contains("two positions"), "{answer}");
+    }
 }
 
 #[tokio::test]
@@ -2280,9 +2324,11 @@ async fn a_spike_strategys_rules_reach_the_operator_alone() {
         assert_eq!(seen["rules"]["exit"]["stop_loss"], json!(2.0), "{path}");
         assert_eq!(seen["rules"]["risk"]["max_positions"], json!(2), "{path}");
         assert_eq!(seen["rules"]["ladder"]["max_legs"], json!(1), "{path}");
+        assert!(seen["fingerprint"].is_string(), "{path}");
         let withheld = config(body(&member.handle(get(path)).await));
         assert!(withheld.is_object(), "{path}");
         assert_eq!(withheld.get("rules"), None, "{path}");
+        assert_eq!(withheld.get("fingerprint"), None, "{path}");
     }
 }
 

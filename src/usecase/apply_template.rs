@@ -65,13 +65,7 @@ impl ApplyTemplateUseCase {
         //    has already succeeded above, so a failure to record it is logged
         //    (never with the key/secret) and swallowed rather than failing the
         //    user's action.
-        let event = ConfigSwitchEvent::template(
-            user_id.to_string(),
-            bot_id.to_string(),
-            bot_config.template_name.clone(),
-            bot_config.template_version.clone(),
-            bot_config.updated_at,
-        );
+        let event = ConfigSwitchEvent::of_config(&bot_config);
         if let Err(e) = self.config_switch_repository.record(&event).await {
             tracing::warn!(
                 user_id = %user_id,
@@ -177,7 +171,7 @@ mod tests {
         async fn exists(&self, name: &str) -> Result<bool, DomainError> {
             Ok(name == self.0.name)
         }
-        async fn save(&self, _template: &ConfigTemplate) -> Result<(), DomainError> {
+        async fn save(&self, _template: &ConfigTemplate) -> Result<Option<String>, DomainError> {
             unreachable!("applying never writes the template")
         }
     }
@@ -332,6 +326,12 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, ConfigSwitchKind::Template);
         assert_eq!(events[0].template_name, "steady");
+        let fingerprint = a_template().fingerprint();
+        assert_eq!(
+            events[0].template_version.as_deref(),
+            Some(&fingerprint[..12]),
+            "the applied content, blind to the bot's own user"
+        );
         assert_eq!(
             events[0].applied_at, NOW,
             "the mark must line up with the config it annotates"

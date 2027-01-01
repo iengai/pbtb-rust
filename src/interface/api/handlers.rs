@@ -995,7 +995,8 @@ impl Handlers<'_> {
 
     /// Every template with the level it asks for. Nothing is hidden by level:
     /// what a higher level unlocks is part of the catalogue. A template
-    /// addressed to the operator is listed to the operator's account only.
+    /// addressed to the operator is listed to the operator's account only, and
+    /// `internal` is on that account's answer alone.
     pub async fn list_templates(&self) -> ApiResult {
         require(self.principal, READ)?;
         let templates = self
@@ -1006,7 +1007,7 @@ impl Handlers<'_> {
             .await
             .map_err(|e| ApiError::from_domain("listing templates", e))?;
         Self::ok(
-            json!({ "templates": templates.iter().map(describe::listing).collect::<Vec<_>>() }),
+            json!({ "templates": templates.iter().map(|t| describe::listing(t, true)).collect::<Vec<_>>() }),
         )
     }
 
@@ -1019,7 +1020,7 @@ impl Handlers<'_> {
             .deps
             .mcp
             .get_template_usecase
-            .execute(name)
+            .execute(self.role(), name)
             .await
             .map_err(|e| ApiError::from_domain("reading the template", e))?
             .ok_or(ApiError::NotFound)?;
@@ -1112,7 +1113,8 @@ impl Handlers<'_> {
     /// has no config yet, the state the add flow leaves it in, or the read
     /// failed. Either is logged and costs the bot its config, not the response.
     /// The operator's own bots carry their `rules` too, which are strategy
-    /// parameters and reach no other account.
+    /// parameters, and the `fingerprint` to hold against their template's.
+    /// Neither reaches another account.
     async fn config_of(&self, bot: &Bot) -> Option<Value> {
         let bot_id = bot.id.as_str();
         match self
@@ -1125,7 +1127,8 @@ impl Handlers<'_> {
             Ok(config) => {
                 let mut described = describe::config(&config, bot.paper_balance());
                 if self.role().is_operator() {
-                    described["rules"] = json!(describe::spike_rules(&config));
+                    described["rules"] = json!(config.spike_strategy().map(describe::spike_rules));
+                    described["fingerprint"] = json!(config.fingerprint());
                 }
                 Some(described)
             }

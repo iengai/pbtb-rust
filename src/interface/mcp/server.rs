@@ -420,7 +420,9 @@ impl BotTools {
     /// The configuration templates a bot can be switched to, each with its
     /// title and the VIP level it asks for (`apply_template` refuses one above
     /// the caller's). A template addressed to the operator is listed to the
-    /// operator's account only.
+    /// operator's account only. To that account each carries `internal`: its
+    /// internal name and notes, the template it was made from, and, with the
+    /// `config:read` scope, what it changes of that one.
     #[tool(annotations(read_only_hint = true))]
     pub async fn list_templates(&self) -> Result<CallToolResult, McpError> {
         let principal = self.principal(SCOPE_READ)?;
@@ -430,9 +432,10 @@ impl BotTools {
             .execute(principal.role)
             .await
             .map_err(|e| failed("listing templates", e))?;
+        let parameters = principal.scopes.contains(SCOPE_CONFIG_READ);
         let templates: Vec<Value> = templates
             .iter()
-            .map(crate::interface::describe::listing)
+            .map(|t| describe::listing(t, parameters))
             .collect();
         Self::ok(json!({ "templates": templates }))
     }
@@ -444,11 +447,11 @@ impl BotTools {
         &self,
         Parameters(args): Parameters<TemplateRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.principal(SCOPE_READ)?;
+        let principal = self.principal(SCOPE_READ)?;
         let preview = self
             .deps
             .get_template_usecase
-            .execute(&args.template_name)
+            .execute(principal.role, &args.template_name)
             .await
             .map_err(|e| failed("reading the template", e))?
             .ok_or_else(|| {

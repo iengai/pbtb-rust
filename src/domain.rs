@@ -2,6 +2,7 @@ pub mod alert;
 pub mod bot;
 pub mod botconfig;
 pub mod clock;
+pub mod configlineage;
 pub mod configswitch;
 pub mod configtemplate;
 pub mod conversation;
