@@ -66,8 +66,9 @@ export const bots: typeof en = {
 
   // --- 实盘：按净投入算的收益 ---
   paidIn: {
-    paid: (day: string, paid: string, out: string | null) =>
-      out == null ? `${day}起净投入 ${paid} USDT` : `${day}起共投入 ${paid} USDT，已转出 ${out}`,
+    paid: (day: string, net: string) => `${day}起净投入 ${net} USDT`,
+    overNet: "收益率 = 盈亏 ÷ 净投入",
+    overAll: (all: string, out: string) => `收益率 = 盈亏 ÷ ${all} USDT，也就是净投入加回转出的 ${out}`,
     lead: (paid: string, gain: string) => `${paid}，算上浮动盈亏 ${gain}`,
     leadRealized: (paid: string, gain: string) => `${paid}，已实现 ${gain}，浮动盈亏还没算上`,
     curve: (day: string) => `曲线是 ${day} 起的累计收益率，算法和 Bybit 一样，最后一点就是上面的数`,
@@ -176,9 +177,9 @@ export const bots: typeof en = {
     live: "实时",
     connecting: "正在连接行情…",
     paidIn: "净投入 (USDT)",
-    putIn: "共投入 (USDT)",
-    paidInSince: (day: string, out: string | null) => (out == null ? `${day}起` : `${day}起，已转出 ${out}`),
-    overPaidIn: (gain: string, pct: string) => `比投入 ${gain}（${pct}）`,
+    paidInSince: (day: string, moved: { all: string; out: string } | null) =>
+      moved == null ? `${day}起` : `${day}起，投入 ${moved.all}，转出 ${moved.out}`,
+    overPaidIn: (gain: string, pct: string | null) => `比净投入 ${gain}${pct == null ? "" : `（${pct}）`}`,
     equity: "账户权益 (USDT)",
     balance: "余额 (USDT)",
     unrealized: "未实现盈亏 (USDT)",

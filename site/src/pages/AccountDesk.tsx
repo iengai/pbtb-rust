@@ -97,14 +97,14 @@ export function AccountDesk({
           <Facts
             items={[
               ...(paidIn ? [{
-                      k: paidIn.out > 0 ? t.putIn : t.paidIn,
-                      v: fmtUsd(paidIn.paid),
-                      note: t.paidInSince(whenDay(paidIn.since_ms), paidIn.out > 0 ? fmtUsd(paidIn.out) : null),
+                      k: t.paidIn,
+                      v: fmtUsd(paidIn.paid - paidIn.out),
+                      note: t.paidInSince(whenDay(paidIn.since_ms), paidIn.out > 0 ? { all: fmtUsd(paidIn.paid), out: fmtUsd(paidIn.out) } : null),
                     }] : []),
               {
                 k: t.equity,
                 v: orDash(a && a.equity, fmtUsd),
-                note: paidIn?.open && !paidIn.out ? t.overPaidIn(fmtPnl(paidIn.gain), signed(paidIn.pct)) : undefined,
+                note: paidIn?.open ? t.overPaidIn(fmtPnl(paidIn.gain), paidIn.out > 0 ? null : signed(paidIn.pct)) : undefined,
               },
               {
                 k: t.unrealized,
