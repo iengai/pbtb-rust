@@ -156,6 +156,11 @@ the NAT's elastic IP, and `mcp_http` runs outside the VPC with no NAT egress,
 so no signed request of it is accepted (public market data, as `GET /market/*` reads, needs no key). Doing it means moving the function into
 the VPC behind the NAT, which is its own piece of work.
 
+As `mcp_http` runs outside the VPC, `GET /market/*` never spends the bots' own
+request limit at Bybit, which is counted by address. It goes out by an address shared with other AWS
+customers, so Bybit can answer `10006` "too many visits" because of them;
+`BybitMarket` asks again twice before the read fails.
+
 Errors: `400 {error}` for the caller's own input (including the validation
 errors a use case raises, verbatim), `403 {error, message, …}` for what the
 account's level or role does not allow (`quota_exceeded {limit}`,
