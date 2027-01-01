@@ -454,10 +454,13 @@ band and reducer are in `docs/BC_SCORER.md` (Two-layer method).
   the history in the same way with or without a guard. For 240 minutes after
   a start the boundary 240 minutes back is one the bot did not see, so the
   rule rests on that read: with `delay_seconds` 0, or a read that fails or is
-  slow, the rise stays missing and the jump passes. Each trigger is judged
-  alone: a later jump of the same symbol under the limit opens. A config that
-  sets it with `squeeze_guard.release` is refused, and `fp-run` refuses any
-  config with it.
+  slow, the rise stays missing and the jump passes. Boundaries are kept for
+  245 minutes, so a trigger that comes due 10 minutes or more after its own
+  boundary (a `delay_seconds` of minutes) finds the one 240 minutes back
+  dropped, and a rise read from the history passes as missing. Each trigger
+  is judged alone: a later jump of the same symbol under the limit opens. A
+  config that sets it with `squeeze_guard.release` is refused, and `fp-run`
+  refuses any config with it.
 - `squeeze_guard.release` (paper only: a real key refuses the config at
   start, `fp-run` refuses any guard) defers a flagged jump instead of
   refusing it, one per symbol, saved in `engine_state.json`. Its funding

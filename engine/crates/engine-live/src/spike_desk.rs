@@ -81,10 +81,11 @@ pub struct SpikeEvent {
     /// `max_oi_rise_240m`.
     #[serde(skip_serializing_if = "OiSource::is_empty")]
     pub oi_source: OiSource,
-    /// `trigger`, under `squeeze_guard`: whether it flags the jump (it is
-    /// then refused as `squeeze` unless an earlier rule refused it). `due`,
-    /// for a jump whose rises lacked a boundary at the trigger: whether the
-    /// guard flags it on the boundaries read since from the history.
+    /// Under `squeeze_guard`. `trigger`: whether the guard flags the jump
+    /// (it is then refused as `squeeze` unless an earlier rule refused it).
+    /// `due`, for a jump whose rises lacked a boundary at the trigger:
+    /// whether the guard flags it on the boundaries read since from the
+    /// history.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub squeeze_flagged: Option<bool>,
     /// On every line with `squeeze_flagged`: the guard's `index`, which says
