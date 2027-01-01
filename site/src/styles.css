@@ -400,6 +400,13 @@ h2 a { color: inherit; }
 .rows.bots .caps .side { display: block; }
 .rows.bots .caps small { font-size: 13px; color: var(--muted); }
 .rows.bots .caps .label { display: none; }
+.rules { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: -4px 0 4px 28px; font-size: 14px; color: var(--soft); }
+.tag.on { --tone: var(--accent); }
+.rules .tag, .rule-list .tag { white-space: normal; }
+.rule-list { margin-top: 28px; }
+.rule-list ul { margin: 12px 0; padding: 0; list-style: none; }
+.rule-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+.rule-list li.without { color: var(--muted); }
 .rows.templates .th, .rows.templates .tr { grid-template-columns: 1.9fr 120px 100px 80px 100px 1.4fr; }
 .rows.profile .th, .rows.profile .tr { grid-template-columns: 100px 110px 100px minmax(0, 1fr); }
 .rows.reference .th, .rows.reference .tr { grid-template-columns: minmax(0, 1fr) 110px 100px; }
@@ -769,7 +776,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 }
 @media (max-width: 1040px) {
   .rows.bots .th, .rows.bots .tr { grid-template-columns: 1.2fr 92px 190px 104px 1.1fr 1.1fr; }
-  .rows.bots .th > :last-child, .rows.bots .tr > :last-child,
+  .rows.bots .th > :nth-child(8), .rows.bots .tr > :nth-child(8),
   .rows.bots .th > :nth-child(5), .rows.bots .tr > :nth-child(5) { display: none; }
   .rows.paper-fills .th, .rows.paper-fills .tr { grid-template-columns: 1.3fr 1.05fr 1.15fr 1.3fr 1.1fr .9fr .75fr .8fr; }
   .rows.paper-fills .value { display: none; }
@@ -827,6 +834,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .rows.bots .tr .caps .side { display: inline-block; white-space: nowrap; }
   .rows.bots .tr .caps .side + .side { margin-left: 8px; }
   .rows.bots .tr .cfg-cell { padding-left: 28px; }
+  .rows.bots .tr .rules { grid-row: 4; margin: 4px 0 0; padding-left: 28px; }
   .rows.bots .tr .cfg { font-size: 14px; color: var(--muted); }
   .rows.templates .tr { grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 14px; }
   .rows.templates .tr .held { grid-column: 1 / -1; }

@@ -432,6 +432,19 @@ impl BotConfig {
             .collect())
     }
 
+    /// The `strategy` block of a self-built engine config that opens by
+    /// `entry.spike`; `None` on any other strategy. It is the strategy's
+    /// parameters: for the operator alone.
+    pub fn spike_strategy(&self) -> Option<&Value> {
+        let EngineLine::Pbtb(_) = self.engine_line().ok()? else {
+            return None;
+        };
+        let strategy = self.config_data.get("strategy")?;
+        at(strategy, &["entry", "spike"])
+            .is_some_and(Value::is_object)
+            .then_some(strategy)
+    }
+
     /// Wallet-exposure limit of one side. A `risk` object under `bot.<side>`
     /// selects the v8 path; otherwise the flat v7 key is read. The error names
     /// the path that was actually looked up.
@@ -1411,6 +1424,22 @@ mod tests {
         assert!(
             config.exposure_caps(None).is_err(),
             "unread is not uncapped"
+        );
+    }
+
+    #[test]
+    fn a_spike_strategy_is_one_that_opens_by_entry_spike() {
+        let mut config = sample_config(0);
+        assert_eq!(config.spike_strategy(), None, "a passivbot config");
+        config.config_data = json!({
+            "engine": { "name": "pbtb", "major": 1 },
+            "strategy": { "side": "short", "entry": { "top_n": 1, "spike": null } }
+        });
+        assert_eq!(config.spike_strategy(), None, "an engine strategy of scans");
+        config.config_data["strategy"]["entry"]["spike"] = json!({ "rise": 0.5 });
+        assert_eq!(
+            config.spike_strategy(),
+            Some(&config.config_data["strategy"])
         );
     }
 

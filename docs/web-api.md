@@ -36,6 +36,8 @@ running, and a caller who can read it can run it anywhere. No route returns a
 config: templates and bots are *described* — name, description, sides, coins,
 risk level, exposure caps, leverage, engine line — and the `bot` section stays on the server.
 `tests/web_api.rs` asserts on the responses rather than trusting review.
+One exception, for the operator's account alone: `config.rules` on the
+operator's own bots (below), so the console can list what a bot filters by.
 
 Note that the MCP tool `get_bot_config` does return the stored config. It is
 the one call on any surface that does, and it sits behind a scope of its own
@@ -142,6 +144,14 @@ counted. Both are `null` where the figure needs that balance (a per-symbol cap,
 USDT and fraction sizes mixed) or is more than any margin covers: over 100 times
 the account, or over 100M USDT where its size is not known. A side switched off or capped at zero
 is left out; the whole field is `null` where the config could not be read.
+
+`config.rules` is on `GET /overview` and `GET /bots/{id}` for the operator's
+account only, absent for anyone else and on templates: the blocks of a
+self-built engine's `entry.spike` strategy that decide when it opens, how much
+and when it closes, `{side, spike, market_gates, universe, initial, exit, risk}`,
+as the config holds them; `null` on any other strategy. The wording and the comparison of bots
+are the site's (`site/src/data/rules.ts`), which shows a field it has no words
+for by its name.
 
 A bot's risk level (per-side wallet exposure, and the leverage derived from
 it) comes from its template and is not a setting on any surface: there is no

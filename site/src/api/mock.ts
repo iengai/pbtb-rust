@@ -29,6 +29,45 @@ const config = (name: string, version: string, coins: string[], short = false): 
   updated_at: now() - 86400 * 3,
 });
 
+// Bots on one spike strategy whose rules differ, with made-up numbers.
+const spikeBot = (name: string, paper: boolean, spike: Record<string, unknown>, step = 0.05): BotDetail => ({
+  bot_id: `b-${name}`,
+  name,
+  exchange: "bybit",
+  enabled: true,
+  runtime: "rs",
+  paper,
+  phase: "running",
+  created_at: now() - 86400 * 20,
+  updated_at: now() - 86400 * 4,
+  task_id: "arn:task/spike",
+  observed_at: now() - 3600,
+  restarts: 0,
+  config: {
+    ...config("tpl-spike000", "1", []),
+    engine: "pbtb1",
+    sides: { long: false, short: true },
+    risk: null,
+    exposure_caps: [{ side: "short", limit: 1, implied: true }],
+    leverage: null,
+    coins: null,
+    rules: {
+      side: "short",
+      spike: {
+        ...{ rise: 0.5, window_seconds: 120, check_seconds: 1, delay_seconds: 10, min_change_24h: -0.5 },
+        ...{ min_below_ath: 0.5, copy_trading_only: true, crypto_only: true, max_runup: { days: 10, limit: 1 } },
+        ...spike,
+      },
+      exit: { scale_out: { step, parts: 3, readd: 0.05 }, stop_loss: 0.5, max_hold_hours: 240 },
+      initial: { balance_fraction: 0.1 },
+      risk: { max_positions: 10 },
+      market_gates: null,
+      universe: {},
+    },
+  },
+});
+const guard = { max_index_discount: 0.05, index: "snapshot" };
+
 // A deterministic random walk per bot, so the charts have something to draw
 // and the same bot draws the same curve on every reload.
 function fakeSeries(b: BotDetail): BotReturnSeries {
@@ -205,6 +244,13 @@ let bots: BotDetail[] = [
       coins: null,
     },
   },
+  spikeBot("spike-live", false, { squeeze_guard: guard }),
+  spikeBot("spike-control", true, { squeeze_guard: guard }),
+  spikeBot("spike-release", true, { squeeze_guard: { ...guard, release: { min_funding: -0.0005, max_wait_hours: 48 } } }),
+  spikeBot("spike-floor", true, { squeeze_guard: guard, min_turnover_14d: 1_000_000 }),
+  spikeBot("spike-oi", true, { squeeze_guard: guard, max_oi_rise_240m: 1 }),
+  spikeBot("spike-new-rule", true, { squeeze_guard: guard, a_new_rule: 0.5 }),
+  spikeBot("spike-plain", true, {}, 0.1),
 ];
 
 const me: Me = {

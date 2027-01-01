@@ -1,4 +1,19 @@
+import type { Sizing } from "../../data/rules";
 import { bots as en } from "../en/bots";
+
+const trim = (v: number) => String(+v.toFixed(3));
+const pct = (v: number) => `${trim(v * 100)}%`;
+const span = (s: number) => (s >= 60 && s % 60 === 0 ? `${s / 60} 分钟` : `${s} 秒`);
+const steps = (step: number, parts: number) =>
+  parts <= 6 ? `${Array.from({ length: parts }, (_, i) => trim(step * (i + 1) * 100)).join("/")}%` : `每 ${pct(step)} 一档，共 ${parts} 档`;
+const size = (s: Sizing | null, balance: string, equity: string) =>
+  s?.balance_fraction != null
+    ? `${balance}的 ${pct(s.balance_fraction)}`
+    : s?.equity_fraction != null
+      ? `${equity}的 ${pct(s.equity_fraction)}`
+      : s?.quote != null
+        ? ` ${trim(s.quote)} USDT`
+        : "—";
 
 export const bots: typeof en = {
   long: "多",
@@ -62,6 +77,79 @@ export const bots: typeof en = {
       "已实现净利扣掉了手续费和资金费：实盘从收益率最早能算到的那天算起，虚拟盘从开户算起。" +
       "最大敞口是配置允许单边持仓总价值达到账户资金的多少倍；" +
       "标“推算”的是配置没写总上限，按首单、加仓和持仓数算出的加满值。",
+  },
+
+  // --- 急涨策略的条件清单，数字都来自配置 ---
+  rules: {
+    strategy: { long: "急涨做多", short: "急涨做空" },
+    title: (strategy) => `条件清单 · ${strategy}`,
+    differs: "和多数同类不同",
+    othersHave: "同类大多有",
+    alike: (n) => `其余 ${n} 条和同类相同`,
+    allAlike: (n) => `${n} 条条件都和同类相同`,
+    against: (names) => `对比的是同一策略里没停用的：${names.join("、")}。`,
+    noPeers: "现在没有别的机器人在用这个策略。",
+    without: (name) => `没有${name}`,
+    names: {
+      trigger: "触发条件",
+      watch: "看盘频率",
+      onlyCoins: "币种名单",
+      notCoins: "排除名单",
+      maxLoss: "单币亏损上限",
+      maxTotal: "总敞口上限",
+      maxSymbol: "单币敞口上限",
+      change24h: "24h 涨跌限制",
+      belowAth: "离历史高点的限制",
+      runup: "前期涨幅上限",
+      circulating: "流通率限制",
+      turnover: "成交额门槛",
+      squeeze: "防逼空",
+      oiRise4h: "4 小时持仓量涨幅限制",
+      copyOnly: "“只开能带单的币”",
+      cryptoOnly: "“只开加密货币”",
+      cooldown: "亏损后暂停",
+      takeProfit: "止盈",
+      scaleOut: "分批止盈",
+      stop: "止损",
+      hold: "持仓时限",
+      size: "仓位设置",
+    },
+    text: {
+      trigger: (v) =>
+        `${span(v.window_seconds)}内涨 ${pct(v.rise)}${v.delay_seconds ? `，${span(v.delay_seconds)}后开` : ""}`,
+      watch: (v) =>
+        `每 ${span(v.check_seconds)}看一次价格` +
+        (v.minute_lows_above == null ? "" : `，涨 ${pct(v.minute_lows_above)} 以上的币再核对分钟线低点`),
+      onlyCoins: (v) => `只开这些币：${v.join("、")}`,
+      notCoins: (v) => `不开这些币：${v.join("、")}`,
+      maxLoss: (v) => `单币浮亏超过权益的 ${pct(v)} 就平掉`,
+      maxTotal: (v) => `总敞口不超过权益的 ${trim(v)} 倍`,
+      maxSymbol: (v) => `单币敞口不超过权益的 ${trim(v)} 倍`,
+      change24h: (v) => `24h 涨跌 ≥ ${pct(v)}`,
+      belowAth: (v) => `比历史高点低 ${pct(v)} 以上`,
+      runup: (v) => `${v.days} 天涨幅 < ${pct(v.limit)}`,
+      circulating: (v) => `流通率 > ${pct(v.above)}${v.diluted ? "（按最大供应量）" : ""}`,
+      turnover: (v) => `日成交额 ≥ ${v >= 10_000 ? `${trim(v / 10_000)} 万` : trim(v)} U（14 天中位数）`,
+      squeeze: (v) =>
+        `防逼空：比${v.index === "snapshot" ? "同一时刻" : "前一分钟"}的指数低 ${pct(v.max_index_discount)} 以上` +
+        (v.min_oi_rise_30m == null ? "" : `、且 30 分钟持仓量涨 ${pct(v.min_oi_rise_30m)} 以上`) +
+        (v.release
+          ? `先不开，资金费率回到 ${pct(v.release.min_funding)} 以上再开，最多等 ${trim(v.release.max_wait_hours / 24)} 天`
+          : "就不开"),
+      oiRise4h: (v) => `开单前 4 小时持仓量涨 ${pct(v)} 以上不开`,
+      copyOnly: "只开能带单的币",
+      cryptoOnly: "只开加密货币",
+      cooldown: (v) => `亏损平仓后 ${v} 小时内不再开这个币`,
+      takeProfit: (v) => `止盈 ${pct(v)}`,
+      scaleOut: (v) =>
+        `止盈 ${steps(v.step, v.parts)}` +
+        (v.readd == null ? "" : `，反向走 ${pct(v.readd)} 补回`) +
+        (v.rest_all ? "，止盈单一次挂齐" : ""),
+      stop: (v) => `止损 ${pct(v)}`,
+      hold: (v) => `最多拿 ${v % 24 === 0 ? `${v / 24} 天` : `${v} 小时`}`,
+      size: (v) => `每单用${size(v.initial, "余额", "权益")}，最多 ${v.max_positions ?? "—"} 单`,
+      other: (field, value) => `${field}：${value}`,
+    },
   },
 
   // --- 实盘：按投入过的本金算的收益 ---
