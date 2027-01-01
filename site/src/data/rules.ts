@@ -195,6 +195,18 @@ export function checklist(own: Rule[], others: Rule[][]): { filters: Line[]; set
   return { filters: [...FILTERS.map((id) => line(id, id, null)), ...rest(true)], settings: rest(false) };
 }
 
+/**
+ * Whether a filter trades real money or is being tried out. A figure of its own counts as another filter, so a line in
+ * use is `live` where a live bot has the same one; a line not in use says what the others do with it, null for nobody.
+ */
+export function stageOf(line: Line, group: { paper: boolean; rules: Rule[] }[]): "live" | "trial" | null {
+  const users = group.filter((b) =>
+    b.rules.some((r) => keyOf(r) === line.key && (!line.rule || JSON.stringify(r.value) === JSON.stringify(line.rule.value))),
+  );
+  if (users.some((b) => !b.paper)) return "live";
+  return users.length > 0 ? "trial" : null;
+}
+
 /** The bots a bot's rules are read against: the same strategy and side, and not switched off. */
 export function peersOf(
   bot: { bot_id: string; config: { rules?: SpikeRules | null } | null },

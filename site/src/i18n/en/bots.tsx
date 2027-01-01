@@ -160,18 +160,23 @@ export const bots = {
         `${size(v.initial, "of the balance", "of the equity")} a position, at most ${v.max_positions ?? "—"}`,
       other: (field: string, value: string) => `${field}: ${value}`,
     },
-    // As it stands in the bots list, where a line has little room.
-    short: {
-      change24h: (v: number) => `24h change ≥ ${pct(v)}`,
-      belowAth: (v: number) => `Below the high ≥ ${pct(v)}`,
-      turnover: (v: number) => `Turnover ≥ ${v.toLocaleString("en-US")}`,
+    // What follows a filter's name in the bots list, where a line has little room.
+    figures: {
+      change24h: (v: number) => `≥ ${pct(v)}`,
+      belowAth: (v: number) => `≥ ${pct(v)}`,
+      runup: (v: { days: number; limit: number }) => `< ${pct(v.limit)} in ${v.days} days`,
+      circulating: (v: { above: number; diluted: boolean }) => `> ${pct(v.above)}${v.diluted ? " of the maximum" : ""}`,
+      turnover: (v: number) => `≥ ${v.toLocaleString("en-US")} a day`,
+      coins: (v: string[]) => v.join(", "),
       squeeze: (v: SqueezeGuard) =>
-        `Squeeze guard: ${pct(v.max_index_discount)} under the ${v.index === "snapshot" ? "index now" : "last minute's index"}` +
+        `${pct(v.max_index_discount)} under the ${v.index === "snapshot" ? "index now" : "last minute's index"}` +
         (v.min_oi_rise_30m == null ? "" : `, open interest +${pct(v.min_oi_rise_30m)}`),
-      release: (v: Release) => `Opens at funding ≥ ${pct(v.min_funding)} within ${v.max_wait_hours} h`,
-      oiRise4h: (v: number) => `4h open interest < +${pct(v)}`,
-      cooldown: (v: number) => `Pause after a loss: ${v} h`,
+      release: (v: Release) => `≥ ${pct(v.min_funding)}, within ${v.max_wait_hours} h`,
+      oiRise4h: (v: number) => `< +${pct(v)}`,
+      cooldown: (v: number) => `${v} h`,
     },
+    stages: "Live: a switched-on live bot uses it. On trial: only paper bots do.",
+    stage: { live: "live", trial: "on trial" },
   },
 
   // A real bot: its return on the money paid in.
