@@ -198,11 +198,13 @@ export function relativeTime(sec: number | null | undefined, lang: Lang): string
 // What to call a template on screen. A template is addressed by its id — an
 // opaque `tpl-…` string, the S3 key and the URL — and read by its title, which
 // is per-language data on the template itself. One published without a title
-// has only its id to go by.
+// has only its id to go by. `label` is the operator's own name for it, which
+// only the operator's session holds.
 export function templateTitle(
-  tpl: { name?: string; title?: string | null; title_zh?: string | null },
+  tpl: { name?: string; title?: string | null; title_zh?: string | null; label?: string | null },
   lang: Lang,
 ): string {
+  if (tpl.label) return tpl.label;
   const localized = lang === "zh" ? tpl.title_zh : tpl.title;
   return localized || tpl.title || tpl.name || "—";
 }

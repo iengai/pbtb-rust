@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
@@ -20,7 +20,9 @@ import { exchangeLabel } from "../data/exchange";
 import { type OverlayTemplate, engineLine, isRetired, staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { ConfigChart } from "./ConfigChart";
+import { recordsOf } from "../data/family";
 import { ApplyDialog, AudienceDialog } from "./TemplateDialogs";
+import { TemplateRecord } from "./TemplateFamily";
 import { fmtGain, fmtMetric, metricRows, tierOf, tradedLabels, wipedOut } from "./metrics";
 
 export function ConfigDetail() {
@@ -89,11 +91,13 @@ export function ConfigDetail() {
   const worstOverCapital = Math.max(...(data?.capital_profile?.rows ?? []).map((r) => r.drawdown_worst ?? 0));
 
   const shown = data ?? stub;
+  const records = useMemo(() => recordsOf(live.data?.templates ?? []), [live.data]);
+  const record = liveEntry?.internal && <TemplateRecord key={name} tpl={liveEntry} records={records} onSaved={live.reload} />;
 
   const title = (badges: ReactNode) => (
     <div className="title">
       <BackLink to="/configs" label={t.configs.detail.back} />
-      <h1>{templateTitle(shown ?? { name }, lang)}</h1>
+      <h1>{templateTitle({ ...(shown ?? { name }), label: liveEntry?.internal?.label }, lang)}</h1>
       {badges}
       {retired && <Badge>{t.configs.retiredBadge}</Badge>}
     </div>
@@ -174,6 +178,7 @@ export function ConfigDetail() {
               </div>
             )}
           </div>
+          {record}
           <div className="two-col">
             <div className="stack">
               <section>
@@ -307,6 +312,7 @@ export function ConfigDetail() {
               </div>
               {actions}
             </div>
+            {record}
           </div>
         </>
       )}

@@ -224,6 +224,9 @@ export const api = {
       `/templates/${encodeURIComponent(name)}/audience`,
       { audience },
     ),
+  /** The operator's own name and notes of a template; a blank one is removed. */
+  setTemplateLabels: (name: string, labels: { label: string; notes: string }) =>
+    request<{ label: string | null; notes: string | null }>("PUT", `/templates/${encodeURIComponent(name)}/labels`, labels),
 };
 
 /** A 409 from start/stop/restart that the server marks `retry: true`. */

@@ -144,6 +144,42 @@ export const configs = {
   },
 
   // The operator's switch between the two catalogues.
+  // --- The operator's alone: parents, experiments and internal names ---
+  family: {
+    tab: "Lineage",
+    title: "Where templates come from",
+    lead: "A main line reads down, version by version; indented under a version are the experiments made from it, each changing one thing.",
+    trees: "Main lines and experiments",
+    alone: "Templates with no parent or child",
+    none: "No template has a parent on record yet.",
+    template: "Template",
+    change: "Changed from its parent",
+    bots: "Bots on it",
+    main: "main line",
+    experiment: "experiment",
+    root: "parent template",
+    fields: (n: number) => `${n} settings differ`,
+    same: "no difference",
+    marks: {
+      behind: "main line has moved on",
+      parentEdited: "parent edited since",
+      parentArchived: "parent archived",
+      untested: "merged, and not run as a combination at the time",
+    },
+    record: "Internal record",
+    onlyYou: "Only your account sees this part.",
+    label: "Internal name",
+    notes: "Internal notes",
+    publicName: "Public name",
+    save: "Save",
+    saved: "Saved.",
+    parent: "Parent",
+    children: "Children",
+    adopted: "recorded afterwards",
+    all: (n: number) => `All differences (${n})`,
+    absent: "none",
+  },
+
   audience: {
     retire: "Retire",
     publish: "Publish",

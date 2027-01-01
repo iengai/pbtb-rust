@@ -167,26 +167,33 @@ export type Line = {
   /** The config's name of it, where `id` is `other`. */
   field: string | null;
   rule: Rule | null;
-  /** Most of the others differ from this bot on it: in its figures, or in whether they use it at all. */
+  /** Differs, in its figures or in being used at all, from the base's, or without a base from most of the others'. */
   unlike: boolean;
+  /** The base's rule, null where the base does not use it; undefined without a base. */
+  before?: Rule | null;
 };
 
 /**
  * A bot's rules on the list it shares with the others of its strategy. `filters` has every one of FILTERS and
  * any further filter a bot of the group has, `settings` every setting any of them has, so both read the same, line
- * by line, for each bot that is switched on.
+ * by line, for each bot that is switched on. `base` is the one to hold this bot against, where there is one.
  */
-export function checklist(own: Rule[], others: Rule[][]): { filters: Line[]; settings: Line[] } {
+export function checklist(own: Rule[], others: Rule[][], base?: Rule[]): { filters: Line[]; settings: Line[] } {
   const maps = others.map((rules) => new Map(rules.map((r) => [keyOf(r), r])));
   const mine = new Map(own.map((r) => [keyOf(r), r]));
+  const held = base && new Map(base.map((r) => [keyOf(r), r]));
   const figures = (r: Rule | undefined) => (r ? JSON.stringify(r.value) : null);
   const line = (key: string, id: RuleId, field: string | null): Line => {
     const rule = mine.get(key);
+    if (held) {
+      const before = held.get(key);
+      return { key, id, field, rule: rule ?? null, unlike: figures(before) !== figures(rule), before: before ?? null };
+    }
     const unlike = maps.filter((m) => figures(m.get(key)) !== figures(rule)).length;
     return { key, id, field, rule: rule ?? null, unlike: unlike * 2 > others.length };
   };
   // Every bot of the group finds the same rules here, whichever of them is `own`; sorted, in the same order too.
-  const found = new Map([own, ...others].flat().map((r) => [keyOf(r), r]));
+  const found = new Map([own, ...others, base ?? []].flat().map((r) => [keyOf(r), r]));
   const rest = (filters: boolean) =>
     [...found.values()]
       .filter((r) => isFilter(r) === filters && !(FILTERS as RuleId[]).includes(r.id))
