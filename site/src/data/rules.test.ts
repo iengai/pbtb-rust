@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { BotOverview, SpikeRules } from "../api/types";
-import { checklist, peersOf, rulesOf } from "./rules";
+import { checklist, peersOf, rulesOf, stageOf } from "./rules";
 
 const config = (spike: Record<string, unknown> = {}, over: Partial<SpikeRules> = {}): SpikeRules => ({
   side: "short",
@@ -103,4 +103,17 @@ test("a bot is compared with the switched-on bots of its strategy and side", () 
     bot("grid", null),
   ];
   expect(peersOf(all[0]!, all).map((b) => b.bot_id)).toEqual(["like"]);
+});
+
+test("a filter is live where a live bot has it with the same figure, else on trial where any bot has it", () => {
+  const other = rulesOf(config({ min_turnover_14d: 6 }));
+  const stage = (own: typeof plain, group: { paper: boolean; rules: typeof plain }[]) =>
+    stageOf(checklist(own, []).filters.find((l) => l.key === "turnover")!, group);
+  const paper = (rules: typeof plain) => ({ paper: true, rules });
+  const live = (rules: typeof plain) => ({ paper: false, rules });
+  expect(stage(floor, [paper(floor), live(floor)])).toBe("live");
+  expect(stage(floor, [paper(floor), live(other)])).toBe("trial");
+  expect(stage(plain, [live(other)])).toBe("live");
+  expect(stage(plain, [live(plain), paper(floor)])).toBe("trial");
+  expect(stage(plain, [live(plain)])).toBe(null);
 });

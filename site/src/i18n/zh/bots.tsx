@@ -153,17 +153,22 @@ export const bots: typeof en = {
       size: (v) => `每单用${size(v.initial, "余额", "权益")}，最多 ${v.max_positions ?? "—"} 单`,
       other: (field, value) => `${field}：${value}`,
     },
-    short: {
-      change24h: (v) => `24h 涨跌 ≥ ${pct(v)}`,
-      belowAth: (v) => `离高点 ≥ ${pct(v)}`,
+    figures: {
+      change24h: (v) => `≥ ${pct(v)}`,
+      belowAth: (v) => `≥ ${pct(v)}`,
+      runup: (v) => `${v.days} 天 < ${pct(v.limit)}`,
+      circulating: (v) => `> ${pct(v.above)}${v.diluted ? "（按最大供应量）" : ""}`,
       turnover: (v) => `日成交 ≥ ${usdt(v)} U`,
+      coins: (v) => v.join("、"),
       squeeze: (v) =>
-        `防逼空：低于${v.index === "snapshot" ? "同刻" : "上一分钟"}指数 ${pct(v.max_index_discount)}` +
+        `低于${v.index === "snapshot" ? "同刻" : "上一分钟"}指数 ${pct(v.max_index_discount)}` +
         (v.min_oi_rise_30m == null ? "" : `、持仓量涨 ${pct(v.min_oi_rise_30m)}`),
-      release: (v) => `资金费 ≥ ${pct(v.min_funding)} 后补开（${hours(v.max_wait_hours)}内）`,
-      oiRise4h: (v) => `4 小时持仓量涨 < ${pct(v)}`,
-      cooldown: (v) => `亏损后停 ${hours(v)}`,
+      release: (v) => `≥ ${pct(v.min_funding)}，${hours(v.max_wait_hours)}内`,
+      oiRise4h: (v) => `涨 < ${pct(v)}`,
+      cooldown: (v) => hours(v),
     },
+    stages: "“实盘在用”：有实盘机器人在用这一条。“实验中”：只有虚拟盘在用。停用的机器人不算。",
+    stage: { live: "实盘在用", trial: "实验中" },
   },
 
   // --- 实盘：按投入过的本金算的收益 ---

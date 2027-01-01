@@ -404,7 +404,7 @@ h2 a { color: inherit; }
 .rules ul, .rule-list ul { margin: 0; padding: 0; list-style: none; }
 /* One width for every bot's list, so a rule stands under itself from row to row. */
 .ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 10px; }
-.ticks li, .rule-list li { display: flex; align-items: center; gap: 8px; color: var(--soft); }
+.ticks li, .rule-list li { display: flex; align-items: flex-start; gap: 8px; color: var(--soft); }
 .ticks li { padding: 2px 6px; border-radius: 6px; }
 .tick-box { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 4px; background: var(--up); color: var(--ground); }
 .unused .tick-box { background: none; box-shadow: inset 0 0 0 1.5px var(--edge); }
@@ -413,8 +413,15 @@ h2 a { color: inherit; }
 .rules .set { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; }
 .tag.on { --tone: var(--accent); }
 .rules .tag, .rule-list .tag { white-space: normal; }
+.ticks .tick-box { margin-top: 1px; }
+.rule-list .tick-box { margin-top: 4px; }
+.ticks small { display: block; font-size: 13px; font-weight: 400; }
+.stage { font-size: 12px; font-weight: 400; white-space: nowrap; color: var(--faint); }
+.stage.trial { color: var(--accent); }
+.rule-list strong { font-weight: 600; margin-right: 8px; }
+.rule-list .stage, .rule-list .tag { margin-left: 12px; }
 .rule-list h3 { margin: 28px 0 10px; }
-.rule-list li { flex-wrap: wrap; gap: 4px 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+.rule-list li { gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
 .rule-list .hint { margin-top: 12px; }
 .rows.templates .th, .rows.templates .tr { grid-template-columns: 1.9fr 120px 100px 80px 100px 1.4fr; }
 .rows.profile .th, .rows.profile .tr { grid-template-columns: 100px 110px 100px minmax(0, 1fr); }
