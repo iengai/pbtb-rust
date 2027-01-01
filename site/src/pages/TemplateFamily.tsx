@@ -51,7 +51,7 @@ function ChangeTags({ tpl, records }: { tpl: TemplateListing; records: Records }
           {text.change(l)}
         </span>
       ))}
-      {lines.length === 0 && tpl.internal?.changes && !(tpl.internal.rules && fields > 0) && (
+      {lines.length === 0 && tpl.internal?.changes && (fields === 0 || unlisted(tpl) === 0 || !tpl.internal.rules) && (
         <span className="muted">{fields > 0 ? t.configs.family.fields(fields) : t.configs.family.same}</span>
       )}
       {lines.length > 1 && tpl.internal?.fork?.kind === "variant" && <span className="tag">{t.bots.rules.apart(lines.length)}</span>}
