@@ -171,7 +171,6 @@ export const bots = {
         `${size(v.initial, "of the balance", "of the equity")} a position, at most ${v.max_positions ?? "—"}`,
       other: (field: string, value: string) => `${field}: ${value}`,
     },
-    // What follows a filter's name in the bots list, where a line has little room.
     stages: "Live: a switched-on live bot uses it with the same figures. On trial: only paper bots do.",
     stage: { live: "live", trial: "on trial" },
   },

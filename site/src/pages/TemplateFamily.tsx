@@ -101,12 +101,16 @@ function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Rec
   const idle = rest.filter((n) => !shown.includes(n));
   const inSight = nodes.filter((n) => !idle.includes(n));
   const branches = branchesOf(shown, inSight, mother, records);
-  const nested = branches.some((b) => b.branches.length > 0);
+  const folded = branchesOf(idle, nodes, mother, records);
+  const offAnother = (list: Branch[]): boolean => list.some((b) => b.source !== mother || offAnother(b.branches));
+  const gone = mother.internal?.fork?.parent;
   const title = (tpl: TemplateListing) =>
     tpl.name === here ? <strong aria-current="page">{nameIn(mother, tpl, lang)}</strong> : <Link to={pageOf(tpl)}>{nameIn(mother, tpl, lang)}</Link>;
-  const publicName = (tpl: TemplateListing) => {
+  // What stands under a template's name: where it comes from, and what other accounts would read for it.
+  const said = (tpl: TemplateListing, parts: (string | false | null | undefined)[]) => {
     const pub = publicTitle(labelled(tpl), lang);
-    return pub && <div className="hint">{t.publicTitle(pub)}</div>;
+    const line = [...parts, pub && t.publicTitle(pub)].filter(Boolean).join(" · ");
+    return line && <div className="hint">{line}</div>;
   };
   const branch = ({ node, source, branches: off }: Branch) => {
     const { tpl, old } = node;
@@ -123,16 +127,12 @@ function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Rec
             </div>
             <BotsOn tpl={tpl} bots={bots} />
           </header>
-          <div className="hint">
-            {t.against(name)}
-            {from && parent !== against && ` · ${t.origin(parent ? nameIn(mother, parent, lang) : from)}`}
-          </div>
+          {said(tpl, [t.against(name), from && parent !== against && t.origin(parent ? nameIn(mother, parent, lang) : from)])}
           <Differences tpl={tpl} from={against} name={name} records={records} />
           <MarkTags tpl={tpl} />
           {tpl.internal?.rules && (
             <details>
               <summary>{t.whole}</summary>
-              {publicName(tpl)}
               <Conditions rules={tpl.internal.rules} />
             </details>
           )}
@@ -143,7 +143,7 @@ function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Rec
   };
   return (
     <div className="family">
-      {nested && (
+      {offAnother([...branches, ...folded]) && (
         <Seg
           label={t.compare}
           options={[
@@ -162,7 +162,7 @@ function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Rec
             </div>
             <BotsOn tpl={mother} bots={bots} />
           </header>
-          {publicName(mother)}
+          {said(mother, [gone && !records.has(gone) && t.origin(gone)])}
           <MarkTags tpl={mother} />
           {mother.internal?.rules && <Conditions rules={mother.internal.rules} />}
         </article>
@@ -171,7 +171,7 @@ function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Rec
       {idle.length > 0 && (
         <details className="idle">
           <summary>{t.resting(idle.length)}</summary>
-          <ul className="branches loose">{branchesOf(idle, nodes, mother, records).map(branch)}</ul>
+          <ul className="branches loose">{folded.map(branch)}</ul>
         </details>
       )}
     </div>

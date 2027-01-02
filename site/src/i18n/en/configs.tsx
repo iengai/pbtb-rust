@@ -153,7 +153,7 @@ export const configs = {
     title: "The self-built engine's templates",
     lead: "One category and one parent for each strategy. Only the parent lists every condition; each template made from it shows just what it changes.",
     size: (n: number, running: number) => (n > 0 ? `1 parent, ${running} ${running === 1 ? "variant" : "variants"} running` : "1 parent, no variants yet"),
-    idle: (n: number) => `No bot on them (${n})`,
+    idle: (n: number) => `No bot running on them (${n})`,
     none: "No template runs on the self-built engine yet.",
     against: (name: string) => `against ${name}`,
     origin: (from: string) => `made from ${from}`,
