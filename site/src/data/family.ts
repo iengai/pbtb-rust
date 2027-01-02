@@ -82,8 +82,13 @@ export function marksOf(tpl: TemplateListing, records: Records): Mark[] {
   return marks;
 }
 
-/** The parent of the whole family: the last version of its main line, which every other template of it is held against. */
-export const motherOf = (tpl: TemplateListing, records: Records) => familyOf(tpl, records).find((n) => n.main)?.tpl;
+/**
+ * The parent of a whole family, which every other template of it is held against: the last version of its main line, or
+ * the first template where the main line is not in the catalogue. None on a lone experiment.
+ */
+export const headOf = (family: Node[]) => family.find((n) => n.main)?.tpl ?? (family.length > 1 ? family[0]!.tpl : undefined);
+
+export const motherOf = (tpl: TemplateListing, records: Records) => headOf(familyOf(tpl, records));
 
 /** The template a bot's rules are read against: its family's parent. Null on a template with no relatives. */
 export type Base = { tpl: TemplateListing; own: Node; rules: Rule[] };
@@ -92,7 +97,7 @@ export function baseOf(config: BotOverview["config"], records: Records): Base | 
   const tpl = records.get(config?.template_name ?? "");
   const family = tpl ? familyOf(tpl, records) : [];
   const own = family.find((n) => n.tpl.name === tpl?.name);
-  const mother = family.find((n) => n.main)?.tpl;
+  const mother = headOf(family);
   const rules = mother?.internal?.rules;
   if (!own || !mother || family.length < 2 || !rules || rules.side !== config?.rules?.side) return null;
   return { tpl: mother, own, rules: rulesOf(rules) };
@@ -130,11 +135,10 @@ function leavesOf({ path, from, to }: Change): Change[] {
 
 /**
  * What a template changes from `base`, any other of its family; null where the two share no ancestor. The server sends
- * each template's changes from its own parent, so both are followed up to the ancestor they share.
+ * each template's changes from its own parent, so both are followed up to the ancestor they share. By single values.
  */
 export function changesFrom(tpl: TemplateListing, base: TemplateListing | undefined, records: Records): Change[] | null {
   if (!base) return null;
-  if (parentOf(tpl, records) === base) return tpl.internal?.changes ?? null;
   const mine = lineOf(tpl, records);
   const theirs = lineOf(base, records);
   const shared = mine.find((a) => theirs.includes(a));

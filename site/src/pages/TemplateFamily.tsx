@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotOverview, TemplateListing } from "../api/types";
 import { AccountBadge, ErrorBanner, HolderBots, publicTitle, templateTitle } from "../components/ui";
-import { type Node, type Records, changedLines, changesFrom, familiesOf, familyOf, marksOf, motherOf, parentOf, recordsOf, unlisted } from "../data/family";
+import { type Node, type Records, changedLines, changesFrom, familiesOf, familyOf, headOf, marksOf, motherOf, parentOf, recordsOf, unlisted } from "../data/family";
 import { checklist, rulesOf, stageOf } from "../data/rules";
 import { isPbtbEngine } from "../data/runtime";
 import { statusOf } from "../data/status";
@@ -80,7 +80,8 @@ function Origin({ tpl, records }: { tpl: TemplateListing; records: Records }) {
   if (!from || (parent && parent === motherOf(tpl, records))) return null;
   const step = (changedLines(tpl, parent) ?? []).map(text.step);
   const fields = tpl.internal?.changes?.length ?? 0;
-  const what = step.length > 0 ? step : fields > 0 ? [t.fields(fields)] : [];
+  const more = unlisted(tpl.internal?.changes ?? null);
+  const what = step.length > 0 ? [...step, ...(more > 0 ? [t.outside(more)] : [])] : fields > 0 ? [t.fields(fields)] : [];
   return <div className="hint">{t.origin(parent ? recordName(parent, lang) : from, what)}</div>;
 }
 
@@ -90,7 +91,7 @@ function FamilyRows({ nodes, records, bots, ticks, here }: { nodes: Node[]; reco
   const { lang } = useLang();
   const running = bots.filter((b) => statusOf(b) !== "off");
   // The checklist over the lines the whole family uses; the family's parent is what the others are held against.
-  const mother = nodes.find((n) => n.main)?.tpl;
+  const mother = headOf(nodes);
   const list = ({ tpl, main }: Node) => {
     const rules = tpl.internal?.rules;
     if (!rules) return null;
@@ -122,7 +123,14 @@ function FamilyRows({ nodes, records, bots, ticks, here }: { nodes: Node[]; reco
           </div>
           <Origin tpl={tpl} records={records} />
         </div>
-        {tpl === mother ? <div className="muted">{t.base}</div> : <ChangeTags node={node} records={records} counted={ticks && !main} />}
+        {tpl === mother ? (
+          <div className="tags">
+            <span className="muted">{t.base}</span>
+            <MarkTags tpl={tpl} records={records} />
+          </div>
+        ) : (
+          <ChangeTags node={node} records={records} counted={ticks && !main} />
+        )}
         <div className="tags">
           {bots
             .filter((b) => b.config?.template_name === tpl.name)
