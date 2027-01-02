@@ -148,7 +148,8 @@ export const configs = {
 
   // --- The operator's alone: parents, experiments and internal names ---
   family: {
-    tab: "Self-built engine",
+    engine: "Self-built engine",
+    apart: (n: number) => `The self-built engine's ${n} templates, by their parent`,
     title: "The self-built engine's templates",
     lead: "One category for each parent; indented under it are the templates tried against it. Everything the parent uses is ticked, as the baseline; what a child adds, takes out or sets to another figure is marked as its variable.",
     size: (n: number) => (n > 0 ? `${n} ${n === 1 ? "child" : "children"}` : "no children yet"),

@@ -56,7 +56,7 @@ is the console's, `lab` is ours.
   a member or a visitor sees (the Telegram chooser, MCP `list_templates`,
   `GET /templates`, the site's Configs list) and a member's apply is refused
   (`operator_only`), while the operator is offered it — the site lists it under
-  its Retired tab, a self-built (`pbtb`) one under its own tab — and its site page stays reachable by link. Absent means
+  its Retired tab, a self-built (`pbtb`) one under its engine in the engine filter — and its site page stays reachable by link. Absent means
   **published**: everyone. `min_vip_level` (absent = 0) is the other gate, on
   level rather than role: applying above it is refused, listing is not.
   The operator switches it on the console's Configs page
