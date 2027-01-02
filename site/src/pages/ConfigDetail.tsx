@@ -17,6 +17,7 @@ import { fmtCap } from "../chart/showcase";
 import { useNarrow } from "../chart/useWidth";
 import { BackLink, Facts, Sea } from "../components/Sea";
 import { exchangeLabel } from "../data/exchange";
+import { isPbtbEngine } from "../data/runtime";
 import { type OverlayTemplate, engineLine, isRetired, staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { ConfigChart } from "./ConfigChart";
@@ -91,15 +92,21 @@ export function ConfigDetail() {
   const worstOverCapital = Math.max(...(data?.capital_profile?.rows ?? []).map((r) => r.drawdown_worst ?? 0));
 
   const shown = data ?? stub;
+  const fleet = useLoad(
+    async () => (operator ? (await api.overview()).bots : []),
+    operator ? "bots:config" : "bots:config:none",
+  );
   const records = useMemo(() => recordsOf(live.data?.templates ?? []), [live.data]);
-  const record = liveEntry?.internal && <TemplateRecord key={name} tpl={liveEntry} records={records} onSaved={live.reload} />;
+  const record = liveEntry?.internal && <TemplateRecord key={name} tpl={liveEntry} records={records} bots={fleet.data ?? []} onSaved={live.reload} />;
 
+  // The self-built engine's templates are the operator's own, kept rather than retired.
+  const inHouse = isPbtbEngine(shown?.engine);
   const title = (badges: ReactNode) => (
     <div className="title">
       <BackLink to="/configs" label={t.configs.detail.back} />
       <h1>{templateTitle({ ...(shown ?? { name }), label: liveEntry?.internal?.label }, lang)}</h1>
       {badges}
-      {retired && <Badge>{t.configs.retiredBadge}</Badge>}
+      {retired && <Badge>{inHouse ? t.configs.internalBadge : t.configs.retiredBadge}</Badge>}
     </div>
   );
   const actions = (
@@ -161,7 +168,7 @@ export function ConfigDetail() {
             <span className="mono">{data.name}</span> ·{" "}
             {t.configs.detail.lead(exchangeLabel(data.exchange), data.start, data.end, data.coins.length)}
             {wipedOut(data.metrics) && ` · ${t.configs.detail.liquidatedNote}`}
-            {retired && ` · ${t.configs.detail.retiredNote}`}
+            {retired && !inHouse && ` · ${t.configs.detail.retiredNote}`}
             {data.candle_minutes != null && data.candle_minutes > 1 && (
               <div>
                 {t.configs.detail.candleNote(data.candle_minutes / 60)}
@@ -298,7 +305,7 @@ export function ConfigDetail() {
                       <Badge>{t.configs.noBacktestBadge}</Badge>
                     </>,
                   )}
-                  <div className="still">{t.configs.noBacktestNote}</div>
+                  <div className="still">{retired ? t.configs.noBacktestYet : t.configs.noBacktestNote}</div>
                 </div>
               </div>
             }
@@ -308,7 +315,7 @@ export function ConfigDetail() {
             <div className="facts-row">
               <div className="hint">
                 <span className="mono">{stub.name}</span> · {exchangeLabel(stub.exchange)}
-                {retired && ` · ${t.configs.detail.retiredNote}`}
+                {retired && !inHouse && ` · ${t.configs.detail.retiredNote}`}
               </div>
               {actions}
             </div>

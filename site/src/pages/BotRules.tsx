@@ -1,4 +1,4 @@
-import type { BotOverview, ConfigDescription } from "../api/types";
+import type { BotOverview, ConfigDescription, Fork } from "../api/types";
 import { Check } from "../components/icons";
 import { type Records, baseOf, changed } from "../data/family";
 import { type Line, type Rule, checklist, peersOf, rulesOf, stageOf } from "../data/rules";
@@ -72,63 +72,72 @@ function Against({ of, records }: { of: NonNullable<ReturnType<typeof useCheckli
   );
 }
 
-// Under a bot's row: the filters of its strategy, in the same place for each bot, ticked where the bot uses it. Of the
-// other settings only those that differ.
-export function RuleTicks(props: Props) {
+// What sets a line apart from the base's: on an experiment, the variable it controls.
+function useDiffText(fork: Fork["kind"] | undefined) {
   const t = useT().bots.rules;
   const text = useLineText();
-  const of = useChecklist(props);
-  if (!of) return null;
-  // Against a base they are named above the list.
-  const settings = of.base ? [] : of.settings.filter((l) => l.unlike);
-  return (
-    <div className="rules">
-      <Against of={of} records={props.records} />
+  return (l: Line): string | null => {
+    if (!l.unlike) return null;
+    if (l.before === undefined) return t.unlike;
+    const what = !l.before ? t.added : l.rule ? t.wasOther(text.words(l.before)) : t.removed(text.words(l.before));
+    return fork === "next" ? what : t.variable(what);
+  };
+}
+
+// A template's checklist in the tree: every line in the same place on each template of a family, ticked where the template
+// uses it. Without a fork the template is the one the others are held against, and nothing on it is marked.
+export function TemplateTicks({ list, fork, stage }: { list: ReturnType<typeof checklist>; fork?: Fork["kind"]; stage: (l: Line) => ReturnType<typeof stageOf> }) {
+  const t = useT().bots.rules;
+  const text = useLineText();
+  const diff = useDiffText(fork);
+  const grid = (title: string, lines: Line[], staged: boolean) => (
+    <>
+      <div className="hint">{title}</div>
       <ul className="ticks">
-        {of.filters.map((l) => (
+        {lines.map((l) => (
           <li key={l.key} className={lineClass(l)} title={text.full(l)}>
             <Tick on={l.rule != null} />
             <span>
-              {text.name(l)} <Stage of={of.stage(l)} />
-              {l.rule && <small>{text.figures(l.rule)}</small>}
+              {text.name(l)} {staged && <Stage of={stage(l)} />}
+              {l.rule && <small>{staged ? text.figures(l.rule) : text.detail(l)}</small>}
+              {l.unlike && <small className="diff">{diff(l)}</small>}
             </span>
           </li>
         ))}
       </ul>
-      {settings.length > 0 && (
-        <div className="set">
-          <span className="muted">{t.otherSettings}</span>
-          {settings.map((l) => (
-            <span key={l.key} className="tag solid on">
-              {text.full(l)}
-            </span>
-          ))}
-        </div>
-      )}
+    </>
+  );
+  return (
+    <div className="rules">
+      {grid(t.filterLines, list.filters, true)}
+      {grid(t.settings, list.settings, false)}
     </div>
   );
 }
 
-// The same list on the bot's own page, in full words and with every setting.
+// A bot's checklist on its own page, in full words.
 export function RuleList(props: Props) {
   const t = useT().bots.rules;
   const of = useChecklist(props);
   if (!of) return null;
+  const fork = of.template?.internal?.fork?.kind;
   return (
     <div className="rule-list">
       <Against of={of} records={props.records} />
-      <Lines title={t.filters(of.name)} lines={of.filters} stage={of.stage} />
+      <Lines title={t.filters(of.name)} lines={of.filters} stage={of.stage} fork={fork} />
       <div className="hint">{t.stages}</div>
-      <Lines title={t.settings} lines={of.settings} />
+      <Lines title={t.settings} lines={of.settings} fork={fork} />
       {/* Without the other bots at hand there is nothing to say about them. */}
       {!of.base && props.all && <div className="hint">{of.peers.length > 0 ? t.against(of.peers.map((p) => p.name)) : t.noPeers}</div>}
     </div>
   );
 }
 
-export function Lines({ title, lines, stage }: { title: string; lines: Line[]; stage?: (l: Line) => ReturnType<typeof stageOf> }) {
-  const t = useT().bots.rules;
+type LinesProps = { title: string; lines: Line[]; fork?: Fork["kind"]; stage?: (l: Line) => ReturnType<typeof stageOf> };
+
+export function Lines({ title, lines, fork, stage }: LinesProps) {
   const text = useLineText();
+  const diff = useDiffText(fork);
   return (
     <>
       <h3>{title}</h3>
@@ -139,7 +148,7 @@ export function Lines({ title, lines, stage }: { title: string; lines: Line[]; s
             <span>
               <strong>{text.name(l)}</strong> {text.detail(l)}
               {stage && <Stage of={stage(l)} />}
-              {l.unlike && <span className="tag solid on">{l.before === undefined ? t.unlike : l.before ? t.wasOther(text.words(l.before)) : t.added}</span>}
+              {l.unlike && <span className="tag solid on">{diff(l)}</span>}
             </span>
           </li>
         ))}
@@ -183,7 +192,7 @@ export function useLineText() {
         return t.text[r.id](r.value);
     }
   };
-  // What follows a filter's name in the bots list; null where the name says it all.
+  // What follows a filter's name in the tree of templates; null where the name says it all.
   const figures = (r: Rule): string | null => {
     switch (r.id) {
       case "change24h":

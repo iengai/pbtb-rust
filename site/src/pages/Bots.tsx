@@ -17,7 +17,6 @@ import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { byStatus, statusOf } from "../data/status";
 import { useFleet } from "./BotFleet";
-import { RuleTicks } from "./BotRules";
 import { useRecords } from "./TemplateFamily";
 import { Freshness, OpenPnl, ReturnFigure, type ReturnOf, useCalmPrices, useReturns } from "./OpenPnl";
 
@@ -202,7 +201,6 @@ export function Bots() {
                         <div className="hide-sm muted">
                           {runtimeLabel(t.bots.engine, b.runtime, b.config?.engine ?? null)}
                         </div>
-                        <RuleTicks bot={b} all={data} records={records} />
                       </div>
                     );
                   })}
