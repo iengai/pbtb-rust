@@ -102,12 +102,15 @@ export function ConfigDetail() {
 
   // The self-built engine's templates are the operator's own, kept rather than retired.
   const inHouse = isPbtbEngine(shown?.engine);
+  const named = { ...(shown ?? { name }), label: liveEntry?.internal?.label };
   const title = (badges: ReactNode) => (
     <div className="title">
       <BackLink to="/configs" label={t.configs.detail.back} />
-      <h1>{templateTitle({ ...(shown ?? { name }), label: liveEntry?.internal?.label }, lang)}</h1>
+      <div>
+        <h1>{templateTitle(named, lang)}</h1>
+        <PublicTitle tpl={named} />
+      </div>
       {badges}
-      <PublicTitle tpl={{ ...(shown ?? { name }), label: liveEntry?.internal?.label }} />
       {retired && <Badge>{inHouse ? t.configs.internalBadge : t.configs.retiredBadge}</Badge>}
     </div>
   );
@@ -335,7 +338,7 @@ export function ConfigDetail() {
       )}
       {applying && shown && (
         <ApplyDialog
-          template={shown}
+          template={named}
           onClose={() => setApplying(false)}
           onDone={(msg) => {
             setApplying(false);
@@ -345,7 +348,7 @@ export function ConfigDetail() {
       )}
       {switching && shown && (
         <AudienceDialog
-          template={shown}
+          template={named}
           retire={!retired}
           onClose={() => setSwitching(false)}
           onDone={(msg) => {

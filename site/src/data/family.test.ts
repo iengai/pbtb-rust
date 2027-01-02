@@ -28,19 +28,20 @@ const all = recordsOf([
   { ...tpl("someone"), internal: undefined },
 ]);
 
-test("a family reads down its main line, experiments under the version they were made from", () => {
+test("a family reads from the last version of its main line to the first, experiments under the version they were made from", () => {
   const { trees, alone } = familiesOf(all);
   expect(trees.map((nodes) => nodes.map((n) => [n.tpl.name, n.depth, n.no]))).toEqual([
     [["lost", 0, 1]],
     [
-      ["v1", 0, 0],
-      ["x1", 1, 1],
       ["v2", 0, 0],
-      ["x2", 1, 2],
+      ["x2", 1, 1],
+      ["v1", 0, 0],
+      ["x1", 1, 2],
     ],
   ]);
+  expect(trees[1]!.filter((n) => n.old).map((n) => n.tpl.name)).toEqual(["v1"]);
   expect(alone.map((a) => a.name)).toEqual(["single"]);
-  expect(familyOf(all.get("x2")!, all).map((n) => n.tpl.name)).toEqual(["v1", "x1", "v2", "x2"]);
+  expect(familyOf(all.get("x2")!, all).map((n) => n.tpl.name)).toEqual(["v2", "x2", "v1", "x1"]);
   expect(familyOf(all.get("single")!, all).map((n) => n.tpl.name)).toEqual(["single"]);
 });
 

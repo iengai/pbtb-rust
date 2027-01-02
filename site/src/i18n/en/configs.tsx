@@ -159,6 +159,7 @@ export const configs = {
     bots: "Bots on it",
     child: (no: number) => `child ${no}`,
     base: "baseline",
+    since: "baseline; since the version before:",
     against: (parent: string) => `against ${parent}`,
     variables: (n: number) => `${n} ${n === 1 ? "variable" : "variables"}`,
     fields: (n: number) => `${n} settings differ`,
@@ -181,6 +182,7 @@ export const configs = {
     save: "Save",
     saved: "Saved.",
     parent: "Parent",
+    earlier: "earlier parent",
     all: (n: number) => `All differences (${n})`,
     absent: "none",
   },
@@ -195,8 +197,8 @@ export const configs = {
     },
     body: {
       retire:
-        "Members stop being offered it and can no longer apply it; it moves to the Retired tab. Bots already running it keep their config.",
-      publish: "Every account is offered it again; it moves to the Published tab.",
+        "Members stop being offered it and can no longer apply it; you still see it. Bots already running it keep their config.",
+      publish: "Every account is offered it again.",
     },
     publicNote: "The public catalogue follows within about half a minute.",
     done: {

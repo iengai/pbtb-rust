@@ -111,6 +111,7 @@ export const configs: typeof en = {
     bots: "在用的机器人",
     child: (no) => `子模板 ${no}`,
     base: "基准",
+    since: "基准。比上一版改了：",
     against: (parent) => `对照 ${parent}`,
     variables: (n) => `变量条件 ${n} 条`,
     fields: (n) => `${n} 处设置不同`,
@@ -133,6 +134,7 @@ export const configs: typeof en = {
     save: "保存",
     saved: "已保存。",
     parent: "母模板",
+    earlier: "上一版母模板",
     all: (n) => `全部差异（${n}）`,
     absent: "没有",
   },
@@ -158,8 +160,8 @@ export const configs: typeof en = {
       publish: (template) => `发布 ${template}`,
     },
     body: {
-      retire: "普通用户将不再看到它，也无法再应用；它会移到『已退役』标签下。已经在用它的机器人保留现有配置。",
-      publish: "所有账户都能再次看到并应用它；它会移到『已发布』标签下。",
+      retire: "普通用户将不再看到它，也无法再应用；你自己仍然看得到。已经在用它的机器人保留现有配置。",
+      publish: "所有账户都能再次看到并应用它。",
     },
     publicNote: "公开的配置目录约半分钟内随之更新。",
     done: {

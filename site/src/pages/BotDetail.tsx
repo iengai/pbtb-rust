@@ -470,6 +470,7 @@ function BotPage({ id }: { id: string }) {
             {dialog === "goLive" && (
               <GoLiveDialog
                 bot={d}
+                records={records}
                 onClose={close}
                 onMoved={(live, notice) => {
                   refresh();

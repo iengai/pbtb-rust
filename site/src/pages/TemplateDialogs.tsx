@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
-import { ErrorBanner, Modal, templateTitle } from "../components/ui";
+import { ErrorBanner, Modal, PublicTitle, templateTitle } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";
 import { byStatus } from "../data/status";
 import { useLang, useT } from "../i18n/locale";
@@ -27,6 +27,7 @@ export function AudienceDialog({
   const kind = retire ? "retire" : "publish";
   return (
     <Modal title={t.configs.audience.title[kind](title)} onClose={onClose}>
+      <PublicTitle tpl={template} />
       <div className="banner">
         <div className="body">
           {t.configs.audience.body[kind]} {t.configs.audience.publicNote}
@@ -73,6 +74,7 @@ export function ApplyDialog({
   const chosen = bots.data?.bots.find((b) => b.bot_id === botId);
   return (
     <Modal title={t.configs.apply.title(templateTitle(template, lang))} onClose={onClose}>
+      <PublicTitle tpl={template} />
       <ErrorBanner error={bots.error} onRetry={bots.reload} />
       <div className="field">
         <label>{t.configs.apply.botLabel}</label>

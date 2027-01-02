@@ -92,7 +92,7 @@ function FamilyRows({ nodes, records, bots, ticks, here }: { nodes: Node[]; reco
     );
   };
   const row = (node: Node) => {
-    const { tpl, depth, main, no } = node;
+    const { tpl, depth, main, no, old } = node;
     const parent = parentOf(tpl, records);
     const from = tpl.internal?.fork?.parent;
     const name = recordName(tpl, lang);
@@ -101,14 +101,17 @@ function FamilyRows({ nodes, records, bots, ticks, here }: { nodes: Node[]; reco
       <div key={tpl.name} className="tr">
         <div style={depth > 0 ? { marginLeft: depth * 22 } : undefined} className={depth > 0 ? "branch" : undefined}>
           {tpl.name === here ? <strong aria-current="page">{name}</strong> : <Link to={pageOf(tpl)}>{name}</Link>}{" "}
-          <span className={main ? "badge live" : "badge"}>{main ? t.parent : t.child(no)}</span>
+          <span className={main && !old ? "badge live" : "badge"}>{!main ? t.child(no) : old ? t.earlier : t.parent}</span>
           <div className="hint">
             {[tpl.name === here && t.here, from && !main && t.against(parent ? recordName(parent, lang) : from), pub && t.publicTitle(pub)]
               .filter(Boolean)
               .join(" · ")}
           </div>
         </div>
-        {main && !parent ? <div className="muted">{t.base}</div> : <ChangeTags tpl={tpl} records={records} counted={ticks && !main} />}
+        <div>
+          {main && <div className="muted">{parent ? t.since : t.base}</div>}
+          {(!main || parent) && <ChangeTags tpl={tpl} records={records} counted={ticks && !main} />}
+        </div>
         <div className="tags">
           {bots
             .filter((b) => b.config?.template_name === tpl.name)
@@ -150,7 +153,7 @@ export function FamilyTree({ records, bots }: { records: Records; bots: BotOverv
     <section key={nodes[0]!.tpl.name}>
       <div className="sec-head">
         <div>
-          <h2>{recordName(nodes.filter((n) => n.main).at(-1)?.tpl ?? nodes[0]!.tpl, lang)}</h2>
+          <h2>{recordName(nodes.find((n) => n.main)?.tpl ?? nodes[0]!.tpl, lang)}</h2>
           <span>{t.size(nodes.filter((n) => !n.main).length)}</span>
         </div>
       </div>
