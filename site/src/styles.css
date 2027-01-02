@@ -408,8 +408,7 @@ h2 a { color: inherit; }
 .unused .tick-box { background: none; box-shadow: inset 0 0 0 1.5px var(--edge); }
 .ticks li.unused, .rule-list li.unused { color: var(--faint); }
 .ticks li.unlike { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); font-weight: 600; }
-.rule-list .set { margin: 0 0 8px; }
-.rule-list .set { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.rule-list .set { margin: 0 0 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .rule-list .set .tag { margin-left: 0; }
 .tag.on { --tone: var(--accent); }
 .rule-list .tag { white-space: normal; }

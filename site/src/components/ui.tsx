@@ -2,7 +2,7 @@ import { type ReactNode, useEffect } from "react";
 import { Link as RouterLink } from "react-router-dom";
 import { ApiError, AuthRefused, errorText } from "../api/client";
 import type { Phase } from "../api/types";
-import { type Lang, useT } from "../i18n/locale";
+import { type Lang, useLang, useT } from "../i18n/locale";
 import type { Messages } from "../i18n/messages";
 import type { Status as BotStatus } from "../data/status";
 import { Alert, StatusSign } from "./icons";
@@ -207,6 +207,19 @@ export function templateTitle(
   if (tpl.label) return tpl.label;
   const localized = lang === "zh" ? tpl.title_zh : tpl.title;
   return localized || tpl.title || tpl.name || "—";
+}
+
+/** The public title under the operator's own name for a template; null where the name on screen is the public one. */
+export function publicTitle(tpl: Parameters<typeof templateTitle>[0], lang: Lang): string | null {
+  const title = templateTitle({ ...tpl, label: null }, lang);
+  return tpl.label && tpl.label !== title ? title : null;
+}
+
+export function PublicTitle({ tpl }: { tpl: Parameters<typeof templateTitle>[0] }) {
+  const t = useT();
+  const { lang } = useLang();
+  const title = publicTitle(tpl, lang);
+  return title && <div className="hint">{t.configs.family.publicTitle(title)}</div>;
 }
 
 // A template's engine line, from the version the API/backtest reports.

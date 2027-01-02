@@ -80,7 +80,7 @@ function useDiffText(fork: Fork["kind"] | undefined) {
     if (!l.unlike) return null;
     if (l.before === undefined) return t.unlike;
     const what = !l.before ? t.added : l.rule ? t.wasOther(text.words(l.before)) : t.removed(text.words(l.before));
-    return fork === "next" ? what : t.variable(what);
+    return fork === "variant" ? t.variable(what) : what;
   };
 }
 

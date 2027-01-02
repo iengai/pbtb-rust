@@ -128,6 +128,7 @@ export const configs: typeof en = {
     onlyYou: "只有你的账号看得到这一块。",
     label: "内部名",
     notes: "内部备注",
+    publicTitle: (title) => `对外名：${title}`,
     publicName: "对外名",
     save: "保存",
     saved: "已保存。",

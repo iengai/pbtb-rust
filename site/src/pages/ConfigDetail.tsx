@@ -8,6 +8,7 @@ import {
   Chips,
   ErrorBanner,
   Loading,
+  PublicTitle,
   TemplateTags,
   Toast,
   engineLabel,
@@ -106,6 +107,7 @@ export function ConfigDetail() {
       <BackLink to="/configs" label={t.configs.detail.back} />
       <h1>{templateTitle({ ...(shown ?? { name }), label: liveEntry?.internal?.label }, lang)}</h1>
       {badges}
+      <PublicTitle tpl={{ ...(shown ?? { name }), label: liveEntry?.internal?.label }} />
       {retired && <Badge>{inHouse ? t.configs.internalBadge : t.configs.retiredBadge}</Badge>}
     </div>
   );
@@ -126,6 +128,7 @@ export function ConfigDetail() {
   );
   const messages = (
     <>
+      <ErrorBanner error={fleet.error} onRetry={fleet.reload} />
       <ErrorBanner error={error} onRetry={reload} />
       {notice && <Toast text={notice} onClose={() => setNotice(null)} />}
     </>

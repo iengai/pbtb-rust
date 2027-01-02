@@ -30,6 +30,8 @@ import {
   Toast,
   engineLabel,
   relativeTime,
+  PublicTitle,
+  publicTitle,
   templateTitle,
 } from "../components/ui";
 import { exchangeLabel, exchangeLink } from "../data/exchange";
@@ -40,7 +42,7 @@ import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
 import { RuleList } from "./BotRules";
 import { DailyPnl } from "./DailyPnl";
-import { recordName, useRecords } from "./TemplateFamily";
+import { labelled, recordName, useRecords } from "./TemplateFamily";
 import { PaidInLead, useDrawnSeries } from "./OpenPnl";
 import { GoLiveDialog } from "./GoLive";
 import { FillSums, LiveFillsCard, PaperFillsCard } from "./PaperFills";
@@ -229,6 +231,7 @@ function BotPage({ id }: { id: string }) {
             )}
             {config.template_version && <Badge>{engineLabel(config.template_version)}</Badge>}
           </div>
+          {record && <PublicTitle tpl={labelled(record)} />}
           <div className="btn-row" style={{ margin: "14px 0 18px" }}>
             <Pill tone={config.sides.long ? "ok" : undefined}>
               {t.bots.detail.sidePillLong(config.sides.long)}
@@ -597,7 +600,8 @@ function TemplateDialog({
   const { lang } = useLang();
   const current = bot.config?.template_name ?? null;
   const label = (listed: TemplateListing) => {
-    if (listed.internal?.label) return listed.internal.label;
+    const pub = publicTitle(labelled(listed), lang);
+    if (pub) return `${listed.internal?.label} (${pub})`;
     const tpl = catalog.data?.find((row) => row.name === listed.name);
     return tpl ? templateTitle(tpl, lang) : listed.title || listed.name;
   };

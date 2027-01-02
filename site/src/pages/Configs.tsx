@@ -11,6 +11,7 @@ import {
   type HolderBot,
   HolderBots,
   Loading,
+  PublicTitle,
   TemplateTags,
   Toast,
   templateTitle,
@@ -30,13 +31,15 @@ import {
   type TemplateSummary,
 } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
+import { isPbtbEngine } from "../data/runtime";
 import { recordsOf } from "../data/family";
 import { ApplyDialog, AudienceDialog } from "./TemplateDialogs";
 import { FamilyTree } from "./TemplateFamily";
 import { SORTS, SORT_KEYS, type SortKey, fmtGain, fmtMetric, sortTemplates, tradedLabels, wipedOut } from "./metrics";
 
 // The two classes of the catalogue: published (offered to everyone) and
-// retired (`audience: operator`, the operator's account alone).
+// retired (`audience: operator`, the operator's account alone). The self-built
+// engine's templates have a tab of their own on the operator's page.
 type Catalogue = "published" | "retired";
 // The operator's third tab is no catalogue: the self-built engine's templates by their parent.
 type Tab = Catalogue | "family";
@@ -111,10 +114,11 @@ export function Configs() {
     () =>
       (data ?? []).map((tpl) => ({ ...tpl, label: records.get(tpl.name)?.internal?.label })).filter(
         (tpl) =>
+          !(operator && isPbtbEngine(tpl.engine)) &&
           (liveRetired.get(tpl.name) ?? isRetired(tpl, overlay.data?.published ?? null)) ===
           (catalogue === "retired"),
       ),
-    [data, catalogue, liveRetired, overlay.data, records],
+    [data, catalogue, liveRetired, overlay.data, records, operator],
   );
   // The templates of this catalogue the snapshot holds no backtest of: a
   // publish reaches the list at once (the operator's, from the API) or within
@@ -125,7 +129,7 @@ export function Configs() {
     const backtested = new Set(data.map((tpl) => tpl.name));
     const described: OverlayTemplate[] = operator
       ? (live.data?.templates ?? [])
-          .filter((tpl) => (tpl.audience === "operator") === (catalogue === "retired"))
+          .filter((tpl) => !isPbtbEngine(tpl.engine) && (tpl.audience === "operator") === (catalogue === "retired"))
           .map((tpl) => ({
             name: tpl.name,
             title: tpl.title,
@@ -326,9 +330,9 @@ export function Configs() {
           }
         />
         <div className="wrap">
-          <ErrorBanner error={live.error} onRetry={live.reload} />
-          {live.loading && !live.data && <Loading what={t.configs.list.templates} />}
-          {live.data && <FamilyTree records={records} bots={mine.data ?? []} />}
+          <ErrorBanner error={live.error ?? mine.error} onRetry={() => (live.reload(), mine.reload())} />
+          {(live.loading || mine.loading) && !(live.data && mine.data) && <Loading what={t.configs.list.templates} />}
+          {live.data && mine.data && <FamilyTree records={records} bots={mine.data} />}
         </div>
       </>
     );
@@ -564,6 +568,7 @@ function Selected({ tpl, holders, actions }: { tpl: TemplateSummary; holders: Ho
           <h2 className="lg">
             <Link to={to}>{templateTitle(tpl, lang)}</Link>
           </h2>
+          <PublicTitle tpl={tpl} />
           <div className="chips">
             <EngineBadge engine={tpl.engine} />
             <Badge>{exchangeLabel(tpl.exchange)}</Badge>
@@ -629,6 +634,7 @@ function TemplateRow({ tpl, holders }: { tpl: TemplateSummary; holders: Holders 
         <Link className="cover" to={`/configs/${encodeURIComponent(tpl.name)}`}>
           {templateTitle(tpl, lang)}
         </Link>
+        <PublicTitle tpl={tpl} />
         <div className="hint">
           {[
             engineLine(tpl.engine),
@@ -669,6 +675,7 @@ function PendingRow({ tpl, holders }: { tpl: OverlayTemplate; holders: Holders }
         <Link className="cover" to={`/configs/${encodeURIComponent(tpl.name)}`}>
           {templateTitle(tpl, lang)}
         </Link>
+        <PublicTitle tpl={tpl} />
         <div className="hint">{[engineLine(tpl.engine), exchangeLabel(tpl.exchange)].filter(Boolean).join(" · ")}</div>
       </div>
       <div className="fig none" title={t.configs.noBacktestNote}>
