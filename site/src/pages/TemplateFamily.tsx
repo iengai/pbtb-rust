@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotOverview, TemplateListing } from "../api/types";
 import { AccountBadge, ErrorBanner, HolderBots, publicTitle, templateTitle } from "../components/ui";
-import { type Node, type Records, changedLines, familiesOf, familyOf, marksOf, parentOf, recordsOf, unlisted } from "../data/family";
+import { type Node, type Records, changedLines, changesFrom, familiesOf, familyOf, marksOf, motherOf, parentOf, recordsOf, unlisted } from "../data/family";
 import { checklist, rulesOf, stageOf } from "../data/rules";
 import { isPbtbEngine } from "../data/runtime";
 import { statusOf } from "../data/status";
@@ -30,7 +30,7 @@ export function useRecords(bots: BotOverview[] | null): Records {
 
 export function MarkTags({ tpl, records }: { tpl: TemplateListing; records: Records }) {
   const t = useT().configs.family;
-  const more = tpl.internal?.rules ? unlisted(tpl) : 0;
+  const more = tpl.internal?.rules ? unlisted(changesFrom(tpl, motherOf(tpl, records), records)) : 0;
   return (
     <>
       {more > 0 && <span className="tag">{t.outside(more)}</span>}
@@ -43,13 +43,16 @@ export function MarkTags({ tpl, records }: { tpl: TemplateListing; records: Reco
   );
 }
 
-// What a template changes from its parent, in the checklist's words where both have one.
+// What a template changes from the parent of its family, in the checklist's words where both have one.
 // `counted` leaves the lines themselves to the checklist beside it.
-function ChangeTags({ tpl, records, counted }: { tpl: TemplateListing; records: Records; counted?: boolean }) {
+function ChangeTags({ node, records, counted }: { node: Node; records: Records; counted?: boolean }) {
   const t = useT();
   const text = useLineText();
-  const lines = changedLines(tpl, records) ?? [];
-  const fields = tpl.internal?.changes?.length ?? 0;
+  const { tpl, main } = node;
+  const mother = motherOf(tpl, records);
+  const lines = changedLines(tpl, mother) ?? [];
+  const changes = changesFrom(tpl, mother, records);
+  const told = lines.length > 0 || (tpl.internal?.rules != null && unlisted(changes) > 0);
   return (
     <div className="tags">
       {counted && lines.length > 0 && <span className="tag solid on">{t.configs.family.variables(lines.length)}</span>}
@@ -59,13 +62,26 @@ function ChangeTags({ tpl, records, counted }: { tpl: TemplateListing; records: 
             {text.change(l)}
           </span>
         ))}
-      {lines.length === 0 && tpl.internal?.changes && (fields === 0 || unlisted(tpl) === 0 || !tpl.internal.rules) && (
-        <span className="muted">{fields > 0 ? t.configs.family.fields(fields) : t.configs.family.same}</span>
-      )}
-      {!counted && lines.length > 1 && tpl.internal?.fork?.kind === "variant" && <span className="tag">{t.bots.rules.apart(lines.length)}</span>}
+      {changes && !told && <span className="muted">{changes.length > 0 ? t.configs.family.fields(changes.length) : t.configs.family.same}</span>}
+      {!counted && !main && lines.length > 1 && <span className="tag">{t.bots.rules.apart(lines.length)}</span>}
       <MarkTags tpl={tpl} records={records} />
     </div>
   );
+}
+
+// Where a template was made from and what that one step changed; nothing where that is the family's parent, which
+// the row is held against already.
+function Origin({ tpl, records }: { tpl: TemplateListing; records: Records }) {
+  const t = useT().configs.family;
+  const { lang } = useLang();
+  const text = useLineText();
+  const from = tpl.internal?.fork?.parent;
+  const parent = parentOf(tpl, records);
+  if (!from || (parent && parent === motherOf(tpl, records))) return null;
+  const step = (changedLines(tpl, parent) ?? []).map(text.step);
+  const fields = tpl.internal?.changes?.length ?? 0;
+  const what = step.length > 0 ? step : fields > 0 ? [t.fields(fields)] : [];
+  return <div className="hint">{t.origin(parent ? recordName(parent, lang) : from, what)}</div>;
 }
 
 // A family as rows: what each template is to the others, what it changes, who runs it, and with `ticks` its checklist.
@@ -73,28 +89,27 @@ function FamilyRows({ nodes, records, bots, ticks, here }: { nodes: Node[]; reco
   const t = useT().configs.family;
   const { lang } = useLang();
   const running = bots.filter((b) => statusOf(b) !== "off");
-  // The checklist over the lines the whole family uses; a template on a main line is what the others are held against.
+  // The checklist over the lines the whole family uses; the family's parent is what the others are held against.
+  const mother = nodes.find((n) => n.main)?.tpl;
   const list = ({ tpl, main }: Node) => {
     const rules = tpl.internal?.rules;
     if (!rules) return null;
     const own = rulesOf(rules);
     const family = nodes.flatMap((n) => (n.tpl.internal?.rules ? [rulesOf(n.tpl.internal.rules)] : []));
-    const before = main ? undefined : parentOf(tpl, records)?.internal?.rules;
+    const before = mother?.internal?.rules;
     const group = running.flatMap((b) =>
       b.config?.rules?.side === rules.side ? [{ paper: b.paper, rules: rulesOf(b.config.rules) }] : [],
     );
     return (
       <TemplateTicks
         list={checklist(own, family, before?.side === rules.side ? rulesOf(before) : own)}
-        fork={main ? undefined : tpl.internal?.fork?.kind}
+        variable={!main}
         stage={(l) => stageOf(l, group)}
       />
     );
   };
   const row = (node: Node) => {
     const { tpl, depth, main, no, old } = node;
-    const parent = parentOf(tpl, records);
-    const from = tpl.internal?.fork?.parent;
     const name = recordName(tpl, lang);
     const pub = publicTitle(labelled(tpl), lang);
     return (
@@ -103,15 +118,11 @@ function FamilyRows({ nodes, records, bots, ticks, here }: { nodes: Node[]; reco
           {tpl.name === here ? <strong aria-current="page">{name}</strong> : <Link to={pageOf(tpl)}>{name}</Link>}{" "}
           <span className={main && !old ? "badge live" : "badge"}>{!main ? t.child(no) : old ? t.earlier : t.parent}</span>
           <div className="hint">
-            {[tpl.name === here && t.here, from && !main && t.against(parent ? recordName(parent, lang) : from), pub && t.publicTitle(pub)]
-              .filter(Boolean)
-              .join(" · ")}
+            {[tpl.name === here && t.here, pub && t.publicTitle(pub)].filter(Boolean).join(" · ")}
           </div>
+          <Origin tpl={tpl} records={records} />
         </div>
-        <div>
-          {main && <div className="muted">{parent ? t.since : t.base}</div>}
-          {(!main || parent) && <ChangeTags tpl={tpl} records={records} counted={ticks && !main} />}
-        </div>
+        {tpl === mother ? <div className="muted">{t.base}</div> : <ChangeTags node={node} records={records} counted={ticks && !main} />}
         <div className="tags">
           {bots
             .filter((b) => b.config?.template_name === tpl.name)
@@ -177,7 +188,7 @@ export function FamilyTree({ records, bots }: { records: Records; bots: BotOverv
 const written = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 
 // The operator's part of a template's page: its relatives and the bots on each, its internal name and
-// notes, and its checklist against its parent.
+// notes, and its checklist against its family's parent.
 type RecordProps = { tpl: TemplateListing; records: Records; bots: BotOverview[]; onSaved: () => void };
 
 export function TemplateRecord({ tpl, records, bots, onSaved }: RecordProps) {
@@ -189,13 +200,16 @@ export function TemplateRecord({ tpl, records, bots, onSaved }: RecordProps) {
   const [notes, setNotes] = useState(own.notes ?? "");
   const [saved, setSaved] = useState(false);
   const action = useAction();
-  const parent = parentOf(tpl, records);
-  const before = parent?.internal?.rules;
-  const list = own.rules && checklist(rulesOf(own.rules), [], before ? rulesOf(before) : rulesOf(own.rules));
+  const family = familyOf(tpl, records);
+  const mother = motherOf(tpl, records);
+  const before = mother?.internal?.rules;
+  const list = own.rules && checklist(rulesOf(own.rules), [], rulesOf(before?.side === own.rules.side ? before : own.rules));
+  const variable = family.some((n) => n.tpl === tpl && !n.main);
+  const changes = changesFrom(tpl, mother, records) ?? own.changes;
   return (
     <section className="record">
       <h2>{f.relatives}</h2>
-      <FamilyRows nodes={familyOf(tpl, records)} records={records} bots={bots} here={tpl.name} />
+      <FamilyRows nodes={family} records={records} bots={bots} here={tpl.name} />
       <h2>{f.record}</h2>
       <p className="lede">{f.onlyYou}</p>
       <ErrorBanner error={action.error} onDismiss={action.clear} />
@@ -230,17 +244,17 @@ export function TemplateRecord({ tpl, records, bots, onSaved }: RecordProps) {
       </div>
       {list && own.rules && (
         <div className="rule-list">
-          <Lines title={t.bots.rules.filters(t.bots.rules.strategy[own.rules.side])} lines={list.filters} fork={own.fork?.kind} />
-          <Lines title={t.bots.rules.settings} lines={list.settings} fork={own.fork?.kind} />
+          <Lines title={t.bots.rules.filters(t.bots.rules.strategy[own.rules.side])} lines={list.filters} variable={variable} />
+          <Lines title={t.bots.rules.settings} lines={list.settings} variable={variable} />
         </div>
       )}
-      {own.changes && own.changes.length > 0 && (
+      {changes && changes.length > 0 && (
         <details className="diff">
-          <summary>{f.all(own.changes.length)}</summary>
+          <summary>{f.all(changes.length)}</summary>
           <ul>
-            {own.changes.map((c) => (
+            {changes.map((c) => (
               <li key={c.path}>
-                <span className="mono">{c.path}</span>: {"from" in c ? written(c.from) : f.absent} → {"to" in c ? written(c.to) : f.absent}
+                <span className="mono">{c.path}</span>: {c.from === undefined ? f.absent : written(c.from)} → {c.to === undefined ? f.absent : written(c.to)}
               </li>
             ))}
           </ul>

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Fork, SpikeRules, TemplateListing, TemplateRecord } from "../api/types";
-import { baseOf, changed, changedLines, familiesOf, familyOf, marksOf, recordsOf, unlisted } from "./family";
+import { baseOf, changed, changedLines, changesFrom, familiesOf, familyOf, marksOf, motherOf, recordsOf, unlisted } from "./family";
 import { checklist, rulesOf } from "./rules";
 
 const rules = (spike: Record<string, unknown> = {}): SpikeRules => ({
@@ -51,23 +51,51 @@ test("templates that name each other as parent are still listed", () => {
   expect(alone.map((a) => a.name)).toEqual(["a", "b"]);
 });
 
-test("an experiment changes the one line, and is marked where its main line has moved on", () => {
-  expect(changedLines(all.get("x2")!, all)!.map((l) => [l.id, l.before])).toEqual([["oiRise4h", null]]);
-  expect(changedLines(all.get("v1")!, all)).toBeNull();
+test("every template of a family is held against its latest main version", () => {
+  const lines = (name: string) => changedLines(all.get(name)!, motherOf(all.get(name)!, all))?.map((l) => [l.id, l.rule != null]);
+  expect(lines("x2")).toEqual([["oiRise4h", true]]);
+  expect(lines("v2")).toEqual([]);
+  // Made from the version before: what the main line took in since counts too.
+  expect(lines("x1")).toEqual([["turnover", true], ["copyOnly", false]]);
+  expect(lines("lost")).toBeUndefined();
   expect(marksOf(all.get("x1")!, all)).toEqual(["behind"]);
   expect(marksOf(all.get("x2")!, all)).toEqual([]);
   expect(marksOf(all.get("lost")!, all)).toEqual(["parentArchived"]);
 });
 
-test("a change the checklist has no line for is counted", () => {
-  const changes = ["strategy.entry.spike.rise", "strategy.exit", "strategy.risk.max_positions", "live.leverage", "strategy.exits"];
-  expect(unlisted(tpl("x", undefined, {}, { changes: changes.map((path) => ({ path, to: 1 })) }))).toBe(2);
-  expect(unlisted(tpl("x"))).toBe(0);
+test("changes are netted over the steps between two templates", () => {
+  const guard = "strategy.entry.spike.squeeze_guard";
+  const from = (name: string, parent: string | null, kind: Fork["kind"], changes: TemplateRecord["changes"]) =>
+    tpl(name, parent ? [parent, kind] : undefined, {}, { changes });
+  const records = recordsOf([
+    from("old", null, "next", null),
+    from("main", "old", "next", [{ path: guard, to: { max: 1, index: "now" } }, { path: "live.leverage", from: 3, to: 5 }]),
+    from("c", "main", "variant", [{ path: guard, from: { max: 1, index: "now" } }]),
+    from("d", "c", "variant", [{ path: guard, to: { max: 1 } }]),
+    from("e", "d", "variant", [{ path: `${guard}.index`, to: "now" }]),
+    from("side", "old", "variant", [{ path: "live.leverage", from: 3, to: 4 }]),
+  ]);
+  const net = (name: string) => changesFrom(records.get(name)!, records.get("main"), records);
+  expect(net("e")).toEqual([]);
+  expect(net("main")).toEqual([]);
+  expect(net("d")).toEqual([{ path: `${guard}.index`, from: "now", to: undefined }]);
+  expect(net("side")).toEqual([
+    { path: "live.leverage", from: 5, to: 4 },
+    { path: `${guard}.index`, from: "now", to: undefined },
+    { path: `${guard}.max`, from: 1, to: undefined },
+  ]);
+  expect(changesFrom(records.get("e")!, tpl("stranger"), records)).toBeNull();
 });
 
-test("a bot is held against its template's parent, and one on the parent against that itself", () => {
+test("a change the checklist has no line for is counted", () => {
+  const changes = ["strategy.entry.spike.rise", "strategy.exit", "strategy.risk.max_positions", "live.leverage", "strategy.exits"];
+  expect(unlisted(changes.map((path) => ({ path, to: 1 })))).toBe(2);
+  expect(unlisted(null)).toBe(0);
+});
+
+test("a bot is held against the parent of its template's family, and one on the parent against that itself", () => {
   const child = baseOf(config("x2"), all)!;
-  expect([child.tpl.name, child.parent]).toEqual(["v2", true]);
+  expect([child.tpl.name, child.own.tpl.name, child.own.main]).toEqual(["v2", "x2", false]);
   // By what the bot's own config says, whatever most of the others do.
   const own = rulesOf(rules({ copy_trading_only: true, max_oi_rise_240m: 1 }));
   const others = [own, own];
@@ -75,7 +103,7 @@ test("a bot is held against its template's parent, and one on the parent against
   expect(changed(checklist(own, others))).toEqual([]);
 
   const mother = baseOf(config("v2"), recordsOf([tpl("v2"), tpl("x2", ["v2", "variant"])]))!;
-  expect([mother.tpl.name, mother.parent]).toEqual(["v2", false]);
+  expect([mother.tpl.name, mother.own.tpl.name, mother.own.main]).toEqual(["v2", "v2", true]);
   expect(baseOf(config("single"), all)).toBeNull();
   expect(baseOf(config("unknown"), all)).toBeNull();
 });

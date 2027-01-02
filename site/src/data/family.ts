@@ -1,4 +1,4 @@
-import type { BotOverview, TemplateListing } from "../api/types";
+import type { BotOverview, TemplateListing, TemplateRecord } from "../api/types";
 import { type Line, type Rule, checklist, rulesOf } from "./rules";
 
 /** The operator's catalogue by template id: the rows that carry the operator's own record (`internal`). */
@@ -68,7 +68,7 @@ export function familyOf(tpl: TemplateListing, records: Records): Node[] {
   return own ?? [{ tpl, depth: 0, main: true, no: 0, old: false }];
 }
 
-/** What a reader has to know before taking an experiment's difference from its parent at its word. */
+/** What a reader has to know about where a template comes from before taking its difference at its word. */
 export type Mark = "behind" | "parentEdited" | "parentArchived" | "untested";
 
 export function marksOf(tpl: TemplateListing, records: Records): Mark[] {
@@ -82,31 +82,86 @@ export function marksOf(tpl: TemplateListing, records: Records): Mark[] {
   return marks;
 }
 
-/** The template a bot's rules are read against: its template's parent, or the template itself where others come from it. */
-export type Base = { tpl: TemplateListing; parent: boolean; rules: Rule[] };
+/** The parent of the whole family: the last version of its main line, which every other template of it is held against. */
+export const motherOf = (tpl: TemplateListing, records: Records) => familyOf(tpl, records).find((n) => n.main)?.tpl;
+
+/** The template a bot's rules are read against: its family's parent. Null on a template with no relatives. */
+export type Base = { tpl: TemplateListing; own: Node; rules: Rule[] };
 
 export function baseOf(config: BotOverview["config"], records: Records): Base | null {
-  const own = records.get(config?.template_name ?? "");
-  const parent = parentOf(own, records);
-  const tpl = parent ?? (own && childrenOf(own.name, records).length > 0 ? own : undefined);
-  const rules = tpl?.internal?.rules;
-  if (!tpl || !rules || rules.side !== config?.rules?.side) return null;
-  return { tpl, parent: parent != null, rules: rulesOf(rules) };
+  const tpl = records.get(config?.template_name ?? "");
+  const family = tpl ? familyOf(tpl, records) : [];
+  const own = family.find((n) => n.tpl.name === tpl?.name);
+  const mother = family.find((n) => n.main)?.tpl;
+  const rules = mother?.internal?.rules;
+  if (!own || !mother || family.length < 2 || !rules || rules.side !== config?.rules?.side) return null;
+  return { tpl: mother, own, rules: rulesOf(rules) };
 }
 
-/** The checklist lines a template changes from its parent; null where either has no checklist to compare. */
-export function changedLines(tpl: TemplateListing, records: Records): Line[] | null {
+/** The checklist lines a template changes from `base`; null where either has no checklist to compare. */
+export function changedLines(tpl: TemplateListing, base: TemplateListing | undefined): Line[] | null {
   const own = tpl.internal?.rules;
-  const parent = parentOf(tpl, records)?.internal?.rules;
-  if (!own || !parent || own.side !== parent.side) return null;
-  return changed(checklist(rulesOf(own), [], rulesOf(parent)));
+  const before = base?.internal?.rules;
+  if (!own || !before || own.side !== before.side) return null;
+  return changed(checklist(rulesOf(own), [], rulesOf(before)));
+}
+
+type Change = NonNullable<TemplateRecord["changes"]>[number];
+
+// A template, what it was made from, and so on up.
+function lineOf(tpl: TemplateListing, records: Records): TemplateListing[] {
+  const line: TemplateListing[] = [];
+  for (let at: TemplateListing | undefined = tpl; at && !line.includes(at); at = parentOf(at, records)) line.push(at);
+  return line;
+}
+
+// A change as its single values, so that one step's whole block and the next step's field inside it meet on one path.
+function leavesOf({ path, from, to }: Change): Change[] {
+  const walk = (at: string, v: unknown): [string, unknown][] =>
+    v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length > 0
+      ? Object.entries(v).flatMap(([k, inner]) => walk(`${at}.${k}`, inner))
+      : v === undefined
+        ? []
+        : [[at, v]];
+  const before = new Map(walk(path, from));
+  const after = new Map(walk(path, to));
+  return [...new Set([...before.keys(), ...after.keys()])].map((p) => ({ path: p, from: before.get(p), to: after.get(p) }));
+}
+
+/**
+ * What a template changes from `base`, any other of its family; null where the two share no ancestor. The server sends
+ * each template's changes from its own parent, so both are followed up to the ancestor they share.
+ */
+export function changesFrom(tpl: TemplateListing, base: TemplateListing | undefined, records: Records): Change[] | null {
+  if (!base) return null;
+  if (parentOf(tpl, records) === base) return tpl.internal?.changes ?? null;
+  const mine = lineOf(tpl, records);
+  const theirs = lineOf(base, records);
+  const shared = mine.find((a) => theirs.includes(a));
+  if (!shared) return null;
+  const since = (line: TemplateListing[]) => {
+    const net = new Map<string, Change>();
+    const steps = line.slice(0, line.indexOf(shared)).reverse();
+    for (const c of steps.flatMap((s) => (s.internal?.changes ?? []).flatMap(leavesOf))) {
+      net.set(c.path, { path: c.path, from: (net.get(c.path) ?? c).from, to: c.to });
+    }
+    return net;
+  };
+  const a = since(mine);
+  const b = since(theirs);
+  return [...new Set([...a.keys(), ...b.keys()])].sort().flatMap((path) => {
+    const origin = (a.get(path) ?? b.get(path))!.from;
+    const from = b.has(path) ? b.get(path)!.to : origin;
+    const to = a.has(path) ? a.get(path)!.to : origin;
+    return JSON.stringify(from) === JSON.stringify(to) ? [] : [{ path, from, to }];
+  });
 }
 
 // The blocks of a config `rules` carries.
 const LISTED = /^strategy\.(side|universe|ladder|symbols|exit|risk|entry\.(spike|market_gates))(\.|$)/;
 
-/** How many of a template's changes from its parent no checklist line can show. */
-export const unlisted = (tpl: TemplateListing) => (tpl.internal?.changes ?? []).filter((c) => !LISTED.test(c.path)).length;
+/** How many of a template's changes no checklist line can show. */
+export const unlisted = (changes: Change[] | null) => (changes ?? []).filter((c) => !LISTED.test(c.path)).length;
 
 export const changed = (list: { filters: Line[]; settings: Line[] }) =>
   [...list.filters, ...list.settings].filter((l) => l.unlike);
