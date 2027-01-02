@@ -11,7 +11,6 @@ import { Callback } from "./pages/Callback";
 import { ConfigDetail } from "./pages/ConfigDetail";
 import { Configs } from "./pages/Configs";
 import { Login } from "./pages/Login";
-import { Returns } from "./pages/Returns";
 import { Showcase } from "./pages/Showcase";
 import { ShowcaseBot } from "./pages/ShowcaseBot";
 import { Signup } from "./pages/Signup";
@@ -54,7 +53,7 @@ export function App() {
             <Route path="/bots" element={<Bots />} />
             <Route path="/bots/:id" element={<BotDetail />} />
           </Route>
-          <Route path="/returns" element={<Returns />} />
+          <Route path="/returns" element={<Navigate to="/bots" replace />} />
           <Route path="/bots/new" element={<AddBot />} />
           <Route path="/account" element={<Account />} />
           <Route path="/p/manage" element={<Showcase manage />} />

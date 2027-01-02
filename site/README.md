@@ -30,6 +30,9 @@ setting, as tokens at the top of `src/styles.css`; motion stops under
 Above every page of a signed-in reader stand the alerts nobody has confirmed (`components/AlertBar.tsx`), read again every
 minute. A failed read is retried without a word; after ten minutes of failures a small line says so.
 
+Right under a bot's curve stand the configs it ran, each by name below its own days; the line under them names each in full, the one under the pointer brighter. What each day made, with the best
+and the worst day, is in the returns tab (`pages/DailyPnl.tsx`). `/returns`, a page of its own once bookmarked, opens the bot list.
+
 A bot's page has every bot beside it to switch to (`BotRail` in
 `pages/BotFleet.tsx`): a column on the left, or below 1180px a strip above the
 page that scrolls sideways. The open tab and the chosen period go along from
@@ -68,7 +71,7 @@ site/
     i18n/               English + Simplified Chinese catalogs (see Languages below)
     pages/              Login, Signup, Callback, BotFleet (the bots Bots and BotDetail share, and the rail), Bots, BotDetail,
                         AddBot, CoinChart, Configs, ConfigDetail (+ ConfigChart, and TemplateFamily: the operator's tree of templates and a template's own record),
-                        Account, Returns, Showcase (+ ShowcaseManage), ShowcaseBot
+                        Account, Showcase (+ ShowcaseManage), ShowcaseBot
   templates/            strategy-template backtests (committed; see below)
   dist/                 build output (gitignored)
 ```
@@ -176,7 +179,7 @@ curves: concurrent requests to an idle API each wait out a cold start) and then 
 15 s, and `GET /accounts` every minute, once the list is there, for each bot's open positions and realized net PnL; `/bots/:id` shares that list for its rail, and polls its bot and a paper bot's
 `GET /bots/{id}/paper-account` as often. A real bot's trades (`GET /bots/{id}/live-fills`) are asked for every minute, though the collector reads the exchange only every five. A real bot's page takes its balance and positions from the same `GET /accounts`, every minute. The prices of open positions come to the browser from
 Bybit's public WebSocket stream, not from the API. A coin's candles are read by the browser from Bybit's public REST API every
-2 s (`data/useCandles.ts`), or every 10 s through `GET /market/klines` once the browser fails to reach it or the reader picks the server; the contract's market figures come the same way, as often (`data/useTicker.ts`, `GET /market/ticker`). A coin's turnover beyond Bybit is asked by the browser alone, every two minutes and without a key: spot from CoinGecko, whose terms want it named beside the figure, and futures as the sum of the exchanges in `data/wholeMarket.ts`, the large ones that answer a browser. Return curves (`/returns`, and the chart on `/bots/:id`) come
+2 s (`data/useCandles.ts`), or every 10 s through `GET /market/klines` once the browser fails to reach it or the reader picks the server; the contract's market figures come the same way, as often (`data/useTicker.ts`, `GET /market/ticker`). A coin's turnover beyond Bybit is asked by the browser alone, every two minutes and without a key: spot from CoinGecko, whose terms want it named beside the figure, and futures as the sum of the exchanges in `data/wholeMarket.ts`, the large ones that answer a browser. Return curves (the bot list and `/bots/:id`) come
 from `GET /api/v1/bots/{id}/returns` — a `BotReturnSeries` (`points[{ts, index,
 return_pct}]`, `config_switches[{ts, template_name}]`, `capital_resets[ts]`,
 `paid_in[{ts, usdt}]`, `earlier_accounts[{points}]` of a paper bot that was started over)

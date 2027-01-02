@@ -120,7 +120,12 @@ function fakeSeries(b: BotDetail): BotReturnSeries {
     current_return_pct: points[points.length - 1]!.return_pct,
     total_realized_usdt: cum,
     points,
-    config_switches: b.config ? [{ ts: b.config.updated_at, template_name: b.config.template_name }] : [],
+    config_switches: b.config
+      ? [
+          ...(b.bot_id === "b-spike-control" ? ["tpl-spikev10", "tpl-spikeflr"].map((template_name, i) => ({ ts: now() - 86400 * (50 - i * 22), template_name })) : []),
+          { ts: b.config.updated_at, template_name: b.config.template_name },
+        ]
+      : [],
     ...(b.paper ? {} : { paid_in: [{ ts: start, usdt: stake }] }),
     capital_resets: b.bot_id === "b-dollardigger" ? [points[Math.floor(points.length * 0.9)]!.ts] : [],
   };

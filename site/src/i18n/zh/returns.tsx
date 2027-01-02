@@ -1,12 +1,7 @@
 import { returns as en } from "../en/returns";
 
 export const returns: typeof en = {
-  title: "收益曲线",
-  lead: "你的机器人的收益率和已实现净利：实盘是所选期间赚的钱（含浮动盈亏）除以期初权益加期间转入，虚拟盘是时间加权。实盘有新成交后几分钟内更新，虚拟盘每天更新。不展示账户余额。",
-  noBots: "你还没有机器人。",
-  noData: "这个机器人还没有收益数据——它有交易后就会有。",
-  botLabel: "机器人",
-  loadingBots: "机器人",
+  lead: "实盘的收益率是所选期间赚的钱（含浮动盈亏）除以期初权益加期间转入，虚拟盘是时间加权。每天赚亏的金额只算当天已实现的。实盘有新成交后几分钟内更新，虚拟盘每天更新。",
   tile: {
     return: (range) => `${range}收益率`,
     returnSince: (day) => `${day}起累计收益率`,
@@ -26,17 +21,9 @@ export const returns: typeof en = {
     countedFrom: (day) => `${day} 起算`,
     total: "全部",
   },
-  windowPnl: (range) => `${range}净利`,
-  dayPnl: (day) => `${day}，当天净利`,
-  windowReturn: (range) => `${range}收益率`,
-  dayReturn: (day) => `${day}，当天收益率`,
-  cumulative: "累计收益率",
-  highest: (ret) => `最高 ${ret}`,
-  lowest: (ret) => `最低 ${ret}`,
-  legend: {
-    configSwitch: "切换配置",
-    periods: "这条是当时用的配置。天数是那个配置从开始用到换掉（当前的算到现在）一共跑了多少天，不随所选期间变。",
-  },
+  dailyPnl: "每天赚亏（已实现）",
+  dailyReturn: "每天收益率",
+  dayRead: (day, value) => `${day}：${value}`,
   chart: {
     aria: "收益曲线",
     upTo: (day: string) => `累计到${day}`,
@@ -44,7 +31,8 @@ export const returns: typeof en = {
     dayRealized: (money) => `当日已实现 ${money}，这天或前一天收盘的浮动盈亏没有记录`,
     dayRow: "当日",
     pnlRow: "当日净利",
-    periodTitle: (template, from, to) => `${template} · ${from} → ${to}`,
+    periodTitle: (template, from, to, days) =>
+      `${template} · ${from} → ${to ?? "现在"} · 跑了 ${days} 天`,
     axisDate: (month, day) => `${month}${day}日`,
     caption: (c) =>
       [

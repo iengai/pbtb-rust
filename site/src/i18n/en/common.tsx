@@ -4,7 +4,6 @@ export const common = {
   nav: {
     bots: "Bots",
     configs: "Configs",
-    returns: "Returns",
     showcase: "Showcase",
     account: "Account",
     signIn: "Sign in",

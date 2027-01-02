@@ -15,7 +15,7 @@ import {
   selectWindow,
 } from "../chart/returnCurve";
 import { useScrub } from "../chart/useReplay";
-import { monthlyReturns, periodUnder, signed } from "../chart/water";
+import { monthlyReturns, signed } from "../chart/water";
 import { External, Play, Restart, Stop, Trash } from "../components/icons";
 import { BackLink, Facts } from "../components/Sea";
 import {
@@ -39,7 +39,8 @@ import { useLang, useT } from "../i18n/locale";
 import { AccountDesk } from "./AccountDesk";
 import { BotRail, useFleet } from "./BotFleet";
 import { RuleList } from "./BotRules";
-import { useRecords } from "./TemplateFamily";
+import { DailyPnl } from "./DailyPnl";
+import { recordName, useRecords } from "./TemplateFamily";
 import { PaidInLead, useDrawnSeries } from "./OpenPnl";
 import { GoLiveDialog } from "./GoLive";
 import { FillSums, LiveFillsCard, PaperFillsCard } from "./PaperFills";
@@ -151,6 +152,14 @@ function BotPage({ id }: { id: string }) {
     ? templateTitle({ ...(record ?? config), name: config.template_name, label: record?.internal?.label }, lang)
     : null;
 
+  // The public catalogue lists neither the operator's own templates nor, to their bot's owner, one offered no longer.
+  const nameOf = (id: string) => {
+    const known = records.get(id);
+    if (known) return { label: recordName(known, lang), href: `/configs/${encodeURIComponent(id)}` };
+    if (id !== config?.template_name || !configTitle) return null;
+    return { label: configTitle, href: configPage ? `/configs/${encodeURIComponent(id)}` : null };
+  };
+
   const start = () =>
     action.run(async () => {
       const r = await api.startBot(id);
@@ -171,6 +180,8 @@ function BotPage({ id }: { id: string }) {
           k: t.bots.detail.maxDrawdownTile(label),
           v: ok ? signed(ok.stats.maxDrawdown) : "—",
         },
+        { k: t.returns.tile.peak, v: ok ? signed(ok.stats.peak) : "—" },
+        ...(ok?.stats.totalPnl != null ? [{ k: t.returns.tile.totalPnl, v: fmtMoney(ok.stats.totalPnl, ok.quote) }] : []),
         { k: t.bots.detail.leverage, v: config?.leverage != null ? `${config.leverage}x` : "—" },
         { k: t.bots.detail.configSwitches, v: series?.config_switches?.length ?? "—" },
       ]}
@@ -288,11 +299,6 @@ function BotPage({ id }: { id: string }) {
             ? t.bots.detail.taskObserved(relativeTime(d.observed_at, lang))
             : t.bots.detail.noTaskObserved,
         ].join(" · ")}
-        {ok?.caption && (
-          <div>
-            <ChartCaption caption={ok.caption} />
-          </div>
-        )}
       </div>
       <div className="drop">
         <button type="button" className="btn danger" onClick={() => setDialog("delete")}>
@@ -303,7 +309,6 @@ function BotPage({ id }: { id: string }) {
       </div>
     </section>
   );
-  const strip = ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} now={ranUntil} />;
 
   return (
     <>
@@ -334,6 +339,7 @@ function BotPage({ id }: { id: string }) {
           }
         />
       )}
+      {ok && <ConfigStrip win={ok} at={scrub.at} now={ranUntil} named={nameOf} />}
       <div className="wrap">
         <ErrorBanner error={bot.error} onRetry={bot.reload} />
         <ErrorBanner
@@ -384,8 +390,17 @@ function BotPage({ id }: { id: string }) {
                 returns: (
                   <>
                     {performance}
-                    {strip}
+                    {ok && head && <DailyPnl win={ok} name={head.name} />}
                     {drawn && <Months series={drawn} />}
+                    <div className="note">
+                      {t.returns.lead}
+                      {ok?.caption && (
+                        <>
+                          <br />
+                          <ChartCaption caption={ok.caption} />
+                        </>
+                      )}
+                    </div>
                   </>
                 ),
                 config: (
