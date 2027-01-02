@@ -415,7 +415,6 @@ h2 a { color: inherit; }
 .rule-list li { gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
 .rule-list .hint { margin-top: 12px; }
 .record .field, .record form { margin-bottom: 18px; }
-.record .rule-list { margin-bottom: 18px; }
 .family .tags, .record .tags { display: flex; flex-wrap: wrap; gap: 6px 8px; }
 .family .tag, .record .tag { white-space: normal; }
 .record .family + h2 { margin-top: 32px; }

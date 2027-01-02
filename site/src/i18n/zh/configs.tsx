@@ -105,7 +105,7 @@ export const configs: typeof en = {
     apart: (n) => `自研引擎的 ${n} 份配置按母模板分类，在这里看`,
     lead: "一个策略一类，一份母模板。全部条件只写在母模板上，分出去的每一份只写它和来源不一样的地方。",
     size: (n, running) => (n > 0 ? `1 个母模板，${running} 个变体在跑` : "1 个母模板，还没有变体"),
-    idle: (n) => `没有机器人在用的（${n} 类）`,
+    idle: (n) => `没有盘在跑的（${n} 类）`,
     none: "还没有自研引擎的模板。",
     against: (name) => `相对于 ${name}`,
     origin: (from) => `改自 ${from}`,
