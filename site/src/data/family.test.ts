@@ -93,6 +93,7 @@ test("templates of one strategy take one place, whatever account they are for", 
     ["as-old", "m", rise(2, 1)],
     ["c", "old", rise(1, 5)],
   ]);
+  for (const t of records.values()) t.engine = "pbtb1";
   const mother = records.get("m")!;
   const groups = groupsOf(familyOf(mother, records), mother, records);
   const names = groups.map((g) => membersOf(g).map((m) => m.name));
@@ -104,6 +105,17 @@ test("templates of one strategy take one place, whatever account they are for", 
     ["b", "m", []],
     ["as-old", "m", ["c"]],
   ]);
+});
+
+test("a passivbot template that trades otherwise stays on its own, wherever its config says so", () => {
+  const records = chain([
+    ["m", null, null],
+    ["a", "m", [{ path: "bot.long.risk.n_positions", from: 1, to: 2 }]],
+    ["b", "m", [{ path: "live.leverage", from: 1, to: 2 }]],
+  ]);
+  for (const t of records.values()) t.engine = "v9";
+  const mother = records.get("m")!;
+  expect(groupsOf(familyOf(mother, records), mother, records).map((g) => g.same.length)).toEqual([0, 0, 0]);
 });
 
 test("a family whose main line is not in the catalogue is held against its first template", () => {

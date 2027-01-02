@@ -1,4 +1,5 @@
 import type { BotOverview, TemplateListing, TemplateRecord } from "../api/types";
+import { isPbtbEngine } from "./runtime";
 import { type Line, type Rule, checklist, rulesOf } from "./rules";
 
 /** The operator's catalogue by template id: the rows that carry the operator's own record (`internal`). */
@@ -80,27 +81,28 @@ export const headOf = (family: Node[]) => family.find((n) => n.main)?.tpl ?? (fa
 export const motherOf = (tpl: TemplateListing, records: Records) => headOf(familyOf(tpl, records));
 
 /** A template and the others of its family that trade the same strategy: one place on the branch diagram. */
-export type Group = Node & { same: TemplateListing[] };
+export type Group = Node & { same: Node[] };
 
-// What a strategy is. The other blocks say how one account runs it: leverage, leave to trade real money, paper fills.
-const STRATEGY = /^strategy(\.|$)/;
+// The blocks of a self-built engine's config that say how one account runs a strategy: leverage, leave to trade real
+// money, a paper bot's start. Passivbot keeps trading settings in its `live` block, so all of its config counts.
+const ACCOUNT = /^(live|paper)(\.|$)/;
 
 /** What sets a template's strategy apart from that of `base`; empty where the two trade the same. */
 export const strategyChanges = (tpl: TemplateListing, base: TemplateListing, records: Records) =>
-  changesFrom(tpl, base, records)?.filter((c) => STRATEGY.test(c.path)) ?? null;
+  changesFrom(tpl, base, records)?.filter((c) => !(isPbtbEngine(tpl.engine) && ACCOUNT.test(c.path))) ?? null;
 
 /** A family with the templates of one strategy put together, its parent `mother` first. */
 export function groupsOf(family: Node[], mother: TemplateListing, records: Records): Group[] {
   const groups: Group[] = [];
   for (const node of [...family].sort((a, b) => Number(b.tpl === mother) - Number(a.tpl === mother))) {
     const twin = groups.find((g) => strategyChanges(node.tpl, g.tpl, records)?.length === 0);
-    if (twin) twin.same.push(node.tpl);
+    if (twin) twin.same.push(node);
     else groups.push({ ...node, same: [] });
   }
   return groups;
 }
 
-export const membersOf = (group: Group) => [group.tpl, ...group.same];
+export const membersOf = (group: Group) => [group.tpl, ...group.same.map((n) => n.tpl)];
 
 /** `source` is the template a branch is read against, `branches` those drawn off it. */
 export type Branch = { group: Group; source: TemplateListing; branches: Branch[] };
