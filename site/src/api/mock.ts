@@ -333,6 +333,11 @@ templates.push(
     { path: spikePath("a_new_rule"), to: 0.5 },
     { path: spikePath("min_change_24h"), from: -0.5 },
   ], { parent_moved: true }),
+  // Two steps that end where the main line is.
+  spikeTemplate("tpl-spikebar", "去掉防逼空", on("tpl-spikev20", "variant"), spikeRules({}), [{ path: spikePath("squeeze_guard"), from: guard }]),
+  spikeTemplate("tpl-spikebak", "防逼空加回来", on("tpl-spikebar", "variant"), spikeRules({ squeeze_guard: guard }), [
+    { path: spikePath("squeeze_guard"), to: guard },
+  ]),
 );
 
 // A backtest only the API serves: a grid that averages down and once nearly loses it all.

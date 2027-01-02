@@ -1,4 +1,4 @@
-import type { BotOverview, ConfigDescription, Fork } from "../api/types";
+import type { BotOverview, ConfigDescription } from "../api/types";
 import { Check } from "../components/icons";
 import { type Records, baseOf, changed } from "../data/family";
 import { type Line, type Rule, checklist, peersOf, rulesOf, stageOf } from "../data/rules";
@@ -42,20 +42,19 @@ function Stage({ of }: { of: ReturnType<typeof stageOf> }) {
   return of && <span className={`stage ${of}`}>{t.stage[of]}</span>;
 }
 
-// The sentence a family is read for: what this bot changes from the template its own was made from.
-function Against({ of, records }: { of: NonNullable<ReturnType<typeof useChecklist>>; records: Records }) {
+// The sentence a family is read for: what this bot changes from the parent of its template's family.
+function Against({ of, bot, records }: { of: NonNullable<ReturnType<typeof useChecklist>>; bot: Of; records: Records }) {
   const t = useT().bots.rules;
   const { lang } = useLang();
   const text = useLineText();
   const { base, template, edited } = of;
   if (!base && !edited) return null;
   const lines = base ? changed(of) : [];
-  const fork = base?.parent ? template?.internal?.fork?.kind : undefined;
   const lead = () => {
-    if (!base || !fork) return t.isParent;
+    if (!base || base.own.tpl === base.tpl) return t.isParent;
     const parent = recordName(base.tpl, lang);
-    if (lines.length === 0) return t.sameAsParent(parent);
-    return fork === "next" ? t.fromLast(parent) : t.fromParent(parent);
+    if (lines.length === 0) return bot.config?.fingerprint === base.tpl.internal?.fingerprint ? t.identical(parent) : t.sameAsParent(parent);
+    return base.own.main ? t.fromLast(parent) : t.fromParent(parent);
   };
   return (
     <div className="set">
@@ -65,31 +64,31 @@ function Against({ of, records }: { of: NonNullable<ReturnType<typeof useCheckli
           {text.change(l)}
         </span>
       ))}
-      {fork === "variant" && lines.length !== 1 && <span className="tag">{t.apart(lines.length)}</span>}
+      {base && !base.own.main && lines.length > 1 && <span className="tag">{t.apart(lines.length)}</span>}
       {edited && <span className="tag">{t.edited}</span>}
       {template && <MarkTags tpl={template} records={records} />}
     </div>
   );
 }
 
-// What sets a line apart from the base's: on an experiment, the variable it controls.
-function useDiffText(fork: Fork["kind"] | undefined) {
+// What sets a line apart from the base's: on an experiment (`variable`), the variable it controls.
+function useDiffText(variable: boolean | undefined) {
   const t = useT().bots.rules;
   const text = useLineText();
   return (l: Line): string | null => {
     if (!l.unlike) return null;
     if (l.before === undefined) return t.unlike;
     const what = !l.before ? t.added : l.rule ? t.wasOther(text.words(l.before)) : t.removed(text.words(l.before));
-    return fork === "variant" ? t.variable(what) : what;
+    return variable ? t.variable(what) : what;
   };
 }
 
 // A template's checklist in the tree: every line in the same place on each template of a family, ticked where the template
-// uses it. Without a fork the template is the one the others are held against, and nothing on it is marked.
-export function TemplateTicks({ list, fork, stage }: { list: ReturnType<typeof checklist>; fork?: Fork["kind"]; stage: (l: Line) => ReturnType<typeof stageOf> }) {
+// uses it.
+export function TemplateTicks({ list, variable, stage }: { list: ReturnType<typeof checklist>; variable: boolean; stage: (l: Line) => ReturnType<typeof stageOf> }) {
   const t = useT().bots.rules;
   const text = useLineText();
-  const diff = useDiffText(fork);
+  const diff = useDiffText(variable);
   const grid = (title: string, lines: Line[], staged: boolean) => (
     <>
       <div className="hint">{title}</div>
@@ -120,24 +119,24 @@ export function RuleList(props: Props) {
   const t = useT().bots.rules;
   const of = useChecklist(props);
   if (!of) return null;
-  const fork = of.template?.internal?.fork?.kind;
+  const variable = of.base != null && !of.base.own.main;
   return (
     <div className="rule-list">
-      <Against of={of} records={props.records} />
-      <Lines title={t.filters(of.name)} lines={of.filters} stage={of.stage} fork={fork} />
+      <Against of={of} bot={props.bot} records={props.records} />
+      <Lines title={t.filters(of.name)} lines={of.filters} stage={of.stage} variable={variable} />
       <div className="hint">{t.stages}</div>
-      <Lines title={t.settings} lines={of.settings} fork={fork} />
+      <Lines title={t.settings} lines={of.settings} variable={variable} />
       {/* Without the other bots at hand there is nothing to say about them. */}
       {!of.base && props.all && <div className="hint">{of.peers.length > 0 ? t.against(of.peers.map((p) => p.name)) : t.noPeers}</div>}
     </div>
   );
 }
 
-type LinesProps = { title: string; lines: Line[]; fork?: Fork["kind"]; stage?: (l: Line) => ReturnType<typeof stageOf> };
+type LinesProps = { title: string; lines: Line[]; variable?: boolean; stage?: (l: Line) => ReturnType<typeof stageOf> };
 
-export function Lines({ title, lines, fork, stage }: LinesProps) {
+export function Lines({ title, lines, variable, stage }: LinesProps) {
   const text = useLineText();
-  const diff = useDiffText(fork);
+  const diff = useDiffText(variable);
   return (
     <>
       <h3>{title}</h3>
@@ -225,6 +224,11 @@ export function useLineText() {
     change: (l: Line) => {
       if (!l.before) return t.plus(full(l));
       return l.rule ? t.instead(full(l), words(l.before)) : t.minus(words(l.before));
+    },
+    // One step between two templates, neither of which need be the family's parent.
+    step: (l: Line) => {
+      if (!l.before) return t.plus(full(l));
+      return l.rule ? t.stepped(full(l), words(l.before)) : t.minus(words(l.before));
     },
     // The same whether or not the bot uses it, so that a reader finds the line on every bot.
     name,
