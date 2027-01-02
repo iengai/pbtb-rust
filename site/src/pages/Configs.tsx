@@ -31,7 +31,7 @@ import {
   type TemplateSummary,
 } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
-import { isPbtbEngine } from "../data/runtime";
+import { SELF_BUILT, isPbtbEngine } from "../data/runtime";
 import { recordsOf } from "../data/family";
 import { ApplyDialog, AudienceDialog } from "./TemplateDialogs";
 import { FamilyTree } from "./TemplateFamily";
@@ -42,9 +42,6 @@ import { SORTS, SORT_KEYS, type SortKey, fmtGain, fmtMetric, sortTemplates, trad
 // engine's templates are in neither on the operator's page: its option of the
 // engine filter shows them by their parent.
 type Catalogue = "published" | "retired";
-// The engine filter's value for the self-built engine, whatever its line; in the address, so that a template's page
-// leads back to it.
-const SELF_BUILT = "pbtb";
 const POSITION_CLASSES = ["single", "multi"] as const;
 
 // Whether a template passes the exchange and engine-line filters ("all" passes everything).
@@ -232,7 +229,7 @@ export function Configs() {
     (operator ? !live.loading : !overlay.loading) &&
     (operator || !showcase.loading || showcaseLate);
 
-  // Of every engine the filter names, the one whose templates this list leaves out.
+  // How many templates the list leaves out: the self-built engine's, which its own option of the filter shows.
   const selfBuilt = [...records.values()].filter((tpl) => isPbtbEngine(tpl.engine)).length;
   const selected = shown.find((tpl) => tpl.name === picked) ?? shown[0] ?? null;
   const count = shown.length + pendingShown.length;

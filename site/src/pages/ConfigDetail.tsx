@@ -18,7 +18,7 @@ import { fmtCap } from "../chart/showcase";
 import { useNarrow } from "../chart/useWidth";
 import { BackLink, Facts, Sea } from "../components/Sea";
 import { exchangeLabel } from "../data/exchange";
-import { isPbtbEngine } from "../data/runtime";
+import { SELF_BUILT, isPbtbEngine } from "../data/runtime";
 import { type OverlayTemplate, engineLine, isRetired, staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { ConfigChart } from "./ConfigChart";
@@ -105,7 +105,7 @@ export function ConfigDetail() {
   const named = { ...(shown ?? { name }), label: liveEntry?.internal?.label };
   const title = (badges: ReactNode) => (
     <div className="title">
-      <BackLink to={inHouse ? "/configs?engine=pbtb" : "/configs"} label={t.configs.detail.back} />
+      <BackLink to={inHouse ? `/configs?engine=${SELF_BUILT}` : "/configs"} label={t.configs.detail.back} />
       <div>
         <h1>{templateTitle(named, lang)}</h1>
         <PublicTitle tpl={named} />
