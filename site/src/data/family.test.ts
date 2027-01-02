@@ -63,6 +63,12 @@ test("every template of a family is held against its latest main version", () =>
   expect(marksOf(all.get("lost")!, all)).toEqual(["parentArchived"]);
 });
 
+test("a family whose main line is not in the catalogue is held against its first template", () => {
+  const records = recordsOf([tpl("c", ["gone", "variant"]), tpl("d", ["c", "variant"], { max_oi_rise_240m: 1 })]);
+  expect(motherOf(records.get("d")!, records)?.name).toBe("c");
+  expect(baseOf(config("d"), records)?.tpl.name).toBe("c");
+});
+
 test("changes are netted over the steps between two templates", () => {
   const guard = "strategy.entry.spike.squeeze_guard";
   const from = (name: string, parent: string | null, kind: Fork["kind"], changes: TemplateRecord["changes"]) =>
