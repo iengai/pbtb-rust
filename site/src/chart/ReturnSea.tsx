@@ -142,12 +142,15 @@ export function ConfigStrip({
   win,
   at,
   now,
+  going,
   named,
 }: {
   win: Extract<ChartWindow, { kind: "ok" }>;
   /** Where the pointer reads the curve. */
   at: number | null;
   now: number | null;
+  /** The current config is still running, so its run reads up to now and not to a date. */
+  going: boolean;
   named?: (id: string) => ReturnType<Named> | null;
 }) {
   const t = useT();
@@ -161,9 +164,7 @@ export function ConfigStrip({
     const until = p.run.until ?? now;
     const days = runDays(p.run, now);
     if (until == null || days == null) return `${label} · ${fmtDate(p.run.since)}`;
-    // A stopped bot's run ends on the day it was last seen, a going one's today.
-    const going = p.run.until == null && Date.now() / 1000 - until < 86400;
-    return t.returns.chart.periodTitle(label, fmtDate(p.run.since), going ? null : fmtDate(until), days);
+    return t.returns.chart.periodTitle(label, fmtDate(p.run.since), going && p.run.until == null ? null : fmtDate(until), days);
   };
   return (
     <div className="ran">

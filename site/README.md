@@ -31,7 +31,7 @@ Above every page of a signed-in reader stand the alerts nobody has confirmed (`c
 minute. A failed read is retried without a word; after ten minutes of failures a small line says so.
 
 Right under a bot's curve stand the configs it ran, each by name below its own days; the line under them names each in full, the one under the pointer brighter. What each day made, with the best
-and the worst day, is in the returns tab (`pages/DailyPnl.tsx`). `/returns`, a page of its own once bookmarked, opens the bot list.
+and the worst day, is in the returns tab (`pages/DailyPnl.tsx`). `/returns` redirects to the bot list.
 
 A bot's page has every bot beside it to switch to (`BotRail` in
 `pages/BotFleet.tsx`): a column on the left, or below 1180px a strip above the

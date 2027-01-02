@@ -1,4 +1,4 @@
-// Every word the return chart and the daily results show: captions,
+// Every word the return chart and the returns tab show: captions, figures' names,
 // empty states, the pointed day's figures and axis dates.
 export const returns = {
   lead: "A real bot's return is what it made in the chosen range, open positions included, over its equity at the start and what was paid in since; a paper bot's is time-weighted. A day's money is what was realized that day. Updated within minutes of a real bot's trades and daily for a paper bot.",

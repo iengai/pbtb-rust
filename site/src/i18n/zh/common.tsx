@@ -17,7 +17,6 @@ export const common: typeof en = {
   },
   sea: {
     surface: "水面 0%",
-    surfaceZero: "水面 0",
     period: "时间范围",
     days: (n) => `${n} 天`,
     lastDays: (n) => `近 ${n} 天`,

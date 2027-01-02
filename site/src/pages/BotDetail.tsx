@@ -152,7 +152,7 @@ function BotPage({ id }: { id: string }) {
     ? templateTitle({ ...(record ?? config), name: config.template_name, label: record?.internal?.label }, lang)
     : null;
 
-  // The public catalogue lists neither the operator's own templates nor, to their bot's owner, one offered no longer.
+  // The public catalogue leaves out the operator's own and retired templates, so a name comes from the record or the bot's own config first.
   const nameOf = (id: string) => {
     const known = records.get(id);
     if (known) return { label: recordName(known, lang), href: `/configs/${encodeURIComponent(id)}` };
@@ -339,7 +339,7 @@ function BotPage({ id }: { id: string }) {
           }
         />
       )}
-      {ok && <ConfigStrip win={ok} at={scrub.at} now={ranUntil} named={nameOf} />}
+      {ok && <ConfigStrip win={ok} at={scrub.at} now={ranUntil} going={status !== "off" && status !== "alarm"} named={nameOf} />}
       <div className="wrap">
         <ErrorBanner error={bot.error} onRetry={bot.reload} />
         <ErrorBanner

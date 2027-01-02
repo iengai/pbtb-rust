@@ -57,7 +57,7 @@ export function ShowcaseBot() {
           </div>
         }
       />
-      {ok && <ConfigStrip win={ok} at={scrub.at} now={data.generated_at} />}
+      {ok && <ConfigStrip win={ok} at={scrub.at} now={data.generated_at} going={Date.now() / 1000 - data.generated_at < 86400} />}
       <div className="wrap">
         <ErrorBanner error={error} onRetry={reload} />
         <div className="facts-row">
