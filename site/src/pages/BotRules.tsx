@@ -1,6 +1,6 @@
 import type { BotOverview, ConfigDescription } from "../api/types";
 import { Check } from "../components/icons";
-import { type Records, baseOf, changed } from "../data/family";
+import { type Records, baseOf, changed, changesFrom, unlisted } from "../data/family";
 import { type Line, type Rule, checklist, peersOf, rulesOf, stageOf } from "../data/rules";
 import { statusOf } from "../data/status";
 import { useLang, useT } from "../i18n/locale";
@@ -45,11 +45,12 @@ function Stage({ of }: { of: ReturnType<typeof stageOf> }) {
 // The sentence a family is read for: what this bot changes from the parent of its template's family.
 function Against({ of, bot, records }: { of: NonNullable<ReturnType<typeof useChecklist>>; bot: Of; records: Records }) {
   const t = useT().bots.rules;
+  const f = useT().configs.family;
   const { lang } = useLang();
-  const text = useLineText();
   const { base, template, edited } = of;
   if (!base && !edited) return null;
   const lines = base ? changed(of) : [];
+  const more = base && template ? unlisted(changesFrom(template, base.tpl, records)) : 0;
   const lead = () => {
     if (!base || base.own.tpl === base.tpl) return t.isParent;
     const parent = recordName(base.tpl, lang);
@@ -59,14 +60,11 @@ function Against({ of, bot, records }: { of: NonNullable<ReturnType<typeof useCh
   return (
     <div className="set">
       {base && <span className="muted">{lead()}</span>}
-      {lines.map((l) => (
-        <span key={l.key} className="tag solid on">
-          {text.change(l)}
-        </span>
-      ))}
       {base && !base.own.main && lines.length > 1 && <span className="tag">{t.apart(lines.length)}</span>}
       {edited && <span className="tag">{t.edited}</span>}
-      {template && <MarkTags tpl={template} records={records} />}
+      {more > 0 && <span className="tag">{f.outside(more)}</span>}
+      {template && <MarkTags tpl={template} />}
+      <DiffLines lines={lines} />
     </div>
   );
 }
@@ -83,33 +81,48 @@ function useDiffText(variable: boolean | undefined) {
   };
 }
 
-// A template's checklist in the tree: every line in the same place on each template of a family, ticked where the template
-// uses it.
-export function TemplateTicks({ list, variable, stage }: { list: ReturnType<typeof checklist>; variable: boolean; stage: (l: Line) => ReturnType<typeof stageOf> }) {
+/** What was done to a line of the base: put in, taken out, or set to another figure. */
+export function DiffLines({ lines }: { lines: Line[] }) {
   const t = useT().bots.rules;
   const text = useLineText();
-  const diff = useDiffText(variable);
-  const grid = (title: string, lines: Line[], staged: boolean) => (
+  return lines.map((l) => {
+    const kind = !l.before ? "added" : l.rule ? "changed" : "removed";
+    return (
+      <div key={l.key} className={`diff-line ${kind}`}>
+        <i>{t.sign[kind]}</i>
+        <span>
+          <strong>{text.name(l)}</strong> {l.before && <s>{text.detail({ ...l, rule: l.before })}</s>} {kind === "changed" && "→"}{" "}
+          {l.rule && text.detail(l)}
+        </span>
+      </div>
+    );
+  });
+}
+
+/** Every line a template uses, its name and what it says. */
+export function Conditions({ rules }: { rules: NonNullable<ConfigDescription["rules"]> }) {
+  const t = useT().bots.rules;
+  const text = useLineText();
+  const { filters, settings } = checklist(rulesOf(rules), []);
+  const group = (title: string, lines: Line[]) => (
     <>
-      <div className="hint">{title}</div>
-      <ul className="ticks">
-        {lines.map((l) => (
-          <li key={l.key} className={lineClass(l)} title={text.full(l)}>
-            <Tick on={l.rule != null} />
-            <span>
-              {text.name(l)} {staged && <Stage of={stage(l)} />}
-              {l.rule && <small>{staged ? text.figures(l.rule) : text.detail(l)}</small>}
-              {l.unlike && <small className="diff">{diff(l)}</small>}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <h3>{title}</h3>
+      <dl>
+        {lines
+          .filter((l) => l.rule)
+          .map((l) => (
+            <div key={l.key}>
+              <dt>{text.name(l)}</dt>
+              <dd>{text.detail(l) || t.yes}</dd>
+            </div>
+          ))}
+      </dl>
     </>
   );
   return (
-    <div className="rules">
-      {grid(t.filterLines, list.filters, true)}
-      {grid(t.settings, list.settings, false)}
+    <div className="conditions">
+      {group(t.filters(t.strategy[rules.side]), filters)}
+      {group(t.settings, settings)}
     </div>
   );
 }
@@ -134,7 +147,7 @@ export function RuleList(props: Props) {
 
 type LinesProps = { title: string; lines: Line[]; variable?: boolean; stage?: (l: Line) => ReturnType<typeof stageOf> };
 
-export function Lines({ title, lines, variable, stage }: LinesProps) {
+function Lines({ title, lines, variable, stage }: LinesProps) {
   const text = useLineText();
   const diff = useDiffText(variable);
   return (
@@ -191,49 +204,10 @@ export function useLineText() {
         return t.text[r.id](r.value);
     }
   };
-  // What follows a filter's name in the tree of templates; null where the name says it all.
-  const figures = (r: Rule): string | null => {
-    switch (r.id) {
-      case "change24h":
-      case "belowAth":
-      case "turnover":
-      case "oiRise4h":
-      case "cooldown":
-        return t.figures[r.id](r.value);
-      case "onlyCoins":
-      case "notCoins":
-        return t.figures.coins(r.value);
-      case "runup":
-        return t.figures.runup(r.value);
-      case "circulating":
-        return t.figures.circulating(r.value);
-      case "squeeze":
-        return t.figures.squeeze(r.value);
-      case "release":
-        return t.figures.release(r.value);
-      case "other":
-        return valueOf(r.value);
-      default:
-        return null;
-    }
-  };
-  const full = (l: Line) => (l.rule ? words(l.rule) : t.without(name(l)));
   return {
     words,
-    // A line that differs from its base, as what was done to the base.
-    change: (l: Line) => {
-      if (!l.before) return t.plus(full(l));
-      return l.rule ? t.instead(full(l), words(l.before)) : t.minus(words(l.before));
-    },
-    // One step between two templates, neither of which need be the family's parent.
-    step: (l: Line) => {
-      if (!l.before) return t.plus(full(l));
-      return l.rule ? t.stepped(full(l), words(l.before)) : t.minus(words(l.before));
-    },
     // The same whether or not the bot uses it, so that a reader finds the line on every bot.
     name,
-    figures,
-    full,
     // What the line says after its name; words that open with the name do not repeat it.
     detail: (l: Line) => {
       if (!l.rule) return t.unused;

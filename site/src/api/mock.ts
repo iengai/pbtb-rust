@@ -258,6 +258,7 @@ let bots: BotDetail[] = [
   spikeBot("spike-control", true, "tpl-spikev20", { squeeze_guard: guard }),
   spikeBot("spike-release", true, "tpl-spikerel", { squeeze_guard: { ...guard, release: { min_funding: -0.0005, max_wait_hours: 48 } } }),
   spikeBot("spike-floor", true, "tpl-spikeflr", { squeeze_guard: guard, min_turnover_14d: 1_000_000 }),
+  spikeBot("spike-floor-oi", true, "tpl-spikefo0", { squeeze_guard: guard, min_turnover_14d: 1_000_000, max_oi_rise_240m: 1 }),
   spikeBot("spike-oi", true, "tpl-spikeoi0", { squeeze_guard: guard, max_oi_rise_240m: 1 }),
   spikeBot("spike-new-rule", true, "tpl-spikenew", { squeeze_guard: guard, a_new_rule: 0.5, min_change_24h: null }),
   spikeBot("spike-plain", true, "tpl-spikev10", {}, 0.1),
@@ -325,6 +326,9 @@ templates.push(
   ]),
   spikeTemplate("tpl-spikeflr", "成交额门槛版", on("tpl-spikev20", "variant"), spikeRules({ squeeze_guard: guard, min_turnover_14d: 1_000_000 }), [
     { path: spikePath("min_turnover_14d"), to: 1_000_000 },
+  ]),
+  spikeTemplate("tpl-spikefo0", "成交额门槛版＋持仓量", on("tpl-spikeflr", "variant"), spikeRules({ squeeze_guard: guard, min_turnover_14d: 1_000_000, max_oi_rise_240m: 1 }), [
+    { path: spikePath("max_oi_rise_240m"), to: 1 },
   ]),
   spikeTemplate("tpl-spikeoi0", "持仓量版", on("tpl-spikev20", "variant"), spikeRules({ squeeze_guard: guard, max_oi_rise_240m: 1 }), [
     { path: spikePath("max_oi_rise_240m"), to: 1 },

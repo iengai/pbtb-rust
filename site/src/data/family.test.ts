@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Fork, SpikeRules, TemplateListing, TemplateRecord } from "../api/types";
-import { baseOf, changed, changedLines, changesFrom, familiesOf, familyOf, marksOf, motherOf, recordsOf, unlisted } from "./family";
+import { baseOf, branchesOf, changed, changedLines, changesFrom, familiesOf, familyOf, marksOf, motherOf, recordsOf, unlisted } from "./family";
 import { checklist, rulesOf } from "./rules";
 
 const rules = (spike: Record<string, unknown> = {}): SpikeRules => ({
@@ -30,14 +30,9 @@ const all = recordsOf([
 
 test("a family reads from the last version of its main line to the first, experiments under the version they were made from", () => {
   const { trees, alone } = familiesOf(all);
-  expect(trees.map((nodes) => nodes.map((n) => [n.tpl.name, n.depth, n.no]))).toEqual([
-    [["lost", 0, 1]],
-    [
-      ["v2", 0, 0],
-      ["x2", 1, 1],
-      ["v1", 0, 0],
-      ["x1", 1, 2],
-    ],
+  expect(trees.map((nodes) => nodes.map((n) => n.tpl.name))).toEqual([
+    ["lost"],
+    ["v2", "x2", "v1", "x1"],
   ]);
   expect(trees[1]!.filter((n) => n.old).map((n) => n.tpl.name)).toEqual(["v1"]);
   expect(alone.map((a) => a.name)).toEqual(["single"]);
@@ -58,9 +53,29 @@ test("every template of a family is held against its latest main version", () =>
   // Made from the version before: what the main line took in since counts too.
   expect(lines("x1")).toEqual([["turnover", true], ["copyOnly", false]]);
   expect(lines("lost")).toBeUndefined();
-  expect(marksOf(all.get("x1")!, all)).toEqual(["behind"]);
-  expect(marksOf(all.get("x2")!, all)).toEqual([]);
-  expect(marksOf(all.get("lost")!, all)).toEqual(["parentArchived"]);
+  expect(marksOf(all.get("x2")!)).toEqual([]);
+  expect(marksOf(all.get("lost")!)).toEqual(["parentArchived"]);
+});
+
+test("a branch is read against its source, or against the parent where the source is out of sight", () => {
+  const records = recordsOf([
+    tpl("m"),
+    tpl("a", ["m", "variant"]),
+    tpl("b", ["a", "variant"]),
+    tpl("hidden", ["m", "variant"]),
+    tpl("c", ["hidden", "variant"]),
+  ]);
+  const mother = records.get("m")!;
+  const nodes = familyOf(mother, records);
+  const of = (...names: string[]) => nodes.filter((n) => names.includes(n.tpl.name));
+  const shape = (list: ReturnType<typeof branchesOf>): unknown[] => list.map((b) => [b.node.tpl.name, b.source.name, shape(b.branches)]);
+  const shown = of("a", "b", "c");
+  expect(shape(branchesOf(shown, of("m", "a", "b", "c"), mother, records))).toEqual([
+    ["a", "m", [["b", "a", []]]],
+    ["c", "m", []],
+  ]);
+  // Another list of the page may hold the source.
+  expect(shape(branchesOf(of("b"), nodes, mother, records))).toEqual([["b", "a", []]]);
 });
 
 test("a family whose main line is not in the catalogue is held against its first template", () => {
