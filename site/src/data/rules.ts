@@ -145,7 +145,7 @@ export function rulesOf(config: SpikeRules): Rule[] {
   return out;
 }
 
-// What can keep a jump from being opened, in the order every bot's list has them, in use or not.
+// What can keep a jump from being opened, in the order every list has them, in use or not.
 const FILTERS = [
   ...["change24h", "belowAth", "runup", "circulating", "turnover", "copyOnly", "cryptoOnly"],
   ...["onlyCoins", "notCoins", "squeeze", "release", "oiRise4h", "cooldown"],

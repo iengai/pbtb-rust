@@ -38,7 +38,7 @@ import { SORTS, SORT_KEYS, type SortKey, fmtGain, fmtMetric, sortTemplates, trad
 // The two classes of the catalogue: published (offered to everyone) and
 // retired (`audience: operator`, the operator's account alone).
 type Catalogue = "published" | "retired";
-// The operator's third tab is no catalogue: every template by its parent.
+// The operator's third tab is no catalogue: the self-built engine's templates by their parent.
 type Tab = Catalogue | "family";
 const POSITION_CLASSES = ["single", "multi"] as const;
 

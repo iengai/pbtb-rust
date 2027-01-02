@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Fork, SpikeRules, TemplateListing, TemplateRecord } from "../api/types";
-import { baseOf, changed, changedLines, familiesOf, marksOf, recordsOf, unlisted } from "./family";
+import { baseOf, changed, changedLines, familiesOf, familyOf, marksOf, recordsOf, unlisted } from "./family";
 import { checklist, rulesOf } from "./rules";
 
 const rules = (spike: Record<string, unknown> = {}): SpikeRules => ({
@@ -30,16 +30,18 @@ const all = recordsOf([
 
 test("a family reads down its main line, experiments under the version they were made from", () => {
   const { trees, alone } = familiesOf(all);
-  expect(trees.map((nodes) => nodes.map((n) => [n.tpl.name, n.depth, n.main]))).toEqual([
-    [["lost", 0, false]],
+  expect(trees.map((nodes) => nodes.map((n) => [n.tpl.name, n.depth, n.no]))).toEqual([
+    [["lost", 0, 1]],
     [
-      ["v1", 0, true],
-      ["x1", 1, false],
-      ["v2", 0, true],
-      ["x2", 1, false],
+      ["v1", 0, 0],
+      ["x1", 1, 1],
+      ["v2", 0, 0],
+      ["x2", 1, 2],
     ],
   ]);
   expect(alone.map((a) => a.name)).toEqual(["single"]);
+  expect(familyOf(all.get("x2")!, all).map((n) => n.tpl.name)).toEqual(["v1", "x1", "v2", "x2"]);
+  expect(familyOf(all.get("single")!, all).map((n) => n.tpl.name)).toEqual(["single"]);
 });
 
 test("templates that name each other as parent are still listed", () => {

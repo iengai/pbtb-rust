@@ -17,7 +17,13 @@ const nextOf = (name: string, records: Records) =>
   childrenOf(name, records).find((tpl) => tpl.internal?.fork?.kind === "next");
 
 /** A template as the tree draws it: `main` is one on a main line, `depth` how many experiments deep it stands. */
-export type Node = { tpl: TemplateListing; depth: number; main: boolean };
+export type Node = {
+  tpl: TemplateListing;
+  depth: number;
+  main: boolean;
+  /** An experiment's place in its family, from 1 in the order of the page; 0 on a main line. */
+  no: number;
+};
 
 /**
  * The templates as trees: a main line from its first version to its last, under each version the experiments made from
@@ -29,17 +35,22 @@ export function familiesOf(records: Records): { trees: Node[][]; alone: Template
     if (drawn.has(tpl.name)) return [];
     drawn.add(tpl.name);
     const children = childrenOf(tpl.name, records);
-    const experiments = children.filter((c) => c.internal?.fork?.kind !== "next");
+    const made = (c: TemplateListing) => c.internal?.fork?.at ?? 0;
+    const experiments = children.filter((c) => c.internal?.fork?.kind !== "next").sort((a, b) => made(a) - made(b));
     const next = children.filter((c) => c.internal?.fork?.kind === "next");
     return [
-      { tpl, depth, main },
+      { tpl, depth, main, no: 0 },
       ...experiments.flatMap((c) => walk(c, depth + 1, false)),
       ...next.flatMap((c) => walk(c, depth, main)),
     ];
   };
   const all = [...records.values()];
   const roots = all.filter((tpl) => !parentOf(tpl, records));
-  const trees = roots.map((tpl) => walk(tpl, 0, tpl.internal?.fork?.kind !== "variant"));
+  const numbered = (nodes: Node[]) => {
+    let no = 0;
+    return nodes.map((n) => (n.main ? n : { ...n, no: ++no }));
+  };
+  const trees = roots.map((tpl) => numbered(walk(tpl, 0, tpl.internal?.fork?.kind !== "variant")));
   // Two records that name each other hang under no root.
   const loose = all.filter((tpl) => !drawn.has(tpl.name));
   const inFamily = (nodes: Node[]) => nodes.length > 1 || nodes[0]!.tpl.internal?.fork != null;
@@ -47,6 +58,12 @@ export function familiesOf(records: Records): { trees: Node[][]; alone: Template
     trees: trees.filter(inFamily),
     alone: [...trees.filter((nodes) => !inFamily(nodes)).map((nodes) => nodes[0]!.tpl), ...loose],
   };
+}
+
+/** The family a template stands in, or itself alone. */
+export function familyOf(tpl: TemplateListing, records: Records): Node[] {
+  const own = familiesOf(records).trees.find((nodes) => nodes.some((n) => n.tpl.name === tpl.name));
+  return own ?? [{ tpl, depth: 0, main: true, no: 0 }];
 }
 
 /** What a reader has to know before taking an experiment's difference from its parent at its word. */
