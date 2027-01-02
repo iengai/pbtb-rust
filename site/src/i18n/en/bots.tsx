@@ -15,10 +15,6 @@ const size = (s: Sizing | null, balance: string, equity: string) =>
         ? `${trim(s.quote)} USDT`
         : "—";
 
-// The bots area: the listing, one bot's detail with all of its dialogs, and the
-// three-step add flow. Bot names, ids, template names, coin symbols, exchange
-// ids and runtime labels are data, not copy, so they are not in here.
-
 // A setting no checklist line has words for, by its path in the config: its name, and how its value reads.
 const SETTINGS: Record<string, [name: string, unit: string]> = {
   "strategy.ladder.initial": ["First order", "size"],
@@ -51,6 +47,9 @@ const settingValue = (path: string, v: unknown): string => {
   return unit === "x" ? `${trim(v)}x` : String(v);
 };
 
+// The bots area: the listing, one bot's detail with all of its dialogs, and the
+// three-step add flow. Bot names, ids, template names, coin symbols, exchange
+// ids and runtime labels are data, not copy, so they are not in here.
 export const bots = {
   long: "Long",
   short: "Short",

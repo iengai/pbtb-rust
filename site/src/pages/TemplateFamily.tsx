@@ -121,13 +121,14 @@ function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Rec
   // The templates a card also stands for, each with what its account settings have of their own.
   const twins = ({ tpl, same }: Group) =>
     same.length > 0 && (
-      <details open={same.some((s) => s.name === here)}>
+      <details open={same.some((s) => s.tpl.name === here)}>
         <summary>{t.twins(same.length)}</summary>
-        {same.map((s) => (
+        {same.map(({ tpl: s, old }) => (
           <div key={s.name} className="twin">
-            {title(s)}
+            {title(s)} {old && <span className="badge">{t.earlier}</span>}
             {said([publicName(s), origin(s)])}
             <SettingLines changes={changesFrom(s, tpl, records) ?? []} />
+            <MarkTags tpl={s} />
           </div>
         ))}
       </details>
