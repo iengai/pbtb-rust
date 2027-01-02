@@ -5,7 +5,7 @@ import { ChartCaption, ConfigStrip, CurveSea, useDay, useRangeLabel } from "../c
 import { DEFAULT_RANGE, fmtMinute, selectWindow } from "../chart/returnCurve";
 import { asSeries } from "../chart/showcase";
 import { useScrub } from "../chart/useReplay";
-import { periodUnder, signed } from "../chart/water";
+import { signed } from "../chart/water";
 import { BackLink, Facts } from "../components/Sea";
 import { Badge, ErrorBanner, Loading } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";
@@ -57,6 +57,7 @@ export function ShowcaseBot() {
           </div>
         }
       />
+      {ok && <ConfigStrip win={ok} at={scrub.at} now={data.generated_at} going={Date.now() / 1000 - data.generated_at < 86400} />}
       <div className="wrap">
         <ErrorBanner error={error} onRetry={reload} />
         <div className="facts-row">
@@ -76,7 +77,6 @@ export function ShowcaseBot() {
             </a>
           )}
         </div>
-        {ok && <ConfigStrip periods={ok.periods} on={periodUnder(ok, scrub.at)} now={data.generated_at} />}
         <div className="note">
           {ok?.caption ? <ChartCaption caption={ok.caption} /> : t.showcase.updated(fmtMinute(data.generated_at))}
           <br />

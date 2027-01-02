@@ -208,14 +208,12 @@ h2 a { color: inherit; }
 .plot { position: absolute; top: 0; bottom: 0; left: calc(var(--pad) + 64px); right: max(56px, calc(50% - 624px)); }
 .plot.fleet { right: calc(var(--pad) + 316px); }
 .plot svg, .chain svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.plot svg path, .trace path, .chain path, .cumulative path { vector-effect: non-scaling-stroke; }
+.plot svg path, .trace path, .chain path, .daily path { vector-effect: non-scaling-stroke; }
 .reader { position: absolute; inset: 0; cursor: crosshair; touch-action: pan-y; }
 .cursor { position: absolute; bottom: 38px; border-left: 1px solid var(--curve); pointer-events: none; }
 .mark { position: absolute; bottom: 38px; border-left: 1px dashed var(--muted); }
 .mark span { position: absolute; left: 8px; bottom: 4px; font-size: 13px; color: var(--sea-text); white-space: nowrap; }
 .mark.late span { left: auto; right: 8px; }
-/* One line above a config switch's words, which may stand right beside it. */
-.mark.begins span { bottom: 24px; }
 .from, .to { position: absolute; bottom: 12px; font-size: 13px; color: var(--muted); pointer-events: none; }
 .from { left: 0; }
 .to { right: 0; }
@@ -271,7 +269,6 @@ h2 a { color: inherit; }
 .title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 44px; }
 .backlink { width: 44px; height: 44px; margin-left: -12px; display: grid; place-items: center; color: var(--text); }
 .big { font-size: 112px; line-height: 1; font-weight: 300; letter-spacing: -.04em; color: var(--text); white-space: nowrap; }
-.big.money { font-size: 88px; }
 .big.down { color: var(--down); }
 .big small { margin-left: 12px; font-size: 20px; letter-spacing: 0; font-weight: 400; color: var(--sea-text); }
 .under { margin-top: 6px; color: var(--sea-text); }
@@ -371,15 +368,15 @@ h2 a { color: inherit; }
 .picked .chips { margin-top: 8px; }
 .blank { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 40px 0; }
 
-.periods { display: flex; gap: 3px; }
+/* As wide as the plot above it, so a config stands under the days it ran. */
+.ran { margin: 10px max(56px, calc(50% - 624px)) 0 calc(var(--pad) + 64px); }
+.ran ol { display: flex; flex-wrap: wrap; gap: 2px 24px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; color: var(--muted); }
+.ran li.on { color: var(--text); }
+.periods { position: relative; height: 44px; }
 .period {
-  flex: 1 1 0; min-width: 0; padding: 11px 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  position: absolute; inset: 0 auto; padding: 11px 10px; border-left: 2px solid var(--ground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   background: var(--raise); color: var(--soft); font-size: 15px;
 }
-.period:first-child { border-radius: 12px 0 0 12px; }
-.period:last-child { border-radius: 0 12px 12px 0; }
-.period:only-child { border-radius: 12px; }
-.period span { margin-left: 10px; font-size: 14px; color: var(--muted); }
 .period.on { background: var(--line); color: var(--text); }
 
 .rows { font-size: 16px; }
@@ -608,9 +605,10 @@ h2 a { color: inherit; }
 @keyframes turn { to { transform: rotate(360deg); } }
 .rows .tr.resting > :not(.state, .who) { opacity: .65; }
 
-.cumulative { position: relative; }
-.cumulative svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.cumulative > span { position: absolute; left: 0; font-size: 14px; color: var(--muted); }
+.daily { position: relative; margin-top: 18px; }
+.daily svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.daily .cursor { top: 0; bottom: 0; }
+.daily-span { display: flex; justify-content: space-between; margin-top: 6px; font-size: 13px; color: var(--muted); }
 
 .months { display: flex; flex-direction: column; }
 .months > div { display: grid; grid-template-columns: 96px minmax(0, 1fr) 84px; align-items: center; gap: 14px; min-height: 40px; }
@@ -825,7 +823,6 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .seg button { padding: 0 12px; }
   .pillbtn { padding: 0 14px; }
   .big { font-size: 72px; }
-  .big.money { font-size: 56px; }
   .big small { font-size: 16px; }
   .plot { left: 20px; right: 52px; }
   .plot.fleet { left: 20px; right: 168px; }
@@ -849,8 +846,8 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   .facts-row .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .facts-row .btn-row { flex: 1 1 100%; gap: 8px; }
   .facts-row .btn { flex: 1 1 auto; padding: 8px 10px; }
-  .period { padding: 10px 8px; font-size: 14px; }
-  .period span { display: none; }
+  .ran { margin: 8px 52px 0 20px; }
+  .period { padding: 11px 6px; font-size: 14px; }
   .hide-sm, .rows .th { display: none; }
   .rows.bots .tr { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; padding: 14px 0; }
   .rows.bots .tr .cfg-cell { grid-area: 3 / 1; }

@@ -4,7 +4,6 @@ export const common: typeof en = {
   nav: {
     bots: "机器人",
     configs: "配置",
-    returns: "收益",
     showcase: "公开展示",
     account: "账户",
     signIn: "登录",
@@ -18,7 +17,6 @@ export const common: typeof en = {
   },
   sea: {
     surface: "水面 0%",
-    surfaceZero: "水面 0",
     period: "时间范围",
     days: (n) => `${n} 天`,
     lastDays: (n) => `近 ${n} 天`,

@@ -8,7 +8,6 @@ import { useLang, useT } from "../i18n/locale";
 import {
   type ChartWindow,
   RANGES,
-  type Period,
   type RangeLabel,
   type WindowCaption,
   fmtDate,
@@ -26,6 +25,7 @@ import {
   dayOf,
   daysBetween,
   niceTicks,
+  periodUnder,
   pool,
   rangeOf,
   shareOf,
@@ -135,45 +135,65 @@ export function useTemplateNames(needed: boolean): Named {
   };
 }
 
-/** The configs that ran inside the window, in order, each as wide as it ran there and labelled with the days
- *  of its whole run. `now` ends the run of the current config: null where a stopped bot's end is not known. */
-export function ConfigStrip({ periods, on, now }: { periods: Period[]; on: number; now: number | null }) {
+/** The configs that ran inside the window, right under its curve: each stands below the days it ran there, with its name, and
+ *  the line under them names every one in full, as a short run leaves its bar no room to. `now` ends the run of the current
+ *  config: null where a stopped bot's end is not known. `named` knows templates the public catalogue does not list. */
+export function ConfigStrip({
+  win,
+  at,
+  now,
+  going,
+  named,
+}: {
+  win: Extract<ChartWindow, { kind: "ok" }>;
+  /** Where the pointer reads the curve. */
+  at: number | null;
+  now: number | null;
+  /** The current config is still running, so its run reads up to now and not to a date. */
+  going: boolean;
+  named?: (id: string) => ReturnType<Named> | null;
+}) {
   const t = useT();
-  const named = useTemplateNames(periods.length > 0);
+  const { periods } = win;
+  const listed = useTemplateNames(periods.some((p) => !named?.(p.template_name)));
   if (periods.length === 0) return null;
+  const x = xOf(win.axis);
+  const on = periodUnder(win, at);
+  const rows = periods.map((p) => ({ p, ...(named?.(p.template_name) ?? listed(p.template_name)) }));
+  const text = ({ p, label }: (typeof rows)[number]) => {
+    const until = p.run.until ?? now;
+    const days = runDays(p.run, now);
+    if (until == null || days == null) return `${label} · ${fmtDate(p.run.since)}`;
+    return t.returns.chart.periodTitle(label, fmtDate(p.run.since), going && p.run.until == null ? null : fmtDate(until), days);
+  };
   return (
-    <div>
+    <div className="ran">
       <div className="periods">
-        {periods.map((p, i) => {
-          const { label, href } = named(p.template_name);
-          const days = runDays(p.run, now);
-          const until = p.run.until ?? now;
-          const title =
-            days == null || until == null
-              ? `${label} · ${fmtDate(p.run.since)}`
-              : t.returns.chart.periodTitle(label, fmtDate(p.run.since), fmtDate(until));
-          const text = (
-            <>
-              {label}
-              {days != null && <span>{t.common.sea.days(days)}</span>}
-            </>
-          );
-          const cls = `period${i === on ? " on" : ""}`;
-          const style = { flexGrow: Math.max(daysBetween(p.start, p.end), 1) };
+        {rows.map((row, i) => {
+          const { p, label, href } = row;
+          const props = {
+            title: text(row),
+            className: `period${i === on ? " on" : ""}`,
+            style: { left: `${x(p.start) / 10}%`, width: `${(x(p.end) - x(p.start)) / 10}%` },
+          };
           return href ? (
-            <Link key={p.start} to={href} title={title} className={cls} style={style}>
-              {text}
+            <Link key={p.start} to={href} {...props}>
+              {label}
             </Link>
           ) : (
-            <div key={p.start} title={title} className={cls} style={style}>
-              {text}
+            <div key={p.start} {...props}>
+              {label}
             </div>
           );
         })}
       </div>
-      <div className="hint" style={{ marginTop: 8 }}>
-        {t.returns.legend.periods}
-      </div>
+      <ol>
+        {rows.map((row, i) => (
+          <li key={row.p.start} className={i === on ? "on" : undefined}>
+            {text(row)}
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
@@ -349,9 +369,7 @@ export function CurveSea({
         {ok.switches
           .filter((s) => s.ts > first && s.ts <= ts)
           .map((s) => (
-            <div key={s.ts} className={`mark${x(s.ts) > VIEW_W * 0.9 ? " late" : ""}`} style={{ left: `${x(s.ts) / 10}%`, top: y(at(pts, s.ts) ?? 0) }}>
-              {!narrow && <span>{t.returns.legend.configSwitch}</span>}
-            </div>
+            <div key={s.ts} className="mark" style={{ left: `${x(s.ts) / 10}%`, top: y(at(pts, s.ts) ?? 0) }} />
           ))}
         {cursor && <div className="cursor" style={{ left: `${x(ts) / 10}%`, top }} />}
         <Buoy

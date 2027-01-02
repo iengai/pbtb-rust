@@ -28,11 +28,6 @@ export function Layout() {
           <NavLink to="/configs" className={on}>
             {t.common.nav.configs}
           </NavLink>
-          {session && (
-            <NavLink to="/returns" className={on}>
-              {t.common.nav.returns}
-            </NavLink>
-          )}
           <NavLink to="/p" className={on}>
             {t.common.nav.showcase}
           </NavLink>
