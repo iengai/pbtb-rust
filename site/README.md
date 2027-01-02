@@ -70,7 +70,7 @@ site/
                         template it is held against (family), the check for a newer build
     i18n/               English + Simplified Chinese catalogs (see Languages below)
     pages/              Login, Signup, Callback, BotFleet (the bots Bots and BotDetail share, and the rail), Bots, BotDetail,
-                        AddBot, CoinChart, Configs, ConfigDetail (+ ConfigChart, and TemplateFamily: the self-built engine's templates by their parent, for the operator, and a template's own record),
+                        AddBot, CoinChart, Configs, ConfigDetail (+ ConfigChart, and TemplateFamily: the self-built engine's templates as branches off their parent, for the operator, and a template's own record),
                         Account, Showcase (+ ShowcaseManage), ShowcaseBot
   templates/            strategy-template backtests (committed; see below)
   dist/                 build output (gitignored)

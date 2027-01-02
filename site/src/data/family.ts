@@ -13,16 +13,10 @@ export const parentOf = (tpl: TemplateListing | undefined, records: Records) =>
 export const childrenOf = (name: string, records: Records) =>
   [...records.values()].filter((tpl) => tpl.internal?.fork?.parent === name);
 
-const nextOf = (name: string, records: Records) =>
-  childrenOf(name, records).find((tpl) => tpl.internal?.fork?.kind === "next");
-
-/** A template as the tree draws it: `main` is one on a main line, `depth` how many experiments deep it stands. */
+/** A template in its family; `main` is one on a main line. */
 export type Node = {
   tpl: TemplateListing;
-  depth: number;
   main: boolean;
-  /** An experiment's place in its family, from 1 in the order of the page; 0 on a main line. */
-  no: number;
   /** A later version has taken its place. */
   old: boolean;
 };
@@ -33,7 +27,7 @@ export type Node = {
  */
 export function familiesOf(records: Records): { trees: Node[][]; alone: TemplateListing[] } {
   const drawn = new Set<string>();
-  const walk = (tpl: TemplateListing, depth: number, main: boolean): Node[] => {
+  const walk = (tpl: TemplateListing, main: boolean): Node[] => {
     if (drawn.has(tpl.name)) return [];
     drawn.add(tpl.name);
     const children = childrenOf(tpl.name, records);
@@ -41,18 +35,14 @@ export function familiesOf(records: Records): { trees: Node[][]; alone: Template
     const experiments = children.filter((c) => c.internal?.fork?.kind !== "next").sort((a, b) => made(a) - made(b));
     const next = children.filter((c) => c.internal?.fork?.kind === "next");
     return [
-      ...next.flatMap((c) => walk(c, depth, main)),
-      { tpl, depth, main, no: 0, old: next.length > 0 },
-      ...experiments.flatMap((c) => walk(c, depth + 1, false)),
+      ...next.flatMap((c) => walk(c, main)),
+      { tpl, main, old: next.length > 0 },
+      ...experiments.flatMap((c) => walk(c, false)),
     ];
   };
   const all = [...records.values()];
   const roots = all.filter((tpl) => !parentOf(tpl, records));
-  const numbered = (nodes: Node[]) => {
-    let no = 0;
-    return nodes.map((n) => (n.main ? n : { ...n, no: ++no }));
-  };
-  const trees = roots.map((tpl) => numbered(walk(tpl, 0, tpl.internal?.fork?.kind !== "variant")));
+  const trees = roots.map((tpl) => walk(tpl, tpl.internal?.fork?.kind !== "variant"));
   // Two records that name each other hang under no root.
   const loose = all.filter((tpl) => !drawn.has(tpl.name));
   const inFamily = (nodes: Node[]) => nodes.length > 1 || nodes[0]!.tpl.internal?.fork != null;
@@ -65,17 +55,16 @@ export function familiesOf(records: Records): { trees: Node[][]; alone: Template
 /** The family a template stands in, or itself alone. */
 export function familyOf(tpl: TemplateListing, records: Records): Node[] {
   const own = familiesOf(records).trees.find((nodes) => nodes.some((n) => n.tpl.name === tpl.name));
-  return own ?? [{ tpl, depth: 0, main: true, no: 0, old: false }];
+  return own ?? [{ tpl, main: true, old: false }];
 }
 
 /** What a reader has to know about where a template comes from before taking its difference at its word. */
-export type Mark = "behind" | "parentEdited" | "parentArchived" | "untested";
+export type Mark = "parentEdited" | "parentArchived" | "untested";
 
-export function marksOf(tpl: TemplateListing, records: Records): Mark[] {
+export function marksOf(tpl: TemplateListing): Mark[] {
   const own = tpl.internal;
   if (!own?.fork) return [];
   const marks: Mark[] = [];
-  if (own.fork.kind === "variant" && nextOf(own.fork.parent, records)) marks.push("behind");
   if (own.parent_moved) marks.push("parentEdited");
   if (own.parent_missing) marks.push("parentArchived");
   if (own.fork.merged_from) marks.push("untested");
@@ -89,6 +78,24 @@ export function marksOf(tpl: TemplateListing, records: Records): Mark[] {
 export const headOf = (family: Node[]) => family.find((n) => n.main)?.tpl ?? (family.length > 1 ? family[0]!.tpl : undefined);
 
 export const motherOf = (tpl: TemplateListing, records: Records) => headOf(familyOf(tpl, records));
+
+/** A template on the branch diagram: `source` is the one it is read against, `branches` those drawn off it. */
+export type Branch = { node: Node; source: TemplateListing; branches: Branch[] };
+
+/**
+ * The `drawn` templates of a family as branches off its parent `mother`. Each is read against the template it was made
+ * from, or against `mother` where that one is not in `known`, the templates a reader can find on the page.
+ */
+export function branchesOf(drawn: Node[], known: Node[], mother: TemplateListing, records: Records): Branch[] {
+  const made = (n: Node) => parentOf(n.tpl, records);
+  const grow = (nodes: Node[]): Branch[] =>
+    nodes.map((node) => ({
+      node,
+      source: known.find((k) => k.tpl === made(node))?.tpl ?? mother,
+      branches: grow(drawn.filter((n) => made(n) === node.tpl)),
+    }));
+  return grow(drawn.filter((n) => !drawn.some((d) => d.tpl === made(n))));
+}
 
 /** The template a bot's rules are read against: its family's parent. Null on a template with no relatives. */
 export type Base = { tpl: TemplateListing; own: Node; rules: Rule[] };
