@@ -134,7 +134,7 @@ export const configs: typeof en = {
     save: "保存",
     saved: "已保存。",
     parent: "母模板",
-    earlier: "上一版母模板",
+    earlier: "旧版母模板",
     all: (n) => `全部差异（${n}）`,
     absent: "没有",
   },

@@ -6,8 +6,8 @@ import { exchangeLabel } from "../data/exchange";
 import { byStatus } from "../data/status";
 import { useLang, useT } from "../i18n/locale";
 
-// What the dialogs need of a template: its id and its titles.
-export type TemplateRef = { name: string; title?: string | null; title_zh?: string | null };
+// What the dialogs need of a template: its id, its titles and the operator's own name for it.
+export type TemplateRef = { name: string; title?: string | null; title_zh?: string | null; label?: string | null };
 
 export function AudienceDialog({
   template,
