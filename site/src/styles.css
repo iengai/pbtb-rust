@@ -435,6 +435,7 @@ h2 a { color: inherit; }
 .family .card { position: relative; padding: 13px 18px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--modal); }
 .family .card.mother { border: 2px solid var(--curve); }
 .family .card.here { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+.family .card .holders { font-weight: 400; }
 .family .card header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; font-size: 17px; font-weight: 600; }
 .family .card header a:not(.holder) { color: var(--text); }
 .family .card .tags, .family .card > .muted, .family .card > details { margin-top: 8px; }
@@ -455,9 +456,8 @@ h2 a { color: inherit; }
 .family .idle { margin-top: 18px; }
 .family .loose { padding: 14px 0 0; }
 .family .loose > li::before, .family .loose > li::after, .family .loose > li > .card::before { display: none; }
-.bots-on { display: flex; flex-wrap: wrap; gap: 6px 10px; font-weight: 400; }
-.bots-on > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .diff-line { --tone: var(--warn); display: flex; gap: 8px; margin-top: 6px; padding: 5px 10px; border-radius: 6px; background: color-mix(in srgb, var(--tone) 14%, transparent); color: var(--tone); font-size: 15px; }
+.family .twin { padding: 8px 0 0 16px; font-size: 15px; }
 .diff-line.added { --tone: var(--buy); }
 .diff-line.removed { --tone: var(--sell); }
 .diff-line i { flex: none; width: 16px; font-style: normal; font-weight: 700; text-align: center; }
@@ -702,6 +702,12 @@ h2 a { color: inherit; }
 .holders { display: flex; flex-wrap: wrap; gap: 6px; font-size: 14px; }
 .holder { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 3px 12px; border-radius: 16px; background: var(--raise); color: var(--text); }
 .rows .tr:hover .holder { background: var(--line); }
+/* Real money is a solid name, a paper bot a dashed outline. */
+.holder.real { background: var(--curve); color: var(--ground); font-weight: 600; }
+.holder.real i { box-shadow: 0 0 0 1.5px var(--ground); }
+.holder.paper { border: 1.5px dashed var(--edge); background: none; }
+.holders.key { font-size: 13px; }
+.holders.key .holder { min-height: 26px; padding: 1px 12px; }
 .holder i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--edge); }
 .holder i.ok { background: var(--up); }
 .holder i.warn { background: var(--warn); }

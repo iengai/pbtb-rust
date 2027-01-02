@@ -17,6 +17,38 @@ const size = (s: Sizing | null, balance: string, equity: string) =>
         ? ` ${trim(s.quote)} USDT`
         : "—";
 
+// A setting no checklist line has words for, by its path in the config: its name, and how its value reads.
+const SETTINGS: Record<string, [name: string, unit: string]> = {
+  "strategy.ladder.initial": ["首单", "size"],
+  "strategy.ladder.repeat.distance": ["加仓间距", "pct"],
+  "strategy.ladder.repeat.qty_mult": ["每次加仓放大", "x"],
+  "strategy.ladder.repeat.from": ["加仓间距从哪算", ""],
+  "strategy.ladder.max_legs": ["最多开仓加补仓", "n"],
+  "strategy.exit.take_profit": ["止盈", "pct"],
+  "strategy.exit.stop_loss": ["止损", "pct"],
+  "strategy.exit.max_hold_hours": ["持仓时限", "h"],
+  "strategy.exit.timed": ["分段平仓", ""],
+  "strategy.risk.max_positions": ["最多同时持仓", "n"],
+  "strategy.risk.max_total_exposure": ["总敞口上限", "x"],
+  "strategy.risk.max_symbol_exposure": ["单币敞口上限", "x"],
+  "strategy.risk.max_symbol_loss": ["单币亏损上限", "pct"],
+  "strategy.universe.include": ["币种名单", "list"],
+  "strategy.universe.exclude": ["排除名单", "list"],
+  "strategy.entry.cadence_minutes": ["开仓检查间隔", "min"],
+  "strategy.entry.pullback": ["回落多少才开", "pct"],
+  "paper.warmup_hours": ["虚拟盘启动时预读的行情", "h"],
+};
+const settingValue = (path: string, v: unknown): string => {
+  const unit = SETTINGS[path]?.[1];
+  if (unit === "size") return size(v as Sizing, "余额", "权益");
+  if (unit === "list" && Array.isArray(v)) return v.join("、");
+  if (typeof v !== "number") return typeof v === "string" ? v : JSON.stringify(v);
+  if (unit === "pct") return pct(v);
+  if (unit === "h") return hours(v);
+  if (unit === "min") return `${trim(v)} 分钟`;
+  return unit === "x" ? `${trim(v)} 倍` : String(v);
+};
+
 export const bots: typeof en = {
   long: "多",
   short: "空",
@@ -89,6 +121,8 @@ export const bots: typeof en = {
     used: "用了",
     unused: "没用",
     yes: "是",
+    setting: (path) => SETTINGS[path]?.[0] ?? path.replace(/^strategy\./, ""),
+    settingValue,
     sign: { added: "＋", changed: "改", removed: "－" },
     unlike: "和多数同类不同",
     against: (names) => `对比的是同一策略里没停用的：${names.join("、")}。`,

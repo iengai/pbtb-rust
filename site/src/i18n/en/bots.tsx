@@ -18,6 +18,39 @@ const size = (s: Sizing | null, balance: string, equity: string) =>
 // The bots area: the listing, one bot's detail with all of its dialogs, and the
 // three-step add flow. Bot names, ids, template names, coin symbols, exchange
 // ids and runtime labels are data, not copy, so they are not in here.
+
+// A setting no checklist line has words for, by its path in the config: its name, and how its value reads.
+const SETTINGS: Record<string, [name: string, unit: string]> = {
+  "strategy.ladder.initial": ["First order", "size"],
+  "strategy.ladder.repeat.distance": ["Distance between adds", "pct"],
+  "strategy.ladder.repeat.qty_mult": ["Each add times", "x"],
+  "strategy.ladder.repeat.from": ["Distance counted from", ""],
+  "strategy.ladder.max_legs": ["Orders at most", "n"],
+  "strategy.exit.take_profit": ["Take-profit", "pct"],
+  "strategy.exit.stop_loss": ["Stop-loss", "pct"],
+  "strategy.exit.max_hold_hours": ["Time limit", "h"],
+  "strategy.exit.timed": ["Timed exits", ""],
+  "strategy.risk.max_positions": ["Positions at most", "n"],
+  "strategy.risk.max_total_exposure": ["Total exposure cap", "x"],
+  "strategy.risk.max_symbol_exposure": ["Exposure cap per coin", "x"],
+  "strategy.risk.max_symbol_loss": ["Loss limit per coin", "pct"],
+  "strategy.universe.include": ["Coin list", "list"],
+  "strategy.universe.exclude": ["Excluded coins", "list"],
+  "strategy.entry.cadence_minutes": ["Minutes between entry checks", "min"],
+  "strategy.entry.pullback": ["Pullback before opening", "pct"],
+  "paper.warmup_hours": ["History a paper bot reads at its start", "h"],
+};
+const settingValue = (path: string, v: unknown): string => {
+  const unit = SETTINGS[path]?.[1];
+  if (unit === "size") return size(v as Sizing, "of the balance", "of the equity");
+  if (unit === "list" && Array.isArray(v)) return v.join(", ");
+  if (typeof v !== "number") return typeof v === "string" ? v : JSON.stringify(v);
+  if (unit === "pct") return pct(v);
+  if (unit === "h") return `${trim(v)} h`;
+  if (unit === "min") return `${trim(v)} min`;
+  return unit === "x" ? `${trim(v)}x` : String(v);
+};
+
 export const bots = {
   long: "Long",
   short: "Short",
@@ -93,6 +126,8 @@ export const bots = {
     used: "used",
     unused: "not used",
     yes: "yes",
+    setting: (path: string) => SETTINGS[path]?.[0] ?? path.replace(/^strategy\./, ""),
+    settingValue,
     sign: { added: "+", changed: "±", removed: "−" },
     unlike: "unlike most of its siblings",
     against: (names: string[]) => `Compared with the switched-on bots of the same strategy: ${names.join(", ")}.`,

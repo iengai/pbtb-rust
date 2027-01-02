@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Fork, SpikeRules, TemplateListing, TemplateRecord } from "../api/types";
-import { baseOf, branchesOf, changed, changedLines, changesFrom, familiesOf, familyOf, marksOf, motherOf, recordsOf, unlisted } from "./family";
+import { baseOf, branchesOf, groupsOf, membersOf, changed, changedLines, changesFrom, familiesOf, familyOf, marksOf, motherOf, recordsOf, unlisted } from "./family";
 import { checklist, rulesOf } from "./rules";
 
 const rules = (spike: Record<string, unknown> = {}): SpikeRules => ({
@@ -57,25 +57,53 @@ test("every template of a family is held against its latest main version", () =>
   expect(marksOf(all.get("lost")!)).toEqual(["parentArchived"]);
 });
 
+// A chain of templates, each with what it changes from the one it names.
+const chain = (steps: [name: string, from: string | null, changes: TemplateRecord["changes"], kind?: Fork["kind"]][]) =>
+  recordsOf(steps.map(([name, from, changes, kind]) => tpl(name, from ? [from, kind ?? "variant"] : undefined, {}, { changes })));
+const rise = (from: number, to: number) => [{ path: "strategy.entry.spike.rise", from, to }];
+
 test("a branch is read against its source, or against the parent where the source is out of sight", () => {
-  const records = recordsOf([
-    tpl("m"),
-    tpl("a", ["m", "variant"]),
-    tpl("b", ["a", "variant"]),
-    tpl("hidden", ["m", "variant"]),
-    tpl("c", ["hidden", "variant"]),
+  const records = chain([
+    ["m", null, null],
+    ["a", "m", rise(1, 2)],
+    ["b", "a", rise(2, 3)],
+    ["hidden", "m", rise(1, 4)],
+    ["c", "hidden", rise(4, 5)],
   ]);
   const mother = records.get("m")!;
-  const nodes = familyOf(mother, records);
-  const of = (...names: string[]) => nodes.filter((n) => names.includes(n.tpl.name));
-  const shape = (list: ReturnType<typeof branchesOf>): unknown[] => list.map((b) => [b.node.tpl.name, b.source.name, shape(b.branches)]);
-  const shown = of("a", "b", "c");
-  expect(shape(branchesOf(shown, of("m", "a", "b", "c"), mother, records))).toEqual([
+  const groups = groupsOf(familyOf(mother, records), mother, records);
+  const of = (...names: string[]) => groups.filter((g) => names.includes(g.tpl.name));
+  const shape = (list: ReturnType<typeof branchesOf>): unknown[] => list.map((b) => [b.group.tpl.name, b.source.name, shape(b.branches)]);
+  expect(shape(branchesOf(of("a", "b", "c"), of("m", "a", "b", "c"), mother, records))).toEqual([
     ["a", "m", [["b", "a", []]]],
     ["c", "m", []],
   ]);
   // Another list of the page may hold the source.
-  expect(shape(branchesOf(of("b"), nodes, mother, records))).toEqual([["b", "a", []]]);
+  expect(shape(branchesOf(of("b"), groups, mother, records))).toEqual([["b", "a", []]]);
+});
+
+test("templates of one strategy take one place, whatever account they are for", () => {
+  const records = chain([
+    ["old", null, null],
+    ["m", "old", rise(1, 2), "next"],
+    ["live", "m", [{ path: "paper", from: { warmup_hours: 1 } }]],
+    ["a", "live", rise(2, 3)],
+    ["back", "a", rise(3, 2)],
+    ["b", "back", rise(2, 4)],
+    ["as-old", "m", rise(2, 1)],
+    ["c", "old", rise(1, 5)],
+  ]);
+  const mother = records.get("m")!;
+  const groups = groupsOf(familyOf(mother, records), mother, records);
+  const names = groups.map((g) => membersOf(g).map((m) => m.name));
+  expect(names).toEqual([["m", "live", "back"], ["a"], ["b"], ["as-old", "old"], ["c"]]);
+  const [head, ...rest] = groups;
+  const branches = branchesOf(rest, [head!, ...rest], mother, records);
+  expect(branches.map((b) => [b.group.tpl.name, b.source.name, b.branches.map((c) => c.group.tpl.name)])).toEqual([
+    ["a", "m", []],
+    ["b", "m", []],
+    ["as-old", "m", ["c"]],
+  ]);
 });
 
 test("a family whose main line is not in the catalogue is held against its first template", () => {
@@ -110,8 +138,8 @@ test("changes are netted over the steps between two templates", () => {
 
 test("a change the checklist has no line for is counted", () => {
   const changes = ["strategy.entry.spike.rise", "strategy.exit", "strategy.risk.max_positions", "live.leverage", "strategy.exits"];
-  expect(unlisted(changes.map((path) => ({ path, to: 1 })))).toBe(2);
-  expect(unlisted(null)).toBe(0);
+  expect(unlisted(changes.map((path) => ({ path, to: 1 })))).toHaveLength(2);
+  expect(unlisted(null)).toHaveLength(0);
 });
 
 test("a bot is held against the parent of its template's family, and one on the parent against that itself", () => {

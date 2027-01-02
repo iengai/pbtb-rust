@@ -4,12 +4,12 @@ import { api } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotOverview, TemplateListing } from "../api/types";
 import { Seg } from "../components/Sea";
-import { AccountBadge, ErrorBanner, HolderBots, publicTitle, templateTitle } from "../components/ui";
-import { type Branch, type Node, type Records, branchesOf, changedLines, changesFrom, familiesOf, familyOf, headOf, marksOf, motherOf, parentOf, recordsOf, unlisted } from "../data/family";
+import { ErrorBanner, HolderBots, HolderKey, publicTitle, templateTitle } from "../components/ui";
+import { type Branch, type Group, type Node, type Records, branchesOf, changedLines, changesFrom, familiesOf, familyOf, groupsOf, headOf, marksOf, membersOf, motherOf, parentOf, recordsOf, strategyChanges, unlisted } from "../data/family";
 import { isPbtbEngine } from "../data/runtime";
 import { statusOf } from "../data/status";
 import { type Lang, useLang, useT } from "../i18n/locale";
-import { Conditions, DiffLines } from "./BotRules";
+import { Conditions, DiffLines, SettingLines } from "./BotRules";
 
 const pageOf = (tpl: TemplateListing) => `/configs/${encodeURIComponent(tpl.name)}`;
 
@@ -56,78 +56,96 @@ function nameIn(mother: TemplateListing, tpl: TemplateListing, lang: Lang) {
 
 const isRunning = (b: BotOverview) => statusOf(b) !== "off";
 
-// What sets a template apart from `from`, and nothing else.
+// What sets a template's strategy apart from that of `from`, and nothing else.
 function Differences({ tpl, from, name, records }: { tpl: TemplateListing; from: TemplateListing; name: string; records: Records }) {
   const t = useT().configs.family;
   const lines = changedLines(tpl, from) ?? [];
-  const changes = changesFrom(tpl, from, records);
-  const more = tpl.internal?.rules ? unlisted(changes) : 0;
-  const told = lines.length > 0 || more > 0;
+  const changes = strategyChanges(tpl, from, records);
+  const rest = lines.length > 0 ? unlisted(changes) : (changes ?? []);
   return (
     <>
       <DiffLines lines={lines} />
-      {more > 0 && <div className="diff-line changed">{t.outside(more)}</div>}
-      {changes && !told && <div className="muted">{changes.length > 0 ? t.fields(changes.length) : t.same(name)}</div>}
+      <SettingLines changes={rest} />
+      {changes?.length === 0 && lines.length === 0 && <div className="muted">{t.same(name)}</div>}
     </>
   );
 }
 
-function BotsOn({ tpl, bots }: { tpl: TemplateListing; bots: BotOverview[] }) {
-  const on = bots.filter((b) => b.config?.template_name === tpl.name);
+// The bots a strategy runs on now; one that is switched off no longer counts as its bot.
+function BotsOn({ of, bots }: { of: Group; bots: BotOverview[] }) {
+  const on = botsOn(of, bots);
   return (
-    <div className="bots-on">
-      {on.map((b) => (
-        <span key={b.bot_id}>
-          <HolderBots bots={[{ key: b.bot_id, name: b.name, to: `/bots/${encodeURIComponent(b.bot_id)}`, phase: b.phase, mine: true }]} />
-          <AccountBadge paper={b.paper} />
-        </span>
-      ))}
-    </div>
+    <HolderBots
+      bots={on.map((b) => ({ key: b.bot_id, name: b.name, to: `/bots/${encodeURIComponent(b.bot_id)}`, phase: b.phase, mine: true, paper: b.paper }))}
+    />
   );
 }
 
+const botsOn = (of: Group, bots: BotOverview[]) =>
+  bots.filter((b) => isRunning(b) && membersOf(of).some((tpl) => tpl.name === b.config?.template_name));
+
 // A family as a branch diagram: its parent with every condition it uses, and off it the templates with a running bot,
-// each with only what it changes. Those without one are folded away.
+// each with only what it changes. Those without one are folded away. Templates of one strategy share a card.
 function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Records; bots: BotOverview[]; here?: string }) {
   const t = useT().configs.family;
   const { lang } = useLang();
   const [fromMother, setFromMother] = useState(false);
   const mother = headOf(nodes) ?? nodes[0]!.tpl;
-  const runs = (n: Node) => bots.some((b) => b.config?.template_name === n.tpl.name && isRunning(b));
-  const rest = nodes.filter((n) => n.tpl !== mother);
+  const groups = groupsOf(nodes, mother, records);
+  const [head, ...rest] = groups as [Group, ...Group[]];
+  const runs = (g: Group) => botsOn(g, bots).length > 0;
+  const isHere = (g: Group) => membersOf(g).some((tpl) => tpl.name === here);
   // A family nobody runs has nothing to put before the others.
-  const all = !nodes.some(runs);
-  const shown = rest.filter((n) => all || runs(n) || n.tpl.name === here);
-  const idle = rest.filter((n) => !shown.includes(n));
-  const inSight = nodes.filter((n) => !idle.includes(n));
-  const branches = branchesOf(shown, inSight, mother, records);
-  const folded = branchesOf(idle, nodes, mother, records);
+  const all = !groups.some(runs);
+  const shown = rest.filter((g) => all || runs(g) || isHere(g));
+  const idle = rest.filter((g) => !shown.includes(g));
+  const branches = branchesOf(shown, [head, ...shown], mother, records);
+  const folded = branchesOf(idle, groups, mother, records);
   const offAnother = (list: Branch[]): boolean => list.some((b) => b.source !== mother || offAnother(b.branches));
-  const gone = mother.internal?.fork?.parent;
   const title = (tpl: TemplateListing) =>
     tpl.name === here ? <strong aria-current="page">{nameIn(mother, tpl, lang)}</strong> : <Link to={pageOf(tpl)}>{nameIn(mother, tpl, lang)}</Link>;
-  // What stands under a template's name: where it comes from, and what other accounts would read for it.
-  const said = (tpl: TemplateListing, parts: (string | false | null | undefined)[]) => {
+  const publicName = (tpl: TemplateListing) => {
     const pub = publicTitle(labelled(tpl), lang);
-    const line = [...parts, pub && t.publicTitle(pub)].filter(Boolean).join(" · ");
-    return line && <div className="hint">{line}</div>;
+    return pub && t.publicTitle(pub);
   };
-  const branch = ({ node, source, branches: off }: Branch) => {
-    const { tpl, old } = node;
-    const against = fromMother ? mother : source;
-    const name = nameIn(mother, against, lang);
+  // Where a template was made from; the list leaves that to the template's own page.
+  const origin = (tpl: TemplateListing) => {
     const from = tpl.internal?.fork?.parent;
     const parent = parentOf(tpl, records);
+    return from && tpl.name === here && t.origin(parent ? nameIn(mother, parent, lang) : from);
+  };
+  const said = (parts: (string | false | null | undefined)[]) => {
+    const line = parts.filter(Boolean).join(" · ");
+    return line && <div className="hint">{line}</div>;
+  };
+  // The templates a card also stands for, each with what its account settings have of their own.
+  const twins = ({ tpl, same }: Group) =>
+    same.length > 0 && (
+      <details open={same.some((s) => s.name === here)}>
+        <summary>{t.twins(same.length)}</summary>
+        {same.map((s) => (
+          <div key={s.name} className="twin">
+            {title(s)}
+            {said([publicName(s), origin(s)])}
+            <SettingLines changes={changesFrom(s, tpl, records) ?? []} />
+          </div>
+        ))}
+      </details>
+    );
+  const branch = ({ group, source, branches: off }: Branch) => {
+    const { tpl, old } = group;
+    const against = fromMother ? mother : source;
+    const name = nameIn(mother, against, lang);
     return (
       <li key={tpl.name}>
-        <article className={tpl.name === here ? "card here" : "card"}>
+        <article className={isHere(group) ? "card here" : "card"}>
           <header>
             <div>
               {title(tpl)} {old && <span className="badge">{t.earlier}</span>}
             </div>
-            <BotsOn tpl={tpl} bots={bots} />
+            <BotsOn of={group} bots={bots} />
           </header>
-          {said(tpl, [t.against(name), from && parent !== against && t.origin(parent ? nameIn(mother, parent, lang) : from)])}
+          {said([t.against(name), publicName(tpl), origin(tpl)])}
           <Differences tpl={tpl} from={against} name={name} records={records} />
           <MarkTags tpl={tpl} />
           {tpl.internal?.rules && (
@@ -136,6 +154,7 @@ function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Rec
               <Conditions rules={tpl.internal.rules} />
             </details>
           )}
+          {twins(group)}
         </article>
         {off.length > 0 && <ul>{off.map(branch)}</ul>}
       </li>
@@ -155,16 +174,17 @@ function FamilyMap({ nodes, records, bots, here }: { nodes: Node[]; records: Rec
         />
       )}
       <div className={branches.length > 0 ? "map" : "map lone"}>
-        <article className={mother.name === here ? "card mother here" : "card mother"}>
+        <article className={isHere(head) ? "card mother here" : "card mother"}>
           <header>
             <div>
               {title(mother)} <span className="badge live">{t.parent}</span>
             </div>
-            <BotsOn tpl={mother} bots={bots} />
+            <BotsOn of={head} bots={bots} />
           </header>
-          {said(mother, [gone && !records.has(gone) && t.origin(gone)])}
+          {said([publicName(mother), origin(mother)])}
           <MarkTags tpl={mother} />
           {mother.internal?.rules && <Conditions rules={mother.internal.rules} />}
+          {twins(head)}
         </article>
         {branches.length > 0 && <ul className="branches">{branches.map(branch)}</ul>}
       </div>
@@ -186,18 +206,17 @@ export function FamilyTree({ records, bots }: { records: Records; bots: BotOverv
     const { trees, alone } = familiesOf(records);
     return [...trees, ...alone.map((tpl) => familyOf(tpl, records))].filter((nodes) => isPbtbEngine(nodes[0]!.tpl.engine));
   }, [records]);
-  const running = new Set(bots.filter(isRunning).map((b) => b.config?.template_name));
-  const inUse = (nodes: Node[]) => nodes.some((n) => running.has(n.tpl.name));
+  const inUse = (nodes: Node[]) => nodes.some((n) => bots.some((b) => isRunning(b) && b.config?.template_name === n.tpl.name));
   const idle = categories.filter((nodes) => !inUse(nodes));
   const category = (nodes: Node[]) => {
     const mother = headOf(nodes) ?? nodes[0]!.tpl;
-    const others = nodes.filter((n) => n.tpl !== mother);
+    const [, ...others] = groupsOf(nodes, mother, records);
     return (
       <section key={nodes[0]!.tpl.name}>
         <div className="sec-head">
           <div>
             <h2>{strategyOf(recordName(mother, lang))}</h2>
-            <span>{t.size(others.length, others.filter((n) => running.has(n.tpl.name)).length)}</span>
+            <span>{t.size(others.length, others.filter((g) => botsOn(g, bots).length > 0).length)}</span>
           </div>
         </div>
         <FamilyMap nodes={nodes} records={records} bots={bots} />
@@ -206,7 +225,7 @@ export function FamilyTree({ records, bots }: { records: Records; bots: BotOverv
   };
   return (
     <>
-      {categories.length === 0 && <p className="lede">{t.none}</p>}
+      {categories.length === 0 ? <p className="lede">{t.none}</p> : <HolderKey />}
       {categories.filter(inUse).map(category)}
       {idle.length > 0 && (
         <details>
@@ -237,7 +256,10 @@ export function TemplateRecord({ tpl, records, bots, onSaved }: RecordProps) {
   const changes = changesFrom(tpl, mother, records) ?? own.changes;
   return (
     <section className="record">
-      <h2>{f.relatives}</h2>
+      <div className="sec-head">
+        <h2>{f.relatives}</h2>
+        <HolderKey />
+      </div>
       <FamilyMap nodes={family} records={records} bots={bots} here={tpl.name} />
       <h2>{f.record}</h2>
       <p className="lede">{f.onlyYou}</p>
