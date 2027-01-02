@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotOverview, TemplateListing } from "../api/types";
-import { AccountBadge, ErrorBanner, HolderBots, templateTitle } from "../components/ui";
+import { AccountBadge, ErrorBanner, HolderBots, publicTitle, templateTitle } from "../components/ui";
 import { type Node, type Records, changedLines, familiesOf, familyOf, marksOf, parentOf, recordsOf, unlisted } from "../data/family";
 import { checklist, rulesOf, stageOf } from "../data/rules";
 import { isPbtbEngine } from "../data/runtime";
@@ -13,8 +13,11 @@ import { Lines, TemplateTicks, useLineText } from "./BotRules";
 
 const pageOf = (tpl: TemplateListing) => `/configs/${encodeURIComponent(tpl.name)}`;
 
+/** A catalogue row with the operator's own name for it at hand. */
+export const labelled = (tpl: TemplateListing) => ({ ...tpl, label: tpl.internal?.label });
+
 /** The operator's name for a template, or its public one. */
-export const recordName = (tpl: TemplateListing, lang: Lang) => templateTitle({ ...tpl, label: tpl.internal?.label }, lang);
+export const recordName = (tpl: TemplateListing, lang: Lang) => templateTitle(labelled(tpl), lang);
 
 /** The operator's catalogue; empty for any other account, whose bots carry no fingerprint and who is sent no record. */
 export function useRecords(bots: BotOverview[] | null): Records {
@@ -91,14 +94,16 @@ function FamilyRows({ nodes, records, bots, ticks, here }: { nodes: Node[]; reco
   const row = (node: Node) => {
     const { tpl, depth, main, no } = node;
     const parent = parentOf(tpl, records);
+    const from = tpl.internal?.fork?.parent;
     const name = recordName(tpl, lang);
+    const pub = publicTitle(labelled(tpl), lang);
     return (
       <div key={tpl.name} className="tr">
         <div style={depth > 0 ? { marginLeft: depth * 22 } : undefined} className={depth > 0 ? "branch" : undefined}>
           {tpl.name === here ? <strong aria-current="page">{name}</strong> : <Link to={pageOf(tpl)}>{name}</Link>}{" "}
           <span className={main ? "badge live" : "badge"}>{main ? t.parent : t.child(no)}</span>
           <div className="hint">
-            {[tpl.name === here && t.here, !main && parent && t.against(recordName(parent, lang)), tpl.internal?.label && templateTitle(tpl, lang)]
+            {[tpl.name === here && t.here, from && !main && t.against(parent ? recordName(parent, lang) : from), pub && t.publicTitle(pub)]
               .filter(Boolean)
               .join(" · ")}
           </div>

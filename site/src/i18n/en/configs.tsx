@@ -10,10 +10,11 @@ export const configs = {
   wipedOut: "wiped out",
   // A retired template: offered to the operator's account only.
   retiredBadge: "retired",
-  // A published template the catalogue holds no backtest of yet: the pipeline has not run it, or
-  // cannot run its engine line.
+  // A template of the self-built engine, which the operator keeps to the one account.
   internalBadge: "internal · operator only",
   noBacktestYet: "This site has no backtest of it yet.",
+  // A published template the catalogue holds no backtest of yet: the pipeline has not run it, or
+  // cannot run its engine line.
   noBacktestBadge: "no backtest yet",
   noBacktestNote:
     "Published, but no backtest of it is on this site yet. Its numbers appear once it has been backtested.",
@@ -175,6 +176,7 @@ export const configs = {
     onlyYou: "Only your account sees this part.",
     label: "Internal name",
     notes: "Internal notes",
+    publicTitle: (title: string) => `public: ${title}`,
     publicName: "Public name",
     save: "Save",
     saved: "Saved.",

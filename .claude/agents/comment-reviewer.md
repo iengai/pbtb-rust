@@ -26,6 +26,9 @@ documents **what the code is** and the **non-obvious why**, for a reader who nev
 diff. Anything whose only value is the edit context does not belong in the source — it
 belongs in the commit message.
 
+Check placement too: a declaration or an i18n key inserted beside a documented one stands
+above that one's comment, never between the comment and what it describes.
+
 ## Scope — ONLY added or changed comments
 
 Review comments this branch introduced or modified. Do NOT audit the repo's legacy

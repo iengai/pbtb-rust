@@ -10,14 +10,14 @@ import { useReplay, useScrub } from "../chart/useReplay";
 import { useNarrow, useRoom } from "../chart/useWidth";
 import { type Pt, type Span, VIEW_W, at, rangeOf, signed, spanOf, spread, until, xOf, yOf } from "../chart/water";
 import { Bead, Buoy, RangeSeg, Reader, ReplayButton, Sea, Seg, Trace } from "../components/Sea";
-import { ErrorBanner, Loading, Status, templateTitle } from "../components/ui";
+import { ErrorBanner, Loading, PublicTitle, Status, templateTitle } from "../components/ui";
 import { exchangeLabel } from "../data/exchange";
 import { runtimeLabel } from "../data/runtime";
 import { staticData } from "../data/static";
 import { useLang, useT } from "../i18n/locale";
 import { byStatus, statusOf } from "../data/status";
 import { useFleet } from "./BotFleet";
-import { useRecords } from "./TemplateFamily";
+import { labelled, recordName, useRecords } from "./TemplateFamily";
 import { Freshness, OpenPnl, ReturnFigure, type ReturnOf, useCalmPrices, useReturns } from "./OpenPnl";
 
 type Kind = "all" | "live" | "paper";
@@ -66,8 +66,8 @@ export function Bots() {
 
   const configName = (c: BotOverview["config"]) => {
     if (!c) return "—";
-    const label = records.get(c.template_name)?.internal?.label;
-    if (label) return label;
+    const record = records.get(c.template_name);
+    if (record) return recordName(record, lang);
     return templateTitle(
       catalog.data?.find((row) => row.name === c.template_name) ?? { name: c.template_name, title: c.title, title_zh: c.title_zh },
       lang,
@@ -196,6 +196,7 @@ export function Bots() {
                         </div>
                         <div className="cfg-cell" title={b.config?.template_name}>
                           <div className="cfg">{configName(b.config)}</div>
+                          {records.has(b.config?.template_name ?? "") && <PublicTitle tpl={labelled(records.get(b.config!.template_name)!)} />}
                           <ConfigDays bot={b} />
                         </div>
                         <div className="hide-sm muted">
