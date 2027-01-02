@@ -48,17 +48,38 @@ export function AccountBadge({ paper }: { paper: boolean }) {
 
 // A bot holding a template, as the catalogue names it: the account's own with its
 // phase as the dot and its page behind it, a showcase bot with its public page.
-export type HolderBot = { key: string; name: string; to: string; phase?: Phase | null; mine: boolean };
+// `paper`, where given, draws it as a real-money or a paper bot.
+export type HolderBot = { key: string; name: string; to: string; phase?: Phase | null; mine: boolean; paper?: boolean };
+
+/** What the two outlines of a bot's name mean. */
+export function HolderKey() {
+  const t = useT();
+  return (
+    <div className="holders key">
+      <span className="holder real">{t.bots.liveBadge}</span>
+      <span className="holder paper">{t.bots.paperBadge}</span>
+    </div>
+  );
+}
+
 
 function holderTone(phase: Phase | null | undefined): "ok" | "warn" | "off" {
   return phase === "running" ? "ok" : phase === "starting" || phase === "stopping" ? "warn" : "off";
 }
 
 export function HolderBots({ bots }: { bots: HolderBot[] }) {
+  const t = useT();
+  const kind = (b: HolderBot) => (b.paper == null ? null : b.paper ? t.bots.paperBadge : t.bots.liveBadge);
   return (
     <div className="holders">
       {bots.map((b) => (
-        <RouterLink key={b.key} to={b.to} className={`holder${b.mine ? " mine" : ""}`}>
+        <RouterLink
+          key={b.key}
+          to={b.to}
+          className={`holder${b.mine ? " mine" : ""}${b.paper == null ? "" : b.paper ? " paper" : " real"}`}
+          title={kind(b) ?? undefined}
+          aria-label={kind(b) ? `${b.name} (${kind(b)})` : undefined}
+        >
           <i className={b.mine ? holderTone(b.phase) : "pub"} />
           {b.name}
         </RouterLink>

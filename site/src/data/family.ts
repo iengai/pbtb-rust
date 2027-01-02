@@ -79,22 +79,46 @@ export const headOf = (family: Node[]) => family.find((n) => n.main)?.tpl ?? (fa
 
 export const motherOf = (tpl: TemplateListing, records: Records) => headOf(familyOf(tpl, records));
 
-/** A template on the branch diagram: `source` is the one it is read against, `branches` those drawn off it. */
-export type Branch = { node: Node; source: TemplateListing; branches: Branch[] };
+/** A template and the others of its family that trade the same strategy: one place on the branch diagram. */
+export type Group = Node & { same: TemplateListing[] };
+
+// What a strategy is. The other blocks say how one account runs it: leverage, leave to trade real money, paper fills.
+const STRATEGY = /^strategy(\.|$)/;
+
+/** What sets a template's strategy apart from that of `base`; empty where the two trade the same. */
+export const strategyChanges = (tpl: TemplateListing, base: TemplateListing, records: Records) =>
+  changesFrom(tpl, base, records)?.filter((c) => STRATEGY.test(c.path)) ?? null;
+
+/** A family with the templates of one strategy put together, its parent `mother` first. */
+export function groupsOf(family: Node[], mother: TemplateListing, records: Records): Group[] {
+  const groups: Group[] = [];
+  for (const node of [...family].sort((a, b) => Number(b.tpl === mother) - Number(a.tpl === mother))) {
+    const twin = groups.find((g) => strategyChanges(node.tpl, g.tpl, records)?.length === 0);
+    if (twin) twin.same.push(node.tpl);
+    else groups.push({ ...node, same: [] });
+  }
+  return groups;
+}
+
+export const membersOf = (group: Group) => [group.tpl, ...group.same];
+
+/** `source` is the template a branch is read against, `branches` those drawn off it. */
+export type Branch = { group: Group; source: TemplateListing; branches: Branch[] };
 
 /**
- * The `drawn` templates of a family as branches off its parent `mother`. Each is read against the template it was made
- * from, or against `mother` where that one is not in `known`, the templates a reader can find on the page.
+ * The `drawn` groups of a family as branches off its parent `mother`. Each is read against the template it was made
+ * from, or against `mother` where that one is not in `known`, the groups a reader can find on the page. An earlier main
+ * version is read against `mother`, which took its place.
  */
-export function branchesOf(drawn: Node[], known: Node[], mother: TemplateListing, records: Records): Branch[] {
-  const made = (n: Node) => parentOf(n.tpl, records);
-  const grow = (nodes: Node[]): Branch[] =>
-    nodes.map((node) => ({
-      node,
-      source: known.find((k) => k.tpl === made(node))?.tpl ?? mother,
-      branches: grow(drawn.filter((n) => made(n) === node.tpl)),
-    }));
-  return grow(drawn.filter((n) => !drawn.some((d) => d.tpl === made(n))));
+export function branchesOf(drawn: Group[], known: Group[], mother: TemplateListing, records: Records): Branch[] {
+  const made = (g: Group) => {
+    let from = g.main ? undefined : parentOf(g.tpl, records);
+    while (from && membersOf(g).includes(from)) from = parentOf(from, records);
+    return from && known.find((k) => membersOf(k).includes(from));
+  };
+  const grow = (groups: Group[]): Branch[] =>
+    groups.map((group) => ({ group, source: made(group)?.tpl ?? mother, branches: grow(drawn.filter((g) => made(g)?.tpl === group.tpl)) }));
+  return grow(drawn.filter((g) => !drawn.some((d) => d.tpl === made(g)?.tpl)));
 }
 
 /** The template a bot's rules are read against: its family's parent. Null on a template with no relatives. */
@@ -118,7 +142,7 @@ export function changedLines(tpl: TemplateListing, base: TemplateListing | undef
   return changed(checklist(rulesOf(own), [], rulesOf(before)));
 }
 
-type Change = NonNullable<TemplateRecord["changes"]>[number];
+export type Change = NonNullable<TemplateRecord["changes"]>[number];
 
 // A template, what it was made from, and so on up.
 function lineOf(tpl: TemplateListing, records: Records): TemplateListing[] {
@@ -171,8 +195,8 @@ export function changesFrom(tpl: TemplateListing, base: TemplateListing | undefi
 // The blocks of a config `rules` carries.
 const LISTED = /^strategy\.(side|universe|ladder|symbols|exit|risk|entry\.(spike|market_gates))(\.|$)/;
 
-/** How many of a template's changes no checklist line can show. */
-export const unlisted = (changes: Change[] | null) => (changes ?? []).filter((c) => !LISTED.test(c.path)).length;
+/** The changes of a template no checklist line can show. */
+export const unlisted = (changes: Change[] | null) => (changes ?? []).filter((c) => !LISTED.test(c.path));
 
 export const changed = (list: { filters: Line[]; settings: Line[] }) =>
   [...list.filters, ...list.settings].filter((l) => l.unlike);

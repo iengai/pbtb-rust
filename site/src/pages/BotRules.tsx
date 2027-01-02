@@ -1,6 +1,6 @@
 import type { BotOverview, ConfigDescription } from "../api/types";
 import { Check } from "../components/icons";
-import { type Records, baseOf, changed, changesFrom, unlisted } from "../data/family";
+import { type Change, type Records, baseOf, changed, strategyChanges, unlisted } from "../data/family";
 import { type Line, type Rule, checklist, peersOf, rulesOf, stageOf } from "../data/rules";
 import { statusOf } from "../data/status";
 import { useLang, useT } from "../i18n/locale";
@@ -45,12 +45,11 @@ function Stage({ of }: { of: ReturnType<typeof stageOf> }) {
 // The sentence a family is read for: what this bot changes from the parent of its template's family.
 function Against({ of, bot, records }: { of: NonNullable<ReturnType<typeof useChecklist>>; bot: Of; records: Records }) {
   const t = useT().bots.rules;
-  const f = useT().configs.family;
   const { lang } = useLang();
   const { base, template, edited } = of;
   if (!base && !edited) return null;
   const lines = base ? changed(of) : [];
-  const more = base && template ? unlisted(changesFrom(template, base.tpl, records)) : 0;
+  const more = base && template ? unlisted(strategyChanges(template, base.tpl, records)) : [];
   const lead = () => {
     if (!base || base.own.tpl === base.tpl) return t.isParent;
     const parent = recordName(base.tpl, lang);
@@ -62,9 +61,9 @@ function Against({ of, bot, records }: { of: NonNullable<ReturnType<typeof useCh
       {base && <span className="muted">{lead()}</span>}
       {base && !base.own.main && lines.length > 1 && <span className="tag">{t.apart(lines.length)}</span>}
       {edited && <span className="tag">{t.edited}</span>}
-      {more > 0 && <span className="tag">{f.outside(more)}</span>}
       {template && <MarkTags tpl={template} />}
       <DiffLines lines={lines} />
+      <SettingLines changes={more} />
     </div>
   );
 }
@@ -93,6 +92,40 @@ export function DiffLines({ lines }: { lines: Line[] }) {
         <span>
           <strong>{text.name(l)}</strong> {l.before && <s>{text.detail({ ...l, rule: l.before })}</s>} {kind === "changed" && "→"}{" "}
           {l.rule && text.detail(l)}
+        </span>
+      </div>
+    );
+  });
+}
+
+// An order's size is one setting, whichever way it is given: a fraction on one side and an amount on the other is one
+// change.
+function sized(changes: Change[]): Change[] {
+  const out = new Map<string, Change>();
+  for (const c of changes) {
+    const [, path, key] = /^(.*\.initial)\.(\w+)$/.exec(c.path) ?? [];
+    if (!path || !key) {
+      out.set(c.path, c);
+      continue;
+    }
+    const at = out.get(path) ?? { path };
+    const put = (side: unknown, v: unknown) => (v === undefined ? side : { ...(side as object), [key]: v });
+    out.set(path, { path, from: put(at.from, c.from), to: put(at.to, c.to) });
+  }
+  return [...out.values()];
+}
+
+/** Differences that no checklist line has words for: the setting, and its value on either side. */
+export function SettingLines({ changes }: { changes: Change[] }) {
+  const t = useT().bots.rules;
+  return sized(changes).map(({ path, from, to }) => {
+    const kind = from === undefined ? "added" : to === undefined ? "removed" : "changed";
+    return (
+      <div key={path} className={`diff-line ${kind}`}>
+        <i>{t.sign[kind]}</i>
+        <span>
+          <strong>{t.setting(path)}</strong> {from !== undefined && <s>{t.settingValue(path, from)}</s>} {kind === "changed" && "→"}{" "}
+          {to !== undefined && t.settingValue(path, to)}
         </span>
       </div>
     );

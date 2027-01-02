@@ -254,8 +254,11 @@ let bots: BotDetail[] = [
       coins: null,
     },
   },
+  { ...spikeBot("EngineReal", false, "tpl-engreal", {}), config: { ...spikeBot("", false, "tpl-engreal", {}).config!, rules: null, sides: { long: true, short: false } } },
   spikeBot("spike-live", false, "tpl-spikev20", { squeeze_guard: guard }),
   spikeBot("spike-control", true, "tpl-spikev20", { squeeze_guard: guard }),
+  // Switched off: its template does not name it.
+  { ...spikeBot("spike-stopped", true, "tpl-spikev20", { squeeze_guard: guard }), enabled: false, phase: "stopped", task_id: null },
   spikeBot("spike-release", true, "tpl-spikerel", { squeeze_guard: { ...guard, release: { min_funding: -0.0005, max_wait_hours: 48 } } }),
   spikeBot("spike-floor", true, "tpl-spikeflr", { squeeze_guard: guard, min_turnover_14d: 1_000_000 }),
   spikeBot("spike-floor-oi", true, "tpl-spikefo0", { squeeze_guard: guard, min_turnover_14d: 1_000_000, max_oi_rise_240m: 1 }),
@@ -302,7 +305,7 @@ const spikeTemplate = (
   name: string,
   label: string | null,
   fork: Fork | null,
-  rules: SpikeRules,
+  rules: SpikeRules | null,
   changes: TemplateRecord["changes"],
   over: Partial<TemplateRecord> = {},
 ): TemplateListing => ({
@@ -341,6 +344,16 @@ templates.push(
   spikeTemplate("tpl-spikebar", "去掉防逼空", on("tpl-spikev20", "variant"), spikeRules({}), [{ path: spikePath("squeeze_guard"), from: guard }]),
   spikeTemplate("tpl-spikebak", "防逼空加回来", on("tpl-spikebar", "variant"), spikeRules({ squeeze_guard: guard }), [
     { path: spikePath("squeeze_guard"), to: guard },
+  ]),
+);
+
+// A strategy without a checklist: its differences are told setting by setting.
+templates.push(
+  spikeTemplate("tpl-engreal", "自研引擎 · 实盘用", on("tpl-engine00", "variant"), null, [{ path: "paper", from: { warmup_hours: 48 } }]),
+  spikeTemplate("tpl-engfixd", "自研引擎 · 首单固定金额", on("tpl-engine00", "variant"), null, [
+    { path: "strategy.ladder.initial.equity_fraction", from: 0.5 },
+    { path: "strategy.ladder.initial.quote", to: 50 },
+    { path: "strategy.a_new_setting", from: 1, to: 2 },
   ]),
 );
 
