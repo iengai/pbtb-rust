@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
 import { useAuth } from "../auth/AuthProvider";
@@ -39,10 +39,12 @@ import { SORTS, SORT_KEYS, type SortKey, fmtGain, fmtMetric, sortTemplates, trad
 
 // The two classes of the catalogue: published (offered to everyone) and
 // retired (`audience: operator`, the operator's account alone). The self-built
-// engine's templates have a tab of their own on the operator's page.
+// engine's templates are in neither on the operator's page: its option of the
+// engine filter shows them by their parent.
 type Catalogue = "published" | "retired";
-// The operator's third tab is no catalogue: the self-built engine's templates by their parent.
-type Tab = Catalogue | "family";
+// The engine filter's value for the self-built engine, whatever its line; in the address, so that a template's page
+// leads back to it.
+const SELF_BUILT = "pbtb";
 const POSITION_CLASSES = ["single", "multi"] as const;
 
 // Whether a template passes the exchange and engine-line filters ("all" passes everything).
@@ -76,7 +78,7 @@ export function Configs() {
   // the API knows no account for) the published ones alone.
   const me = useLoad(() => (session ? api.me() : Promise.resolve(null)), session ? "me" : "me:none");
   const operator = me.data?.role === "operator";
-  const [tab, setTab] = useState<Tab>("published");
+  const [tab, setTab] = useState<Catalogue>("published");
   // The list's first split: templates that hold one position at a time, and those that hold several.
   const [positions, setPositions] = useState<string>("all");
   // A template is made for one exchange and applies to that exchange's bots
@@ -91,7 +93,8 @@ export function Configs() {
   const [notice, setNotice] = useState<string | null>(null);
   const navigate = useNavigate();
   const catalogue: Catalogue = operator && tab === "retired" ? "retired" : "published";
-  const family = operator && tab === "family";
+  const [params, setParams] = useSearchParams();
+  const family = operator && params.get("engine") === SELF_BUILT;
   // Each template's audience: the operator's tabs read it live from the API,
   // so a retire or publish shows at once; everyone else's list reads the public
   // overlay the switch rewrites, and the committed snapshot while there is none.
@@ -229,6 +232,8 @@ export function Configs() {
     (operator ? !live.loading : !overlay.loading) &&
     (operator || !showcase.loading || showcaseLate);
 
+  // Of every engine the filter names, the one whose templates this list leaves out.
+  const selfBuilt = [...records.values()].filter((tpl) => isPbtbEngine(tpl.engine)).length;
   const selected = shown.find((tpl) => tpl.name === picked) ?? shown[0] ?? null;
   const count = shown.length + pendingShown.length;
   const direction = SORTS[sort.key].desc !== sort.flip ? "desc" : "asc";
@@ -236,16 +241,33 @@ export function Configs() {
   const tabs = operator && (
     <Seg
       label={t.configs.list.catalogue}
-      options={(["published", "retired", "family"] as const).map((v) => ({
-        v,
-        label: v === "family" ? t.configs.family.tab : t.configs.list.tabs[v],
-      }))}
+      options={(["published", "retired"] as const).map((v) => ({ v, label: t.configs.list.tabs[v] }))}
       value={tab}
       onChange={(v) => {
         setTab(v);
         resetFilters();
       }}
     />
+  );
+  const engines = (operator || offeredEngines.length > 1) && (
+    <select
+      className="pillbtn frost"
+      aria-label={t.configs.detail.engine}
+      value={family ? SELF_BUILT : engine}
+      onChange={(e) => {
+        const own = e.target.value === SELF_BUILT;
+        if (!own) setEngine(e.target.value);
+        if (own !== family) setParams(own ? { engine: SELF_BUILT } : {});
+      }}
+    >
+      <option value="all">{t.configs.list.allEngines}</option>
+      {offeredEngines.map((e) => (
+        <option key={e} value={e}>
+          {e}
+        </option>
+      ))}
+      {operator && <option value={SELF_BUILT}>{t.configs.family.engine}</option>}
+    </select>
   );
   const filters = (
     <div className="controls">
@@ -274,21 +296,7 @@ export function Configs() {
           ))}
         </select>
       )}
-      {offeredEngines.length > 1 && (
-        <select
-          className="pillbtn frost"
-          aria-label={t.configs.detail.engine}
-          value={engine}
-          onChange={(e) => setEngine(e.target.value)}
-        >
-          <option value="all">{t.configs.list.allEngines}</option>
-          {offeredEngines.map((e) => (
-            <option key={e} value={e}>
-              {e}
-            </option>
-          ))}
-        </select>
-      )}
+      {engines}
       <select
         className="pillbtn frost"
         aria-label={t.configs.list.sortBy}
@@ -325,7 +333,7 @@ export function Configs() {
                 <h1>{t.configs.family.title}</h1>
                 <div className="sub">{t.configs.family.lead}</div>
               </div>
-              <div className="controls">{tabs}</div>
+              <div className="controls">{engines}</div>
             </div>
           }
         />
@@ -397,6 +405,11 @@ export function Configs() {
                   <PendingRow key={tpl.name} tpl={tpl} holders={holders.get(tpl.name)} />
                 ))}
               </div>
+            )}
+            {engine === "all" && selfBuilt > 0 && (
+              <p className="lede">
+                <Link to={`?engine=${SELF_BUILT}`}>{t.configs.family.apart(selfBuilt)}</Link>
+              </p>
             )}
           </section>
         )}

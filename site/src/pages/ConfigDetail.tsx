@@ -105,7 +105,7 @@ export function ConfigDetail() {
   const named = { ...(shown ?? { name }), label: liveEntry?.internal?.label };
   const title = (badges: ReactNode) => (
     <div className="title">
-      <BackLink to="/configs" label={t.configs.detail.back} />
+      <BackLink to={inHouse ? "/configs?engine=pbtb" : "/configs"} label={t.configs.detail.back} />
       <div>
         <h1>{templateTitle(named, lang)}</h1>
         <PublicTitle tpl={named} />
