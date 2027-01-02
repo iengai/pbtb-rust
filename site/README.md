@@ -251,7 +251,7 @@ into `dist/` after `vite build`. The build also copies `index.html` to
   its `backtest` block (what `transfer_config_to_s3.py` refuses a second
   template of; no page reads it and it skips no backtest) and `audience` is `"operator"` on a retired template,
   offered to the operator's account only (the Configs page lists it under its
-  Retired tab when `GET /me` says the session is the operator's and leaves it
+  Retired tab, or a self-built one under its own tab, when `GET /me` says the session is the operator's and leaves it
   out otherwise; its page stays reachable by link). The `audience` here is the
   snapshot's: everyone but the operator reads it through the overlay
   `templates/audience.json` beside the showcase (`VITE_SHOWCASE_URL`,

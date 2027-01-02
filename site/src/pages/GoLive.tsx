@@ -2,7 +2,9 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { useAction, useLoad } from "../api/hooks";
 import type { BotDetail, BotSummary } from "../api/types";
-import { ErrorBanner, Loading, Modal, Status, templateTitle } from "../components/ui";
+import type { Records } from "../data/family";
+import { labelled, recordName } from "./TemplateFamily";
+import { ErrorBanner, Loading, Modal, PublicTitle, Status, templateTitle } from "../components/ui";
 import { isPbtbEngine } from "../data/runtime";
 import { liveCandidates } from "../data/goLive";
 import { statusOf } from "../data/status";
@@ -15,10 +17,12 @@ const NEW = "";
 // Either way the live bot is left switched off, and the paper bot goes on.
 export function GoLiveDialog({
   bot,
+  records,
   onClose,
   onMoved,
 }: {
   bot: BotDetail;
+  records: Records;
   onClose: () => void;
   onMoved: (live: BotSummary, notice: string) => void;
 }) {
@@ -103,7 +107,7 @@ export function GoLiveDialog({
             {busy.length > 0 && <div className="hint">{t.bots.goLive.busyHint}</div>}
           </div>
         )}
-        {picked && <Replaced key={picked.bot_id} bot={picked} onSeen={onSeen} />}
+        {picked && <Replaced records={records} key={picked.bot_id} bot={picked} onSeen={onSeen} />}
         {target === NEW && (
           <>
             <div className="field">
@@ -187,7 +191,7 @@ export function GoLiveDialog({
 }
 
 // What the picked bot loses, read fresh: the list does not carry configs.
-function Replaced({ bot, onSeen }: { bot: BotSummary; onSeen: () => void }) {
+function Replaced({ bot, records, onSeen }: { bot: BotSummary; records: Records; onSeen: () => void }) {
   const t = useT();
   const { lang } = useLang();
   const detail = useLoad(() => api.getBot(bot.bot_id), `golive:${bot.bot_id}`);
@@ -203,14 +207,16 @@ function Replaced({ bot, onSeen }: { bot: BotSummary; onSeen: () => void }) {
     );
   }
   const config = detail.data.config;
+  const record = records.get(config?.template_name ?? "");
   return (
     <div className="banner">
       <div className="body">
         <div>
           {config
-            ? t.bots.goLive.replaces(bot.name, templateTitle({ ...config, name: config.template_name }, lang))
+            ? t.bots.goLive.replaces(bot.name, record ? recordName(record, lang) : templateTitle({ ...config, name: config.template_name }, lang))
             : t.bots.goLive.replacesNothing(bot.name)}
         </div>
+        {record && <PublicTitle tpl={labelled(record)} />}
         <div style={{ marginTop: 8 }}>{t.bots.goLive.leftovers}</div>
       </div>
     </div>

@@ -23,10 +23,12 @@ export type Node = {
   main: boolean;
   /** An experiment's place in its family, from 1 in the order of the page; 0 on a main line. */
   no: number;
+  /** A later version has taken its place. */
+  old: boolean;
 };
 
 /**
- * The templates as trees: a main line from its first version to its last, under each version the experiments made from
+ * The templates as trees: a main line from its last version to its first, under each version the experiments made from
  * it. `alone` are those with neither parent nor child. A parent that is not in the catalogue leaves its child a root.
  */
 export function familiesOf(records: Records): { trees: Node[][]; alone: TemplateListing[] } {
@@ -39,9 +41,9 @@ export function familiesOf(records: Records): { trees: Node[][]; alone: Template
     const experiments = children.filter((c) => c.internal?.fork?.kind !== "next").sort((a, b) => made(a) - made(b));
     const next = children.filter((c) => c.internal?.fork?.kind === "next");
     return [
-      { tpl, depth, main, no: 0 },
-      ...experiments.flatMap((c) => walk(c, depth + 1, false)),
       ...next.flatMap((c) => walk(c, depth, main)),
+      { tpl, depth, main, no: 0, old: next.length > 0 },
+      ...experiments.flatMap((c) => walk(c, depth + 1, false)),
     ];
   };
   const all = [...records.values()];
@@ -63,7 +65,7 @@ export function familiesOf(records: Records): { trees: Node[][]; alone: Template
 /** The family a template stands in, or itself alone. */
 export function familyOf(tpl: TemplateListing, records: Records): Node[] {
   const own = familiesOf(records).trees.find((nodes) => nodes.some((n) => n.tpl.name === tpl.name));
-  return own ?? [{ tpl, depth: 0, main: true, no: 0 }];
+  return own ?? [{ tpl, depth: 0, main: true, no: 0, old: false }];
 }
 
 /** What a reader has to know before taking an experiment's difference from its parent at its word. */
